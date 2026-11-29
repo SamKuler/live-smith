@@ -25,7 +25,7 @@ export function createNotationPresetBrowser(api:NotationPresetActions,onChoose:(
   const prev = fields.button('Previous page',() => { void load(Math.max(0,offset-40)); },browse);
   const next = fields.button('Next page',() => { void load(offset+entries.length); },browse);
   const use = fields.button('Use preset',() => { if (row) onChoose(row); },browse);
-  const create = fields.button('New preset',() => start({name:'',kind:'pitched',clefs:['treble']}),browse);
+  const create = fields.button('New preset',() => start({name:'',kind:'pitched',clefs:[{clef:'treble'}]}),browse);
   const copy = fields.button('Duplicate preset',() => { void inspect(true); },browse);
   const edit = fields.button('Edit preset',() => { void inspect(false); },browse);
   const remove = fields.button('Remove preset',() => { deleting = true; sync(); confirm.focus(); },browse);

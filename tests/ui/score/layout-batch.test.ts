@@ -16,7 +16,7 @@ const desks: ScoreLayout[] = [
 
 async function fixture(t: test.TestContext, width = 1050, layouts = desks) {
   const created = createScoreDocument({ title: 'Trio', parts: [
-    { id: 'V', name: 'Violin', clef: 'treble' }, { id: 'C', name: 'Cello', clef: 'bass' }, { id: 'F', name: 'Flute', clef: 'treble' },
+    { id: 'V', name: 'Violin', presetId: 'treble-staff' }, { id: 'C', name: 'Cello', presetId: 'bass-staff' }, { id: 'F', name: 'Flute', presetId: 'treble-staff' },
   ], measures: 3, meter: { beats: 4, beatType: 4 } });
   const xml = created.xml
     .replace('<part-list>', `<defaults><scaling><millimeters>8</millimeters><tenths>40</tenths></scaling><page-layout><page-height>1485</page-height><page-width>${width}</page-width><page-margins type="both"><left-margin>65</left-margin><right-margin>90</right-margin><top-margin>80</top-margin><bottom-margin>70</bottom-margin></page-margins></page-layout><system-layout><system-margins><left-margin>0</left-margin><right-margin>0</right-margin></system-margins><system-distance>55</system-distance></system-layout></defaults><part-list>`)

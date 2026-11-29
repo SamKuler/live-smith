@@ -58,7 +58,7 @@ const staffTuningEdit: Schema = {
 const actual: Schema={type:'integer',minimum:2,maximum:32}, normal: Schema={type:'integer',minimum:1,maximum:32};
 const meterGroups: Schema = {type:'array',minItems:1,maxItems:128,items:{type:'object',additionalProperties:false,required:['beats','beatType'],properties:{beats:{type:'integer',minimum:1,maximum:255},beatType:{enum:[1,2,4,8,16,32,64,128]}}}};
 const bpm: Schema = { type:'number',exclusiveMinimum:0 };
-const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type'] | 'set-staff-tuning'>, Record<string, Schema>> = {
+const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type'] | 'set-staff-tuning' | 'add-part'>, Record<string, Schema>> = {
   'add-review-comment': {text:reviewText,target:reviewTarget},
   'delete-review-comment': {commentId:noteId},
   'update-review-comment': {commentId:noteId,text:reviewText,target:reviewTarget,resolution:{enum:[...REVIEW_RESOLUTIONS]}},
@@ -71,13 +71,12 @@ const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type'] | 's
   'add-section': { at:rational, text:{type:'string',minLength:1,maxLength:256} },
   'update-section': { sectionId:noteId, at:rational, text:{type:'string',minLength:1,maxLength:256} },
   'remove-section': { sectionId:noteId },
-  'place-occurrence': { playLength: rational, repeatFrom: rational, sourcePadding: rational, sourceId: noteId, at: rational, laneId: noteId, sourceStart: rational, sourceEnd: rational },
+  'place-occurrence': { playLength: rational, repeatFrom: rational, sourceId: noteId, at: rational, laneId: noteId, sourceStart: rational, sourceEnd: rational },
   'set-occurrence-window': { occurrenceId: noteId, sourceStart: { anyOf: [rational, { type: 'null' }] }, sourceEnd: { anyOf: [rational, { type: 'null' }] } },
   'move-occurrence': { occurrenceId: noteId, at: rational },
   'remove-occurrence': { occurrenceId: noteId },
   'insert-measures': { partId: noteId, staff: { type: 'integer', minimum: 1 }, voice: noteId, beforeMeasureIndex: { type: 'integer', minimum: 0, description: 'Reference-part boundary; omit to append at the complete score end.' }, count: { type: 'integer', minimum: 1, maximum: 4096 }, durationBeats: rational },
   'delete-part': { partId: noteId },
-  'add-part': { partId: noteId, name: { type: 'string' }, clef: { enum: ['treble', 'bass', 'tab', 'grand'] }, referencePartId: noteId },
   'set-part-range': { partId: noteId, range: { anyOf: [instrumentRangeSchema, { type: 'null' }] } },
   'set-part-name': { partId: noteId, name: { type: 'string' }, resetDisplay: { const: true } },
   'set-part-abbreviation': { partId: noteId, abbreviation: { type: ['string', 'null'] }, resetDisplay: { const: true } },
@@ -160,11 +159,10 @@ function scoreEditsSchema(includePrivatePresets:boolean): Schema {
     properties: { type: { const: 'add-part' }, partId: noteId, presetId: { enum: [...SCORE_INSTRUMENT_PRESET_IDS] },
       name: { type: 'string' }, referencePartId: noteId, referenceStaff: { type: 'integer', minimum: 1 } },
   }, ...Object.entries(fields).map(([type, properties]) => ({
-    type: 'object' as const, additionalProperties: false, required: ['type', ...Object.keys(properties).filter(name => name !== 'insertion' && !(type==='update-review-comment' && name!=='commentId') && !(type === 'flow-lyrics' && name === 'conflicts') && !(['set-project-tempo','set-project-meter'].includes(type) && (['eventId','ramp','pickup','firstBarLength','symbol'].includes(name))) && !(type === 'insert-event' && name === 'placement') && !(type === 'set-time-signature' && ['declarationId','pickup','symbol'].includes(name)) && !(type === 'set-clef' && ['measureIndex','offset','octaveChange','declarationId'].includes(name)) && !(type === 'set-key-signature' && name === 'declarationId') && !(type === 'place-occurrence' && ['laneId', 'sourceStart', 'sourceEnd', 'repeatFrom', 'playLength', 'sourcePadding'].includes(name)) && !(type === 'insert-measures' && ['count', 'durationBeats', 'voice', 'beforeMeasureIndex'].includes(name)) && !(['transform-events', 'set-part-name', 'set-part-abbreviation'].includes(type) && ['lanes', 'pitch', 'resetDisplay'].includes(name)))],
+    type: 'object' as const, additionalProperties: false, required: ['type', ...Object.keys(properties).filter(name => name !== 'insertion' && !(type==='update-review-comment' && name!=='commentId') && !(type === 'flow-lyrics' && name === 'conflicts') && !(['set-project-tempo','set-project-meter'].includes(type) && (['eventId','ramp','pickup','firstBarLength','symbol'].includes(name))) && !(type === 'insert-event' && name === 'placement') && !(type === 'set-time-signature' && ['declarationId','pickup','symbol'].includes(name)) && !(type === 'set-clef' && ['octaveChange','declarationId'].includes(name)) && !(type === 'set-key-signature' && name === 'declarationId') && !(type === 'place-occurrence' && ['laneId', 'sourceStart', 'sourceEnd', 'repeatFrom', 'playLength'].includes(name)) && !(type === 'insert-measures' && ['count', 'durationBeats', 'voice', 'beforeMeasureIndex'].includes(name)) && !(['transform-events', 'set-part-name', 'set-part-abbreviation'].includes(type) && ['lanes', 'pitch', 'resetDisplay'].includes(name)))],
     properties: { type: { const: type }, ...properties },
     ...(type === 'update-review-comment' ? {anyOf:[{required:['text']},{required:['target']},{required:['resolution']}]} : {}),
     ...(type === 'set-project-meter' ? { not: {required:['pickup','firstBarLength']} } : {}),
-    ...(type === 'set-clef' ? { dependentRequired: { measureIndex:['offset'],offset:['measureIndex'] } } : {}),
     ...(type === 'place-occurrence' ? { dependentRequired: { sourceStart:['sourceEnd'],sourceEnd:['sourceStart'] } } : {}),
   }))] },
 };

@@ -108,8 +108,8 @@ test('an admitted foreign Clip ID matching a target tie still resolves each back
   });
   const expression = { velocity: 93.5, releaseVelocity: 41, probability: 0.8, muted: true };
   const sources = [{ id: 'old', pitch: 60, startTime: 0.0625, duration: 4.875, ...expression }];
-  const bindings = ['shared-id', 'old-tail'].map(noteId => ({noteId, sourceIds: ['old']}));
-  const residuals = clipEndpointResiduals({ partId: 'P', sourceOrigin: '0', sources, bindings }, indexMusicXml(parseMusicXml(original.xml)));
+  const bindings = ['shared-id', 'old-tail'].map(noteId => ({noteId, sourceId: 'old'}));
+  const residuals = clipEndpointResiduals(sources, '0', bindings, indexMusicXml(parseMusicXml(original.xml)));
   const target = snapshotScoreDocument({ ...original, version: 2, defaults: [],
     groups: [{ id: 'target', kind: 'clip', sourceOrigin: '0', sources, endpointResiduals: residuals }],
     bindings: bindings.map(({noteId}) => ({ noteId, source: {groupId: 'target',sourceId: 'old'} })),
@@ -123,8 +123,6 @@ test('an admitted foreign Clip ID matching a target tie still resolves each back
   const text = encodeScoreClipboard(fragment).text;
   const editor = await createScoreEditor(target), result = await editor.pasteClipboard(text, { ...lane, sharedAt: '2' }, undefined, 0);
   const doc = result.document;
-  assert.equal(doc.version, 2);
-  if (doc.version !== 2) throw new Error('Expected grouped score');
   assert.equal(doc.groups.length, 2);
   const [retained, copied] = doc.groups;
   assert.ok(retained?.kind === 'clip' && copied?.kind === 'clip');

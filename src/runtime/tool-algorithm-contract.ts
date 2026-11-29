@@ -36,7 +36,7 @@ export interface ToolAlgorithmRequest {
   parameters: ToolAlgorithmJson;
   /** Unsigned 32-bit integer; also initializes Math.random. */
   seed: number;
-  /** Omitted timing uses 960 PPQN. The host retains ownership of tempo and meter maps. */
-  timing?: ToolAlgorithmTiming;
+  /** The host supplies the admitted resolution and owns tempo and meter maps. */
+  timing: ToolAlgorithmTiming;
   signal?: AbortSignal;
 }

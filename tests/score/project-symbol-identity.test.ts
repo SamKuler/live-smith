@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFile } from 'node:fs/promises';
 import { Buffer } from 'node:buffer';
 import { createScoreOwnerEditor } from '../../src/score/editor.js';
 import { importScoreDocument } from '../../src/score/document.js';
@@ -13,7 +12,7 @@ import { compressMusicXml } from '../../src/score/mxl-export.js';
 import { importScoreFile } from '../../src/score/files.js';
 import { child, parseMusicXml, serializeMusicXml } from '../../src/score/xml.js';
 import type { SpanAnnotation } from '../../src/score/annotation-types.js';
-import { projectTieEndpoints } from './support/project-tie-endpoints.js';
+import { projectTieEndpoints, rebarTieProjectXml } from './support/project-tie-endpoints.js';
 import { projectScoreLayout } from '../../src/score/layout-xml.js';
 
 const held = importScoreDocument(`<score-partwise version="4.0"><part-list><score-part id="P"><part-name>Piano</part-name></score-part></part-list>
@@ -212,12 +211,10 @@ test('a mixed native/generated tie across a shared bar gap stays read-only throu
   assert.deepEqual(await exportProjectMidi(editor.snapshot() as typeof snapshot,{}),midi);
 });
 
-test('baseline version 2 bodies reopen as V3 through XML and MXL while authored changes keep strict reconciliation',async()=>{
-  const xml=await readFile(new URL('./fixtures/project-rebar-generated-tie-v2.musicxml',import.meta.url),'utf8');
-  const document=parseMusicXml(xml,true),marks=Array.from(document.getElementsByTagName('tied'));
-  assert.equal(marks.filter(mark=>!mark.hasAttribute('id')).length,2);
+test('rebarring survives XML and MXL while edited bodies reconcile only when they match the source',async()=>{
+  const xml=await rebarTieProjectXml();
   const restored=importPortableScore(importScoreDocument(xml));assert.ok(restored.version===3);
-  assert.deepEqual(importPortableScore(importScoreFile(compressMusicXml(Buffer.from(xml)),'baseline.mxl')),restored);
+  assert.deepEqual(importPortableScore(importScoreFile(compressMusicXml(Buffer.from(xml)),'rebar.mxl')),restored);
   const editor=await createScoreOwnerEditor(restored);
   const view=indexScoreView(editor.documentView(),true).view;
   assert.equal(view.annotations.length,2);
@@ -227,6 +224,7 @@ test('baseline version 2 bodies reopen as V3 through XML and MXL while authored 
   assert.deepEqual(await exportProjectMidi(importPortableScore(importScoreFile(compressMusicXml(Buffer.from(exportScoreOwnerXml(restored))),'current.mxl')) as typeof restored,{}),originalMidi);
 
   const changed=(change:(body:ReturnType<typeof parseMusicXml>)=>void)=>{const body=parseMusicXml(xml,true);change(body);return importPortableScore(importScoreDocument(serializeMusicXml(body)));};
+  assert.equal(changed(body=>body.getElementsByTagName('tied')[0]!.removeAttribute('id')).version,2);
   assert.notEqual(changed(body=>body.getElementsByTagName('tied')[0]!.setAttribute('id','foreign')).version,3);
   assert.notEqual(changed(body=>body.getElementsByTagName('tied')[2]!.setAttribute('id','different-native')).version,3);
   for(const [name,value] of [['type','stop'],['number','2']] as const)

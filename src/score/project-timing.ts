@@ -156,11 +156,8 @@ export function snapshotProjectTiming(value: unknown): ScoreProjectTiming | unde
       ids.add(id);
       const edit = parseScoreOwnerEdits([{ ...fields, type: 'set-project-' + kind }])[0]!;
       if (edit.type === 'set-project-meter') {
-        // Older saved owners could carry their opening pickup field through a project shift.
-        const { pickup, firstBarLength, ...fields } = edit;
-        const shortBar = barLengthFields(beat(edit.at), pickup ?? firstBarLength ?? undefined);
         meter.push({
-          ...meterEvent(id, { ...fields, ...shortBar }),
+          ...meterEvent(id, edit),
           ...(midi ? { midi: { metronome: Number(midi.metronome), thirtyseconds: Number(midi.thirtyseconds) } } : {}),
         });
       }

@@ -56,14 +56,13 @@ export function transformKey(element: Element, value: PitchViewInterval, prior: 
     }
     return result;
   }
-  const decimal = value.historical ? String : pitchDecimalText;
   const known = new Set<string>();
   for (const { step, alter, number } of explicitKeyAlterations(result)) {
     const original = directText(step).trim() as WrittenPitch['step'];
     if (!alter) throw new ScoreError('unsupported-musicxml', 'This key signature needs a key alteration for every step.');
     known.add(original);
     const originalAlter = Number(directText(alter)), pitch = mapViewPitch({ step: original, alter: originalAlter, octave: 4 }, value);
-    replaceText(step, pitch.step); replaceText(alter, decimal(pitch.alter ?? 0));
+    replaceText(step, pitch.step); replaceText(alter, pitchDecimalText(pitch.alter ?? 0));
     const { accidental: explicit, octaves } = keyAlterationNotation(result, alter, number);
     if (explicit && (pitch.alter ?? 0) !== originalAlter)
       writeAccidental(explicit, pitch.alter ?? 0, element.getAttribute('id') ?? 'key signature');
@@ -71,7 +70,7 @@ export function transformKey(element: Element, value: PitchViewInterval, prior: 
   }
   for (const step of WRITTEN_PITCH_STEPS) if (!known.has(step)) {
     const pitch = mapViewPitch({ step, octave: 4 }, value);
-    if (pitch.alter) for (const [name, text] of [['key-step', pitch.step], ['key-alter', decimal(pitch.alter)]] as const) {
+    if (pitch.alter) for (const [name, text] of [['key-step', pitch.step], ['key-alter', pitchDecimalText(pitch.alter)]] as const) {
       const added = appendElement(result, name, text), before = child(result, 'key-octave');
       if (before) result.insertBefore(added, before);
     }

@@ -1,4 +1,3 @@
-import { unversionedProjectEnvelope } from './support/portable-project.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseMidi, writeMidi } from 'midi-file';
@@ -17,7 +16,6 @@ import { exportProjectMidi } from '../../src/score/midi-export-mixed.js';
 import Fraction from 'fraction.js';
 import { importMidiScore } from '../../src/score/midi.js';
 import { exportScoreMidi } from '../../src/score/midi-export.js';
-import { scorePerformanceView } from '../../src/score/performance-groups.js';
 import { scoreWorkspaceState } from '../../src/score/workspace-state.js';
 import { parseMusicXml, scoreProjectFields, serializeMusicXml } from '../../src/score/xml.js';
 
@@ -425,7 +423,7 @@ test('a ramp endpoint and a following tempo can share one beat with separate not
   );
 });
 
-test('legacy portable harmonics without editor IDs reopen as source-owned marks', () => {
+test('portable harmonics reopen as source-owned marks', () => {
   const native = importScoreDocument(
     leaf.xml.replace(
       '</duration></note>',
@@ -433,12 +431,7 @@ test('legacy portable harmonics without editor IDs reopen as source-owned marks'
     )
   );
   const owner = projectFromLeaf(native);
-  const source = parseMusicXml(owner.sources[0]!.document.xml, true);
-  source.getElementsByTagName('harmonic')[0]!.removeAttribute('id');
-  owner.sources[0]!.document.xml = serializeMusicXml(source);
-  const body = parseMusicXml(unversionedProjectEnvelope(exportScoreOwnerXml(owner)), true);
-  body.getElementsByTagName('harmonic')[0]!.removeAttribute('id');
-  const restored = importPortableScore(importScoreDocument(serializeMusicXml(body)));
+  const restored = importPortableScore(importScoreDocument(exportScoreOwnerXml(owner)));
   assert.ok(restored.version === 3);
   const mark = inspectScoreDocument(restored.sources[0]!.document).annotations.find((a) => a.kind === 'note-mark');
   assert.ok(mark?.kind === 'note-mark' && mark.id && mark.noteId === 'a');
@@ -517,12 +510,6 @@ test('prepending a source preserves the old pickup boundary on every part and th
   }
   const restored = importPortableScore(importScoreDocument(exportScoreOwnerXml(owner)));
   assert.ok(restored.version === 3);
-  const { firstBarLength, ...shifted } = owner.timing!.meter![0]!;
-  const legacy = await createScoreOwnerEditor({
-    ...owner,
-    timing: { meter: [{ ...shifted, pickup: firstBarLength! }] },
-  });
-  assert.deepEqual(legacy.timing, owner.timing);
   const reopened = await createScoreOwnerEditor(restored);
   assert.equal(reopened.documentView().xml, editor.documentView().xml);
   const id = change.projectTimingSelection!,
@@ -593,7 +580,7 @@ const authority = tempoLeaf('<sound tempo="72"/>' + quarter, '<sound tempo="100"
 
 function projectWithVisible(visible:Parameters<typeof projectFromLeaf>[0], conductor:Parameters<typeof projectFromLeaf>[0] = authority) {
   const project = projectFromLeaf(conductor);
-  project.sources.push({id:'visible',document:scorePerformanceView(visible)});
+  project.sources.push({id:'visible',document:visible});
   project.occurrences = [{id:'take',sourceId:'visible'}];
   return project;
 }
@@ -625,7 +612,7 @@ test('an unplaced tempo authority plays through ordinary, cropped and repeated t
     const project = projectWithVisible(tempoLeaf((glyph?mark:'')+quarter,quarter));
     Object.assign(project.occurrences[0]!,{sourceStart:'0',sourceEnd:'2'});
     for (const repeat of [false,true]) {
-      if (repeat) Object.assign(project.occurrences[0]!, {sourcePadding:'1/2',sourceEnd:'3/2',repeatFrom:'1/2',playLength:'3'});
+      if (repeat) Object.assign(project.occurrences[0]!, {sourceEnd:'1',repeatFrom:'0',playLength:'3'});
       const {reopened,standard,xml} = reopenedTempoProject(project);
       if (glyph) assert.ok(xml.getElementById('take-ls-window.0.metric'));
       for (const document of [project,reopened,standard])

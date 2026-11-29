@@ -14,10 +14,9 @@ import { exportScoreMidi } from '../../src/score/midi-export.js';
 import { performanceNotes } from '../../src/score/midi-performance.js';
 import { projectScoreNotes } from '../../src/score/note-performance.js';
 import { projectFromLeaf, scoreOwnerView } from '../../src/score/project.js';
-import { scorePerformanceView } from '../../src/score/performance-groups.js';
 import { appendElement, child, parseMusicXml, serializeMusicXml } from '../../src/score/xml.js';
 import type { ScoreDocument } from '../../src/score/types.js';
-import { midiBacking } from './support/performance.js';
+import { midiGroup } from './support/performance.js';
 
 const attributes = (body: string) => '<attributes>' + body + '</attributes>';
 const details = (body: string, staff = 1) => '<staff-details number="' + staff + '">' + body + '</staff-details>';
@@ -210,12 +209,12 @@ test('capo TAB editing updates the original off-grid SMF note and preserves exac
   assert.equal(unknown.canUndo, false);
 
   const edited = (await editor.apply([setTab(noteId, 1)], 0)).document;
-  const expected = structuredClone(midiBacking(initial));
+  const expected = structuredClone(midiGroup(initial));
   const source = performanceNotes(expected.performance)[0]!;
   for (const event of expected.performance.tracks[0]!.events) {
     if (event.kind === 'channel' && (event.id === source.onEventId || event.id === source.offEventId)) event.data[0] = 67;
   }
-  assert.deepEqual(midiBacking(edited), expected);
+  assert.deepEqual(midiGroup(edited), expected);
   assert.deepEqual(await midiEndpoints(edited), [['noteOn', 67, '17/480', 83], ['noteOff', 67, '503/480', 27]]);
   assert.deepEqual(await editor.undo(1), { ...initial, revision: 2 });
   assert.deepEqual(await editor.redo(2), { ...edited, revision: 3 });
@@ -230,10 +229,10 @@ test('capo TAB editing preserves Clip binding identity, fractional endpoints and
   assert.deepEqual(originalPlayback.notes.map(value => [value.pitch, value.start.toFraction(), value.end.toFraction()]), [[66, '3/100', '1043/1000']]);
 
   const edited = (await editor.apply([setTab(noteId, 1)], 0)).document;
-  const expected = scorePerformanceView(initial), group = expected.groups[0]!;
+  const expected = structuredClone(initial), group = expected.groups[0]!;
   assert.equal(group.kind, 'clip');
   group.sources[0]!.pitch = 67;
-  assert.deepEqual(scorePerformanceView(edited), { ...expected, xml: edited.xml, revision: 1 });
+  assert.deepEqual(structuredClone(edited), { ...expected, xml: edited.xml, revision: 1 });
   assert.deepEqual(await projectScoreNotes(edited), { ...originalPlayback, notes: [{ ...originalPlayback.notes[0]!, pitch: 67 }] });
   assert.deepEqual(await midiEndpoints(edited), [['noteOn', 67, '3/100', 92], ['noteOff', 67, '1043/1000', 43]]);
   assert.deepEqual(await editor.undo(1), { ...initial, revision: 2 });
@@ -339,10 +338,10 @@ test('retuning preserves complete Clip and SMF backing, exported bytes and note 
   ]]})),{title:'SMF',grid:'1/16'});
   for (const input of [clip,smf]) {
     const {document,noteId}=backedTab(input.document,2);
-    const editor=await createScoreEditor(document), before=scorePerformanceView(editor.snapshot());
+    const editor=await createScoreEditor(document), before=structuredClone(editor.snapshot());
     const recorded=await exportScoreMidi(before), playback=await projectScoreNotes(before);
     const partId=pitched(document)[0]!.partId;
-    const edited=scorePerformanceView((await editor.apply([{type:'set-staff-tuning',position:{partId,staff:1,measureIndex:0,offset:'0'},capo:0}],0)).document);
+    const edited=structuredClone((await editor.apply([{type:'set-staff-tuning',position:{partId,staff:1,measureIndex:0,offset:'0'},capo:0}],0)).document);
     assert.equal(pitched(edited).find(n=>n.id===noteId)?.tab?.fret,2);
     assert.deepEqual(edited,{...before,xml:edited.xml,revision:1});
     assert.deepEqual(await exportScoreMidi(edited),recorded);

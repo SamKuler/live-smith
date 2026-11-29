@@ -8,7 +8,6 @@ import { parseScoreEdits } from '../../src/score/commands.js';
 import { exportScoreMidi } from '../../src/score/midi-export.js';
 import { importMidiScore } from '../../src/score/midi.js';
 import { importClipScore } from '../../src/score/clip-source.js';
-import { scorePerformanceView } from '../../src/score/performance-groups.js';
 import { child, childElements, parseMusicXml } from '../../src/score/xml.js';
 import { lyricExtensions } from '../../src/score/lyric-relations.js';
 import { indexMusicXml } from '../../src/score/index.js';
@@ -176,7 +175,7 @@ test('SMF lyrics meta-events, original playback, source bindings and clip expres
     const id=inspectScoreDocument(initial).notes.find(n=>n.kind==='pitched')!.id, editor=await createScoreEditor(initial);
     const next=(await editor.apply([flow('字',select(id))],0)).document;
     assert.deepEqual(await exportScoreMidi(next),await exportScoreMidi(initial));
-    const {xml:beforeXml,revision:beforeRevision,...before}=scorePerformanceView(initial),{xml:afterXml,revision:afterRevision,...after}=scorePerformanceView(next);
+    const {xml:beforeXml,revision:beforeRevision,...before}=structuredClone(initial),{xml:afterXml,revision:afterRevision,...after}=structuredClone(next);
     assert.deepEqual(after,before); assert.notEqual(afterXml,beforeXml); assert.ok(afterRevision>beforeRevision);
   }
 });

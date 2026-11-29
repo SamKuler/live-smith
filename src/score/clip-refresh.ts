@@ -1,3 +1,4 @@
+import { cloneJsonValue } from '../model/json-clone.js';
 import { isDeepStrictEqual } from 'node:util';
 import { clipMusicFields, clipMusicKey, clipMusicValue } from './clip-note-values.js';
 import { captureClipNote } from './clip-validation.js';
@@ -6,7 +7,6 @@ import { indexMusicXml, midiToPitch } from './index.js';
 import { applyLeafScoreEdits } from './leaf-transaction.js';
 import { indexPlaybackBindings, linkedAttackVelocity, playbackBindingKey } from './playback-bindings.js';
 import { linkedClipPlayback, projectLinkedClip } from './linked-clip-projection.js';
-import { scorePerformanceView } from './performance-groups.js';
 import { durationBeats } from './rhythm-time.js';
 import { snapshotScoreDocument } from './snapshot.js';
 import { NOTE_VALUES, ScoreError, type ClipScoreSource, type ClipSourceNote, type ScoreDocument } from './types.js';
@@ -90,7 +90,7 @@ export async function refreshClipNotation(document: ScoreDocument, groupId: stri
   const {sources:original, authoredReleases} = await linkedClipPlayback(document, groupId, partId);
   const expected = new Map(original.map(source => [source.id, { ...source }]));
   const velocityChanges = new Set<string>(), releaseChanges = new Set<string>();
-  let score = scorePerformanceView(document);
+  let score = cloneJsonValue(document);
   const group = () => {
     const target = score.groups.find(item => item.id === groupId);
     return target?.kind === 'clip' ? target : fail();
@@ -134,11 +134,11 @@ export async function refreshClipNotation(document: ScoreDocument, groupId: stri
     };
     if (changed.includes('pitch') && local.pitch !== host.pitch) {
       const note = root();
-      score = scorePerformanceView(applyLeafScoreEdits(score, [{ type: 'set-pitch', noteId: note.view.id, pitch: midiToPitch(host.pitch - note.transpose) }],undefined,undefined,review).document);
+      score = applyLeafScoreEdits(score, [{ type: 'set-pitch', noteId: note.view.id, pitch: midiToPitch(host.pitch - note.transpose) }],undefined,undefined,review).document;
     }
     if (changed.includes('startTime') && local.startTime !== host.startTime) {
       const note = root(), at = clipNumberFraction(host.startTime).sub(clipNumberFraction(local.startTime)).add(note.view.at);
-      score = scorePerformanceView(applyLeafScoreEdits(score, [{ type: 'transform-events', mode: 'move', noteIds: [note.view.id], anchorNoteId: note.view.id, target: { partId, sharedAt: at.toFraction() } }],undefined,undefined,review).document);
+      score = applyLeafScoreEdits(score, [{ type: 'transform-events', mode: 'move', noteIds: [note.view.id], anchorNoteId: note.view.id, target: { partId, sharedAt: at.toFraction() } }],undefined,undefined,review).document;
     }
     if (changed.includes('duration') && local.duration !== host.duration) {
       const note = root(), bindings = score.bindings.filter(b => b.source.groupId === groupId && b.source.sourceId === host.id);
@@ -146,7 +146,7 @@ export async function refreshClipNotation(document: ScoreDocument, groupId: stri
       const length = clipNumberFraction(host.duration).sub(clipNumberFraction(local.duration)).add(note.view.duration);
       const duration = NOTE_VALUES.flatMap(value => [0, 1, 2, 3].map(dots => ({ value, dots }))).find(d => durationBeats(d).equals(length));
       if (!duration) return fail();
-      score = scorePerformanceView(applyLeafScoreEdits(score, [{ type: 'set-duration', noteIds: [note.view.id], duration }],undefined,undefined,review).document);
+      score = applyLeafScoreEdits(score, [{ type: 'set-duration', noteIds: [note.view.id], duration }],undefined,undefined,review).document;
     }
   }
   const updatedSources = new Map(group().sources.map(source => [source.id, source]));
@@ -172,5 +172,5 @@ export async function refreshClipNotation(document: ScoreDocument, groupId: stri
   }
   const projected = await projectLinkedClip(candidate, groupId, partId);
   if (projected.length !== expected.size || projected.some(source => !expected.has(source.id) || clipMusicKey(source) !== clipMusicKey(expected.get(source.id)!))) fail();
-  return { document: isDeepStrictEqual(scorePerformanceView(document), candidate) ? document : candidate, sources };
+  return { document: isDeepStrictEqual(document, candidate) ? document : candidate, sources };
 }

@@ -42,11 +42,8 @@ export function addScorePart(document: Document, edit: AddScorePartEdit, definit
   const index = indexMusicXml(document), reference = index.measures.filter(value => value.partId === edit.referencePartId);
   if (!reference.length || reference.some(value => value.span.compare(0) <= 0)) fail('Choose a reference part with writable measures.');
   const part = resolveScorePartTemplate({ ...edit, id: edit.partId },definitions), native = nativePitchView(root);
-  let referenceContext: ReturnType<typeof contextAt> | undefined;
-  if (edit.referenceStaff !== undefined) {
-    referenceContext = contextAt(reference[0]!, new Fraction(0), edit.referenceStaff);
-    if (edit.referenceStaff > referenceContext.staffCount) fail('Choose a reference staff that exists at the start of the part.');
-  }
+  const referenceContext = contextAt(reference[0]!, new Fraction(0), edit.referenceStaff);
+  if (edit.referenceStaff > referenceContext.staffCount) fail('Choose a reference staff that exists at the start of the part.');
   const declarations = new InheritedPartDeclarations();
   appendScorePartDeclaration(list, part);
   const body = appendElement(root, 'part'); body.setAttribute('id', edit.partId);
@@ -87,7 +84,7 @@ export function addScorePart(document: Document, edit: AddScorePartEdit, definit
       if (change.at.compare(0) < 0 || change.at.compare(source.span) > 0) fail('The reference part has a meter outside its measure.');
       if (change.at.equals(0)) appendTime(initial, change.time, declarations);
     }
-    if (measureIndex === 0) appendScorePartSetup(initial, part, native, referenceContext && { context: referenceContext, declarations });
+    if (measureIndex === 0) appendScorePartSetup(initial, part, native, { context: referenceContext, declarations });
     for (const change of changes.filter(change => !change.at.equals(0))) {
       movement(target, null, cursor, change.at, divisions); cursor = change.at;
       appendTime(appendElement(target, 'attributes'), change.time, declarations);

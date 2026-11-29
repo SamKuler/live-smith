@@ -47,7 +47,8 @@ export function createMidiArtifactAuthoringToolset(input: {
         const parsed = parseMidiArtifactAuthoringArguments({ label: args.label, tracks: args.tracks });
         if (!parsed.tracks.some((track) => track.notes.length)) throw new Error("A saved MIDI artifact must contain at least one note.");
         label = parsed.label;
-        bytes = writeStandardMidi({ tracks: parsed.tracks, durationBeats: args.durationBeats, signal: input.signal });
+        bytes = writeStandardMidi({ tracks: parsed.tracks, durationBeats: args.durationBeats, signal: input.signal,
+          midiFile: { version: 1, ticksPerQuarterNote: 960, globalEvents: [] } });
       } catch (error) {
         throwIfAborted(input.signal);
         return { content: error instanceof Error ? error.message : "Invalid MIDI artifact.", failed: true, invalidArguments: true };

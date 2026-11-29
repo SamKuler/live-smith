@@ -307,7 +307,7 @@ for (const invalidation of ['set', 'session'] as const) test(`native chat rechec
   const context = { application: { song: { handle: { id: 1n }, tracks: [], scenes: [] } }, environment: { storageDirectory: directory } };
   const session = await createSession(directory, { title: 'Drag', projectKey: projectKeyForContext(context as never), scope: interaction.scope });
   const artifact = await saveMidiArtifact(directory, session.id, { label: 'Phrase', source: { kind: 'model', profileId: 'fixture', model: 'fixture' }, serverId: 'host', toolName: 'fixture', signal: new AbortController().signal,
-    bytes: writeStandardMidi({ durationBeats: 1, tracks: [{ name: 'Piano', channel: 1, notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 80 }] }] }) });
+    bytes: writeStandardMidi({ midiFile: { version: 1, ticksPerQuarterNote: 960, globalEvents: [] }, durationBeats: 1, tracks: [{ name: 'Piano', channel: 1, notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 80 }] }] }) });
   const runtime = await flow.createAgentRuntime(context as never, interaction, { renderHtml: () => '<html></html>', initialSessionId: session.id }, 'native');
   const input = { sessionId: session.id, artifact: { kind: 'midi' as const, id: artifact.id } };
   const signal = new AbortController().signal;

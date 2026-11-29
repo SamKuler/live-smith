@@ -13,7 +13,6 @@ import { importScoreFile } from '../../../src/score/files.js';
 import { projectLinkedClip } from '../../../src/score/linked-clip-projection.js';
 import { exportScoreMidi } from '../../../src/score/midi-export.js';
 import { compressMusicXml } from '../../../src/score/mxl-export.js';
-import { scorePerformanceView } from '../../../src/score/performance-groups.js';
 import { exportScoreOwnerXml } from '../../../src/score/project.js';
 import { readScoreArtifact } from '../../../src/storage/score-artifacts.js';
 import { createSession } from '../../../src/storage/sessions.js';
@@ -35,7 +34,7 @@ test('a transposing grand-staff preset retains its cue, performance and version 
   t.after(() => owner.close());
   const { instrumentReference } = await owner.notationPresets({
     action: 'save', id: 'score-instrument_double', expectedRevision: 0,
-    definition: { kind: 'pitched', name: 'B-flat reduction', clefs: ['treble', 'bass'], transpose: { chromatic: -2, diatonic: -1 } },
+    definition: { kind: 'pitched', name: 'B-flat reduction', clefs:[{clef:'treble'},{clef:'bass'}], transpose: { chromatic: -2, diatonic: -1 } },
   });
   assert.ok(instrumentReference);
   const { draft } = await owner.trustedOperate('create', { title: 'Ensemble', measures: 1, meter: { beats: 4, beatType: 4 }, parts: [instrumentReference] });
@@ -45,7 +44,7 @@ test('a transposing grand-staff preset retains its cue, performance and version 
   const base = (await owner.trustedOperate('publish', { draftId, expectedRevision: 1 })).draft.published!;
   const { document: before } = await readScoreArtifact(storageDirectory, sessionId, base.id);
   assert.ok(before.version !== 3);
-  const principalGroup = scorePerformanceView(before).groups[0]!.id;
+  const principalGroup = before.groups[0]!.id;
   const baseline = await projectLinkedClip(before, principalGroup, target.partId);
   assert.deepEqual(baseline.map(n => [n.pitch, n.velocity]), [[65, 89]]);
 

@@ -54,7 +54,7 @@ test('materializes independent readable engraving, initial setup and playback fr
   const other = createScoreFromEnsemble(template,{title:'Study',measures:1,meter:{beats:6,beatType:8}});
   const summary = inspectScoreDocument(draft);
   assert.equal(summary.title,'Variation');
-  assert.equal(draft.version,1); assert.equal(draft.revision,0);
+  assert.equal(draft.version, 2); assert.equal(draft.revision,0);
   assert.deepEqual(summary.parts.map(p=>[p.name,p.abbreviation,p.measures.length]),[
     ['Lead','Cl.',3],['Lead','Pno.',3],['Drop D',null,3],['Kit',null,3],
   ]);
@@ -115,7 +115,7 @@ test('uses native openings for delayed or cropped lanes and remaps layouts acros
   const made = createScoreFromEnsemble(captureScoreEnsemble(project),{title:'New piece',measures:2});
   const index = inspectScoreDocument(made);
   assert.deepEqual(index.parts.map(p=>p.name),['Keys','Solo','Solo']);
-  assert.equal(made.version,1);
+  assert.equal(made.version, 2);
   assert.notEqual(index.parts[1]!.id,index.parts[2]!.id);
   assert.ok(index.notes.every(n=>n.kind==='rest'));
   const root = openRoot(made.xml);

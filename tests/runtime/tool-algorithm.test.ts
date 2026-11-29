@@ -14,7 +14,7 @@ import type { ToolAlgorithmRequest, ToolAlgorithmJson } from "../../src/runtime/
 
 const fixture = toolAlgorithmFixture;
 
-const request = (source: string, extra: Partial<ToolAlgorithmRequest> = {}): ToolAlgorithmRequest => ({ source, input: null, parameters: {}, seed: 123, ...extra });
+const request = (source: string, extra: Partial<ToolAlgorithmRequest> = {}): ToolAlgorithmRequest => ({ source, input: null, parameters: {}, seed: 123, timing: { ticksPerQuarterNote: 960 }, ...extra });
 const code = (expected: string) => (error: unknown): boolean => {
   assert.equal((error as { code?: string }).code, expected);
   return true;
@@ -38,7 +38,7 @@ test("permission-limited staging keeps its authorized alias while the child read
       const root = process.argv[2];
       if (process.permission.has('fs.write', await fs.realpath(root))) throw new Error('Canonical parent write was unexpectedly authorized');
       const runtime = createToolAlgorithmRuntime({temporaryDirectory:root});
-      try { console.log(JSON.stringify(await runtime.run({source:'function generate(){return {pitch:36}}',input:null,parameters:{},seed:0}))); }
+      try { console.log(JSON.stringify(await runtime.run({source:'function generate(){return {pitch:36}}',input:null,parameters:{},seed:0,timing:{ticksPerQuarterNote:960}}))); }
       finally { await runtime.dispose(); }
     })().catch(error => { console.error(error); process.exitCode = 1; });
   `;
@@ -230,18 +230,18 @@ test("cleanup failures expose safe errors and always release admitted jobs", { s
 });
 
 
-test("isolated generate receives the admitted timing and defaults omitted timing to 960 PPQN", async t => {
+test("isolated generate receives the admitted timing", async t => {
   const { runtime } = await fixture(t);
   const source = "function generate({timing,input,parameters,seed}) { return {timing, tick:1/timing.ticksPerQuarterNote,input,parameters,seed}; }";
-  for (const ppq of [undefined, 1, 480, 1920, 32767]) {
-    const result = await runtime.run(request(source, ppq === undefined ? {} : { timing: { ticksPerQuarterNote: ppq } }));
-    assert.deepEqual(result, { timing: { ticksPerQuarterNote: ppq ?? 960 }, tick: 1 / (ppq ?? 960), input: null, parameters: {}, seed: 123 });
+  for (const ppq of [1, 480, 960, 1920, 32767]) {
+    const result = await runtime.run(request(source, { timing: { ticksPerQuarterNote: ppq } }));
+    assert.deepEqual(result, { timing: { ticksPerQuarterNote: ppq }, tick: 1 / ppq, input: null, parameters: {}, seed: 123 });
   }
 });
 
 test("invalid timing is rejected by runtime admission before child execution", async t => {
   const { runtime, stage } = await fixture(t);
-  for (const timing of [null, true, [], {}, { ticksPerQuarterNote: 480, tempo: 120 }, { ticksPerQuarterNote: 0 }, { ticksPerQuarterNote: -1 }, { ticksPerQuarterNote: 1.5 },
+  for (const timing of [undefined, null, true, [], {}, { ticksPerQuarterNote: 480, tempo: 120 }, { ticksPerQuarterNote: 0 }, { ticksPerQuarterNote: -1 }, { ticksPerQuarterNote: 1.5 },
     { ticksPerQuarterNote: 32768 }, { ticksPerQuarterNote: NaN }, { ticksPerQuarterNote: "480" }]) {
     await assert.rejects(runtime.run(request("function generate(){throw new Error('executed')}", { timing } as unknown as Partial<ToolAlgorithmRequest>)), code("invalid_input"));
   }

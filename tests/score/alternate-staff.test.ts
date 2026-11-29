@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { gunzipSync } from 'node:zlib';
 import { parseMidi, writeMidi, type MidiEvent } from 'midi-file';
 import { importClipScore } from '../../src/score/clip-source.js';
 import { inspectScoreDocument } from '../../src/score/document.js';
@@ -13,11 +12,10 @@ import { measureTimeline } from '../../src/score/measure-timeline.js';
 import { exportScoreMidi } from '../../src/score/midi-export.js';
 import { importMidiScore } from '../../src/score/midi.js';
 import { projectScoreNotes } from '../../src/score/note-performance.js';
-import { scorePerformanceView } from '../../src/score/performance-groups.js';
 import { exportScoreOwnerXml, importPortableScore, projectFromLeaf, scoreOwnerView, type ScoreOwnerDocument } from '../../src/score/project.js';
 import { writtenPlaybackClock } from '../../src/score/project-written-window.js';
 import { snapshotScoreDocument } from '../../src/score/snapshot.js';
-import type { ScoreDocumentV2 } from '../../src/score/types.js';
+import type { ScoreDocument } from '../../src/score/types.js';
 import { parseMusicXml, scoreProjectFields, serializeMusicXml } from '../../src/score/xml.js';
 
 const fixture = (name: string) => readFileSync(new URL('./fixtures/' + name + '.musicxml', import.meta.url), 'utf8');
@@ -140,31 +138,6 @@ test('Fine uses silent written notes and rests on the designated staff to determ
   }
 });
 
-test('archived portable generations restore the original project and upgrade its visible controls at the next export', async () => {
-  for (const generation of [0,1]) {
-    const original = fixture('alternate-generation-' + generation), project = open(original);
-    assert.equal(project.version,3);
-    if (project.version !== 3) assert.fail();
-    const xml = exportScoreOwnerXml(project), doc = parseMusicXml(xml,true), field = scoreProjectFields(doc.documentElement!)[0]!;
-    const payload = JSON.parse(gunzipSync(Buffer.from(field.textContent!.slice('gzip-base64:'.length),'base64')).toString());
-    assert.equal(payload.projectionVersion,2);
-    const reopened = open(xml);
-    assert.deepEqual(reopened,project);
-    assert.deepEqual(await performed(detach(xml)),await performed(project));
-    assert.equal((await events(detach(xml))).filter(e=>e.type==='controller' && e.controllerType===67).length,0);
-    const external = parseMusicXml(original,true);
-    scoreProjectFields(external.documentElement!)[0]!.textContent = field.textContent;
-    const edited = open(serializeMusicXml(external));
-    assert.equal(edited.version,1);
-    assert.ok((await events(edited)).some(e=>e.type==='controller' && e.controllerType===67));
-    const editor = await createScoreOwnerEditor(reopened);
-    const source = project.sources[0]!;
-    const head = written(source.document).view.notes[0]!;
-    const edit = await editor.apply([{type:'set-lyric',noteId:head.id,verse:'1',text:'mi'}],0,{sourceId:source.id});
-    assert.equal(edit.document.version,3);
-  }
-});
-
 test('cropping a held note keeps its original attack ownership in the project and exposes the new staff role in standalone notation', async () => {
   for (const [first,second] of [['regular','alternate'],['alternate','regular'],['regular','regular']]) {
     const xml = score(setup(role(first!)) + note('held',2,2,'','dynamics="99"') + backward(1) + setup(role(second!)) + '<forward><duration>1</duration></forward>');
@@ -185,16 +158,14 @@ const capturedNotes = [
   {pitch:64, startTime:0.01, duration:1, velocity:91, releaseVelocity:37, selected:true, probability:0.7, velocityDeviation:-9.25},
   {pitch:67, startTime:0.02, duration:1, velocity:72, releaseVelocity:42, selected:false, probability:0.4, velocityDeviation:4.5},
 ];
-function bindTake(take: ScoreDocumentV2) {
+function bindTake(take: ScoreDocument) {
   const xml = guitar.replaceAll('id="P"','id="P1"').replace('id="lower"><pitch><step>E', 'id="lower"><pitch><step>G')
     .replace('<fret>0','<fret>3').replace('<sound tempo="90"/>','<sound soft-pedal="yes"/>');
-  const result = snapshotScoreDocument({...take,xml:leaf(xml).xml,bindings:take.bindings.map((b,i) => ({...b,noteId:i===0?'upper':'lower'}))});
-  assert.ok(result.version===2);
-  return result;
+  return snapshotScoreDocument({...take,xml:leaf(xml).xml,bindings:take.bindings.map((b,i) => ({...b,noteId:i===0?'upper':'lower'}))});
 }
 test('precise Clip bindings retain performance fields and original identity when the linked target mutes the alternate note', async () => {
   const {document} = await importClipScore(capturedNotes,{title:'Take',grid:'1/16',sourceEndBeat:2});
-  const take = bindTake(scorePerformanceView(document)), group = take.groups[0]!;
+  const take = bindTake(document), group = take.groups[0]!;
   assert.ok(group.kind==='clip');
   const original = structuredClone(group.sources);
   const linked = await projectLinkedClip(take,group.id,'P1');
@@ -219,7 +190,7 @@ test('raw SMF separates complete source note pairs before selecting a staff and 
     {type:'endOfTrack',deltaTime:0},
   ];
   const bytes = Uint8Array.from(writeMidi({header:{format:0,numTracks:1,ticksPerBeat:100},tracks:[source]}));
-  const take = bindTake(scorePerformanceView((await importMidiScore(bytes,{title:'Take',grid:'1/16'})).document));
+  const take = bindTake((await importMidiScore(bytes,{title:'Take',grid:'1/16'})).document);
   const group=take.groups[0]!; assert.ok(group.kind==='midi');
   take.layouts=[{id:'guitar',name:'Guitar',partIds:['P1']}];
   for (const layout of [undefined,'guitar']) {
@@ -236,7 +207,7 @@ test('raw SMF separates complete source note pairs before selecting a staff and 
   take.xml = take.xml.replace('<staff-type>regular','<staff-type>alternate');
   const routedEvents = source.filter(e=>e.type==='noteOn'||e.type==='noteOff'||e.type==='endOfTrack');
   const routedBytes = Uint8Array.from(writeMidi({header:{format:0,numTracks:1,ticksPerBeat:100},tracks:[routedEvents]}));
-  const routed=bindTake(scorePerformanceView((await importMidiScore(routedBytes,{title:'Part',grid:'1/16'})).document));
+  const routed=bindTake((await importMidiScore(routedBytes,{title:'Part',grid:'1/16'})).document);
   routed.groups[0]!.routing='part';
   assert.deepEqual(await performed(routed),[[64,'1/100','101/100',91,37]]);
   assert.deepEqual((await events(routed)).filter(e=>e.type==='noteOn'||e.type==='noteOff').map(e=>[e.noteNumber,e.at]),[[64,0.01],[64,1.01]]);
@@ -245,7 +216,7 @@ test('raw SMF separates complete source note pairs before selecting a staff and 
 
 test('mixed roles in one exact bound sustain remain editable and identify the source segment when played', async () => {
   const clip = await importClipScore([{pitch:64,startTime:0,duration:5,velocity:86}],{title:'Five beats',grid:'1/16'});
-  const take=scorePerformanceView(clip.document);
+  const take=clip.document;
   const [a,b]=take.bindings;
   assert.ok(a && b && a.source.sourceId===b.source.sourceId);
   const document=parseMusicXml(take.xml), tail=document.getElementById(b.noteId)!;
@@ -258,7 +229,7 @@ test('mixed roles in one exact bound sustain remain editable and identify the so
   const reason=new RegExp('P1.*measure 2.*staff 1.*' + b.noteId + '.*' + b.source.sourceId);
   await assert.rejects(projectScoreNotes(edit.document),reason);
   await assert.rejects(projectLinkedClip(edit.document,b.source.groupId,'P1'),reason);
-  assert.deepEqual(scorePerformanceView(await editor.undo(1)).bindings,take.bindings);
+  assert.deepEqual((await editor.undo(1)).bindings,take.bindings);
 
   const project = projectFromLeaf(take,{originals:{current:'recording'}});
   project.timing = {tempo:[{id:'opening',at:'0',bpm:96}]};
@@ -318,7 +289,7 @@ test('control restoration reads the last pedal value in musical time across a ba
 });
 
 test('a part-wide pedal survives when every bound attack is on an alternate staff', async () => {
-  const take=bindTake(scorePerformanceView((await importClipScore(capturedNotes,{title:'Pedal',grid:'1/16',sourceEndBeat:2})).document));
+  const take=bindTake((await importClipScore(capturedNotes,{title:'Pedal',grid:'1/16',sourceEndBeat:2})).document);
   take.xml=take.xml.replace('<staves>2</staves>','<staves>2</staves>'+role('alternate','1')).replace('</attributes>','</attributes><sound damper-pedal="yes"/>');
   const played=await events(take);
   assert.deepEqual(played.filter(e=>e.type==='controller').map(e=>[e.controllerType,e.value]),[[64,127]]);
@@ -370,7 +341,7 @@ test('section placement and the tempo of a retained conductor share the ordinary
   assert.equal(mark?.at,'1/2');
   assert.equal((await events(marked.document)).find(e=>e.type==='marker')?.at,0.5);
   const owner=projectFromLeaf(conductor);
-  owner.sources.push({id:'active',document:scorePerformanceView(leaf(score(note('new',1,3))))});
+  owner.sources.push({id:'active',document:leaf(score(note('new',1,3)))});
   owner.occurrences=[{id:'new',sourceId:'active'}];
   assert.deepEqual((await events(owner)).filter(e=>e.type==='setTempo' && e.microsecondsPerBeat===666667).map(e=>e.at),[1]);
 });
@@ -424,7 +395,7 @@ test('reentry restores the canonical implicit channel without reserving a new ro
 
 test('all-alternate sustained Clip bindings ignore fragment cue differences and keep their captured identity and expression',async () => {
   const [fields]=capturedNotes;
-  const take=scorePerformanceView((await importClipScore([{...fields!,startTime:0,duration:5}],{title:'Sustain',grid:'1/16'})).document);
+  const take=(await importClipScore([{...fields!,startTime:0,duration:5}],{title:'Sustain',grid:'1/16'})).document;
   const [first,second]=take.bindings;
   assert.ok(first && second && first.source.sourceId===second.source.sourceId);
   const doc=parseMusicXml(take.xml);
@@ -799,7 +770,7 @@ test('an offset crop uses the active cross-source tempo at the placed beat and l
   const local=leaf(score(note('prefix',1),setup(role('regular'))+retainedMetronome('equiv',relation)+note('entry',1),note('exit',1)));
   for(const explicit of [false,true]) {
     const owner=projectFromLeaf(authority);
-    owner.sources.push({id:'phrase',document:scorePerformanceView(local)});
+    owner.sources.push({id:'phrase',document:local});
     owner.occurrences.push({id:'placed',sourceId:'phrase',at:'1',sourceStart:'1',sourceEnd:'3'});
     if(explicit) owner.timing={tempo:[{id:'initial',at:'0',bpm:80},{id:'changed',at:'1',bpm:96},{id:'ending',at:'2',bpm:108}]};
     const file=exportScoreOwnerXml(owner), standard=detach(file);
@@ -820,7 +791,7 @@ test('source repeats and precise recorded tempo changes retain their actual proj
   ]]})),{title:'Tempo backing'});
   for(const [authority,periods] of [[repeated,[800000,600000]],[recorded.document,[810123,620321]]] as const) {
     const owner=projectFromLeaf(authority);
-    owner.sources.push({id:'visible',document:scorePerformanceView(source)});
+    owner.sources.push({id:'visible',document:source});
     owner.occurrences=[{id:'window',sourceId:'visible',sourceStart:'0',sourceEnd:'2'}];
     const full=exportScoreOwnerXml(owner);
     for(const material of [owner,open(full),detach(full)]) assert.deepEqual(await tempoState(material),{tempos:[[0,periods[0]],[1,periods[1]]],end:2});
@@ -830,7 +801,7 @@ test('source repeats and precise recorded tempo changes retain their actual proj
 test('a notation-only tempo authority keeps its cropped project editable and reports the unavailable performance',async()=>{
   const unsupported=leaf(score('<direction><direction-type><metronome>'+relation+'</metronome></direction-type></direction>'+note('head',1)));
   const owner=projectFromLeaf(unsupported);
-  owner.sources.push({id:'phrase',document:scorePerformanceView(leaf(score(retainedMetronome('mark',quarter90)+note('a',1))))});
+  owner.sources.push({id:'phrase',document:leaf(score(retainedMetronome('mark',quarter90)+note('a',1)))});
   owner.occurrences=[{id:'crop',sourceId:'phrase',sourceStart:'0',sourceEnd:'1'}];
   const editor=await createScoreOwnerEditor(owner);
   assert.ok(editor.documentView().diagnostics?.length);
@@ -849,7 +820,7 @@ test('cropping within inserted grace time binds each retained metronome at its a
     const local=leaf(score(setup(role('regular'))+(repeat?'<barline location="left"><repeat direction="forward"/></barline>':'')+
       retainedMetronome('entry',relation)+offsetMark+grace('orn',2)+note('main',1)+(repeat?'<barline location="right"><repeat direction="backward"/></barline>':''),note('later',1)));
     const owner=projectFromLeaf(conductor);
-    owner.sources.push({id:'phrase',document:scorePerformanceView(local)});
+    owner.sources.push({id:'phrase',document:local});
     owner.occurrences.push({id:'placed',sourceId:'phrase',at:String(shift),sourceStart:'1',sourceEnd:repeat?'6':'3'});
     const full=exportScoreOwnerXml(owner), standard=detach(full);
     const expected=shift ? {tempos:[[0,833333],[1,625000],[3,600000]],end:6} : {tempos:[[0,833333]],end:2};

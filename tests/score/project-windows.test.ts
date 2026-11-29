@@ -1,10 +1,8 @@
-import { unversionedProjectEnvelope } from './support/portable-project.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import Fraction from 'fraction.js';
 import { parseMidi, writeMidi, type MidiEvent } from 'midi-file';
 import { importClipScore } from '../../src/score/clip-source.js';
-import { exportClipMidi } from '../../src/score/clip-midi-export.js';
 import { importScoreDocument } from '../../src/score/document.js';
 import { createScoreOwnerEditor } from '../../src/score/editor.js';
 import { indexMusicXml } from '../../src/score/index.js';
@@ -12,8 +10,9 @@ import { measureKey, measureTimeline } from '../../src/score/measure-timeline.js
 import { exportScoreMidi } from '../../src/score/midi-export.js';
 import { importMidiScore } from '../../src/score/midi.js';
 import { performanceNotes } from '../../src/score/midi-performance.js';
-import { scorePerformanceView } from '../../src/score/performance-groups.js';
 import { exportScoreOwnerXml, importPortableScore, scoreOwnerView, type ScoreProjectV3 } from '../../src/score/project.js';
+import type { ScoreDocument } from '../../src/score/types.js';
+import { midiGroup } from './support/performance.js';
 import { childElements, parseMusicXml, serializeMusicXml } from '../../src/score/xml.js';
 
 function smf(events: MidiEvent[]) {
@@ -28,8 +27,8 @@ function decode(bytes: Uint8Array) {
   return { ppq, tracks, end:Math.max(...tracks.map(track=>track.at(-1)!.at)) };
 }
 const attacks = (bytes: Uint8Array) => decode(bytes).tracks.flat().filter(e=>e.type==='noteOn'||e.type==='noteOff').map(e=>[e.type,e.at,e.velocity]);
-function project(document: Parameters<typeof scorePerformanceView>[0], ...occurrences: ScoreProjectV3['occurrences']): ScoreProjectV3 {
-  return { format:'score-project', version:3, title:'Takes', revision:0, sources:[{ id:'take', document:scorePerformanceView(document), originalId:'source-file' }],
+function project(document: ScoreDocument, ...occurrences: ScoreProjectV3['occurrences']): ScoreProjectV3 {
+  return { format:'score-project', version:3, title:'Takes', revision:0, sources:[{ id:'take', document:document, originalId:'source-file' }],
     occurrences:occurrences.length ? occurrences : [{ id:'crop',sourceId:'take' }] };
 }
 function written(xml: string) {
@@ -77,7 +76,7 @@ test('occurrence window slices actual performance and score while the same sourc
   assert.deepEqual(attacks(await exportScoreMidi(await editor.undo(2))),attacks(bytes));
   const rejoined = await editor.apply([{ type:'set-occurrence-window',occurrenceId:'crop',sourceStart:null,sourceEnd:null }],3);
   assert.deepEqual(attacks(await exportScoreMidi(rejoined.document)),[['noteOn',3,83],['noteOff',5,27],['noteOn',12,83],['noteOff',14,27]]);
-  assert.deepEqual(editor.leaf('take'),scorePerformanceView(document));
+  assert.deepEqual(editor.leaf('take'),document);
 });
 
 test('crop gesture routes a displayed tied fragment to the complete raw note and moves absolute endpoints once', async () => {
@@ -100,23 +99,17 @@ test('crop gesture routes a displayed tied fragment to the complete raw note and
   assert.equal(decode(await exportScoreMidi(editor.snapshot())).end,4);
 });
 
-test('new Clip captures retain silent negative pickup and exact trailing time through V1, V2 and a project', async () => {
+test('Clip captures retain silent negative pickup and exact trailing time in the leaf and project', async () => {
   const first = await importClipScore([{pitch:60,startTime:0,duration:1}],{title:'Capture',sourceStartBeat:-2,sourceEndBeat:1.5});
   const second = await importClipScore([{pitch:60,startTime:0,duration:1}],{title:'Capture',sourceStartBeat:-2,sourceEndBeat:3});
-  assert.deepEqual([first.clipSource.sourceOrigin,first.clipSource.sourceEnd,second.clipSource.sourceEnd],['-4','11/2','7']);
-  const leaf = await createScoreOwnerEditor(first.document);
-  const snapshot = leaf.snapshot(); assert.notEqual(snapshot.version,3);
-  if (snapshot.version === 3) assert.fail();
-  const v2 = scorePerformanceView(snapshot);
+  assert.deepEqual([first.group.sourceOrigin,first.group.sourceEnd,second.group.sourceEnd],['-4','11/2','7']);
   for (const [capture,end] of [[first,5.5],[second,7]] as const) {
-    assert.equal(decode(await exportClipMidi(capture.clipSource)).end,end);
     assert.equal(decode(await exportScoreMidi(capture.document)).end,end);
     assert.equal(decode(await exportScoreMidi(project(capture.document))).end,end);
     const degree = written(scoreOwnerView(project(capture.document)).xml).find(n=>n.kind==='pitched');
     assert.equal(degree?.sharedAt,'4');
   }
-  const group = v2.groups[0]; assert.equal(group?.kind,'clip'); assert.equal(group.sourceEnd,'11/2');
-  const wrapped = project(v2,{id:'crop',sourceId:'take',sourceStart:'3',sourceEnd:'11/2'});
+  const wrapped = project(first.document,{id:'crop',sourceId:'take',sourceStart:'3',sourceEnd:'11/2'});
   const midi = await exportScoreMidi(wrapped);
   assert.deepEqual(attacks(midi).map(([kind,at])=>[kind,at]),[['noteOn',1],['noteOff',2]]);
   assert.equal(decode(midi).end,2.5);
@@ -277,11 +270,11 @@ test('unrestorable window entry keeps an editable source and gives a source-beat
   await assert.rejects(exportScoreMidi(open), /Source take, beat 2.*earlier patch/);
 });
 
-test('pre-marker cropped navigation reopens its editable portable source but conflicting markers preserve the external body',()=>{
+test('cropped navigation restores its source and retains externally changed navigation in the visible score',()=>{
   const note=(id:string)=>`<note id="${id}"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note>`;
   const source=importScoreDocument('<score-partwise><part-list><score-part id="P"><part-name>Piano</part-name></score-part></part-list><part id="P"><measure number="1"><attributes><divisions>1</divisions></attributes>'+note('before')+'<direction><direction-type><segno id="sign"/></direction-type><sound segno="A"/></direction>'+note('a')+note('b')+note('after')+'</measure></part></score-partwise>');
   const owner=project(source,{id:'crop',sourceId:'take',sourceStart:'1',sourceEnd:'3'});
-  const portable=unversionedProjectEnvelope(exportScoreOwnerXml(owner));
+  const portable=exportScoreOwnerXml(owner);
   const original=importPortableScore(importScoreDocument(portable));
   assert.ok(original.version===3);
   const write=(action:'remove'|'conflict'|'visible')=>{
@@ -293,9 +286,10 @@ test('pre-marker cropped navigation reopens its editable portable source but con
     return importPortableScore(importScoreDocument(serializeMusicXml(xml)));
   };
   const restored=write('remove');
-  assert.deepEqual(restored,original);
-  assert.equal(write('conflict').version,1);
-  const external=write('visible');assert.ok(external.version===1);
+  assert.equal(restored.version,2);
+  assert.equal(parseMusicXml(restored.xml).getElementsByTagName('segno').length,1);
+  assert.equal(write('conflict').version,2);
+  const external=write('visible');assert.ok(external.version===2);
   assert.equal(parseMusicXml(external.xml).getElementsByTagName('segno')[0]!.getAttribute('color'),'#156789');
 });
 
@@ -305,7 +299,7 @@ test('named project parts follow lanes across a cropped repeat and retain captur
     {id:'loop',laneId:'lead-lane',sourceId:'take',at:'2',sourceStart:'4',sourceEnd:'6',playLength:'4',repeatFrom:'4'},
     {id:'second',laneId:'second-lane',sourceId:'clip',at:'3'},
     {id:'tail',sourceId:'take',at:'10'});
-  owner.sources.push({id:'clip',document:scorePerformanceView(clip.document)});
+  owner.sources.push({id:'clip',document:clip.document});
   owner.layouts=[{id:'lead',name:'Lead',partIds:['lead.lane-P1']},{id:'pair',name:'Pair',partIds:['lead.lane-P1','second.lane-P1']}];
   owner.timing={tempo:[{id:'tempo',at:'0',bpm:120}],meter:[{id:'meter',at:'0',groups:[{beats:4,beatType:4}]}]};
   owner.sections=[{id:'ending',at:'12',text:'Ending'}];
@@ -320,7 +314,7 @@ test('named project parts follow lanes across a cropped repeat and retain captur
 });
 
 test('cropping resolves metadata associations on the retained track and reports conflicts only for delivered events', async () => {
-  const {document,midi} = await importMidiScore(smf([
+  const {document} = await importMidiScore(smf([
     {type:'portPrefix',deltaTime:0,port:5}, {type:'channelPrefix',deltaTime:0,channel:3},
     {type:'lyrics',deltaTime:0,text:'Before'}, {type:'noteOn',deltaTime:0,channel:7,noteNumber:67,velocity:72},
     {type:'text',deltaTime:12,text:'Shared before'}, {type:'noteOff',deltaTime:88,channel:7,noteNumber:67,velocity:41},
@@ -328,7 +322,7 @@ test('cropping resolves metadata associations on the retained track and reports 
     {type:'noteOn',deltaTime:30,channel:3,noteNumber:60,velocity:82}, {type:'text',deltaTime:10,text:'Shared after'},
     {type:'noteOff',deltaTime:270,channel:3,noteNumber:60,velocity:27}, {type:'endOfTrack',deltaTime:80},
   ]),{title:'Voices'});
-  const part=midi.parts.find(p=>p.channel===4)!.partId;
+  const part=midiGroup(document).parts.find(p=>p.channel===4)!.partId;
   const owner=project(document);
   owner.layouts=[{id:'solo',name:'Solo',partIds:['crop-'+part]}];
   const metadata = (bytes:Uint8Array) => decode(bytes).tracks.flatMap(track => {
@@ -351,13 +345,13 @@ test('cropping resolves metadata associations on the retained track and reports 
 });
 
 test('a hidden recorded grace donor retains its native release residual after borrowing', async () => {
-  const {document,midi}=await importMidiScore(smf([
+  const {document}=await importMidiScore(smf([
     {type:'noteOn',deltaTime:0,channel:0,noteNumber:64,velocity:80},{type:'noteOn',deltaTime:0,channel:1,noteNumber:60,velocity:82},
     {type:'noteOff',deltaTime:1431,channel:1,noteNumber:60,velocity:25},{type:'noteOn',deltaTime:9,channel:1,noteNumber:67,velocity:80},
     {type:'noteOff',deltaTime:480,channel:1,noteNumber:67,velocity:29},{type:'noteOff',deltaTime:0,channel:0,noteNumber:64,velocity:33},
     {type:'endOfTrack',deltaTime:0},
   ]),{title:'Duet',grid:'1/16'});
-  const score=scorePerformanceView(document), xml=parseMusicXml(score.xml), notes=[...indexMusicXml(xml).notes.values()];
+  const score=document, xml=parseMusicXml(score.xml), notes=[...indexMusicXml(xml).notes.values()];
   const donor=notes.find(n=>n.view.midiPitch===60)!, following=notes.find(n=>n.view.midiPitch===67)!;
   donor.element.setAttribute('release',new Fraction(donor.divisions).mul(4).toFraction());
   const {appendElement}=await import('../../src/score/xml.js');
@@ -366,7 +360,7 @@ test('a hidden recorded grace donor retains its native release residual after bo
   const pitch=appendElement(graceNote,'pitch');appendElement(pitch,'step','D');appendElement(pitch,'octave','4');
   appendElement(graceNote,'voice','1');appendElement(graceNote,'type','eighth');
   following.element.parentNode!.insertBefore(graceNote,following.element);
-  score.xml=serializeMusicXml(xml);score.layouts=[{id:'solo',name:'Solo',partIds:[midi.parts.find(p=>p.channel===1)!.partId]}];
+  score.xml=serializeMusicXml(xml);score.layouts=[{id:'solo',name:'Solo',partIds:[midiGroup(document).parts.find(p=>p.channel===1)!.partId]}];
   const full=decode(await exportScoreMidi(score)), solo=decode(await exportScoreMidi(score,{layoutId:'solo'}));
   assert.equal(full.end*480,2991);
   assert.equal(full.tracks.flat().find(e=>e.type==='noteOff' && e.noteNumber===60)!.at*480,2991);

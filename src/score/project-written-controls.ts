@@ -6,7 +6,7 @@ import type { IndexedScoreMeasure, StaffSetup } from './index.js';
 import { localPlaybackControlSpecs } from './playback-control-specs.js';
 import type { MeasureTimeline } from './measure-timeline.js';
 import type { Element } from '@xmldom/xmldom';
-import { controlElements, controlOrder, pedalAttribute, pedalText, writtenControls, type WrittenControl, type WindowControl, type LocalControl } from './written-window-state.js';
+import { controlOrder, pedalAttribute, pedalText, writtenControls, type WrittenControl, type WindowControl } from './written-window-state.js';
 export { writtenControls, prepareWrittenWindowControls, controlOrder, pedalAttribute, type WrittenControl, type ControlPosition } from './written-window-state.js';
 import { decimalText } from './rhythm-time.js';
 import { DEFAULT_SCORE_VELOCITY, velocityToSoundDynamics } from './playback-note.js';
@@ -57,31 +57,24 @@ function omitLocalSound(sound: Element) {
 
 /** Restore independent author state before entering a new printed take or visit. */
 export function repeatWrittenControls(part: Element, entered: Element, copies: readonly Element[], tail: WrittenControlsTail,
-  replay?: { previous: WrittenControl[]; opening: WrittenControl[]; at: Fraction; address(id: string): string; channelResets: Set<Element>; performedPedals?:boolean }) {
+  replay: { previous: WrittenControl[]; opening: WrittenControl[]; at: Fraction; address(id: string): string; channelResets: Set<Element>; performedPedals?:boolean }) {
   const previous = copies.at(-1)!;
   const document = entered.ownerDocument!, reset = document.createElementNS(entered.namespaceURI,'sound');
   const pedals = new Map<number,string|number>(), instruments = new Map<string,Set<string>>();
   let changedDynamics = false;
-  const history: LocalControl[] = replay ? replay.previous.sort(controlOrder) : copies.flatMap(measure => childElements(measure).map(controlElements));
+  const history = replay.previous.sort(controlOrder);
   for (const { direction, sound, specs } of history) {
     if (sound?.hasAttribute('dynamics')) changedDynamics = true;
     const controls = specs ?? localPlaybackControlSpecs(direction,sound);
     for (const pedal of controls.pedals) pedals.set(pedal.controller,pedal.value);
     for (const patch of controls.instruments) {
-      const nativeId = patch.getAttribute('id')!, id = replay ? replay.address(nativeId) : nativeId, fields = instruments.get(id) ?? new Set<string>();
+      const nativeId = patch.getAttribute('id')!, id = replay.address(nativeId), fields = instruments.get(id) ?? new Set<string>();
       for (const value of childElements(patch)) fields.add(value.localName!);
       instruments.set(id,fields);
     }
   }
-  let globalDynamicsAtEntry = replay?.opening.some(control => control.at.equals(replay.at) &&
-    !(control.direction && child(control.direction,'staff')) && control.sound?.hasAttribute('dynamics')) ?? false;
-  if (!replay) for (const entry of childElements(entered)) {
-    if (['note','forward','backup'].includes(entry.localName!)) break;
-    const sound = entry.localName==='sound' ? entry : entry.localName==='direction' && !child(entry,'staff') ? child(entry,'sound') : undefined;
-    const offset = sound && childText(sound,'offset'), directionOffset = entry.localName==='direction' && child(entry,'offset');
-    if (sound?.hasAttribute('dynamics') && Number(offset ?? 0)===0 &&
-        (!directionOffset || directionOffset.getAttribute('sound')!=='yes' || Number(directionOffset.textContent)===0)) globalDynamicsAtEntry = true;
-  }
+  const globalDynamicsAtEntry = replay.opening.some(control => control.at.equals(replay.at) &&
+    !(control.direction && child(control.direction,'staff')) && control.sound?.hasAttribute('dynamics'));
   if (changedDynamics && !globalDynamicsAtEntry) reset.setAttribute('dynamics', velocityToSoundDynamics(DEFAULT_SCORE_VELOCITY));
   const declaration = childElements(child(document.documentElement!,'part-list')!,'score-part').find(value => value.getAttribute('id')===part.getAttribute('id'))!;
   const definitions = new Map(childElements(declaration,'midi-instrument').map(value=>[value.getAttribute('id'),value]));
@@ -90,18 +83,18 @@ export function repeatWrittenControls(part: Element, entered: Element, copies: r
     const definition = definitions.get(id), patch = document.createElementNS(entered.namespaceURI,'midi-instrument'); patch.setAttribute('id',id);
     for (const field of ['midi-channel','midi-bank','midi-program','midi-unpitched','volume','pan']) if (fields.has(field)) {
       const value = definition && childText(definition,field);
-      if (replay && field === 'midi-channel' && value === undefined) {
+      if (field === 'midi-channel' && value === undefined) {
         replay.channelResets.add(patch);
         continue;
       }
-      const initial = value ?? (field === 'midi-channel' ? implicitInstrumentChannel(document.documentElement!,id) : defaults[field]);
+      const initial = value ?? defaults[field];
       if (initial !== undefined) appendElement(patch,field,initial);
     }
-    if (childElements(patch).length || replay?.channelResets.has(patch)) reset.appendChild(patch);
+    if (childElements(patch).length || replay.channelResets.has(patch)) reset.appendChild(patch);
   }
   if (reset.attributes.length || childElements(reset).length) entered.insertBefore(reset,
     childElements(entered).find(value => !['print','attributes','bookmark','link'].includes(value.localName!) && !(value.localName==='barline' && value.getAttribute('location')==='left')) ?? null);
-  if (replay?.performedPedals) return;
+  if (replay.performedPedals) return;
   const release = document.createElementNS(previous.namespaceURI,'sound');
   for (const [controller, value] of pedals) if (value !== 'no' && Number(value)!==0) {
     const attribute = controller===64?'damper-pedal':controller===66?'sostenuto-pedal':'soft-pedal'; release.setAttribute(attribute,'no');
@@ -112,12 +105,6 @@ export function repeatWrittenControls(part: Element, entered: Element, copies: r
     const endBar=childElements(previous,'barline').find(bar=>(bar.getAttribute('location')??'right')==='right');
     previous.insertBefore(release,endBar??null);
   }
-}
-
-/** Resolve an implicit declaration in the assembled standard body when a later sound changed its channel. */
-function implicitInstrumentChannel(root: Element, id: string): string | undefined {
-  const { channels } = declaredInstrumentChannels(child(root, 'part-list')!);
-  for (const [definition, channel] of channels) if (definition.getAttribute('id') === id) return String(channel + 1);
 }
 
 export function hasLocalSound({sound,specs}:WindowControl) {

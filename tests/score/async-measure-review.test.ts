@@ -42,23 +42,23 @@ for(const kind of ['clip','midi'] as const)for(const operation of ['set-pitch','
   let origin=0;if(original.groups[0]!.kind==='clip'){origin=-8;original.groups[0]!.sourceOrigin='-8';for(const note of original.groups[0]!.sources)note.startTime=new Fraction(note.startTime).add(origin).valueOf();}
   const command=operation==='set-tab'?{type:operation,noteId:'P2n4',string:1,fret:0}:operation==='add-chord-note'?{type:operation,noteId:'P2n4',input:{kind:'pitched' as const,pitch:{step:'E' as const,octave:4}}}:{type:operation,noteId:'P2n4',pitch:{step:'E' as const,octave:4}};
   const editor=await createScoreEditor(original),result=await editor.apply([command],0),after=result.document;
-  if(after.version!==2)throw Error();const group=after.groups[0]!;
+  const group=after.groups[0]!;
   assert.deepEqual(group.kind==='clip'?group.sources.filter(note=>note.pitch===64).map(note=>[note.startTime,note.startTime+note.duration]):performanceNotes(group.performance).filter(note=>note.pitch===64).map(note=>[note.startTick/100,note.endTick/100]),[[12+origin,16+origin]]);
   const linked=kind==='clip'?after:{...after,groups:[...after.groups,{id:'linked',kind:'clip' as const,routing:'part' as const,sources:[],sourceOrigin:'0',endpointResiduals:[]}]};
   assert.deepEqual((await projectLinkedClip(linked,kind==='clip'?'source':'linked','P2')).filter(note=>note.pitch===64).map(note=>[note.startTime,note.duration]),[[12+origin,4]]);
   const newId=inspectScoreDocument(after).notes.find(note=>note.midiPitch===64)!.id;
   const resized=(await editor.apply([{type:'set-duration',noteIds:[newId],duration:{value:'half',dots:0}}],1)).document;
-  if(resized.version!==2)throw Error();const resizedGroup=resized.groups[0]!;
+  const resizedGroup=resized.groups[0]!;
   assert.deepEqual(resizedGroup.kind==='clip'?resizedGroup.sources.filter(note=>note.pitch===64).map(note=>[note.startTime,note.duration]):performanceNotes(resizedGroup.performance).filter(note=>note.pitch===64).map(note=>[note.startTick/100,(note.endTick-note.startTick)/100]),[[12+origin,2]]);
-  const restored=await editor.undo(2);assert.equal(restored.version,2);if(restored.version!==2)throw Error();assert.deepEqual(restored.groups,after.groups);
-  assert.deepEqual((await editor.undo(3)).xml,original.xml);const redone=await editor.redo(4);assert.equal(redone.version,2);if(redone.version!==2)throw Error();assert.deepEqual(redone.groups,after.groups);
+  const restored=await editor.undo(2);assert.deepEqual(restored.groups,after.groups);
+  assert.deepEqual((await editor.undo(3)).xml,original.xml);const redone=await editor.redo(4);assert.deepEqual(redone.groups,after.groups);
 });
 for(const kind of ['clip','midi'] as const)test(`${kind} chord creation inherits an existing source's expressive endpoints`,async()=>{
   const original=backedScore(await fixture('default-source'),kind),group=original.groups[0]!;
   const originId=original.bindings.find(binding=>binding.noteId==='P2n5')!.source.sourceId;
   const source=group.kind==='clip'?group.sources.find(note=>note.id===originId)!:performanceNotes(group.performance).find(note=>note.id===originId)!;
   const result=(await (await createScoreEditor(original)).apply([{type:'add-chord-note',noteId:'P2n5',input:{kind:'pitched',pitch:{step:'E',octave:4}}}],0)).document;
-  if(result.version!==2)throw Error();const after=result.groups[0]!;
+  const after=result.groups[0]!;
   const added=after.kind==='clip'?after.sources.find(note=>note.pitch===64)!:performanceNotes(after.performance).find(note=>note.pitch===64)!;
   for(const key of ['startTime','duration','startTick','endTick','velocity','releaseVelocity','probability','muted'] as const)if(key in source)assert.equal((added as unknown as Record<string,unknown>)[key],(source as unknown as Record<string,unknown>)[key]);
   const originalResidual=group.endpointResiduals.find(value=>value.sourceId===originId)!,addedResidual=after.endpointResiduals.find(value=>value.sourceId===added.id)!;

@@ -53,7 +53,7 @@ test('MusicXML import reserves normalized author XML addresses for every generat
   assert.equal(dom.getElementById('kept-note')!.getAttribute('xml:id'), 'kept-note');
 });
 
-test('adding a preset or legacy staff preserves external author declaration references through reopen and undo', async () => {
+test('adding a part preserves external author declaration references through reopen and undo', async () => {
   const address = 'ls-declaration-1';
   const initial = importScoreDocument(`<score-partwise xmlns:x="${authorNamespace}" xmlns:l="${xlinkNamespace}">
     <part-list><score-part id="P"><part-name>P</part-name></score-part></part-list>
@@ -62,40 +62,35 @@ test('adding a preset or legacy staff preserves external author declaration refe
         <x:embedded xml:id="  embedded-site  "/><x:position endid="embedded-site"/></key>
     </attributes><x:anchor xml:id="${address}"/><forward><duration>4</duration></forward></measure></part>
     </score-partwise>`);
-  const additions = [
-    { edit: { type: 'add-part', partId: 'Q', presetId: 'violin', referencePartId: 'P', referenceStaff: 1 }, linkCount: 2 },
-    { edit: { type: 'add-part', partId: 'Q', name: 'Q', clef: 'treble', referencePartId: 'P' }, linkCount: 1 },
-  ] as const;
-  for (const { edit, linkCount } of additions) {
-    const editor = await createScoreEditor(initial);
-    const added = (await editor.apply([edit], 0)).document;
-    const reopened = importScoreDocument(exportScoreDocument(added));
-    const dom = xml(reopened.xml);
-    const links = Array.from(dom.getElementsByTagNameNS(authorNamespace, 'link'));
-    const originalPart = childElements(dom.documentElement!, 'part').find(part => part.getAttribute('id') === 'P');
-    assert.ok(originalPart);
-    assert.equal(links.length, linkCount);
-    for (const link of links) {
-      const id = decodeURIComponent(link.getAttributeNS(xlinkNamespace, 'href')!.slice(1));
-      const targets = Array.from(dom.getElementsByTagName('*'))
-        .filter(node => node.getAttribute('id') === id || node.getAttribute('xml:id') === id);
-      assert.deepEqual(targets.map(node => node.tagName), ['x:anchor']);
-      assert.ok(originalPart.contains(targets[0]!));
-    }
-    const embeddedAddresses = new Set<string>();
-    for (const part of childElements(dom.documentElement!, 'part')) {
-      const position = part.getElementsByTagNameNS(authorNamespace, 'position')[0];
-      if (!position) continue;
-      const id = position.getAttribute('endid')!;
-      const targets = Array.from(dom.getElementsByTagNameNS(authorNamespace, 'embedded'))
-        .filter(node => node.getAttribute('xml:id') === id);
-      assert.equal(targets.length, 1);
-      assert.ok(part.contains(targets[0]!));
-      embeddedAddresses.add(id);
-    }
-    assert.equal(embeddedAddresses.size, linkCount);
-    assert.equal((await editor.undo(1)).xml, initial.xml);
+  const edit = { type: 'add-part', partId: 'Q', presetId: 'violin', referencePartId: 'P', referenceStaff: 1 } as const;
+  const editor = await createScoreEditor(initial);
+  const added = (await editor.apply([edit], 0)).document;
+  const reopened = importScoreDocument(exportScoreDocument(added));
+  const dom = xml(reopened.xml);
+  const links = Array.from(dom.getElementsByTagNameNS(authorNamespace, 'link'));
+  const originalPart = childElements(dom.documentElement!, 'part').find(part => part.getAttribute('id') === 'P');
+  assert.ok(originalPart);
+  assert.equal(links.length, 2);
+  for (const link of links) {
+    const id = decodeURIComponent(link.getAttributeNS(xlinkNamespace, 'href')!.slice(1));
+    const targets = Array.from(dom.getElementsByTagName('*'))
+      .filter(node => node.getAttribute('id') === id || node.getAttribute('xml:id') === id);
+    assert.deepEqual(targets.map(node => node.tagName), ['x:anchor']);
+    assert.ok(originalPart.contains(targets[0]!));
   }
+  const embeddedAddresses = new Set<string>();
+  for (const part of childElements(dom.documentElement!, 'part')) {
+    const position = part.getElementsByTagNameNS(authorNamespace, 'position')[0];
+    if (!position) continue;
+    const id = position.getAttribute('endid')!;
+    const targets = Array.from(dom.getElementsByTagNameNS(authorNamespace, 'embedded'))
+      .filter(node => node.getAttribute('xml:id') === id);
+    assert.equal(targets.length, 1);
+    assert.ok(part.contains(targets[0]!));
+    embeddedAddresses.add(id);
+  }
+  assert.equal(embeddedAddresses.size, 2);
+  assert.equal((await editor.undo(1)).xml, initial.xml);
 });
 
 test('MusicXML import retains complete annotations, tuning, foreign metadata and decoded text', () => {
@@ -123,7 +118,7 @@ test('score indexing follows chord, backup, forward and inherited meter using ex
 });
 
 test('new scores create editable measures and preserve stable note identities after reimport', () => {
-  const score = createScoreDocument({ title: 'Untitled', parts: [{ id: 'piano', name: 'Piano', clef: 'treble' }, { id: 'bass', name: 'Bass', clef: 'bass' }], measures: 3, meter: { beats: 6, beatType: 8 } });
+  const score = createScoreDocument({ title: 'Untitled', parts: [{ id: 'piano', name: 'Piano', presetId: 'treble-staff' }, { id: 'bass', name: 'Bass', presetId: 'bass-staff' }], measures: 3, meter: { beats: 6, beatType: 8 } });
   const view = inspectScoreDocument(score);
   assert.equal(view.parts.length, 2);
   assert.equal(view.notes.length, 6);
@@ -281,7 +276,7 @@ test('imported TAB requires known tuning for pitch conversion while new guitar s
   await editor.apply([{ type: 'set-pitch', noteId: 'melody', pitch: { step: 'F', alter: -1, octave: 4 } }, { type: 'set-lyric', noteId: 'melody', verse: '1', text: 'valid edit' }], 0);
   assert.equal(inspectScoreDocument(editor.snapshot()).notes.find(note => note.id === 'melody')!.pitch!.step, 'F');
   assert.deepEqual(inspectScoreDocument(editor.snapshot()).notes.find(note => note.id === 'melody')!.tab, { string: 2, fret: 5 });
-  const guitar = createScoreDocument({ title: 'Guitar', parts: [{ id: 'P1', name: 'Guitar', clef: 'tab' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+  const guitar = createScoreDocument({ title: 'Guitar', parts: [{ id: 'P1', name: 'Guitar', presetId: 'guitar-tab' }], measures: 1, meter: { beats: 4, beatType: 4 } });
   assert.equal(xml(guitar.xml).getElementsByTagName('staff-tuning').length, 6);
 });
 

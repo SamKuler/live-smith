@@ -39,7 +39,7 @@ test('SVG reserves diagram space for occupied strings and barres independently o
     const x = Number(this.getAttribute('x')) - (this.getAttribute('text-anchor') === 'end' ? width : 0);
     return { x, y: Number(this.getAttribute('y')), width, height: width ? 12 : 0 };
   } });
-  const base = createScoreDocument({title:'Guitar',parts:[{id:'G',name:'Guitar',clef:'treble'}],measures:1,meter:{beats:4,beatType:4}});
+  const base = createScoreDocument({title:'Guitar',parts:[{id:'G',name:'Guitar',presetId: 'treble-staff'}],measures:1,meter:{beats:4,beatType:4}});
   const group = '<root><root-step>D</root-step></root><kind>major</kind><root><root-step>F</root-step></root><kind>minor</kind>';
   const openString = '<frame-note><string>1</string><fret>0</fret></frame-note>';
   const exportSvg = async (source: string) => {
@@ -163,7 +163,7 @@ test('SVG reserves diagram space for occupied strings and barres independently o
 });
 
 function score() {
-  const score=createScoreDocument({title:'Festival suite',parts:[{id:'V',name:'Violin',clef:'treble'},{id:'C',name:'Cello',clef:'bass'}],measures:7,meter:{beats:4,beatType:4}});
+  const score=createScoreDocument({title:'Festival suite',parts:[{id:'V',name:'Violin',presetId: 'treble-staff'},{id:'C',name:'Cello',presetId: 'bass-staff'}],measures:7,meter:{beats:4,beatType:4}});
   return importScoreDocument(score.xml.replace('<part-list>','<identification><creator type="composer">A. Composer</creator></identification><part-list>')
     .replaceAll('<rest measure="yes"/>','<pitch><step>C</step><octave>4</octave></pitch>'));
 }
@@ -185,7 +185,7 @@ function harness(t:test.TestContext) {
 
 test('a saved version exports its chosen silent measures without requesting the portable original and closes obsolete selections',async t=>{
   const {window,api}=harness(t),doc=window.document;
-  const score=createScoreDocument({title:'Quartet',parts:[{id:'V',name:'Violin',clef:'treble'}],measures:4,meter:{beats:4,beatType:4}});
+  const score=createScoreDocument({title:'Quartet',parts:[{id:'V',name:'Violin',presetId: 'treble-staff'}],measures:4,meter:{beats:4,beatType:4}});
   const view={format:'musicxml' as const,version:1 as const,revision:3,xml:score.xml};
   const saved=Promise.withResolvers<{id:string;name:string;base64:string}>();
   const browser=window as unknown as {webkit:unknown;LiveSmithScoreFiles:{receive(value:unknown):void}};
@@ -511,7 +511,7 @@ test('the published full score produces two landscape Letter pages in SVG and PD
 
 test('printed word runs match plain text and MusicXML exports keep the source character markup', async t => {
   const {window,api} = harness(t);
-  const base = createScoreDocument({title:'Study',parts:[{id:'V',name:'Violin',clef:'treble'}],measures:3,meter:{beats:4,beatType:4}});
+  const base = createScoreDocument({title:'Study',parts:[{id:'V',name:'Violin',presetId: 'treble-staff'}],measures:3,meter:{beats:4,beatType:4}});
   function scoreWords(mixed:boolean) {
     const main = '<words id="first" xml:lang="fr" font-style="italic" color="#aa4433">'+(mixed?'<![CDATA[Al]]>':'Al')+'</words>'+
       '<words id="middle" xml:lang="de" font-weight="bold">'+(mixed?'p<!--keep--><?layout keep?><![CDATA[ha]]>':'pha')+'</words>'+
@@ -580,7 +580,7 @@ test('printed word runs match plain text and MusicXML exports keep the source ch
 
 test('saved rest ranges draw native bars on both staves in continuous, paginated, SVG and PDF output',async t=>{
   const {window,api}=harness(t);
-  const original=createScoreDocument({title:'Quiet',parts:[{id:'P',name:'Piano',clef:'grand'}],measures:5,meter:{beats:3,beatType:4}});
+  const original=createScoreDocument({title:'Quiet',parts:[{id:'P',name:'Piano',presetId: 'piano'}],measures:5,meter:{beats:3,beatType:4}});
   const layout:ScoreLayout={id:'full-score',name:'Piano',multiMeasureRests:{splitBefore:[{partId:'P',measureIndex:2}]}};
   const view={...original,xml:layoutXml(original.xml,layout)}, canvas=api.createScoreCanvas(()=>{});
   window.document.body.append(canvas.element);t.after(()=>canvas.dispose());

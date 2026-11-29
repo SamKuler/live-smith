@@ -681,7 +681,7 @@ test('carried tempo glyphs select the visible mark and keep hidden marks in the 
     attributes.replace('<staves>2</staves>', '<staves>1</staves>').replace('<clef number="2"><sign>F</sign><line>4</line></clef>', ''),
   );
   const owner = { ...native, layouts: [{ id: 'first', name: 'First', partIds: ['P1'] }] };
-  const document = importScoreDocument(scoreLayoutView(owner, 'first').xml);
+  const document = scoreLayoutView(owner, 'first');
   const initial = { document, canUndo: false, canRedo: false };
   const workspace = h.globals.ScoreCanvas.createScoreWorkspace({
     initial, canvas(select) { h.routeSelection(select); return h.canvas; },
@@ -950,7 +950,7 @@ test('reveal targets the actual measure group in its own OSMD instance once', as
 });
 
 test('OSMD inherits grand-staff TAB and bass declarations through repeated and prefix measure insertion',async t=>{
-  const h=harness(t),original=createScoreDocument({title:'Inherited declarations',parts:[{id:'P1',name:'Piano',clef:'grand'},{id:'P2',name:'Guitar',clef:'tab'},{id:'P3',name:'Bass',clef:'bass'}],measures:4,meter:{beats:4,beatType:4}});
+  const h=harness(t),original=createScoreDocument({title:'Inherited declarations',parts:[{id:'P1',name:'Piano',presetId: 'piano'},{id:'P2',name:'Guitar',presetId: 'guitar-tab'},{id:'P3',name:'Bass',presetId: 'bass-staff'}],measures:4,meter:{beats:4,beatType:4}});
   const read=()=>h.globals.scoreEngines.at(-1)!.Sheet.SourceMeasures.map(measure=>({
     active:measure.ActiveTimeSignature.toString(),
     instructions:Array.from(measure.FirstInstructionsStaffEntries,entry=>entry?.Instructions.map(instruction=>{
@@ -1537,7 +1537,7 @@ test('unequal parts engrave their final source measures in either staff order', 
 
 test('the real tuplet engraving selects the group independently of its note heads', async t => {
   const h=harness(t);
-  const editor=await createScoreEditor(createScoreDocument({title:'Rhythm',parts:[{id:'P',name:'Part',clef:'treble'}],measures:1,meter:{beats:4,beatType:4}}));
+  const editor=await createScoreEditor(createScoreDocument({title:'Rhythm',parts:[{id:'P',name:'Part',presetId: 'treble-staff'}],measures:1,meter:{beats:4,beatType:4}}));
   const position={partId:'P',measureIndex:0,offset:'0',voice:'1',staff:1}, unit={value:'eighth',dots:0} as const;
   const created=await editor.apply([{type:'create-tuplet',position,actual:3,normal:2,unit}],0);
   let next=created;
@@ -1956,7 +1956,7 @@ test('a click on a sliced mixed-meter column returns the canonical measure and o
 
 test('an engraved tuplet rest takes precedence over the straight note entry grid', async t => {
   const h = entryFixture(t);
-  const doc = createScoreDocument({ title: 'Triplet', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+  const doc = createScoreDocument({ title: 'Triplet', parts: [{ id: 'P1', name: 'Piano', presetId: 'treble-staff' }], measures: 1, meter: { beats: 4, beatType: 4 } });
   const partId = inspectScoreDocument(doc).parts[0]!.id;
   const editor = await createScoreEditor(doc);
   const change = await editor.apply([{ type: 'create-tuplet', position: { partId, staff: 1, voice: '1', measureIndex: 0, offset: '0' }, actual: 3, normal: 2, unit: { value: 'eighth', dots: 0 } }], 0);
@@ -1976,7 +1976,7 @@ test('an engraved tuplet rest takes precedence over the straight note entry grid
 
 test('entry resolves the clicked staff voice before snapping to its engraved tuplet', async t => {
   const h = entryFixture(t);
-  const doc = createScoreDocument({ title: 'Piano triplet', parts: [{ id: 'P1', name: 'Piano', clef: 'grand' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+  const doc = createScoreDocument({ title: 'Piano triplet', parts: [{ id: 'P1', name: 'Piano', presetId: 'piano' }], measures: 1, meter: { beats: 4, beatType: 4 } });
   const editor = await createScoreEditor(doc);
   const change = await editor.apply([{ type: 'create-tuplet', position: { partId: 'P1', staff: 2, voice: '2', measureIndex: 0, offset: '0' }, actual: 3, normal: 2, unit: { value: 'eighth', dots: 0 } }], 0);
   h.controls.snap = '1/2';
@@ -2083,7 +2083,7 @@ test('later explicit clefs and their repeated glyphs do not edit the initial dec
 
 test('nested bracket glyphs dispatch the selected canonical group independently',async t=>{
   const h=harness(t);
-  const editor=await createScoreEditor(createScoreDocument({title:'Groups',parts:[{id:'P',name:'Part',clef:'treble'}],measures:1,meter:{beats:4,beatType:4}}));
+  const editor=await createScoreEditor(createScoreDocument({title:'Groups',parts:[{id:'P',name:'Part',presetId: 'treble-staff'}],measures:1,meter:{beats:4,beatType:4}}));
   const position={partId:'P',measureIndex:0,offset:'0',voice:'1',staff:1};
   const outer=(await editor.apply([{type:'create-tuplet',position,actual:5,normal:4,unit:{value:'eighth',dots:0}}],0)).tupletSelection!;
   const inner=(await editor.apply([{type:'create-tuplet',position,actual:3,normal:2,unit:{value:'16th',dots:0}}],1)).tupletSelection!;
@@ -2097,7 +2097,7 @@ test('nested bracket glyphs dispatch the selected canonical group independently'
 });
 
 test('pointer fallback previews and commits the nested subdivision between engraved onsets',async t=>{
-  const h=entryFixture(t),editor=await createScoreEditor(createScoreDocument({title:'Tuplet grid',parts:[{id:'P',name:'Part',clef:'treble'}],measures:1,meter:{beats:4,beatType:4}}));
+  const h=entryFixture(t),editor=await createScoreEditor(createScoreDocument({title:'Tuplet grid',parts:[{id:'P',name:'Part',presetId: 'treble-staff'}],measures:1,meter:{beats:4,beatType:4}}));
   const start={partId:'P',staff:1,voice:'1',measureIndex:0,offset:'0'},position={...start,offset:'2/5'};
   await editor.apply([{type:'create-tuplet',position:start,actual:5,normal:4,unit:{value:'eighth',dots:0}}],0);
   await editor.apply([{type:'create-tuplet',position,actual:3,normal:2,unit:{value:'16th',dots:0}}],1);
@@ -2346,7 +2346,7 @@ test('a concert-pitch staff with an octave line draws, labels and accepts the sa
 
 
 test('paper entry completes a blank source destination using the clicked string or staff pitch', async t => {
-  const doc = createScoreDocument({title:'Duo', parts:[{id:'G',name:'Guitar',clef:'tab'},{id:'P',name:'Piano',clef:'treble'}], measures:2, meter:{beats:4,beatType:4}});
+  const doc = createScoreDocument({title:'Duo', parts:[{id:'G',name:'Guitar',presetId: 'guitar-tab'},{id:'P',name:'Piano',presetId: 'treble-staff'}], measures:2, meter:{beats:4,beatType:4}});
   const editor = await createScoreEditor(doc), id = inspectScoreDocument(doc).notes.find(note => note.partId === 'G')!.id;
   await editor.apply([{type:'set-tab',noteId:id,string:2,fret:3}],0);
   for (const partId of ['G','P']) {
@@ -2617,7 +2617,7 @@ test('a pasted cue moved across staves keeps its selectable heads and shared bea
   const h = harness(t);
   const phrase = score(note('high', 'C', { octave: 5, duration: 2, type: 'eighth' }) +
     note('low', 'G', { octave: 3, duration: 2, type: 'eighth' }));
-  const grand = createScoreDocument({ title: 'Reduction', parts: [{ id: 'P', name: 'Keys', clef: 'grand' }], measures: 1, meter: { beats: 1, beatType: 4 } });
+  const grand = createScoreDocument({ title: 'Reduction', parts: [{ id: 'P', name: 'Keys', presetId: 'piano' }], measures: 1, meter: { beats: 1, beatType: 4 } });
   const editor = await createScoreEditor(grand);
   const target = { partId: 'P', measureIndex: 0, offset: '0', staff: 1, voice: '2' };
   const paste = await editor.pasteClipboard(prepareScoreClipboard(phrase, ['high', 'low'], 'high').text, target, undefined, 0, {}, {});

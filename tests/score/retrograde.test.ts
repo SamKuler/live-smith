@@ -4,7 +4,7 @@ import { importClipScore } from '../../src/score/clip-source.js';
 import { importMidiScore } from '../../src/score/midi.js';
 import { performanceNotes } from '../../src/score/midi-performance.js';
 import { writeMidi } from 'midi-file';
-import { clipBacking, midiBacking } from './support/performance.js';
+import { clipGroup, midiGroup } from './support/performance.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import Fraction from 'fraction.js';
@@ -58,7 +58,7 @@ test('adjacent notes exchange atomically, an unchanged single event creates no h
   assert.deepEqual(other.snapshot(),blocked); assert.equal(other.canUndo,false);
 });
 test('nested tuplets keep both authored bracket identities, ratios and reversed note membership through both operations', async () => {
-  const editor = await createScoreEditor(createScoreDocument({ title:'Nested', parts:[{id:'P',name:'P',clef:'treble'}], measures:2, meter:{beats:4,beatType:4} }));
+  const editor = await createScoreEditor(createScoreDocument({ title:'Nested', parts:[{id:'P',name:'P',presetId: 'treble-staff'}], measures:2, meter:{beats:4,beatType:4} }));
   const position = {partId:'P',staff:1,voice:'1',measureIndex:0,offset:'0'};
   const outer = (await editor.apply([{type:'create-tuplet',position,actual:5,normal:4,unit:{value:'eighth',dots:0}}],0)).tupletSelection!;
   const inner = (await editor.apply([{type:'create-tuplet',position,actual:3,normal:2,unit:{value:'16th',dots:0}}],1)).tupletSelection!;
@@ -115,12 +115,12 @@ test('negative-origin Clip notes keep their endpoint residuals, individual expre
   const notes = [{pitch:60,startTime:-0.23,duration:0.24,velocity:89,releaseVelocity:32,velocityDeviation:5,probability:0.75,muted:true,selected:true},
     {pitch:64,startTime:0.53,duration:0.24,velocity:79,releaseVelocity:28}];
   const doc = (await importClipScore(notes,{title:'Clip',grid:'1/16',sourceEndBeat:4})).document;
-  const before = clipBacking(doc), editor = await createScoreEditor(doc);
-  const ids = before.sources.map(n => before.bindings.find(b => b.sourceIds.includes(n.id))!.noteId);
-  const first = await editor.apply([reverse(ids)],0), after = clipBacking(first.document);
+  const before = clipGroup(doc), editor = await createScoreEditor(doc);
+  const ids = before.sources.map(n => doc.bindings.find(b => b.source.sourceId === n.id)!.noteId);
+  const first = await editor.apply([reverse(ids)],0), after = clipGroup(first.document);
   assert.deepEqual(after.sources,before.sources.map((n,i) => ({...n,startTime:i ? -0.22 : 0.52})));
   assert.deepEqual([after.sourceOrigin,after.endpointResiduals],[before.sourceOrigin,before.endpointResiduals]);
-  assert.deepEqual(clipBacking((await editor.apply([reverse(first.selection)],1)).document).sources,before.sources);
+  assert.deepEqual(clipGroup((await editor.apply([reverse(first.selection)],1)).document).sources,before.sources);
 });
 test('MIDI note endpoints move by the written displacement while CC, track events and encoding retain their identities', async () => {
   const bytes = Uint8Array.from(writeMidi({header:{format:0,numTracks:1,ticksPerBeat:480},tracks:[[
@@ -130,13 +130,13 @@ test('MIDI note endpoints move by the written displacement while CC, track event
   ]]}));
   const leaf = (await importMidiScore(bytes,{title:'Residuals',grid:'1/16'})).document, editor = await createScoreEditor(leaf);
   const noteIds = inspectScoreDocument(leaf).notes.filter(n => n.kind === 'pitched').map(n => n.id);
-  const before = midiBacking(leaf), first = await editor.apply([reverse(noteIds)],0), after = midiBacking(first.document);
+  const before = midiGroup(leaf), first = await editor.apply([reverse(noteIds)],0), after = midiGroup(first.document);
   const oldNotes = performanceNotes(before.performance), now = performanceNotes(after.performance);
   assert.deepEqual(now.map(n=>[n.pitch,n.startTick,n.endTick]).sort(),[[60,483,599],[67,2,123]]);
   const events = new Set(oldNotes.flatMap(n=>[n.onEventId,n.offEventId]));
   assert.deepEqual(after.performance.tracks.flatMap(t=>t.events.filter(e=>!events.has(e.id))),before.performance.tracks.flatMap(t=>t.events.filter(e=>!events.has(e.id))));
   assert.deepEqual(now.map(n=>[n.id,n.pitch,n.velocity,n.releaseVelocity,n.channel]).sort(),oldNotes.map(n=>[n.id,n.pitch,n.velocity,n.releaseVelocity,n.channel]).sort());
-  assert.deepEqual(midiBacking((await editor.apply([reverse(first.selection)],1)).document).performance,before.performance);
+  assert.deepEqual(midiGroup((await editor.apply([reverse(first.selection)],1)).document).performance,before.performance);
 });
 
 
@@ -223,7 +223,7 @@ test('two parts and two voices use the same axis while an unselected lower staff
 
 
 test('partial declarations of either tuplet side keep independent local values when the first carrier becomes a nested subdivision', async () => {
-  const setup = await createScoreEditor(createScoreDocument({title:'Nested',parts:[{id:'P',name:'P',clef:'treble'}],measures:1,meter:{beats:4,beatType:4}}));
+  const setup = await createScoreEditor(createScoreDocument({title:'Nested',parts:[{id:'P',name:'P',presetId: 'treble-staff'}],measures:1,meter:{beats:4,beatType:4}}));
   const position = {partId:'P',staff:1,voice:'1',measureIndex:0,offset:'0'};
   const outer = (await setup.apply([{type:'create-tuplet',position,actual:5,normal:4,unit:{value:'eighth',dots:0}}],0)).tupletSelection!;
   const inner = await setup.apply([{type:'create-tuplet',position:{...position,offset:'8/5'},actual:3,normal:2,unit:{value:'16th',dots:0}}],1);

@@ -14,14 +14,13 @@ test('refresh clears adopted attacks on final bound fragments after pitch, start
   ];
   const capture = await importClipScore(original,{title:'Trio',sourceEndBeat:4});
   const xml = parseMusicXml(capture.document.xml);
-  for (const {noteId} of capture.clipSource.bindings.filter(b=>b.sourceIds.length)) xml.getElementById(noteId)!.setAttribute('dynamics','100');
+  for (const {noteId} of capture.document.bindings) xml.getElementById(noteId)!.setAttribute('dynamics','100');
   const score = {...capture.document,xml:xml.toString()};
-  const before = await projectLinkedClip(score,'legacy-clip','P1');
+  const before = await projectLinkedClip(score,'clip','P1');
   const observed = [{...before[0]!,pitch:67,velocity:60},{...before[1]!,startTime:2,velocity:61},{...before[2]!,duration:.5,velocity:62}];
-  const {document,sources} = await refreshClipNotation(score,'legacy-clip','P1',before,observed);
+  const {document,sources} = await refreshClipNotation(score,'clip','P1',before,observed);
   assert.deepEqual(sources,observed);
-  assert.deepEqual(await projectLinkedClip(document,'legacy-clip','P1'),observed);
-  assert.ok(document.version===2);
+  assert.deepEqual(await projectLinkedClip(document,'clip','P1'),observed);
   const final = parseMusicXml(document.xml);
   for (const binding of document.bindings) assert.equal(final.getElementById(binding.noteId)!.getAttribute('dynamics'),null);
 });
@@ -32,16 +31,16 @@ test('bulk external attacks use the same number of whole-document reads and writ
   const work=[];
   for(const size of [4,32]) {
     const input=Array.from({length:size},(_,i)=>({pitch:48+i,startTime:i,duration:.5,velocity:75}));
-    const {document,clipSource}=await importClipScore(input,{title:'Strings',sourceEndBeat:size});
+    const {document}=await importClipScore(input,{title:'Strings',sourceEndBeat:size});
     const xml=parseMusicXml(document.xml);
-    for(const {noteId} of clipSource.bindings.filter(b=>b.sourceIds.length)) xml.getElementById(noteId)!.setAttribute('dynamics','100');
-    const score={...document,xml:xml.toString()}, before=await projectLinkedClip(score,'legacy-clip','P1');
+    for(const {noteId} of document.bindings) xml.getElementById(noteId)!.setAttribute('dynamics','100');
+    const score={...document,xml:xml.toString()}, before=await projectLinkedClip(score,'clip','P1');
     const observed=before.map(n=>({...n,velocity:54}));
     parse.mock.resetCalls();serialize.mock.resetCalls();
-    const changed=await refreshClipNotation(score,'legacy-clip','P1',before,observed);
+    const changed=await refreshClipNotation(score,'clip','P1',before,observed);
     work.push([parse.mock.callCount(),serialize.mock.callCount()]);
     assert.deepEqual(changed.sources,observed);
-    assert.deepEqual(await projectLinkedClip(changed.document,'legacy-clip','P1'),observed);
+    assert.deepEqual(await projectLinkedClip(changed.document,'clip','P1'),observed);
   }
   assert.deepEqual(work[1],work[0]);
 });

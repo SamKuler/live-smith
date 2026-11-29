@@ -1,3 +1,4 @@
+import { localGroupBindings } from './performance-groups.js';
 import { markPastedCue, prepareCuePaste, writeCuePrincipalRests, type ScorePasteCue } from './clipboard-cue.js';
 import { parseScoreInsertion } from './commands.js';
 import { transformTargetTime } from './event-transform-plan.js';
@@ -16,14 +17,14 @@ import { indexMusicXml } from './index.js';
 import { clipFractionNumber } from './clip-time.js';
 import { roundTick } from './rhythm-time.js';
 import { applyMidiPerformanceEditsWithResult, type MidiPerformanceEdit, type MidiPerformanceState } from './midi-performance.js';
-import { ScoreError, type ScoreDocumentV2, type ScoreEventLane, type ScorePasteTarget } from './types.js';
+import { ScoreError, type ScoreDocument, type ScoreEventLane, type ScorePasteTarget } from './types.js';
 
 export interface ClipboardLaneMapping { lane: string; to: ScoreEventLane & { instrumentId?: string } }
 const fail = (message: string): never => { throw new ScoreError('invalid-edit', message); };
 const fresh = (kind: string) => `ls-${kind}-${randomUUID()}`;
 
 /** Apply the entire fragment to a private document and working source snapshot. */
-export function pasteScoreFragment(document: Document, working: ScoreDocumentV2, text: string, target: ScorePasteTarget, lanes?: readonly ClipboardLaneMapping[], cue?: ScorePasteCue, review?:import('./review-comments.js').NativeReviewChange) {
+export function pasteScoreFragment(document: Document, working: ScoreDocument, text: string, target: ScorePasteTarget, lanes?: readonly ClipboardLaneMapping[], cue?: ScorePasteCue, review?:import('./review-comments.js').NativeReviewChange) {
   const fragment = parseScoreClipboard(text), source = clipboardSourceDocument(fragment);
   const sourceLanes = new Map(fragment.lanes.map(lane => [lane.id, lane]));
   let mappings: ClipboardLaneMapping[];
@@ -42,10 +43,10 @@ export function pasteScoreFragment(document: Document, working: ScoreDocumentV2,
     : prepareClipboardLanes(document, fragment, source, mappings, target).lanes;
   const eventPeers = new Map(fragment.events.flatMap(event => event.segments.map(segment => [segment.id, event.segments.map(value => value.id)] as const)));
   const backends=working.groups.map(group=>{
-    const bindings=working.bindings.filter(binding=>binding.source.groupId===group.id).map(binding=>({noteId:binding.noteId,sourceIds:[binding.source.sourceId]}));
-    return group.kind==='midi'?createMidiScoreTransaction(group,bindings,document):createClipScoreTransaction(group.id,{...group,partId:'',bindings},document);
+    const bindings=localGroupBindings(working.bindings,group.id);
+    return group.kind==='midi'?createMidiScoreTransaction(group,bindings,document):createClipScoreTransaction(group,bindings);
   });
-  const transaction=createSourceScoreTransaction<import('./types.js').MidiScoreBacking|import('./types.js').ClipScoreBacking>(backends,new Map(),working.meterProjections,undefined,working.groups,review);
+  const transaction=createSourceScoreTransaction(backends,new Map(),working.meterProjections,undefined,working.groups,review);
   let clearEnvelope: ClipboardClearEnvelope | undefined;
   const insertion=target.insertion;
   if(insertion!==undefined) {
@@ -76,14 +77,7 @@ export function pasteScoreFragment(document: Document, working: ScoreDocumentV2,
     }, targetPeers, { ...source, peersFor: id => eventPeers.get(id), ...(clearEnvelope ? { clearEnvelope } : {}) }, undefined,working.groups,review?.retained);
     return { ...effect, sustains: effect.sustains.filter(sustain => sustain.source.kind !== 'copy') };
   });
-  const reconciled=transaction.finish();
-  for(const [i,group]of working.groups.entries()) {
-    const backing=reconciled[i]!;group.endpointResiduals=backing.endpointResiduals as typeof group.endpointResiduals;
-    if(group.kind==='midi' && 'performance' in backing)group.performance=backing.performance;
-    if(group.kind==='clip' && 'sources' in backing)group.sources=backing.sources;
-    working.bindings=working.bindings.filter(binding=>binding.source.groupId!==group.id);
-    for(const binding of backing.bindings)working.bindings.push({noteId:binding.noteId,source:{groupId:group.id,sourceId:binding.sourceIds[0]!}});
-  }
+  Object.assign(working,transaction.finish());
   const after = indexMusicXml(document),clock=measureTimeline(after);
   const eventBySegment = new Map(fragment.events.flatMap(event => event.segments.map(segment => [segment.id, event] as const)));
   const sourceEffects = new Map(effect.sustains.flatMap(sustain => sustain.source.kind === 'copy' ? [[eventBySegment.get(sustain.source.segmentIds[0]!)!, sustain] as const] : []));
@@ -97,7 +91,7 @@ export function pasteScoreFragment(document: Document, working: ScoreDocumentV2,
     });
     const groupId = fresh('group');
     if (group.kind === 'clip') {
-      const sources: Extract<ScoreDocumentV2['groups'][number], { kind: 'clip' }>['sources'] = [], residuals: Extract<ScoreDocumentV2['groups'][number], { kind: 'clip' }>['endpointResiduals'] = [];
+      const sources: Extract<ScoreDocument['groups'][number], { kind: 'clip' }>['sources'] = [], residuals: Extract<ScoreDocument['groups'][number], { kind: 'clip' }>['endpointResiduals'] = [];
       for (const entry of entries) {
         const note = group.notes.find(value => value.id === entry.event.source!.note)!;
         const start = entry.shared.start.add(note.startResidualBeats), end = entry.shared.end.add(note.endResidualBeats);
@@ -110,7 +104,7 @@ export function pasteScoreFragment(document: Document, working: ScoreDocumentV2,
       working.groups.push({ id: groupId, kind: 'clip', routing: 'part', sources, sourceOrigin: '0', endpointResiduals: residuals });
     } else {
       const parts = [...new Set(entries.map(entry => entry.first.partId))].map(partId => ({ partId, trackId: fresh('track'), channel: 1 }));
-      const state: MidiPerformanceState = { version: 1, format: parts.length === 1 ? 0 : 1, ticksPerQuarterNote: group.ppq, nextNoteId: 1, tracks: parts.map(part => ({ id: part.trackId, events: [{ id: fresh('end'), tick: 0, kind: 'meta', metaType: 0x2f, dataBase64: '' }] })) };
+      const state: MidiPerformanceState = { version: 2, format: parts.length === 1 ? 0 : 1, ticksPerQuarterNote: group.ppq, nextNoteId: 1, tracks: parts.map(part => ({ id: part.trackId, events: [{ id: fresh('end'), tick: 0, kind: 'meta', metaType: 0x2f, dataBase64: '' }] })) };
       const edits: MidiPerformanceEdit[] = entries.map(entry => {
         const note = group.notes.find(value => value.id === entry.event.source!.note)!, part = parts.find(value => value.partId === entry.first.partId)!;
         return { type: 'insert-note', trackId: part.trackId, channel: part.channel, pitch: entry.first.midiPitch!, startTick: roundTick(entry.shared.start.mul(group.ppq).add(note.startResidualTicks)), endTick: roundTick(entry.shared.end.mul(group.ppq).add(note.endResidualTicks)), velocity: note.velocity, releaseVelocity: note.releaseVelocity, noteOffEncoding: note.off };

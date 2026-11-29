@@ -234,7 +234,7 @@ export function excerptPartControls(measures: IndexedScoreMeasure[], kept: Index
     for(const key of keys) effective.set(key,control);
   }
   for(const control of new Set(effective.values())) if(control.pass && control.position==='before') conditionalState(clock.groupIndex(control.measure));
-  const plan=prepareWrittenWindowControls(controls,start,end,2,false);
+  const plan=prepareWrittenWindowControls(controls,start,end,false);
   for (const [i,bar] of kept.entries()) plan.enter(bar,clock.start(bar),i===0&&first>0,bar.span);
   const tail=kept.at(-1)!;
   if (last<clock.groups.length-1) plan.close(tail.element,tail.entries.at(-1)?.after??new Fraction(0),tail.span,tail.entries.at(-1)?.divisions??tail.divisions);

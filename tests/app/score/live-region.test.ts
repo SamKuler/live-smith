@@ -9,7 +9,6 @@ import { captureWindowScoreClip } from '../../../src/app/score/live-window.js';
 import { createScoreWindowState } from '../../../src/app/score/window-state.js';
 import { LiveMutationQueue } from '../../../src/app/live-mutation-queue.js';
 import { createSession } from '../../../src/storage/sessions.js';
-import { importClipScore } from '../../../src/score/clip-source.js';
 import { importPortableScore } from '../../../src/score/project.js';
 import { importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
 import { indexMusicXml } from '../../../src/score/index.js';
@@ -44,7 +43,7 @@ function decoded(bytes: Uint8Array) {
   }
   return { notes, end:Math.max(...tracks.map(t => t.at(-1)!.at)) };
 }
-async function setup(t: test.TestContext, geometry: Geometry, first: 'clip'|'file', slot = false, legacy = false) {
+async function setup(t: test.TestContext, geometry: Geometry, first: 'clip'|'file', slot = false) {
   const f = scoreEditFixture(slot?'session':'arrangement', structuredClone(notes));
   Object.defineProperty(f.context,'withinTransaction',{ value: (callback: () => unknown) => callback() });
   Object.assign(f.clipData,geometry,{duration:geometry.endTime-geometry.startTime});
@@ -52,10 +51,6 @@ async function setup(t: test.TestContext, geometry: Geometry, first: 'clip'|'fil
   const session = await createSession(dir,{projectKey:'score', title:'Geometry', scope:{kind:'selection',identity:'set',label:'Set'}});
   const options = {storageDirectory:dir,sessionId:session.id,projectKey:'score',live:{context:f.context,interaction:{target:{}} as never,mutationQueue:new LiveMutationQueue()}};
   const initialClip = first === 'clip' ? await captureWindowScoreClip(f.context,f.clip) : undefined;
-  if (legacy && initialClip) {
-    const old = await importClipScore(f.clipData.notes,{ title:f.clipData.name });
-    initialClip.document = old.document;
-  }
   const window = await createScoreWindowState({ ...options, ...(initialClip ? { initialClip } : {}) });
   t.after(async () => { await window.close(); await rm(dir,{recursive:true,force:true}); });
   const params = () => ({ draftId:window.snapshot().draft.id, expectedRevision:window.snapshot().draft.revision });
@@ -127,12 +122,12 @@ test('nonloop silent tail keeps Arrangement end even when additional source note
   assert.deepEqual(await h.midi(),{notes:[[65,.25,.75]],end:5});
 });
 
-test('converting an older leaf with no negative source bars retains silent pickups on the first and later visits', async t => {
-  const h = await setup(t,{...loop,startMarker:-.5,loopStart:-.25,loopEnd:1.25,endTime:20},'clip',false,true);
+test('promoting a captured leaf retains silent pickups on the first and later visits', async t => {
+  const h = await setup(t,{...loop,startMarker:-.5,loopStart:-.25,loopEnd:1.25,endTime:20},'clip');
   assert.deepEqual(await h.midi(),{ notes:[[48,.5,.75],[60,1.5,1.75],[48,2,2.25],[60,3,3.25],[48,3.5,3.75]],end:4 });
   assert.deepEqual(h.written().sort((a,b)=>new Fraction(a.at).compare(b.at)).map(n=>[n.pitch,n.at]),[[48,'1/2'],[60,'3/2'],[48,'2'],[60,'3'],[48,'7/2']]);
   const source = await h.window.trustedOperate('source_view',{...h.params(),sourceId:h.occurrence.sourceId});
-  assert.equal(written(source.workspace.document.xml).find(n=>n.pitch===48)!.at,'0');
+  assert.equal(written(source.workspace.document.xml).find(n=>n.pitch===48)!.at,'4');
 });
 
 test('cold re-entry retains offline playback geometry when the active Clip markers have changed',async t=>{

@@ -1,3 +1,4 @@
+import { midiGroup } from '../score/support/performance.js';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { execFileSync } from 'node:child_process';
@@ -13,7 +14,7 @@ import { sessionSummaries } from '../../src/app/context/session-context.js';
 import { createHostAbortController } from '../../src/runtime/host.js';
 import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../src/score/document.js';
 import { appendScoreSource } from '../../src/score/project.js';
-import { readScoreArtifact, saveScoreArtifact, SCORE_ARTIFACT_ROOT } from '../../src/storage/score-artifacts.js';
+import { readScoreArtifact, saveScoreArtifact } from '../../src/storage/score-artifacts.js';
 import { createScoreEditor } from '../../src/score/editor.js';
 import { importMidiScore } from '../../src/score/midi.js';
 import type { ScoreDocument } from '../../src/score/types.js';
@@ -37,7 +38,7 @@ async function setup(t: test.TestContext) {
   }, { transient: true });
   return { directory, session: await newSession(), newSession };
 }
-const emptyScore = () => createScoreDocument({ title: 'Sketch', parts: [{ id: 'P1', name: 'Keys', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+const emptyScore = () => createScoreDocument({ title: 'Sketch', parts: [{ id: 'P1', name: 'Keys', presetId: 'treble-staff' }], measures: 1, meter: { beats: 4, beatType: 4 } });
 const draftKey = (sessionId: string, id = 'draft-1') => `${SCORE_DRAFT_ROOT}/${sessionId}/drafts/${id}.jsonl`;
 const originalKey = (sessionId: string, id = 'draft-1') => `${SCORE_DRAFT_ROOT}/${sessionId}/originals/${id}.bin`;
 
@@ -58,7 +59,7 @@ test('repeated project reads revalidate changed content and summary at the same 
   assert.deepEqual((await read()).document, project);
 });
 
-test('legacy movement-title summaries reopen in draft and version storage', async t => {
+test('movement-title summaries reopen in draft and version storage', async t => {
   const h = await setup(t), id = 'draft-1';
   const document = importScoreDocument(emptyScore().xml.replace(
     '<work-title>Sketch</work-title></work>', '<work-number>12</work-number></work><movement-title>Movement only</movement-title>',
@@ -67,13 +68,8 @@ test('legacy movement-title summaries reopen in draft and version storage', asyn
   const artifact = await saveScoreArtifact(h.directory, h.session.id, { document, label: 'Movement', source: { kind: 'editor' } });
   assert.equal(summary.title, 'Movement only');
   assert.equal(artifact.title, 'Movement only');
-  // Records written before movement-title fallback carried an empty title; their bodies and hashes are identical.
-  const draftPath = draftKey(h.session.id, id);
-  const artifactPath = `${SCORE_ARTIFACT_ROOT}/${h.session.id}/versions/${artifact.id}.json`;
-  await writeStoredBytes(h.directory, draftPath, Buffer.from(JSON.stringify({ ...summary, title: '' }) + '\n' + JSON.stringify(document)));
-  await writeStoredBytes(h.directory, artifactPath, Buffer.from(JSON.stringify({ ...artifact, title: '' })));
   const reopened = await readScoreDraft(h.directory, h.session.id, id);
-  assert.equal(reopened.document.version, 1);
+  assert.equal(reopened.document.version, 2);
   assert.equal(inspectScoreDocument(reopened.document).title, 'Movement only');
   assert.deepEqual((await readScoreArtifact(h.directory, h.session.id, artifact.id)).document, document);
   const editor = await createScoreEditor(reopened.document);
@@ -84,7 +80,7 @@ test('legacy movement-title summaries reopen in draft and version storage', asyn
 });
 
 test('original score storage accepts byte views from the extension host realm', async t => {
-  const h = await setup(t), document = createScoreDocument({title:'Host',parts:[{id:'P1',name:'Piano',clef:'treble'}],measures:1,meter:{beats:4,beatType:4}});
+  const h = await setup(t), document = createScoreDocument({title:'Host',parts:[{id:'P1',name:'Piano',presetId: 'treble-staff'}],measures:1,meter:{beats:4,beatType:4}});
   const bytes = Buffer.from(document.xml), hostBytes = runInNewContext('Uint8Array.from(bytes)', {bytes:[...bytes]}) as Uint8Array;
   const saved = await createScoreDraft(h.directory,h.session.id,{id:'host-original',document,original:{name:'Host.musicxml',mediaType:'application/xml',bytes:hostBytes},projectKey:'set'});
   assert.deepEqual((await readScoreOriginal(h.directory,h.session.id,saved.id))!.bytes,bytes);
@@ -99,7 +95,7 @@ test('a draft owns exact XML and complete MIDI backing across reopen while prese
   const pending = createScoreDraft(h.directory, h.session.id, {
     id: 'draft-1', document, original: { name: 'Performance.mid', mediaType: 'audio/midi', bytes }, projectKey: 'set',
   });
-  bytes.fill(0); document.xml = 'mutated'; document.midi!.performance.tracks[0]!.events.length = 0;
+  bytes.fill(0); document.xml = 'mutated'; midiGroup(document).performance.tracks[0]!.events.length = 0;
   const summary = await pending;
   assert.equal(summary.revision, 0);
   assert.deepEqual(await readScoreDraft(h.directory, h.session.id, summary.id), { summary, document: expected });
@@ -108,13 +104,13 @@ test('a draft owns exact XML and complete MIDI backing across reopen while prese
   original.bytes.fill(0);
   assert.deepEqual((await readScoreOriginal(h.directory, h.session.id, summary.id))!.bytes, originalBytes);
   const editor = await createScoreEditor(expected);
-  const noteId = expected.midi.bindings[0].noteId;
+  const noteId = expected.bindings[0].noteId;
   const updated = (await editor.apply([{ type: 'set-pitch', noteId, pitch: { step: 'D', octave: 4 } }], 0)).document;
   const saved = await saveScoreDraft(h.directory, h.session.id, summary.id, { expectedRevision: 0, document: updated });
   const restart = `import {readScoreDraft,readScoreOriginal} from './src/storage/score-drafts.ts';
     const [directory,sessionId,id]=process.argv.slice(1);
     console.log(JSON.stringify({draft:await readScoreDraft(directory,sessionId,id),original:Array.from((await readScoreOriginal(directory,sessionId,id)).bytes)}));`;
-  const reopened = JSON.parse(execFileSync(execPath, ['--import', 'tsx', '--input-type=module', '-e', restart, h.directory, h.session.id, summary.id], {
+  const reopened = JSON.parse(execFileSync(execPath, ['--no-sparkplug', '--import', 'tsx', '--input-type=module', '-e', restart, h.directory, h.session.id, summary.id], {
     cwd: fileURLToPath(new URL('../../', import.meta.url)), encoding: 'utf8',
   }));
   assert.deepEqual(reopened.draft, { summary: saved, document: updated });
@@ -294,7 +290,7 @@ test('Session usage, empty-state detection, draft deletion and orphan cleanup ow
 
 test('invalid structural documents and unsafe identities cannot publish storage records', async t => {
   const h = await setup(t), document = emptyScore();
-  for (const bad of [{ ...document, revision: -1 }, { ...document, format: 'other' }, { ...document, version: 2 }, { ...document, xml: '<broken>' }]) {
+  for (const bad of [{ ...document, revision: -1 }, { ...document, format: 'other' }, { ...document, version: 1 }, { ...document, xml: '<broken>' }]) {
     await assert.rejects(createScoreDraft(h.directory, h.session.id, { id: 'draft-1', document: bad as ScoreDocument }));
   }
   await assert.rejects(createScoreDraft(h.directory, h.session.id, { id: '../escape', document }));

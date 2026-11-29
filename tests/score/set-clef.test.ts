@@ -11,12 +11,11 @@ import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '
 import { createScoreEditor, createScoreOwnerEditor } from '../../src/score/editor.js';
 import { exportScoreMidi } from '../../src/score/midi-export.js';
 import { importMidiScore } from '../../src/score/midi.js';
-import { scorePerformanceView } from '../../src/score/performance-groups.js';
 import { appendScoreSource, exportScoreOwnerXml, importPortableScore, projectFromLeaf } from '../../src/score/project.js';
 import type { ScoreClef, ScoreDocument } from '../../src/score/types.js';
 import { child, childElements, childText, parseMusicXml } from '../../src/score/xml.js';
 
-const editClef = (partId: string, staff: number, clef: ScoreClef) => ({ type: 'set-clef' as const, partId, staff, clef });
+const editClef = (partId: string, staff: number, clef: ScoreClef) => ({ type: 'set-clef' as const, partId, staff, measureIndex: 0, offset: '0', clef });
 const note = (id: string, staff: number, octave: number) =>
   `<note id="${id}"><pitch><step>C</step><octave>${octave}</octave></pitch><duration>1</duration><voice>${staff}</voice><type>quarter</type><staff>${staff}</staff></note>`;
 const score = (body: string) => importScoreDocument(`<score-partwise xmlns:x="urn:test"><part-list>
@@ -104,12 +103,12 @@ test('set-clef preserves retained MIDI events and source bindings', async () => 
   const editor = await createScoreEditor(initial);
   const { document } = await editor.apply([editClef(partId, 1, 'bass')], 0);
   assert.deepEqual(clefs(document), [[1, 'F', '4', undefined]]);
-  assert.deepEqual(scorePerformanceView(document), { ...scorePerformanceView(initial), xml: document.xml, revision: document.revision });
+  assert.deepEqual(document, { ...initial, xml: document.xml, revision: document.revision });
   assert.deepEqual(await exportScoreMidi(document), await exportScoreMidi(initial));
 });
 
 test('full-score set-clef resolves repeated source aliases independently per staff and round-trips the project', async () => {
-  const initial = createScoreDocument({ title: 'Piano', parts: [{ id: 'P', name: 'Piano', clef: 'grand' }],
+  const initial = createScoreDocument({ title: 'Piano', parts: [{ id: 'P', name: 'Piano', presetId: 'piano' }],
     measures: 1, meter: { beats: 4, beatType: 4 } });
   const project = appendScoreSource(initial, initial);
   project.occurrences.push({ ...project.occurrences[0]!, id: 'again' });
@@ -123,7 +122,7 @@ test('full-score set-clef resolves repeated source aliases independently per sta
   const result = await editor.apply([
     editClef(first!, 1, 'alto'), editClef(repeated!, 2, 'tenor'), editClef(repeated!, 1, 'alto'), editClef(second!, 1, 'bass'),
   ], 0);
-  assert.equal(result.selection, undefined);
+  assert.ok(result.declarationSelection);
   if (result.document.version !== 3) assert.fail('Expected a project');
   assert.deepEqual(result.document.sources.map(source => clefs(source.document)), [
     [[1, 'C', '3', undefined], [2, 'C', '4', undefined]], [[1, 'F', '4', undefined], [2, 'F', '4', undefined]],
@@ -142,10 +141,12 @@ test('full-score set-clef resolves repeated source aliases independently per sta
 
 test('set-clef admission accepts only a part, positive staff and supported clef', () => {
   const command = editClef('P', 1, 'alto');
+  const {measureIndex: _measureIndex, ...withoutMeasure} = command;
+  const {offset: _offset, ...withoutOffset} = command;
   assert.deepEqual(parseScoreEdits([command]), [command]);
   for (const input of [
     { ...command, staff: 0 }, { ...command, staff: 1.5 }, { ...command, staff: '1' },
-    { ...command, clef: 'tab' }, { ...command, partId: '' }, { ...command, measureIndex: 0 },
+    { ...command, clef: 'tab' }, { ...command, partId: '' }, withoutMeasure, withoutOffset,
   ]) assert.throws(() => parseScoreEdits([input]), /valid score edit/);
 });
 
@@ -186,12 +187,12 @@ test('all G, F and C staff lines author five display octaves without changing id
   const revision = final.revision;
   await editor.undo(revision);
   assert.equal((await editor.redo(revision+1)).xml,final.xml);
-  for (const clef of ['G0','G6','G2','F4','C3','C4','g3','TAB']) assert.throws(()=>parseScoreEdits([{type:'set-clef',partId:'P',staff:2,clef}]));
+  for (const clef of ['G0','G6','G2','F4','C3','C4','g3','TAB']) assert.throws(()=>parseScoreEdits([{type:'set-clef',partId:'P',staff:2,measureIndex:0,offset:'0',clef}]));
 });
 
 
 test('cropped repeated parts and a named layout author one exact source clef and reject octave conflicts atomically',async()=>{
-  const initial=createScoreDocument({title:'Visits',parts:[{id:'P',name:'Piano',clef:'grand'}],measures:3,meter:{beats:4,beatType:4}});
+  const initial=createScoreDocument({title:'Visits',parts:[{id:'P',name:'Piano',presetId: 'piano'}],measures:3,meter:{beats:4,beatType:4}});
   const leaf=await createScoreEditor(initial);
   await leaf.apply([{type:'insert-event',placement:'overwrite',position:{partId:'P',staff:2,voice:'2',measureIndex:1,offset:'0'},duration:{value:'quarter',dots:0},content:{kind:'chord',notes:[{kind:'pitched',pitch:{step:'C',octave:3}}]}}],0);
   const project=projectFromLeaf(leaf.snapshot());project.occurrences[0]!.sourceStart='1';project.occurrences[0]!.sourceEnd='7';

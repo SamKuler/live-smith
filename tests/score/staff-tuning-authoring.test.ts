@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
 import { importClipScore } from '../../src/score/clip-source.js';
-import { scorePerformanceView } from '../../src/score/performance-groups.js';
 import { exportScoreOwnerXml, importPortableScore } from '../../src/score/project.js';
 import { bookmarkTarget } from '../../src/score/overwrite-entry.js';
 import { parseScoreEdits } from '../../src/score/commands.js';
@@ -200,7 +198,7 @@ test('open-string and decimal tunings require exact frets and keep enharmonic so
 
 test('recorded unison ties follow independent Clip identities when a continuation must switch strings', async () => {
   const captured = { pitch: 60, startTime: 0, duration: 2, velocity: 91, releaseVelocity: 42, probability: 1, velocityDeviation: 0, selected: false, muted: false };
-  const document = scorePerformanceView((await importClipScore([captured, { ...captured, velocity: 75 }], { title: 'Take', grid: '1/16', sourceEndBeat: 2 })).document);
+  const document = structuredClone((await importClipScore([captured, { ...captured, velocity: 75 }], { title: 'Take', grid: '1/16', sourceEndBeat: 2 })).document);
   const part = document.defaults[0]!.partId, ties = (id: string, string: number, fret: number, edge: string) => note(id, 'C', string, fret, { marks: `<tie type="${edge}"/>` });
   document.xml = score(tab + setup('<staff-lines>3</staff-lines>' + tune(3, 'C', 4) + tune(2, 'B', 3) + tune(1, 'A', 3)) +
     ties('a1', 1, 0, 'start') + ties('a2', 1, 0, 'stop') + backup(2) + ties('b1', 2, 1, 'start') + ties('b2', 2, 1, 'stop')).xml.replaceAll('id="P"', 'id="' + part + '"');
@@ -232,20 +230,16 @@ test('named layout visibility, artificial gaps and cropped right edges resolve b
   assert.throws(() => editor.staffTuningAt(position, { sourceId, layoutId: 'extract' }), /source or a score layout/);
 });
 
-test('archived projection generations 0 and 1 reopen, accept project tuning and round-trip through generation 2', async () => {
-  for (const generation of [0, 1]) {
-    const xml = readFileSync(new URL('./fixtures/alternate-generation-' + generation + '.musicxml', import.meta.url), 'utf8');
-    const owner = importPortableScore(importScoreDocument(xml)); assert.ok(owner.version === 3);
-    const editor = await createScoreOwnerEditor(owner), sourceId = owner.sources[0]!.id, target = { ...position, staff: 2 };
-    assert.equal(editor.staffTuningAt(target, { sourceId }).strings[0]!.pitch?.step, 'E');
-    const partId = projectNotation(owner).displayId(owner.occurrences[0]!.id,target.partId)!;
-    const shown = editor.staffTuningAt({...target,partId});
-    assert.equal(shown.source.sourceId,sourceId);
-    await editor.apply([{ ...raise, position: shown.position, strings: [{ string: 1, pitch: { step: 'D', octave: 4 } }] }], 0);
-    const reopened = importPortableScore(importScoreDocument(exportScoreOwnerXml(editor.snapshot())));
-    assert.deepEqual(reopened, { ...editor.snapshot(), revision: 0 });
-    assert.equal((await createScoreOwnerEditor(reopened)).staffTuningAt(shown.source.position, { sourceId }).strings[0]!.pitch?.step, 'D');
-  }
+test('project tuning edits survive a portable MusicXML round trip', async () => {
+  const {owner, sourceId} = fragmentTuningProject();
+  const editor = await createScoreOwnerEditor(owner);
+  const partId = projectNotation(owner).displayId(owner.occurrences[0]!.id, 'P')!;
+  const shown = editor.staffTuningAt({...position,partId});
+  assert.equal(shown.source.sourceId,sourceId);
+  await editor.apply([{ ...raise, position: shown.position, strings: [{ string: 1, pitch: { step: 'D', octave: 4 } }] }], owner.revision);
+  const reopened = importPortableScore(importScoreDocument(exportScoreOwnerXml(editor.snapshot())));
+  assert.deepEqual(reopened, { ...editor.snapshot(), revision: 0 });
+  assert.equal((await createScoreOwnerEditor(reopened)).staffTuningAt(shown.source.position, { sourceId }).strings[0]!.pitch?.step, 'D');
 });
 
 test('the edit schema and command parser require exact fields, a safe capo and distinct strings', () => {
@@ -370,7 +364,7 @@ test('mixed tuning SET and CLEAR use the bookmark target recorded before either 
 });
 
 test('a recorded tie whose attack omits TAB also keeps the occupied continuation string',async()=>{
-  const document=scorePerformanceView((await importClipScore([{pitch:64,startTime:0,duration:2,velocity:91}],{title:'Take',grid:'1/16',sourceEndBeat:2})).document);
+  const document=structuredClone((await importClipScore([{pitch:64,startTime:0,duration:2,velocity:91}],{title:'Take',grid:'1/16',sourceEndBeat:2})).document);
   const partId=document.defaults[0]!.partId, source=document.bindings[0]!.source;
   const attack=note('attack','E',2,5,{marks:'<tie type="start"/>'}).replace(/<notations>.*<\/notations>/u,'');
   document.xml=score(tab+strings+attack+note('tail','E',2,5,{marks:'<tie type="stop"/>'})+backup(1)+

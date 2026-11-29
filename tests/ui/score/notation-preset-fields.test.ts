@@ -21,7 +21,4 @@ test('notation preset fields read and edit each staff clef and display octave wi
   field('second-clef').value='';field('second-clef').dispatchEvent(new dom.window.Event('change'));
   assert.equal(field('second-clef-octave').disabled,true);assert.equal(form.read()!.kind,'pitched');
   assert.equal((form.read() as typeof initial).clefs.length,1);
-  const legacy=create({kind:'pitched',name:'Legacy',clefs:['treble','bass']});
-  dom.window.document.body.append(legacy.element);
-  assert.deepEqual(JSON.parse(JSON.stringify(legacy.read())),{kind:'pitched',name:'Legacy',clefs:[{clef:'treble',octaveChange:0},{clef:'bass',octaveChange:0}]});
 });

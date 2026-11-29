@@ -105,15 +105,20 @@ test('native save sends exact bytes and resolves only its correlated save/cancel
 test('tool export resolves the trusted selected snapshot and rejects stale or malformed selections', t => {
   const { api } = harness(t);
   const original = { durationBeats: 4, tracks: [{ name: 'Low', channel: 1, notes: [note(48, 0, 4)] }, { name: 'High', channel: 2, notes: [note(72, 0, 4)] }] };
+  const midiFile = { version: 1 as const, ticksPerQuarterNote: 1920, globalEvents: [
+    { type: 'time_signature' as const, tick: 0, numerator: 3, denominatorPower: 2, clocksPerMetronomeClick: 24, thirtySecondNotesPerQuarter: 8 },
+  ] };
   const state: InteractiveToolState = { locale: 'zh-CN', tool: { id: 'tool', name: '和弦', version: { groupId: 'tool', number: 1 } }, parameters: {}, seed: 0,
-    input: { ref: { kind: 'artifact', id: 'input' }, label: '输入', midi: original }, status: 'ready',
-    result: { resultId: 'result', input: original, output: { durationBeats: 8, tracks: [{ name: 'Result', channel: 1, notes: [note(60, 0, 8)] }] }, parameters: {}, seed: 0 } };
+    input: { ref: { kind: 'artifact', id: 'input' }, label: '输入', midi: original, midiFile }, status: 'ready',
+    result: { resultId: 'result', input: original, midiFile, output: { durationBeats: 8, tracks: [{ name: 'Result', channel: 1, notes: [note(60, 0, 8)] }] }, parameters: {}, seed: 0 } };
   const request = { toolId: 'tool', inputId: 'input', resultId: 'result', side: 'original' as const, partIndex: 1, view: 'guitar-tab' as const, grid: 'auto' as const, format: 'musicxml' as const };
   assert.equal(api.isToolScoreExportRequest(request), true);
   assert.equal(api.isToolScoreExportRequest({ ...request, format: 'mxl' }), true);
   assert.equal(api.isToolScoreExportRequest({ ...request, format: 'midi' }), false);
   const resolved = api.resolveToolScore(state, request);
   assert.equal(resolved.data.durationBeats, 4); assert.deepEqual(JSON.parse(JSON.stringify(resolved.data.notes)), original.tracks[1]!.notes);
+  assert.deepEqual(JSON.parse(JSON.stringify(resolved.data.notationTiming)), { ticksPerQuarterNote: 1920,
+    timeSignatures: [{ tick: 0, sourceTrackIndex: 0, numerator: 3, denominatorPower: 2 }] });
   assert.throws(() => api.resolveToolScore(state, { ...request, resultId: 'stale' }), /changed/);
   assert.throws(() => api.resolveToolScore(state, { ...request, partIndex: 9 }), /Choose/);
   for (const bad of [{ ...request, format: ['pdf'] }, { ...request, grid: ['auto'] }, { ...request, partIndex: -1 }, { ...request, bytes: 'anything' }]) assert.equal(api.isToolScoreExportRequest(bad), false);

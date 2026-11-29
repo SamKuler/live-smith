@@ -107,7 +107,7 @@ test('reorder matches MusicXML group token identities with XML whitespace collap
   assert.deepEqual(new Map(readMarkers(result.document.xml)), before);
 });
 
-const newPart = (partId: string) => ({type: 'add-part', partId, name: 'New part', clef: 'treble', referencePartId: 'B'} as const);
+const newPart = (partId: string) => ({type: 'add-part', partId, name: 'New part', presetId: 'treble-staff', referenceStaff: 1, referencePartId: 'B'} as const);
 const deleteA = {type: 'delete-part', partId: 'A'} as const;
 
 test('explicit part creation preserves batch-start, undo and redo identities until those branches are discarded', async () => {

@@ -71,7 +71,7 @@ test('refresh keeps unsent local pitch and external expression separate until ex
   h.clipData.notes = [{ ...h.first, velocity: 55 }, h.second];
   await h.window.trustedOperate('live_reload', h.params());
   assert.equal((await h.read())!.baseline.sources[0]!.pitch, 60);
-  const local = (await projectLinkedClip(await h.leaf(), 'legacy-clip', 'P1'))[0]!;
+  const local = (await projectLinkedClip(await h.leaf(), 'clip', 'P1'))[0]!;
   assert.deepEqual([local.pitch, local.velocity], [62, 55]);
   assert.equal((await h.window.trustedOperate('live_enable', h.params())).live?.status, 'review'); assert.equal(h.writes(), 0);
 });
@@ -105,9 +105,10 @@ test('a project source reread preserves local conductor, other source documents 
   const before = await head(), sourceId = before.sources[1]!.id;
   const ledgers = () => readProjectClipLedger(h.dir, h.session.id, h.params().draftId, { projectKey: 'score' });
   const baseline = (await ledgers())!;
+  const targetId = baseline.targets.find(target => target.sourceId === sourceId)!.targetId;
   added.notes[0]!.pitch = 72;
-  await assert.rejects(h.window.trustedOperate('live_reload', { ...h.params(), expectedRevision: 0, sourceId }));
-  await h.window.trustedOperate('live_reload', { ...h.params(), sourceId });
+  await assert.rejects(h.window.trustedOperate('live_reload', { ...h.params(), expectedRevision: 0, targetId }));
+  await h.window.trustedOperate('live_reload', { ...h.params(), targetId });
   const after = await head(); assert.deepEqual((await h.window.exportOriginal(h.params().draftId, undefined, originalId)).bytes, xml);
   assert.deepEqual(after.sources[2], before.sources[2]); assert.deepEqual(after.sections, before.sections); assert.deepEqual(after.sources[0], before.sources[0]); assert.deepEqual(after.occurrences, before.occurrences);
   assert.equal(inspectScoreDocument(after.sources[1]!.document).notes.find(n => n.kind === 'pitched')!.midiPitch, 72);
@@ -121,18 +122,18 @@ test('unique external start and duration changes use written event edits and the
   h.clipData.notes = [h.clipData.notes[0]!, { ...h.second, duration: 2 }];
   await h.window.trustedOperate('live_reload', h.params());
   note = inspectScoreDocument(await h.leaf()).notes.find(n => n.midiPitch === 67)!; assert.equal(note.duration, '2');
-  const projected = await projectLinkedClip(await h.leaf(), 'legacy-clip', 'P1'); assert.deepEqual(projected.map(n => [n.startTime, n.duration]), [[1, 1], [2, 2]]);
+  const projected = await projectLinkedClip(await h.leaf(), 'clip', 'P1'); assert.deepEqual(projected.map(n => [n.startTime, n.duration]), [[1, 1], [2, 2]]);
   assert.equal(h.writes(), 0);
 });
 test('coincident notes retain their annotated sources across reorder and equivalent readback defaults', async t => {
   const h = await fixture(t, 'arrangement', { pitch: 60, startTime: 0, duration: 1, velocity: 80 });
   const note = inspectScoreDocument(await h.leaf()).notes.find(n => n.midiPitch === 60)!;
   await h.window.trustedOperate('edit', { ...h.params(), edits: [{ type: 'set-lyric', noteId: note.id, verse: '1', text: 'First' }] });
-  const originalSources = await projectLinkedClip(await h.leaf(), 'legacy-clip', 'P1');
+  const originalSources = await projectLinkedClip(await h.leaf(), 'clip', 'P1');
   h.clipData.notes = h.clipData.notes.map(note => ({ ...note, muted: false, probability: 1, velocityDeviation: 0 })).reverse();
   await h.window.trustedOperate('live_reload', h.params());
   const before = await h.leaf(), record = await h.read(), head = h.params();
-  assert.deepEqual(await projectLinkedClip(before, 'legacy-clip', 'P1'), originalSources);
+  assert.deepEqual(await projectLinkedClip(before, 'clip', 'P1'), originalSources);
   assert.equal(parseMusicXml(before.xml).getElementById(note.id)?.getElementsByTagName('lyric')[0]?.textContent, 'First');
   h.clipData.notes = h.clipData.notes.map(n => ({ ...n, velocity: n.velocity! + 10 }));
   await assert.rejects(h.window.trustedOperate('live_reload', head));

@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import Fraction from 'fraction.js';
-import { scorePerformanceView } from '../../src/score/performance-groups.js';
 import { parseMidi, writeMidi } from 'midi-file';
 import { createScoreEditor, createScoreOwnerEditor } from '../../src/score/editor.js';
 import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../src/score/document.js';
@@ -17,7 +16,7 @@ import { indexMusicXml } from '../../src/score/index.js';
 import { markedTuplets } from '../../src/score/rhythm-tuplets.js';
 import { child, parseMusicXml } from '../../src/score/xml.js';
 import type { ScoreDocument, ScoreRhythmScale } from '../../src/score/types.js';
-import { clipBacking, midiBacking } from './support/performance.js';
+import { clipGroup, midiGroup } from './support/performance.js';
 import { portSourceBytes, noteValues } from './support/port-source.js';
 
 const scale = (noteIds: string[], factor: ScoreRhythmScale['factor'] = 'double'): ScoreRhythmScale => ({ type: 'scale-rhythm', noteIds, factor });
@@ -155,7 +154,7 @@ test('authored string without a fret reserves the string and follows playable tu
   }
 });
 test('nested tuplets retain both bracket identities, their members and written units', async () => {
-  const editor = await createScoreEditor(createScoreDocument({ title: 'Nested', parts: [{ id: 'P', name: 'P', clef: 'treble' }], measures: 2, meter: { beats: 4, beatType: 4 } }));
+  const editor = await createScoreEditor(createScoreDocument({ title: 'Nested', parts: [{ id: 'P', name: 'P', presetId: 'treble-staff' }], measures: 2, meter: { beats: 4, beatType: 4 } }));
   const position = { partId: 'P', staff: 1, voice: '1', measureIndex: 0, offset: '0' };
   const outer = (await editor.apply([{ type: 'create-tuplet', position, actual: 5, normal: 4, unit: { value: 'eighth', dots: 0 } }], 0)).tupletSelection!;
   const inner = (await editor.apply([{ type: 'create-tuplet', position, actual: 3, normal: 2, unit: { value: '16th', dots: 0 } }], 1)).tupletSelection!;
@@ -179,12 +178,12 @@ test('actual SMF retains its own channel, track, port, events and IDs through of
   midi.tracks[0]!.splice(1, 0, { type: 'pitchBend', channel: 7, deltaTime: 0, value: 193 });
   midi.tracks.unshift([{ type: 'setTempo', deltaTime: 0, microsecondsPerBeat: 520000 }, { type: 'endOfTrack', deltaTime: 3840 }]);
   const file = await importMidiScore(Uint8Array.from(writeMidi(midi)), { title: 'Ports', grid: '1/16' });
-  const original = scorePerformanceView(file.document), backing = midiBacking(original);
+  const original = structuredClone(file.document), backing = midiGroup(original);
   original.groups.push({ id: 'default-route', kind: 'midi', routing: 'part', performance: { ...backing.performance, format: 0, tracks: [{ id: 'default', events: [{ id: 'end', kind: 'meta', metaType: 47, tick: 0, dataBase64: '' }] }] }, parts: [{ partId: 'P1', trackId: 'default', channel: 1 }], endpointResiduals: [] });
   original.defaults = [{ partId: 'P1', groupId: 'default-route' }];
   const editor = await createScoreEditor(original), ids = inspectScoreDocument(original).notes.filter(n => n.kind === 'pitched').map(n => n.id);
   const result = await editor.apply([scale(ids, 'half')], 0);
-  const raw = midiBacking(result.document), before = performanceNotes(backing.performance);
+  const raw = midiGroup(result.document), before = performanceNotes(backing.performance);
   assert.deepEqual(performanceNotes(raw.performance), before.map((n, i) => ({ ...n, startTick: i ? 607 : 0, endTick: i ? 664 : 120 })));
   const controls = (v: typeof backing.performance) => v.tracks.flatMap(t => t.events.filter(e => e.kind !== 'channel' || ![8, 9].includes(e.status >> 4)));
   assert.deepEqual(controls(raw.performance), controls(backing.performance));
@@ -218,9 +217,9 @@ test('sub-tick time compression rejects zero-length performance endpoints before
 test('Clip with a negative origin preserves endpoint residuals and all expressive fields after reopen', async () => {
   const notes = [{ pitch: 60, startTime: -0.23, duration: 0.24, velocity: 89, releaseVelocity: 32, velocityDeviation: 5, probability: 0.75, muted: true, selected: true },
   { pitch: 64, startTime: 0.53, duration: 0.24, velocity: 79, releaseVelocity: 28 }];
-  const leaf = (await importClipScore(notes, { title: 'Clip', grid: '1/16', sourceEndBeat: 4 })).document, old = clipBacking(leaf);
-  const editor = await createScoreEditor(leaf), ids = old.sources.map(n => old.bindings.find(b => b.sourceIds.includes(n.id))!.noteId);
-  const after = await editor.apply([scale(ids)], 0), back = clipBacking(snapshotScoreDocument(JSON.parse(JSON.stringify(after.document))));
+  const leaf = (await importClipScore(notes, { title: 'Clip', grid: '1/16', sourceEndBeat: 4 })).document, old = clipGroup(leaf);
+  const editor = await createScoreEditor(leaf), ids = old.sources.map(n => leaf.bindings.find(b => b.source.sourceId === n.id)!.noteId);
+  const after = await editor.apply([scale(ids)], 0), back = clipGroup(snapshotScoreDocument(JSON.parse(JSON.stringify(after.document))));
   assert.deepEqual(back.endpointResiduals, old.endpointResiduals); assert.equal(back.sourceOrigin, old.sourceOrigin);
   assert.deepEqual(back.sources, old.sources.map((n, i) => ({ ...n, startTime: i ? 1.28 : -0.23, duration: 0.49 })));
 });
@@ -276,7 +275,7 @@ test('grace borrowing from the selected release is detected at the exclusive bou
   const editor = await createScoreEditor(leaf); await assert.rejects(editor.apply([scale(['a'], 'half')], 0), /grace notes/); assert.deepEqual(editor.snapshot(), leaf);
 });
 test('two MIDI groups with different tick grids scale against a single source clock in repeated project appearances', async () => {
-  const mixed = scorePerformanceView(score([note('a', 'C') + forward(14), forward(4) + note('b', 'D') + forward(10)]));
+  const mixed = structuredClone(score([note('a', 'C') + forward(14), forward(4) + note('b', 'D') + forward(10)]));
   for (const [i, ppq, number] of [[0, 96, 60], [1, 480, 62]] as const) {
     const start = i * ppq + 1;
     const bytes = Uint8Array.from(writeMidi({
@@ -285,7 +284,7 @@ test('two MIDI groups with different tick grids scale against a single source cl
         { deltaTime: ppq / 2, type: 'noteOff', noteNumber: number, channel: i, velocity: 25 + i }, { deltaTime: ppq, type: 'endOfTrack' },
       ]]
     }));
-    const origin = scorePerformanceView((await importMidiScore(bytes, { title: 'Group', grid: '1/16' })).document), group = origin.groups[0]!;
+    const origin = structuredClone((await importMidiScore(bytes, { title: 'Group', grid: '1/16' })).document), group = origin.groups[0]!;
     if (group.kind !== 'midi') assert.fail();
     group.id = 'source-' + i; group.parts[0]!.partId = 'P' + i; mixed.groups.push(group);
     mixed.defaults.push({ partId: 'P' + i, groupId: group.id }); mixed.bindings.push({ noteId: i ? 'b' : 'a', source: { groupId: group.id, sourceId: performanceNotes(group.performance)[0]!.id } });

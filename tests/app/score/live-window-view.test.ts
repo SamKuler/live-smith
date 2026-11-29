@@ -30,7 +30,7 @@ async function fixture(t: test.TestContext) {
   return { ...host, capture, record, live, reads: () => documentReads, editor: () => editor,
     async reload(document: Parameters<typeof createScoreEditor>[0]) { editor = await createScoreEditor(document); },
     setDraft(id: string) { draftId = id; }, setSaved(value: boolean) { saved = value; },
-    addPart: async () => (await editor.apply([{ type: 'add-part', partId: 'other', name: 'Other', clef: 'bass', referencePartId: capture.targetPartId }], editor.documentView().revision)).document,
+    addPart: async () => (await editor.apply([{ type: 'add-part', partId: 'other', name: 'Other', presetId: 'bass-staff', referencePartId: capture.targetPartId, referenceStaff: 1 }], editor.documentView().revision)).document,
     deleteTarget: async () => (await editor.apply([{ type: 'delete-part', partId: capture.targetPartId }], editor.documentView().revision)).document,
   };
 }
@@ -78,19 +78,10 @@ test('attach clears a same revision result and draft switches retain the recorde
   assert.equal(h.live.view().canLink, false); assert.equal(h.reads(), 2);
   h.setDraft('second');
   assert.equal(h.live.view().canReadSource, false); assert.equal(h.live.view().canLink, false); assert.equal(h.reads(), 2);
-  await h.live.attach('second', { ...h.record, targetPartId: 'other' }, h.capture);
+  await h.live.attach('second', { ...h.record, targetPartId: 'other' }, { ...h.capture, targetPartId: 'other' });
   assert.equal(h.live.view().canLink, true); assert.equal(h.reads(), 3);
   h.setDraft('first'); await h.live.attach('first', h.record, h.capture);
   assert.equal(h.live.view().canLink, false); assert.equal(h.reads(), 4);
-});
-
-test('unknown historical targets stop reading complete documents after attach resolves their ambiguity', async t => {
-  const h = await fixture(t); await h.addPart(); await h.deleteTarget(); h.setDraft('historical');
-  const historical = { ...h.record }; delete historical.targetPartId;
-  await h.live.attach('historical', historical, h.capture);
-  const reads = h.reads(); assert.equal(reads, 1);
-  for (let i = 0; i < 3; i++) { assert.equal(h.live.view().canLink, false); assert.equal(h.live.view().canReadSource, true); }
-  assert.equal(h.reads(), reads);
 });
 
 test('unbound drafts and absent Live records never read complete documents for a view', async t => {

@@ -2647,6 +2647,7 @@ export function createScoreWorkspace(options: {
     closeContextDrafts();
     stopEntry();
     const initial = indexed.measures.find(measure => measure.partId === target.partId);
+    if (!initial) return;
     const revision = state.document.revision;
     const form = createClefProperties({
       current: readClefNotation(initialClef(initial, target.staff)),
@@ -2659,7 +2660,7 @@ export function createScoreWorkspace(options: {
       onSubmit(clef, octaveChange) {
         if (clefDraft !== form || state.document.revision !== revision) return;
         canvas.element.focus({ preventScroll: true });
-        void run(() => submitEdits([{ type: 'set-clef', ...target, clef, ...(octaveChange === undefined ? {} : { octaveChange }) }], revision))
+        void run(() => submitEdits([{ type: 'set-clef', ...target, measureIndex: initial.measureIndex, offset: '0', clef, ...(octaveChange === undefined ? {} : { octaveChange }) }], revision))
           .then(accepted => {
             if (!accepted || disposed) return;
             if (clefDraft === form) closeClef();
@@ -3323,7 +3324,6 @@ export function createScoreWorkspace(options: {
     const sameWindow = item && start === item.sourceStart && end === item.sourceEnd;
     edit([{ type: 'place-occurrence', sourceId: item?.sourceId ?? occurrence.value.slice(7), at: startBeat.value.trim(),
       ...(start ? { sourceStart:start } : {}), ...(end ? { sourceEnd:end } : {}),
-      ...(item?.sourcePadding && start && end ? {sourcePadding:item.sourcePadding} : {}),
       ...(sameWindow && item.playLength ? { playLength: item.playLength } : {}), ...(sameWindow && item.repeatFrom ? { repeatFrom: item.repeatFrom } : {}),
       ...(item && !separate.checked ? { laneId: item.laneId ?? item.id } : {}) }]);
   });

@@ -13,7 +13,6 @@ import type { LiveInteractionContext } from '../../live/context.js';
 import { type PerformanceOrigin, projectScoreNotes } from '../../score/note-performance.js';
 import { scoreOwnerStructure, type ScoreOwnerDocument } from '../../score/project.js';
 import { clipFractionNumber } from '../../score/clip-time.js';
-import { resolveLinkedPart } from '../../score/linked-clip-projection.js';
 import { throwIfAborted } from '../../runtime/host.js';
 import { createStorageId } from '../../storage/id.js';
 import { appendSessionEvent, loadSessionRecoveryEvents } from '../../storage/events.js';
@@ -327,8 +326,8 @@ export async function prepareScorePublication(owner:Owner,host:Host,session:Agen
           if(document.version!==3)ledger.leafSourceId=operation.sourceId!;
           if(retainedLeaf&&document.version!==3) {
             if(!isDeepStrictEqual(await readScoreLiveRecordInDraft(tx,dir,sessionId,draftId),retainedLeaf))throw changed();
-            const groupId=retainedLeaf.targetGroupId??'legacy-clip';
-            ledger.targets.push({sourceId:ledger.leafSourceId!,groupId,partId:resolveLinkedPart(document,groupId,retainedLeaf.targetPartId),baseline:retainedLeaf.baseline,projectBeat:0});
+            const sourceId = ledger.leafSourceId!;
+            ledger.targets.push({targetId:sourceId,sourceId,groupId:retainedLeaf.targetGroupId,partId:retainedLeaf.targetPartId,baseline:retainedLeaf.baseline,projectBeat:0});
           }
           ledger.publication=operation;await persist();
         },true);

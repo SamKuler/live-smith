@@ -124,18 +124,14 @@ test('moving the original past a shared-staff repeat preserves source order, ins
   assert.equal(importPortableScore(importScoreDocument(exportScoreOwnerXml(outside.document))).version,3);
 });
 
-test('legacy V3 exports with independent meters and external pitched edits reopen with the original source documents', async () => {
-  const { projectNotation } = await import('../../src/score/project-notation.js');
+test('current exports with independent meters reconcile an external pitch edit with its source', async () => {
   const { child, serializeMusicXml } = await import('../../src/score/xml.js');
   const project = appendScoreSource(phrase(4,'C'), phrase(3,'G'));
-  const { writeScoreField } = await import('../../src/score/layout-xml.js');
-  const { SCORE_PROJECT_FIELD } = await import('../../src/score/xml.js');
-  const legacy = parseMusicXml(projectNotation(project,'stable',true).view.xml);
-  writeScoreField(legacy.documentElement!,SCORE_PROJECT_FIELD,JSON.stringify(project));
-  assert.equal(importPortableScore(importScoreDocument(serializeMusicXml(legacy))).version,3);
-  const note = legacy.getElementsByTagName('note')[1]!;
+  const body = parseMusicXml(exportScoreOwnerXml(project));
+  assert.deepEqual(importPortableScore(importScoreDocument(serializeMusicXml(body))),project);
+  const note = body.getElementsByTagName('note')[1]!;
   child(child(note,'pitch')!,'step')!.textContent = 'A';
-  const changed = importPortableScore(importScoreDocument(serializeMusicXml(legacy)));
+  const changed = importPortableScore(importScoreDocument(serializeMusicXml(body)));
   if(changed.version !== 3) assert.fail();
   assert.deepEqual(written(scoreOwnerView(changed).xml).map(n=>[n.pitch,n.at]),[[60,'4'],[69,'3']]);
 });

@@ -7,7 +7,7 @@ import { indexMusicXml } from '../../src/score/index.js';
 import { importMidiScore } from '../../src/score/midi.js';
 import { exportScoreMidi } from '../../src/score/midi-export.js';
 import { parseMidiPerformance, performanceNotes } from '../../src/score/midi-performance.js';
-import { clipBacking } from './support/performance.js';
+import { clipGroup } from './support/performance.js';
 import { snapshotScoreDocument } from '../../src/score/snapshot.js';
 import { appendElement, parseMusicXml, serializeMusicXml } from '../../src/score/xml.js';
 import type { ScoreDocument, ScoreRhythmScale } from '../../src/score/types.js';
@@ -98,5 +98,5 @@ test('muted Clip notes retain their source fields when their inaudible written o
   const { leaf, ids } = notation(await recording('clip', [{ pitch: 60, startTime: 2, duration: .5 }, { pitch: 67, startTime: 3.5, duration: .5, muted: true, probability: .3, velocityDeviation: 4 }]), { repeat: true });
   const editor = await createScoreEditor(leaf), result = await editor.apply([scale(ids, 'double')], 0);
   assert.deepEqual(await heard(result.document, 67), []); assert.deepEqual(await heard(result.document, 60), [[2, 3, 0, 1], [6, 7, 0, 1]]);
-  assert.deepEqual(clipBacking(result.document).sources[1], { ...clipBacking(leaf).sources[1], startTime: 5, duration: 1 });
+  assert.deepEqual(clipGroup(result.document).sources[1], { ...clipGroup(leaf).sources[1], startTime: 5, duration: 1 });
 });

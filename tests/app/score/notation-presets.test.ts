@@ -9,7 +9,7 @@ import { createSession } from '../../../src/storage/sessions.js';
 import { listScoreArtifacts,readScoreArtifact,saveScoreArtifact } from '../../../src/storage/score-artifacts.js';
 import { createScoreArtifactToolset } from '../../../src/app/score/artifact-tools.js';
 import { createScoreWindowState } from '../../../src/app/score/window-state.js';
-import { createScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
+import { inspectScoreDocument } from '../../../src/score/document.js';
 import { exportScoreOwnerXml,projectFromLeaf } from '../../../src/score/project.js';
 
 const basics = {title:'Parts',measures:1,meter:{beats:4,beatType:4}};
@@ -23,7 +23,7 @@ test('trusted presets share exact revisions across Sessions and stay private to 
   const writer = await createScoreWindowState({...options,sessionId:first.id});
   const other = await createScoreWindowState({...options,sessionId:second.id});
   t.after(async()=>{ await writer.close();await other.close(); });
-  const define = {action:'save',id:'score-instrument_test',expectedRevision:0,definition:{kind:'pitched',name:'B-flat',clefs:['treble'],transpose:{diatonic:-1,chromatic:-2}}};
+  const define = {action:'save',id:'score-instrument_test',expectedRevision:0,definition:{kind:'pitched',name:'B-flat',clefs:[{clef:'treble'}],transpose:{diatonic:-1,chromatic:-2}}};
   const ref = (await writer.notationPresets(define)).instrumentReference!;
   const revision = (state:typeof writer,name:string) => state.notationPresets({...define,expectedRevision:1,definition:{...define.definition,name}});
   const attempts = await Promise.allSettled([revision(writer,'Bb A'),revision(other,'Bb B')]);
@@ -79,13 +79,11 @@ test('trusted presets share exact revisions across Sessions and stay private to 
   assert.equal(renamed.failed,undefined,renamed.content);
   const result = await readScoreArtifact(storageDirectory,second.id,renamed.artifacts![0]!.id);
   assert.ok(exportScoreOwnerXml(result.document).includes('Reopened'));
-  const legacy = createScoreDocument({...basics,parts:[{id:'P1',name:'Legacy',clef:'grand'}]});
-  assert.deepEqual(inspectScoreDocument(legacy).parts.map(p=>p.name),['Legacy']);
 });
 
 test('overlapping SQLite compare-and-swap writers keep one definition for the accepted revision',async t => {
   const directory = await mkdtemp(join(tmpdir(),'notation-preset-cas-')); t.after(()=>rm(directory,{recursive:true,force:true}));
-  const id = 'score-instrument_shared', def = {kind:'pitched' as const,name:'Solo',clefs:['treble'] as const};
+  const id = 'score-instrument_shared', def = {kind:'pitched' as const,name:'Solo',clefs:[{clef:'treble'}] as const};
   const first = await changeInstrument(directory,id,0,def,()=>{});
   const writes = await Promise.allSettled(['A','B'].map(name=>changeInstrument(directory,id,first.instrumentRevision,{...def,name},()=>{})));
   const winner = writes.findIndex(result=>result.status==='fulfilled');
@@ -113,8 +111,8 @@ test('private staff clef settings persist across window owners and materialize o
   assert.deepEqual(clefs(created.workspace.document),[['P1',1,{clef:'G3',octaveChange:2}],['P1',2,{clef:'F2',octaveChange:-2}]]);
   const added=await reader.trustedOperate('edit',{draftId:created.draft.id,expectedRevision:0,edits:[{type:'add-part',partId:'added',referencePartId:'P1',referenceStaff:2,...ref}]});
   assert.deepEqual(clefs(added.workspace.document).slice(2),[['added',1,{clef:'G3',octaveChange:2}],['added',2,{clef:'F2',octaveChange:-2}]]);
-  const revision=(await reader.notationPresets({action:'save',id:ref.instrumentId,expectedRevision:1,definition:{...definition,clefs:[{clef:'C5'},'bass']}})).instrumentReference!;
-  assert.deepEqual(await readInstrument(directory,revision),{...definition,clefs:[{clef:'C5'},'bass']});
+  const revision=(await reader.notationPresets({action:'save',id:ref.instrumentId,expectedRevision:1,definition:{...definition,clefs:[{clef:'C5'},{clef:'bass'}]}})).instrumentReference!;
+  assert.deepEqual(await readInstrument(directory,revision),{...definition,clefs:[{clef:'C5'},{clef:'bass'}]});
   const next=await reader.trustedOperate('create',{...basics,parts:[revision]});
   assert.deepEqual(clefs(next.workspace.document).map(d=>d[2]),[{clef:'C5',octaveChange:0},{clef:'bass',octaveChange:0}]);
 });

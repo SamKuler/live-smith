@@ -31,13 +31,12 @@ import { retainPitchDependencies } from './recorded-pitch-dependencies.js';
 import { isMidiKeyPressure, materializeMidiPorts, performanceNotes, writeMidiPerformance, type MidiPerformanceEvent, type MidiPerformanceState } from './midi-performance.js';
 import type { ScoreProjectV3 } from './project.js';
 import { snapshotScoreDocument } from './snapshot.js';
-import { scorePerformanceView } from './performance-groups.js';
 import { measureTimeline } from './measure-timeline.js';
 import { indexMusicXml } from './index.js';
 import { playbackBindingKey } from './playback-bindings.js';
 import { playbackLocation } from './playback-diagnostic.js';
 import { child, childElements, parseMusicXml } from './xml.js';
-import { ScoreError, type ScoreDocument, type ScoreDocumentV2 } from './types.js';
+import { ScoreError, type ScoreDocument } from './types.js';
 import { authorMidiEvent, comparePlaybackEvents, isEnd, playbackStateKey, sourceTrackSteps, rawPlaybackTracks, sourceNoteProjector, recordedReleaseReader, type PlaybackEvent, type PlaybackNote, type PlaybackTrack } from './source-playback.js';
 
 export { performanceTempoBpm };
@@ -63,7 +62,7 @@ function projectsAuthoredPatch(value: TimedEvent): boolean {
 /** All source backends enter this rational projection before MIDI encoding. */
 function* scorePerformanceSteps(document: ScoreDocument, options: ScorePlaybackOptions = {}, output: 'midi' | 'project' | 'notes' | 'linked' = 'midi') {
   const projection=output==='notes' || output==='linked';
-  const score = scorePerformanceView(snapshotScoreDocument(document)), excluded = new Set(score.bindings.map(value => value.noteId));
+  const score = snapshotScoreDocument(document), excluded = new Set(score.bindings.map(value => value.noteId));
   const xml = yield* xmlPlaybackSteps(score, options, { excluded }, projection);
   const rawNotes = new Map(score.groups.flatMap(group => group.kind === 'midi' ? [[group.id, performanceNotes(group.performance)] as const] : []));
   const tracks = new Map<string, PlaybackTrack>(), used = new Set<string>();
@@ -524,7 +523,7 @@ function validateRoutes(tracks: PlaybackTrack[]) {
   for (const sources of controls.values()) if (sources.size > 1 && new Set([...sources.values()].map(values => JSON.stringify([...values]))).size > 1) fail('MIDI source groups sharing a channel have independent control state.');
 }
 
-export async function exportMixedScoreMidi(document: ScoreDocumentV2, options: ScorePlaybackOptions): Promise<Uint8Array> {
+export async function exportMixedScoreMidi(document: ScoreDocument, options: ScorePlaybackOptions): Promise<Uint8Array> {
   const projection = await projectScorePerformance(document, options);
   const { tracks, end, score } = projection;
   const original = score.groups.length === 1 && score.groups[0]?.kind === 'midi' && !score.groups[0].routing ? score.groups[0].performance : undefined;
@@ -988,7 +987,7 @@ async function encodeTracks(tracks: PlaybackTrack[], end: Fraction, options: { s
     const events = materializeMidiPorts(routed);
     output.push({ id: `mixed:${trackIndex}`, events });
   }
-  const state: MidiPerformanceState = { version: 1, format: 1, ticksPerQuarterNote: grid.division, nextNoteId: 1, tracks: output.length ? output : [{ id: 'empty', events: [{ id: 'empty-end', tick: 0, kind: 'meta', metaType: 0x2f, dataBase64: '' }] }] };
+  const state: MidiPerformanceState = { version: 2, format: 1, ticksPerQuarterNote: grid.division, nextNoteId: 1, tracks: output.length ? output : [{ id: 'empty', events: [{ id: 'empty-end', tick: 0, kind: 'meta', metaType: 0x2f, dataBase64: '' }] }] };
   const actualPairs = new Map(performanceNotes(state).map(note => [note.onEventId, note.offEventId]));
   if (expectedPairs.some(pair => actualPairs.get(pair.on) !== pair.off)) fail('Mixed MIDI tick rounding changes source note pairing.');
   if (original && equivalentPerformance(state, original)) return writeMidiPerformance(original, options);

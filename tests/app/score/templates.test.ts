@@ -28,7 +28,7 @@ const open = async (t:test.TestContext) => {
 
 test('private templates cross sessions and create equivalent fresh drafts and model artifacts after source deletion', async t => {
   const {storageDirectory,first,second,writer,consumer} = await open(t);
-  const definition = {kind:'pitched',name:'Private Clarinet',clefs:['treble'],transpose:{diatonic:-1,chromatic:-2}};
+  const definition = {kind:'pitched',name:'Private Clarinet',clefs:[{clef:'treble'}],transpose:{diatonic:-1,chromatic:-2}};
   const instrument = (await writer.notationPresets({action:'save',id:'score-instrument_private',expectedRevision:0,definition})).instrumentReference;
   assert.ok(instrument);
   const source = (await writer.trustedOperate('create',{...setup,parts:[instrument,'piano',instrument]})).draft;
@@ -69,7 +69,7 @@ test('private templates cross sessions and create equivalent fresh drafts and mo
   assert.equal(saved.failed,undefined,saved.content);
   const artifact = await readScoreArtifact(storageDirectory,second.id,saved.artifacts![0]!.id);
   const draft = await consumer.trustedOperate('create',create);
-  assert.equal(artifact.document.version,1); assert.equal(draft.workspace.document.version,1);
+  assert.equal(artifact.document.version,2); assert.equal(draft.workspace.document.version,1);
   const window = inspectScoreDocument(draft.workspace.document), fromModel = inspectScoreDocument(artifact.document);
   assert.deepEqual(window.parts.map(p=>p.name),summary.parts);
   assert.deepEqual(fromModel.parts.map(p=>p.name),summary.parts);
@@ -88,7 +88,7 @@ test('private templates cross sessions and create equivalent fresh drafts and mo
   await consumer.scoreTemplates({action:'delete',reference:newRef});
   assert.equal((await consumer.scoreTemplates({action:'list'})).templatePage?.total,0);
   const retained = (await readScoreDraft(storageDirectory,second.id,draft.draft.id)).document;
-  assert.equal(retained.version,1);
+  assert.equal(retained.version,2);
   assert.equal(retained.xml,draft.workspace.document.xml);
 });
 

@@ -8,7 +8,6 @@ import { indexMusicXml } from '../../src/score/index.js';
 import { child, childElements, parseMusicXml } from '../../src/score/xml.js';
 import { importClipScore } from '../../src/score/clip-source.js';
 import { projectLinkedClip } from '../../src/score/linked-clip-projection.js';
-import { scorePerformanceView } from '../../src/score/performance-groups.js';
 import { projectScoreNotes } from '../../src/score/note-performance.js';
 import { importMidiScore } from '../../src/score/midi.js';
 import { exportScoreMidi } from '../../src/score/midi-export.js';
@@ -181,7 +180,7 @@ test('copied Clip expression returns after unmuting; MIDI endpoints, controls an
   const phrase = (await importClipScore([{pitch:60,startTime:3.01,duration:1.98,velocity:71,probability:0.8,velocityDeviation:2}],{title:'Flute',grid:'1/16'})).document;
   const attack = inspectScoreDocument(phrase).notes.find(n=>n.kind==='pitched')!;
   const editor = await createScoreEditor(captured), partId = inspectScoreDocument(captured).parts[0]!.id;
-  const linked = (doc: ScoreDocument) => projectLinkedClip(doc,scorePerformanceView(captured).groups[0]!.id,partId);
+  const linked = (doc: ScoreDocument) => projectLinkedClip(doc,structuredClone(captured).groups[0]!.id,partId);
   const result = await editor.pasteClipboard(clipboard(phrase,[attack.id]),{...base,partId,offset:'3'},undefined,0,{}, {});
   const added = (await linked(result.document)).filter(n=>n.muted);
   assert.deepEqual(added.map(n=>[n.pitch,n.velocity,n.probability,n.velocityDeviation]),[[60,71,0.8,2]]);

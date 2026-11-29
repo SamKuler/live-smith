@@ -23,9 +23,8 @@ import { acceptProjectFeedback, type RoutedEdit } from './project-edit-feedback.
 import type { ProjectNode, ProjectNotation } from './project-notation.js';
 import { ScoreError, type ScoreEdit, type ScoreNoteInput, type ScorePercussionChange } from './types.js';
 
-export function projectDeclarationPosition<T extends { partId: string; measureIndex?: number; offset?: string }>(display: T, measures: ProjectNotation['measures'], local: (id: string, occurrence?: string, traversal?: number) => string): T {
+export function projectDeclarationPosition<T extends { partId: string; measureIndex: number; offset: string }>(display: T, measures: ProjectNotation['measures'], local: (id: string, occurrence?: string, traversal?: number) => string): T {
   const value=measures.originalPosition(display);
-  if (value.measureIndex === undefined || value.offset === undefined) return { ...value, partId: local(value.partId) };
   const origin = measures.local(value.partId,value.measureIndex), offset = rational(value.offset);
   const right = offset.compare(origin.span);
   if (offset.compare(0) < 0 || right > 0 || right === 0 && !origin.includesMeasureEnd)
@@ -459,7 +458,7 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly P
         assign(primary,declarationSlot(byId.view.kind,position),[['occupant',declarationKey]]);
       }
     } else {
-      const position = { partId:command.partId, staff:command.type === 'set-time-signature' ? null : command.staff, measureIndex:command.measureIndex ?? 0, offset:command.offset ?? '0' };
+      const position = { partId:command.partId, staff:command.type === 'set-time-signature' ? null : command.staff, measureIndex:command.measureIndex, offset:command.offset };
       const kind = command.type === 'set-time-signature' ? 'time-signature' : command.type === 'set-clef' ? 'clef' : 'key-signature', slot = declarationSlot(kind,position);
       let existing=byId;
       if(!existing && command.declarationId)throw new ScoreError('invalid-edit','Choose a declaration in the current score.');

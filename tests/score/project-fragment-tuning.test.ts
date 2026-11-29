@@ -2,9 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createScoreOwnerEditor } from '../../src/score/editor.js';
 import { indexScoreView } from '../../src/score/index.js';
-import { readFileSync } from 'node:fs';
-import { gunzipSync } from 'node:zlib';
-import { Buffer } from 'node:buffer';
 import { writeMidi } from 'midi-file';
 import { importScoreDocument } from '../../src/score/document.js';
 import { importClipScore } from '../../src/score/clip-source.js';
@@ -14,9 +11,8 @@ import { exportScoreMidi } from '../../src/score/midi-export.js';
 import { importMidiScore } from '../../src/score/midi.js';
 import { parseMidiPerformance, performanceNotes } from '../../src/score/midi-performance.js';
 import { projectScoreNotes } from '../../src/score/note-performance.js';
-import { scorePerformanceView } from '../../src/score/performance-groups.js';
 import { ScoreError, type ScoreEdit } from '../../src/score/types.js';
-import { child, directText, parseMusicXml, scoreProjectFields, serializeMusicXml, xmlAddressOwners, xmlReferenceTokens } from '../../src/score/xml.js';
+import { child, directText, parseMusicXml, serializeMusicXml, xmlAddressOwners, xmlReferenceTokens } from '../../src/score/xml.js';
 import { fragmentTuningProject } from './support/fragment-tuning.js';
 
 test('a cropped D4 keeps its attack fingering in parentheses and identifies its native note', async () => {
@@ -161,25 +157,13 @@ test('visible layout IDs select their own references and published notation reop
     assert.deepEqual(scoreOwnerView(restored).sourceFingerings,{[displayId]:location,[second]:location});
     const external = parseMusicXml(full,true);
     child(external.getElementById(displayId)!,'notehead')!.removeAttribute('parentheses');
-    assert.equal(open(serializeMusicXml(external)).version,1);
+    assert.equal(open(serializeMusicXml(external)).version,2);
     const leaf = open(exportScoreOwnerXml(owner,'other',mode));
-    assert.equal(leaf.version,1);
+    assert.equal(leaf.version,2);
     assert.equal(scoreOwnerView(leaf).sourceFingerings,undefined);
     assert.equal(child(indexScoreView(scoreOwnerView(leaf),true).notes.get(second)!.element,'notehead')?.getAttribute('parentheses'),'yes');
   }
   assert.equal(publishedScoreView(owner).sourceFingerings,undefined);
-});
-
-test('the released unversioned cropped TAB export restores its source and regenerates the reference', async () => {
-  const old = readFileSync(new URL('./fixtures/portable-fragment-tuning-unversioned.musicxml', import.meta.url),'utf8');
-  const {owner,sourceId,localNoteId,displayId} = fragmentTuningProject();
-  assert.equal(child(indexScoreView({xml:old},true).notes.get(displayId)!.element,'notehead'),undefined);
-  const restored = importPortableScore(importScoreDocument(old));
-  assert.deepEqual(restored,owner);
-  const editor = await createScoreOwnerEditor(restored);
-  assert.deepEqual(editor.documentView().sourceFingerings,{[displayId]:{sourceId,localNoteId,staff:1,measureIndex:0}});
-  await editor.apply([tab(displayId,2,0)],0);
-  assert.deepEqual(pitchTab(editor.documentView(sourceId).xml),[[64,{string:2,fret:5}]]);
 });
 
 test('two voices retain independent TAB and ordinary authored parentheses remain ordinary', async () => {
@@ -223,7 +207,7 @@ async function recordedGuitar(kind: 'SMF' | 'Clip') {
       {type:'endOfTrack',deltaTime:2},
     ]],
   })),{title:'Guitar',grid:'1/16'})).document;
-  const backing = scorePerformanceView(imported);
+  const backing = imported;
   const heads = indexScoreView(backing,true).view.notes.filter(n=>n.kind==='pitched');
   const held = heads.find(n=>n.midiPitch === 62)!, unselected = heads.find(n=>n.midiPitch === 71)!;
   backing.xml = owner.sources[0]!.document.xml.replace('<fret>3</fret>','<fret>8</fret>').replaceAll('id="P"',`id="${held.partId}"`)
@@ -541,22 +525,6 @@ test('mixed TAB and pitched chord aliases retain the explicit spelling regardles
     const added = indexScoreView(editor.documentView(sourceId),true).view.notes.filter(n=>n.chord);
     assert.deepEqual(added.map(n=>[n.pitch,n.midiPitch,n.tab]),[[pitch,64,{string:3,fret:9}]]);
     assert.deepEqual(await editor.undo(1),{...owner,revision:2});
-  }
-});
-
-test('an unversioned concert export retains its finer authored alteration when its historical body rounded the pitch', () => {
-  const old = readFileSync(new URL('./fixtures/portable-fragment-decimal-unversioned.musicxml',import.meta.url),'utf8');
-  const field = scoreProjectFields(parseMusicXml(old,true).documentElement!)[0]!.textContent!;
-  const payload = JSON.parse(gunzipSync(Buffer.from(field.slice('gzip-base64:'.length),'base64')).toString());
-  assert.equal(payload.projectionVersion,undefined);
-  assert.deepEqual(pitchTab(old),[[62.3,{string:2,fret:3}]]);
-  const reopened = importPortableScore(importScoreDocument(old));
-  assert.ok(reopened.version === 3);
-  assert.equal(reopened.sources[0]!.document.xml,payload.sources[0].document.xml);
-  for (const mode of ['written','concert'] as const) {
-    const view = scoreOwnerView(reopened,undefined,mode);
-    assert.deepEqual(pitchTab(view.xml),[[62.30000000001,{string:2,fret:3}]]);
-    assert.equal(Object.keys(view.sourceFingerings!).length,1);
   }
 });
 

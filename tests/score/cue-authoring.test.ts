@@ -11,7 +11,6 @@ import { exportScoreMidi } from '../../src/score/midi-export.js';
 import { parseMidiPerformance } from '../../src/score/midi-performance.js';
 import { importMidiScore } from '../../src/score/midi.js';
 import { projectScoreNotes } from '../../src/score/note-performance.js';
-import { scorePerformanceView } from '../../src/score/performance-groups.js';
 import { appendScoreSource } from '../../src/score/project.js';
 import { appendOrderedNoteChild } from '../../src/score/score-xml-structure.js';
 import { snapshotScoreDocument } from '../../src/score/snapshot.js';
@@ -97,7 +96,7 @@ test('split, duration, inserted measures and paste retain the complete silent ti
   const shortened = await editor.apply([{ type: 'set-duration', noteIds: ['hold'], duration: { value: 'half', dots: 1 } }], 3);
   assertCueChain(shortened.document, '3');
   assert.deepEqual(await performance(shortened.document), []);
-  const blank = createScoreDocument({ title: 'Paste', measures: 2, parts: [{ id: 'P1', name: 'Part', clef: 'treble' }], meter: { beats: 4, beatType: 4 } });
+  const blank = createScoreDocument({ title: 'Paste', measures: 2, parts: [{ id: 'P1', name: 'Part', presetId: 'treble-staff' }], meter: { beats: 4, beatType: 4 } });
   const destination = await createScoreEditor(blank);
   const clipboard = editor.prepareClipboard(['hold'], 'hold', 4).text;
   const pasted = await destination.pasteClipboard(clipboard, {partId: 'P1', measureIndex: 0, offset: '2', voice: '1', staff: 1}, undefined, 0);
@@ -124,12 +123,12 @@ function assertCueChain(document: { xml: string }, end: string): void {
 
 test('SMF cue projection omits exactly its recorded endpoints and preserves exact velocity, port and controller events', async () => {
   const original = (await importMidiScore(portSourceBytes(), { title: 'MIDI cues', grid: '1/16' })).document;
-  const before = scorePerformanceView(original);
+  const before = structuredClone(original);
   const editor = await createScoreEditor(original), id = inspectScoreDocument(original).notes.find(note => note.midiPitch === 60)!.id;
   const baseline = parseMidiPerformance(await exportScoreMidi(original));
   const cue = (await editor.apply([setCue(id)], 0)).document;
-  assert.deepEqual(scorePerformanceView(cue).groups, before.groups);
-  assert.deepEqual(scorePerformanceView(cue).bindings, before.bindings);
+  assert.deepEqual(cue.groups, before.groups);
+  assert.deepEqual(cue.bindings, before.bindings);
   const encoded = parseMidiPerformance(await exportScoreMidi(cue));
   assert.deepEqual(noteValues(encoded), noteValues(baseline).filter(note => note.pitch === 67));
   const endpoints = new Set([0x80, 0x90]);
@@ -144,7 +143,7 @@ test('a bound tail toggles one captured unison and linked projection preserves e
     selected: true, probability: 0.7, velocityDeviation: -9.25 };
   const original = (await importClipScore([first, { ...first, velocity: 80, selected: false }, { ...first, pitch: 64, muted: true }],
     { title: 'Captured', sourceEndBeat: 8, grid: '1/16' })).document;
-  const before = scorePerformanceView(original), group = before.groups[0]!;
+  const before = structuredClone(original), group = before.groups[0]!;
   assert.equal(group.kind, 'clip');
   const ids = new Set(before.bindings.filter(binding => binding.source.sourceId === group.sources[0]!.id).map(binding => binding.noteId));
   const individual = inspectScoreDocument(original).notes.filter(note => ids.has(note.id));
@@ -152,8 +151,8 @@ test('a bound tail toggles one captured unison and linked projection preserves e
   const tail = individual.at(-1)!, editor = await createScoreEditor(original);
   const cue = (await editor.apply([setCue(tail.id)], 0)).document;
   assert.deepEqual(inspectScoreDocument(cue).notes.filter(note => note.cue).map(note => note.id), individual.map(note => note.id));
-  assert.deepEqual(scorePerformanceView(cue).groups, before.groups);
-  assert.deepEqual(scorePerformanceView(cue).bindings, before.bindings);
+  assert.deepEqual(cue.groups, before.groups);
+  assert.deepEqual(cue.bindings, before.bindings);
   assert.deepEqual(await performance(cue), (await performance(original)).filter(note => note[3] !== 91));
   assert.deepEqual(await projectLinkedClip(cue, group.id, tail.partId), [{ ...group.sources[0]!, muted: true }, ...group.sources.slice(1)]);
   const restored = (await editor.apply([setCue(tail.id, false)], 1)).document;
@@ -166,7 +165,7 @@ test('a partially cue-bound imported note diagnoses its exact segment in both pe
   const parsed = parseMusicXml(original.xml), tail = [...indexMusicXml(parsed).notes.values()].filter(note => note.view.kind === 'pitched').at(-1)!;
   appendOrderedNoteChild(tail.element, 'cue');
   for (const tie of childElements(tail.element, 'tie')) tail.element.removeChild(tie);
-  const mixed = snapshotScoreDocument({ ...original, xml: serializeMusicXml(parsed) }), group = scorePerformanceView(mixed).groups[0]!;
+  const mixed = snapshotScoreDocument({ ...original, xml: serializeMusicXml(parsed) }), group = structuredClone(mixed).groups[0]!;
   const diagnosis = (error: Error) => error.message.includes(tail.view.id) && error.message.includes('clip-note-1') && error.message.includes('both cue and ordinary');
   await assert.rejects(projectScoreNotes(mixed), diagnosis);
   await assert.rejects(exportScoreMidi(mixed), diagnosis);
@@ -196,7 +195,7 @@ test('cue grace timing ignores default borrowing, explicit stealing and make-tim
 test('a silent grace at a bound Clip note leaves the linked candidate eligible and keeps the original take', async () => {
   const original = (await importClipScore([{ pitch: 60, startTime: 0, duration: 1, velocity: 91 }], { title: 'Grace on clip' })).document;
   const editor = await createScoreEditor(original);
-  const group = scorePerformanceView(original).groups[0]!;
+  const group = structuredClone(original).groups[0]!;
   assert.equal(group.kind, 'clip');
   const main = inspectScoreDocument(original).notes.find(note => note.kind === 'pitched')!;
   const withGrace = await editor.apply([{ type: 'insert-annotation', annotation: { kind: 'grace', noteId: main.id, pitch: { step: 'G', octave: 4 }, style: 'acciaccatura' } }], 0);
@@ -215,7 +214,7 @@ test('Clip-backed cue clipboard retains exact performance data and allocates a f
   const text = source.prepareClipboard([id], id, 1).text;
   const destination = await createScoreEditor(xml(note('blank', '<rest/>' + duration(16))));
   const pasted = await destination.pasteClipboard(text, { partId: 'P', measureIndex: 0, offset: '2', staff: 1, voice: '1' }, undefined, 0);
-  const group = scorePerformanceView(pasted.document).groups[0]!;
+  const group = structuredClone(pasted.document).groups[0]!;
   assert.equal(group.kind, 'clip');
   const saved = group.sources[0]!;
   assert.notEqual(saved.id, 'clip-note-1');
@@ -413,7 +412,7 @@ test('overwriting a principal retires an attached silent make-time grace and und
 test('a cue-only capture group releases its MIDI channel while audible groups retain shared authored controllers', async () => {
   const notes = Array.from({ length: 16 }, (_, index) => ({ pitch: 45 + index, startTime: index, duration: 1, velocity: 80 }));
   const original = (await importClipScore(notes, { title: 'Capture lanes', grid: '1/16' })).document;
-  const document = scorePerformanceView(original);
+  const document = structuredClone(original);
   const base = document.groups[0]!;
   assert.equal(base.kind, 'clip');
   const groupFor = new Map(base.sources.map((source, index) => [source.id, 'capture-' + index]));
@@ -430,7 +429,7 @@ test('a cue-only capture group releases its MIDI channel while audible groups re
   const editor = await createScoreEditor({ ...retained, xml: serializeMusicXml(raw), groups, bindings, defaults });
   const id = bindings.find(binding => binding.source.groupId === groups[0]!.id)!.noteId;
   const result = await editor.apply([setCue(id)], 0);
-  assert.deepEqual(scorePerformanceView(result.document).groups, groups);
+  assert.deepEqual(result.document.groups, groups);
   const events = await midiEvents(result.document);
   const attacks = events.flatMap(({event}) => event.type === 'noteOn' ? [event] : []);
   assert.deepEqual(attacks.map(event => event.noteNumber), notes.slice(1).map(note => note.pitch));
@@ -462,7 +461,7 @@ test('a cue-only native or routed Clip retains independent authored CC64 start a
   up.setAttribute('damper-pedal', 'no');
   measure.insertBefore(down, child(measure, 'note')!);
   measure.appendChild(up);
-  const leaf = scorePerformanceView({ ...initial, xml: serializeMusicXml(raw) });
+  const leaf = structuredClone({ ...initial, xml: serializeMusicXml(raw) });
   const id = inspectScoreDocument(leaf).notes.find(note => note.midiPitch === 60)!.id;
   for (const document of [leaf, { ...leaf, groups: leaf.groups.map(group => ({ ...group, routing: 'part' as const })) }]) {
     const editor = await createScoreEditor(document);
@@ -471,7 +470,7 @@ test('a cue-only native or routed Clip retains independent authored CC64 start a
       event.type === 'controller' && event.controllerType === 64 ? [[beat, event.channel, event.value]] : []);
     assert.deepEqual(pedal(baseline), [[0, 0, 127], [4, 0, 0]]);
     const muted = (await editor.apply([setCue(id)], 0)).document;
-    assert.deepEqual(scorePerformanceView(muted).groups, document.groups);
+    assert.deepEqual(muted.groups, document.groups);
     const emitted = await midiEvents(muted);
     assert.equal(emitted.some(({ event }) => event.type === 'noteOn' || event.type === 'noteOff'), false);
     assert.deepEqual(pedal(emitted), pedal(baseline));

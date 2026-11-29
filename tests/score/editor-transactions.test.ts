@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { importClipScore } from '../../src/score/clip-source.js';
 import { importScoreDocument, inspectScoreDocument } from '../../src/score/document.js';
 import { createScoreEditor, createScoreOwnerEditor } from '../../src/score/editor.js';
-import { projectFromLeaf } from '../../src/score/project.js';
+import { projectFromLeaf, type ScoreOwnerDocument } from '../../src/score/project.js';
 import type { ScoreEdit } from '../../src/score/types.js';
 import { applyLeafScoreEdits, cutLeafScoreClipboard, pasteLeafScoreClipboard } from '../../src/score/leaf-transaction.js';
 import { annotatedScore } from './support/musicxml.js';
@@ -21,6 +22,33 @@ test('ready initialization rejects cancellation and owner changes before exposin
   await assert.rejects(stale, /owner changed/);
   assert.deepEqual((await createScoreEditor(initial)).snapshot(), initial);
 });
+
+for (const scope of ['leaf', 'project'] as const) {
+  test(`a ${scope} Clip refresh keeps its committed notes and bindings through undo and redo`, async () => {
+    const options = { title: 'Take', sourceEndBeat: 4 };
+    const initial = await importClipScore([{ pitch: 60, startTime: 0, duration: 1, velocity: 70 }], options);
+    const refreshed = await importClipScore([{ pitch: 64, startTime: 0, duration: 1, velocity: 90 }], options);
+    const editor = await createScoreOwnerEditor(scope === 'project' ? projectFromLeaf(initial.document) : initial.document);
+    const before = editor.snapshot(), sourceId = before.version === 3 ? before.sources[0]!.id : undefined;
+    const saved: ScoreOwnerDocument[] = [];
+    await editor.refreshSource(refreshed.document, sourceId, 0, async owner => { saved.push(structuredClone(owner)); }, {});
+    const committed = saved[0]!;
+    assert.equal(committed.revision, 1);
+    const leaf = committed.version === 3 ? committed.sources[0]!.document : committed;
+    assert.deepEqual(leaf.groups, [refreshed.group]);
+    assert.deepEqual(leaf.bindings, refreshed.document.bindings);
+
+    refreshed.group.sources[0]!.velocity = 31;
+    refreshed.group.id = 'changed-group';
+    refreshed.document.bindings[0]!.source.sourceId = 'changed-note';
+    assert.deepEqual(editor.snapshot(), committed);
+    const undone = await editor.undo(1);
+    assert.deepEqual(undone, { ...before, revision: 2 });
+    await assert.rejects(editor.refreshSource(initial.document, sourceId, 2, async () => { throw Error('save failed'); }, {}), /save failed/);
+    assert.deepEqual(editor.snapshot(), undone);
+    assert.deepEqual(await editor.redo(2), { ...committed, revision: 3 });
+  });
+}
 
 test('a pending batch leaves synchronous document, view, clipboard and history reads at the published revision', async () => {
   const editor = await createScoreEditor(importScoreDocument(annotatedScore));

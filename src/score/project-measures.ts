@@ -8,7 +8,7 @@ import { measureKey, type MeasureTimeline } from './measure-timeline.js';
 import { decimalText } from './rhythm-time.js';
 import { movement, setInitialDivisions } from './rhythm-xml.js';
 import { appendElement, childElements } from './xml.js';
-import { ScoreError, type ScoreProjectionVersion } from './types.js';
+import { ScoreError } from './types.js';
 
 export interface PlacedPart {
   occurrence: string;
@@ -22,7 +22,7 @@ export interface PlacedPart {
   address(id: string): string;
 }
 
-function spacer(part: Element, after: IndexedScoreMeasure, duration: Fraction, controlling: boolean, opening: IndexedScoreMeasure[] | undefined, barline: boolean, version: ScoreProjectionVersion, address: (id: string) => string) {
+function spacer(part: Element, after: IndexedScoreMeasure, duration: Fraction, controlling: boolean, opening: IndexedScoreMeasure[] | undefined, barline: boolean, address: (id: string) => string) {
   const gap = appendElement(part, 'measure'); gap.setAttribute('number', ''); gap.setAttribute('implicit', 'yes');
   if (!controlling) gap.setAttribute('non-controlling', 'yes');
   const divisions = new Fraction(duration.d);
@@ -30,17 +30,15 @@ function spacer(part: Element, after: IndexedScoreMeasure, duration: Fraction, c
   const inherited: Element[] = [];
   if (opening) {
     const attributes = childElements(gap, 'attributes')[0]!;
-    for (const value of measureDeclarations(opening, 0, true, version).values.values()) {
+    for (const value of measureDeclarations(opening, 0, true).values.values()) {
       if (!['time', 'staves', 'clef', 'staff-details'].includes(value.localName!)) continue;
-      const copy = version === 0 ? declarationCopy(value) : value.cloneNode(true) as Element;
-      if (version >= 1) {
-        for (const node of [copy, ...Array.from(copy.getElementsByTagName('*'))]) {
-          projectXmlReferences(node, address);
-          const id = node.getAttribute('id');
-          if (id) node.setAttribute('id', address(id));
-        }
-        inherited.push(copy);
+      const copy = value.cloneNode(true) as Element;
+      for (const node of [copy, ...Array.from(copy.getElementsByTagName('*'))]) {
+        projectXmlReferences(node, address);
+        const id = node.getAttribute('id');
+        if (id) node.setAttribute('id', address(id));
       }
+      inherited.push(copy);
       attributes.appendChild(copy);
     }
   }
@@ -51,11 +49,11 @@ function spacer(part: Element, after: IndexedScoreMeasure, duration: Fraction, c
 }
 
 /** Use the conductor's written bars through its ending, then continue its last complete meter. */
-function gapBarlines(reference: { measures: IndexedScoreMeasure[]; clock: MeasureTimeline }, parts: PlacedPart[], end: Fraction, version: ScoreProjectionVersion) {
+function gapBarlines(reference: { measures: IndexedScoreMeasure[]; clock: MeasureTimeline }, parts: PlacedPart[], end: Fraction) {
   const firstPart = reference.measures[0]?.partId, measures = reference.measures.filter(m => m.partId === firstPart);
   if (!measures.length) return [];
   const meters = new Set(parts.flatMap(part => part.measures.map(m => JSON.stringify(m.meterGroups))));
-  const final = measureDeclarations(measures, measures.length, false, version).time(1), period = completeMeterDuration(final);
+  const final = measureDeclarations(measures, measures.length, false).time(1), period = completeMeterDuration(final);
   if (meters.size !== 1 || !period || period.compare(0) <= 0) return [];
   const times = new Map<string, Fraction>();
   for (const measure of measures) {
@@ -79,14 +77,14 @@ function suppressRepeatedMeter(measure: Element, initial: ReturnType<typeof meas
 }
 
 /** At a new take the source re-enters with its own initial staff and reading context. */
-function reenter(measure: Element, source: IndexedScoreMeasure[], previous: IndexedScoreMeasure[],historicAttributes:boolean, version: ScoreProjectionVersion) {
-  const initial = measureDeclarations(source, 0, true, version), end = measureDeclarations(previous, previous.length, false, version);
+function reenter(measure: Element, source: IndexedScoreMeasure[], previous: IndexedScoreMeasure[]) {
+  const initial = measureDeclarations(source, 0, true), end = measureDeclarations(previous, previous.length, false);
   suppressRepeatedMeter(measure, initial, end);
   const attrs = measure.ownerDocument!.createElementNS(measure.namespaceURI, 'attributes');
   appendElement(attrs, 'divisions', decimalText(source[0]!.divisions));
   for (const key of new Set([...end.values.keys(), ...initial.values.keys()])) {
     const before = end.values.get(key), after = initial.values.get(key);
-    if (!before || after || historicAttributes && before.localName==='for-part') continue;
+    if (!before || after) continue;
     const kind = before.localName!, reset = appendElement(attrs, kind);
     if (before.hasAttribute('number')) reset.setAttribute('number', before.getAttribute('number')!);
     switch (kind) {
@@ -96,16 +94,16 @@ function reenter(measure: Element, source: IndexedScoreMeasure[], previous: Inde
       case 'clef': appendElement(reset, 'sign', 'G'); appendElement(reset, 'line', '2'); break;
       case 'for-part': appendElement(appendElement(reset,'part-transpose'),'chromatic','0'); break;
       case 'transpose': appendElement(reset, 'diatonic', '0'); appendElement(reset, 'chromatic', '0'); break;
-      case 'staff-details': appendElement(reset, 'staff-type', 'regular'); if (version === 0) appendElement(reset, 'staff-lines', '5'); break;
+      case 'staff-details': appendElement(reset, 'staff-type', 'regular'); break;
     }
   }
-  if (version >= 1) restoreStaffEntry(attrs, previous.at(-1)!.contexts.at(-1)!.staffSetups, writtenStaffDetails(source[0]!, true), version);
+  restoreStaffEntry(attrs, previous.at(-1)!.contexts.at(-1)!.staffSetups, writtenStaffDetails(source[0]!, true));
   measure.insertBefore(attrs, childElements(measure).find(value => !['print', 'bookmark', 'link'].includes(value.localName!)) ?? null);
   writeMeasureSetup(attrs,childElements(attrs));
 }
 
 /** Project beats and source measure numbers belong to distinct clocks when several takes share a staff. */
-export function placeProjectMeasures(parts: PlacedPart[], legacyBody: boolean, reference: { measures: IndexedScoreMeasure[]; clock: MeasureTimeline },historicAttributes=false, version: ScoreProjectionVersion = 2, channelResets = new Set<Element>()) {
+export function placeProjectMeasures(parts: PlacedPart[], reference: { measures: IndexedScoreMeasure[]; clock: MeasureTimeline }, channelResets: Set<Element>) {
   const writtenRows: {part:string; occurrence:string; index:number; at:Fraction; offset:Fraction; span:Fraction; traversal?:number}[] = [];
   const local = new Map<string, { occurrence: string; index: number; span: Fraction; includesMeasureEnd: boolean; window?: WrittenWindowMeasure }>();
   const display = new Map<string, { column: number; start: Fraction; end: Fraction; traversal?: number }[]>();
@@ -136,14 +134,14 @@ export function placeProjectMeasures(parts: PlacedPart[], legacyBody: boolean, r
     else for (const point of common) if (!anchors.has(point)) common.delete(point);
   }
   const longest = parts.reduce<MeasureTimeline | undefined>((clock, part) => !clock || part.clock.groups.length > clock.groups.length ? part.clock : clock, undefined);
-  const unchanged = legacyBody || lanes.size === parts.length && parts.every(part => placements.get(part)!.equals(0) && part.clock.groups.every((group, i) => {
+  const unchanged = lanes.size === parts.length && parts.every(part => placements.get(part)!.equals(0) && part.clock.groups.every((group, i) => {
     const matching = longest!.groups[i]!;
     return matching.start.equals(group.start) && matching.end.equals(group.end);
   }));
   const scoreEnd = parts.reduce((end, item) => {
     const finish = placements.get(item)!.add(item.clock.scoreEnd); return end.compare(finish) < 0 ? finish : end;
   }, new Fraction(0));
-  const grid = unchanged ? [] : gapBarlines(reference, parts, scoreEnd, version);
+  const grid = unchanged ? [] : gapBarlines(reference, parts, scoreEnd);
   const gridKeys = new Set(grid.map(at => at.toFraction()));
   const nativeMeasures = new Map(parts.map(part => [part, childElements(part.element, 'measure')]));
   const spacers = new Map<string, Element[]>();
@@ -155,7 +153,7 @@ export function placeProjectMeasures(parts: PlacedPart[], legacyBody: boolean, r
       while (gridIndex < grid.length && grid[gridIndex]!.compare(cursor) <= 0) gridIndex++;
       while (cursor.compare(until) < 0) {
         const line = grid[gridIndex], boundary = line && line.compare(until) <= 0 ? line : until;
-        const inherited = spacer(destination, next, boundary.sub(cursor), !column || common.has(cursor.toFraction()), !column ? opening : undefined, gridKeys.has(boundary.toFraction()) || boundary.equals(scoreEnd), version, ordered[0]!.address);
+        const inherited = spacer(destination, next, boundary.sub(cursor), !column || common.has(cursor.toFraction()), !column ? opening : undefined, gridKeys.has(boundary.toFraction()) || boundary.equals(scoreEnd), ordered[0]!.address);
         if (inherited.length) {
           const occurrence = ordered[0]!.occurrence, copies = spacers.get(occurrence) ?? [];
           copies.push(...inherited); spacers.set(occurrence, copies);
@@ -172,7 +170,7 @@ export function placeProjectMeasures(parts: PlacedPart[], legacyBody: boolean, r
         const controls = (placement:PlacedPart) => writtenControls(placement.measures, placement.clock).filter(control => !control.alternate);
         repeatWrittenControls(previous.element,copies[0]!,nativeMeasures.get(previous)!,{
           cursor:entry?.after??new Fraction(0), end:previous.clock.scoreEnd.sub(previous.clock.start(last)), divisions:entry?.divisions??last.divisions,
-        }, version >= 2 ? { previous:controls(previous), opening:controls(part), at:new Fraction(0), address:previous.address, channelResets } : undefined);
+        }, { previous:controls(previous), opening:controls(part), at:new Fraction(0), address:previous.address, channelResets });
       }
       for (const source of part.measures) {
         const copy = copies[source.measureIndex]!, start = placements.get(part)!.add(part.clock.start(source));
@@ -181,14 +179,12 @@ export function placeProjectMeasures(parts: PlacedPart[], legacyBody: boolean, r
             const opening = !column && !source.measureIndex;
             fill(start, source, part.measures);
             if (opening) {
-              const declarations = measureDeclarations(part.measures, 0, true, version);
+              const declarations = measureDeclarations(part.measures, 0, true);
               suppressRepeatedMeter(copy, declarations, declarations);
-              if (version >= 1) {
-                const spacerState = source.contexts.findLast(context => context.at.equals(0))!.staffSetups;
-                const setup = copy.ownerDocument!.createElementNS(copy.namespaceURI, 'attributes');
-                restoreStaffEntry(setup, spacerState, writtenStaffDetails(source, true), version);
-                if (setup.firstChild) copy.insertBefore(setup, childElements(copy).find(value => !['print','bookmark','link'].includes(value.localName!)) ?? null);
-              }
+              const spacerState = source.contexts.findLast(context => context.at.equals(0))!.staffSetups;
+              const setup = copy.ownerDocument!.createElementNS(copy.namespaceURI, 'attributes');
+              restoreStaffEntry(setup, spacerState, writtenStaffDetails(source, true));
+              if (setup.firstChild) copy.insertBefore(setup, childElements(copy).find(value => !['print','bookmark','link'].includes(value.localName!)) ?? null);
               for (const entry of childElements(copy)) {
                 if (['note','forward','backup'].includes(entry.localName!)) break;
                 if (entry.localName !== 'attributes') continue;
@@ -199,7 +195,7 @@ export function placeProjectMeasures(parts: PlacedPart[], legacyBody: boolean, r
               }
             }
           }
-          if (previous && !source.measureIndex) reenter(copy, part.measures, previous.measures,historicAttributes,version);
+          if (previous && !source.measureIndex) reenter(copy, part.measures, previous.measures);
           if (column && !common.has(start.toFraction())) copy.setAttribute('non-controlling', 'yes');
           else if (!column) copy.removeAttribute('non-controlling');
           destination.appendChild(copy);

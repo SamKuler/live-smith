@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFile } from 'node:fs/promises';
 import { importScoreDocument } from '../../../src/score/document.js';
 import { importPortableScore } from '../../../src/score/project.js';
 import { createScoreOwnerEditor } from '../../../src/score/editor.js';
@@ -8,7 +7,7 @@ import { indexScoreView } from '../../../src/score/index.js';
 import { scoreWorkspaceState } from '../../../src/score/workspace-state.js';
 import type { ScoreOwnerEdit } from '../../../src/score/types.js';
 import { scoreWorkspaceHarness } from './support/workspace.js';
-import { projectTieEndpoints, projectTieReadbackXml } from '../../score/support/project-tie-endpoints.js';
+import { projectTieEndpoints, projectTieReadbackXml, rebarTieProjectXml } from '../../score/support/project-tie-endpoints.js';
 import { publicationWindow } from '../../app/score/support/publication-window.js';
 import { readScoreDraft } from '../../../src/storage/score-drafts.js';
 
@@ -69,7 +68,7 @@ test('sounding search follows published readback through split heads and keeps t
 });
 
 test('project tie selection opens one read-only relationship while native deletion and history remain available',async t=>{
-  const xml=await readFile(new URL('../../score/fixtures/project-rebar-generated-tie-v2.musicxml',import.meta.url),'utf8');
+  const xml=await rebarTieProjectXml();
   const owner=importPortableScore(importScoreDocument(xml));assert.ok(owner.version===3);
   const editor=await createScoreOwnerEditor(owner), before=editor.snapshot();
   const commands:ScoreOwnerEdit[][]=[];

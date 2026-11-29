@@ -6,16 +6,16 @@ import { isToolMidiSnapshot, type ToolMidiSnapshot } from "../../tools/contracts
 import type { ParsedMidiArtifact } from "../../storage/midi-artifacts.js";
 import { InteractiveMidiError } from "./interactive-midi-error.js";
 
-export function validateInteractiveMidi(value: unknown, permanent = false, midiFile?: MidiFileSettings): { snapshot: ToolMidiSnapshot; bytes: Uint8Array } {
+export function validateInteractiveMidi(value: unknown, midiFile: MidiFileSettings, permanent = false): { snapshot: ToolMidiSnapshot; bytes: Uint8Array } {
   if (!isToolMidiSnapshot(value)) throw new InteractiveMidiError("output");
   if (permanent && !value.tracks.some(track => track.notes.length)) throw new Error("A saved MIDI artifact must contain at least one note.");
   try {
     if (value.tracks.some(track => !track.name.length || track.name.length > 120)) throw new InteractiveMidiError("output");
     const tracks = value.tracks;
-    const bytes = writeStandardMidi({ tracks, durationBeats: value.durationBeats, ...(midiFile ? { midiFile } : {}) });
+    const bytes = writeStandardMidi({ tracks, durationBeats: value.durationBeats, midiFile });
     // Read the actual encoded ticks so preview and persistence have one timing authority.
     const encoded = parseStandardMidi(bytes, { purpose: "artifact" });
-    const noteTracks = encoded.tracks.slice(midiFile?.globalEvents.length ? 1 : 0);
+    const noteTracks = encoded.tracks.slice(midiFile.globalEvents.length ? 1 : 0);
     const snapshot: ToolMidiSnapshot = { durationBeats: encoded.durationBeats,
       tracks: noteTracks.map((track, index) => ({ name: track.name!, channel: value.tracks[index]!.channel,
         notes: track.notes.map(note => ({ pitch: note.pitch, velocity: note.velocity,
@@ -45,7 +45,7 @@ export function finalizeInteractiveMidi(value: unknown, midiFile: MidiFileSettin
   const normalized = { ...value, tracks: value.tracks.map((track, index) => ({
     ...track, name: track.name.replace(/^\uFEFF+/u, "") || `Track ${index + 1}`,
   })) };
-  return validateInteractiveMidi(normalized, false, midiFile);
+  return validateInteractiveMidi(normalized, midiFile);
 }
 
 /** Inspect verified original bytes before projecting to the algorithm's note-only contract. */

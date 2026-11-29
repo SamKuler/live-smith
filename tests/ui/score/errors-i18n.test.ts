@@ -42,7 +42,7 @@ async function thrown(operation: () => unknown): Promise<Error> {
 }
 
 function blank(title = '') {
-  return createScoreDocument({ title, parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+  return createScoreDocument({ title, parts: [{ id: 'P1', name: 'Piano', presetId: 'treble-staff' }], measures: 1, meter: { beats: 4, beatType: 4 } });
 }
 
 function freeMeter(xml: string) {
@@ -66,7 +66,7 @@ test('insert-measures diagnostics identify the invalid boundary and free-meter d
 
 test('a MIDI-backed score edit localizes the nested pitch label and numeric range', async t => {
   const check = localization(t);
-  const bytes = writeStandardMidi({ tracks: [{ name: 'Phrase', channel: 1, notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 80 }] }], durationBeats: 4 });
+  const bytes = writeStandardMidi({ midiFile: { version: 1, ticksPerQuarterNote: 960, globalEvents: [] }, tracks: [{ name: 'Phrase', channel: 1, notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 80 }] }], durationBeats: 4 });
   const { document } = await importMidiScore(bytes, { title: 'MIDI pitch' });
   const editor = await createScoreEditor(document), noteId = inspectScoreDocument(document).notes.find(note => note.kind === 'pitched')!.id;
   const error = await thrown(async () => await editor.apply([{ type: 'set-pitch', noteId, pitch: { step: 'B', octave: 9 } }], 0));
@@ -104,7 +104,7 @@ test('score editing and import failures retain their meaning in both UI language
 });
 
 test('event transform diagnostics retain their selected-anchor meaning through the localized error formatter', async t => {
-  const check = localization(t), score = createScoreDocument({ title: 'Anchors', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], measures: 2, meter: { beats: 4, beatType: 4 } });
+  const check = localization(t), score = createScoreDocument({ title: 'Anchors', parts: [{ id: 'P1', name: 'Piano', presetId: 'treble-staff' }], measures: 2, meter: { beats: 4, beatType: 4 } });
   const notes = inspectScoreDocument(score).notes, editor = await createScoreEditor(score);
   const error = await thrown(async () => await editor.apply([{ type: 'transform-events', mode: 'copy', noteIds: [notes[0]!.id], anchorNoteId: notes[1]!.id, target: { partId: 'P1', measureIndex: 1, offset: '0' } }], 0));
   check(error, 'Choose an anchor inside the selected events.', '请选择选区内的定位音符。'); assert.deepEqual(editor.snapshot(), score);

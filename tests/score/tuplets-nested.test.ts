@@ -8,7 +8,7 @@ import {parseMusicXml} from '../../src/score/xml.js';
 
 const position={partId:'P',staff:1,voice:'1',measureIndex:0,offset:'0'};
 const eighth={value:'eighth',dots:0} as const;
-const blank=()=>createScoreDocument({title:'Groups',parts:[{id:'P',name:'Part',clef:'treble'}],measures:2,meter:{beats:4,beatType:4}});
+const blank=()=>createScoreDocument({title:'Groups',parts:[{id:'P',name:'Part',presetId: 'treble-staff'}],measures:2,meter:{beats:4,beatType:4}});
 test('nested creation, entry and independent ratio edits retain both bracket identities', async()=>{
   const editor=await createScoreEditor(blank());
   const groups=()=>markedTuplets(indexMusicXml(parseMusicXml(editor.snapshot().xml)).notes.values());
@@ -51,7 +51,7 @@ test('cross-measure triplet entry, resize and reopen retain exact beat positions
 });
 
 test('parallel same-number brackets keep each staff independent during input and nested creation',async()=>{
-  const score=createScoreDocument({title:'Piano',parts:[{id:'P',name:'P',clef:'grand'}],measures:1,meter:{beats:4,beatType:4}});
+  const score=createScoreDocument({title:'Piano',parts:[{id:'P',name:'P',presetId: 'piano'}],measures:1,meter:{beats:4,beatType:4}});
   const editor=await createScoreEditor(importScoreDocument(score.xml.replaceAll('<voice>2</voice>','<voice>1</voice>')));
   const group=async(staff:number,actual:number)=> (await editor.apply([{type:'create-tuplet',position:{...position,staff},actual,normal:2,unit:eighth}],editor.snapshot().revision)).tupletSelection!;
   const lower=await group(2,3),upper=await group(1,5);
@@ -146,29 +146,31 @@ test('nested rest input, set-duration and insert mode use the written member rat
 test('nested Clip retiming preserves the raw attack and release residuals and expression',async()=>{
   const {importClipScore}=await import('../../src/score/clip-source.js');
   const {clipEndpointResiduals}=await import('../../src/score/clip-validation.js');
-  const {clipBacking}=await import('./support/performance.js');
+  const {clipGroup}=await import('./support/performance.js');
   const seed=await createScoreEditor(blank());
   await seed.apply([{type:'create-tuplet',position,actual:5,normal:4,unit:eighth}],0);
   const inner=(await seed.apply([{type:'create-tuplet',position,actual:3,normal:2,unit:{value:'16th',dots:0}}],1)).tupletSelection!;
   const head=(await seed.apply([{type:'insert-event',position:{...position,offset:'2/15'},duration:{value:'16th',dots:0},content:{kind:'chord',notes:[{kind:'pitched',pitch:{step:'D',octave:4}}]}}],2)).selection[0]!;
   const score=importScoreDocument(seed.snapshot().xml);
   const imported=await importClipScore([{pitch:62,startTime:.14,duration:.14,velocity:87,releaseVelocity:43,probability:.8,velocityDeviation:2,muted:true}],{title:'Performance',sourceEndBeat:8});
-  const backing={...imported.clipSource,partId:'P',bindings:inspectScoreDocument(score).notes.map(n=>({noteId:n.id,sourceIds:n.id===head?[imported.clipSource.sources[0]!.id]:[]}))};
-  backing.endpointResiduals=clipEndpointResiduals(backing,indexMusicXml(parseMusicXml(score.xml)));
-  const editor=await createScoreEditor({...score,clipSource:backing});
+  const backing=imported.group;
+  const local=[{noteId:head,sourceId:backing.sources[0]!.id}];
+  backing.endpointResiduals=clipEndpointResiduals(backing.sources,backing.sourceOrigin,local,indexMusicXml(parseMusicXml(score.xml)));
+  const bindings=local.map(({noteId,sourceId})=>({noteId,source:{groupId:backing.id,sourceId}}));
+  const editor=await createScoreEditor({...score,groups:[backing],defaults:[{partId:'P',groupId:backing.id}],bindings});
   const result=await editor.apply([{type:'edit-tuplet',tupletId:inner,change:{kind:'ratio',actual:5,normal:2}}],0);
-  const after=clipBacking(result.document), source=after.sources[0]!;
+  const after=clipGroup(result.document), source=after.sources[0]!;
   assert.deepEqual(after.endpointResiduals,backing.endpointResiduals);
-  assert.deepEqual(after.bindings.find(b=>b.noteId===head),backing.bindings.find(b=>b.noteId===head));
+  assert.deepEqual(result.document.bindings.find(b=>b.noteId===head),bindings[0]);
   assert.deepEqual({...source,startTime:0,duration:0},{...backing.sources[0],startTime:0,duration:0});
   assert.ok(Math.abs(source.startTime-13/150)<1e-9);
   assert.ok(Math.abs(source.duration-13/150)<1e-9);
-  assert.deepEqual(clipBacking(await editor.undo(1)).sources,backing.sources);
+  assert.deepEqual(clipGroup(await editor.undo(1)).sources,backing.sources);
 });
 
 test('clipboard keeps independent tuplets that share both boundaries and their voice number',async()=>{
   const {parseScoreClipboard}=await import('../../src/score/clipboard-validation.js');
-  const doc=createScoreDocument({title:'Staff groups',parts:[{id:'P',name:'P',clef:'grand'}],measures:1,meter:{beats:4,beatType:4}});
+  const doc=createScoreDocument({title:'Staff groups',parts:[{id:'P',name:'P',presetId: 'piano'}],measures:1,meter:{beats:4,beatType:4}});
   const editor=await createScoreEditor(importScoreDocument(doc.xml.replaceAll('<voice>2</voice>','<voice>1</voice>')));
   for(const staff of [1,2])await editor.apply([{type:'create-tuplet',position:{...position,staff},actual:3,normal:2,unit:eighth}],editor.snapshot().revision);
   async function pitch(staff:number,offset:string,step:'C'|'D'){
@@ -257,17 +259,18 @@ test('an inner edit retains a tied outside attack and updates one Clip source re
   for(const [offset,value] of [['0','eighth'],['2/5','16th']] as const)ids.push((await seed.apply([{type:'insert-event',position:{...position,offset},duration:{value,dots:0},content:{kind:'chord',notes:[{kind:'pitched',pitch:{step:'D',octave:4}}]}}],seed.snapshot().revision)).selection[0]!);
   const {appendElement,child}=await import('../../src/score/xml.js'),xml=parseMusicXml(seed.snapshot().xml);
   for(const [i,id] of ids.entries()){const n=xml.getElementById(id)!,type=i?'stop':'start';appendElement(n,'tie').setAttribute('type',type);appendElement(child(n,'notations')??appendElement(n,'notations'),'tied').setAttribute('type',type);}
-  const {importClipScore}=await import('../../src/score/clip-source.js'),{clipEndpointResiduals}=await import('../../src/score/clip-validation.js'),{clipBacking}=await import('./support/performance.js');
-  const score=importScoreDocument(xml.toString()),{clipSource}=await importClipScore([{pitch:62,startTime:.01,duration:.54,velocity:91,releaseVelocity:43}],{title:'Tie'});
-  const backing={...clipSource,partId:'P',bindings:inspectScoreDocument(score).notes.map(n=>({noteId:n.id,sourceIds:ids.includes(n.id)?[clipSource.sources[0]!.id]:[]}))};
-  backing.endpointResiduals=clipEndpointResiduals(backing,indexMusicXml(parseMusicXml(score.xml)));
+  const {importClipScore}=await import('../../src/score/clip-source.js'),{clipEndpointResiduals}=await import('../../src/score/clip-validation.js'),{clipGroup}=await import('./support/performance.js');
+  const score=importScoreDocument(xml.toString()),{group:backing}=await importClipScore([{pitch:62,startTime:.01,duration:.54,velocity:91,releaseVelocity:43}],{title:'Tie'});
+  const local=ids.map(noteId=>({noteId,sourceId:backing.sources[0]!.id}));
+  backing.endpointResiduals=clipEndpointResiduals(backing.sources,backing.sourceOrigin,local,indexMusicXml(parseMusicXml(score.xml)));
+  const bindings=local.map(({noteId,sourceId})=>({noteId,source:{groupId:backing.id,sourceId}}));
   for(const [change,tail,release] of [[{kind:'ratio',actual:5,normal:2},'2/25',.49666666666666665],[{kind:'dissolve'},'1/5',.6166666666666667]] as const){
-    const editor=await createScoreEditor({...score,clipSource:backing});
+    const editor=await createScoreEditor({...score,groups:[backing],defaults:[{partId:'P',groupId:backing.id}],bindings});
     const result=await editor.apply([{type:'edit-tuplet',tupletId:inner,change}],0),index=indexMusicXml(parseMusicXml(result.document.xml));
     assert.deepEqual(ids.map(id=>{const n=index.notes.get(id)!;return [n.view.at,n.view.duration,child(n.element,'tie')?.getAttribute('type')];}),[['0','2/5','start'],['2/5',tail,'stop']]);
-    const after=clipBacking(result.document);assert.equal(after.sources.length,1);assert.deepEqual(after.endpointResiduals,backing.endpointResiduals);
+    const after=clipGroup(result.document);assert.equal(after.sources.length,1);assert.deepEqual(after.endpointResiduals,backing.endpointResiduals);
     assert.equal(after.sources[0]?.startTime,.01);assert.ok(Math.abs(after.sources[0]!.duration+.01-release)<1e-9);
-    assert.deepEqual(clipBacking(await editor.undo(1)).sources,backing.sources);
+    assert.deepEqual(clipGroup(await editor.undo(1)).sources,backing.sources);
   }
 });
 

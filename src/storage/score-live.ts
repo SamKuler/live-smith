@@ -4,9 +4,9 @@ import { isDeepStrictEqual } from 'node:util';
 import { Validator, type Schema } from '@cfworker/json-schema';
 import type { ScoreClipSnapshot } from '../live/score-binding.js';
 import type { ScoreOwnerDocument } from '../score/project.js';
-import { ScoreError, type LiveScoreSource, type ClipScoreSource, type ScoreDocument } from '../score/types.js';
+import { type LiveScoreSource, type ClipScoreSource, type ScoreDocument } from '../score/types.js';
 import { captureClipNote } from '../score/clip-validation.js';
-import { linkedPartCandidates, projectLinkedClip, resolveLinkedPart } from '../score/linked-clip-projection.js';
+import { projectLinkedClip } from '../score/linked-clip-projection.js';
 import { requireSafeStorageId } from './id.js';
 import { readScoreDraftInTransaction, SCORE_DRAFT_ROOT, ScoreDraftRevisionError, type ScoreDraftMutation } from './score-drafts.js';
 import { requireActiveStorageTransaction, withStorageTransaction, type StorageTransactionContext } from './persistence.js';
@@ -15,7 +15,7 @@ import { readStoredText, storedEntry, writeStoredBytes } from './sqlite.js';
 /** Saved identity is comparison evidence. A fresh explicit capture supplies runtime authority. */
 export interface ScoreLiveIdentity { song: string; track: string; parent: string; clip: string }
 export interface ScoreLiveBaseline {
-  projectKey?: string;
+  projectKey: string;
   identity: ScoreLiveIdentity;
   sourceRevision: number;
   documentRevision: number;
@@ -39,8 +39,8 @@ export interface ScoreLiveReceipt {
 }
 export interface ScoreLiveRecord {
   version: 1;
-  targetGroupId?: string;
-  targetPartId?: string;
+  targetGroupId: string;
+  targetPartId: string;
   baseline: ScoreLiveBaseline;
   pending?: ScoreLiveIntent;
   receipts: ScoreLiveReceipt[];
@@ -52,7 +52,19 @@ interface ScoreLiveDraftMutation extends ScoreDraftMutation {
 const integer: Schema = { type: 'integer', minimum: 0 };
 const identitySchema: Schema = { type: 'object', additionalProperties: false, required: ['song', 'track', 'parent', 'clip'],
   properties: Object.fromEntries(['song', 'track', 'parent', 'clip'].map(key => [key, { type: 'string' as const, pattern: '^\\d+$' }])) };
-const sourcesSchema: Schema = { type: 'array', items: { type: 'object', required: ['id', 'pitch', 'startTime', 'duration'], properties: { id: { type: 'string', minLength: 1 } } } };
+const noteProperties: Record<string, Schema> = {
+  pitch: { type: 'integer', minimum: 0, maximum: 127 },
+  startTime: { type: 'number' }, duration: { type: 'number', exclusiveMinimum: 0 },
+  velocity: { type: 'number' }, probability: { type: 'number' },
+  velocityDeviation: { type: 'number' }, releaseVelocity: { type: 'number' },
+  muted: { type: 'boolean' }, selected: { type: 'boolean' },
+};
+const requiredNote = ['pitch', 'startTime', 'duration'];
+const sourcesSchema: Schema = { type: 'array', items: {
+  type: 'object', additionalProperties: false, required: ['id', ...requiredNote],
+  properties: { ...noteProperties, id: { type: 'string', minLength: 1 },
+    originHash: {}, pressureKeys: {} },
+} };
 const snapshotSchema: Schema = { type: 'object', additionalProperties: false,
   required: ['clipName', 'trackName', 'location', 'notes', 'startTime', 'endTime', 'duration', 'startMarker', 'endMarker', 'loopStart', 'loopEnd', 'looping'],
   properties: { setTempo: { type: 'number' }, sceneTempo: { type: 'number' },
@@ -62,25 +74,32 @@ const snapshotSchema: Schema = { type: 'object', additionalProperties: false,
     { type: 'object', additionalProperties: false, required: ['kind', 'trackIndex', 'clipIndex'], properties: { kind: { const: 'arrangement' }, trackIndex: integer, clipIndex: integer } },
     { type: 'object', additionalProperties: false, required: ['kind', 'trackIndex', 'slotIndex'], properties: { kind: { const: 'session' }, trackIndex: integer, slotIndex: integer } },
     { type: 'object', additionalProperties: false, required: ['kind', 'trackIndex', 'laneIndex', 'laneName', 'clipIndex'], properties: { kind: { const: 'take-lane' }, trackIndex: integer, laneIndex: integer, laneName: { type: 'string' }, clipIndex: integer } },
-  ] }, notes: { type: 'array', items: { type: 'object' } }, looping: { type: 'boolean' },
+  ] }, notes: { type: 'array', items: { type: 'object', additionalProperties: false, required: requiredNote, properties: noteProperties } }, looping: { type: 'boolean' },
   ...Object.fromEntries(['startTime', 'endTime', 'duration', 'startMarker', 'endMarker', 'loopStart', 'loopEnd'].map(key => [key, { type: 'number' as const }])) } };
-const baselineSchema: Schema = { type: 'object', additionalProperties: false, required: ['identity', 'sourceRevision', 'documentRevision', 'snapshot', 'sources'], properties: {
+const baselineSchema: Schema = { type: 'object', additionalProperties: false, required: ['projectKey', 'identity', 'sourceRevision', 'documentRevision', 'snapshot', 'sources'], properties: {
   projectKey: { type: 'string', minLength: 1 }, identity: identitySchema, sourceRevision: integer, documentRevision: integer, snapshot: snapshotSchema, sources: sourcesSchema,
 } };
+const baselineValidator = new Validator(baselineSchema);
+function validateBaselineNotes(baseline: ScoreLiveBaseline) {
+  baseline.snapshot.notes.forEach(captureClipNote);
+  validateLiveScoreSources(baseline.sources);
+}
+export function validateScoreLiveBaseline(value: unknown): asserts value is ScoreLiveBaseline {
+  if (!baselineValidator.validate(value).valid) throw new Error('Saved Live score state is invalid.');
+  validateBaselineNotes(value as ScoreLiveBaseline);
+}
 const intentProperties: Record<string, Schema> = { operationId: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$' }, digest: { type: 'string', pattern: '^[a-f0-9]{64}$' }, documentRevision: integer };
-const validator = new Validator({ type: 'object', additionalProperties: false, required: ['version', 'baseline', 'receipts'], properties: {
+const validator = new Validator({ type: 'object', additionalProperties: false, required: ['version', 'targetGroupId', 'targetPartId', 'baseline', 'receipts'], properties: {
   version: { const: 1 }, targetGroupId: { type: 'string', minLength: 1 }, targetPartId: { type: 'string', minLength: 1 }, baseline: baselineSchema,
   pending: { type: 'object', additionalProperties: false, required: [...Object.keys(intentProperties), 'baseline', 'sources'], properties: { ...intentProperties, baseline: baselineSchema, sources: sourcesSchema, observed: snapshotSchema } },
   receipts: { type: 'array', items: { type: 'object', additionalProperties: false, required: [...Object.keys(intentProperties), 'status', 'eventRecorded'], properties: { ...intentProperties, status: { enum: ['applied', 'cancelled'] }, eventRecorded: { type: 'boolean' } } } },
 } });
-export function validateScoreLiveRecord(value: unknown): ScoreLiveRecord {
+function validateScoreLiveRecord(value: unknown): ScoreLiveRecord {
   if (!validator.validate(value).valid) throw new Error('Saved Live score state is invalid.');
   const record = value as ScoreLiveRecord;
-  for (const baseline of [record.baseline, ...(record.pending ? [record.pending.baseline] : [])]) {
-    baseline.snapshot.notes.forEach(captureClipNote);
-    validateLiveScoreSources(baseline.sources);
-  }
+  validateBaselineNotes(record.baseline);
   if (record.pending) {
+    validateBaselineNotes(record.pending.baseline);
     validateLiveScoreSources(record.pending.sources);
     record.pending.observed?.notes.forEach(captureClipNote);
     if (intentDigest(record.pending) !== record.pending.digest) throw new Error('Saved Live score intent changed.');
@@ -115,24 +134,6 @@ export function readScoreLiveRecordInDraft(transaction: StorageTransactionContex
   requireActiveStorageTransaction(transaction, directory);
   return read(directory, sessionId, draftId);
 }
-/** Retain the original native target before a structural edit removes a legacy capture's routing evidence. */
-export async function prepareRemovedClipRoute(transaction: StorageTransactionContext, directory: string, sessionId: string, draftId: string,
-  before: ScoreOwnerDocument, after: ScoreOwnerDocument) {
-  if (before.version === 3 || after.version === 3) return;
-  const record = await readScoreLiveRecordInDraft(transaction, directory, sessionId, draftId);
-  if (!record || record.targetPartId) return;
-  const group = record.targetGroupId ?? 'legacy-clip';
-  const original = linkedPartCandidates(before, group), remaining = new Set(linkedPartCandidates(after, group));
-  if (original.every(id => remaining.has(id))) return;
-  if (original.length === 1) {
-    const targetPartId = resolveLinkedPart(before, group);
-    return {key: key(sessionId, draftId), bytes: Buffer.from(JSON.stringify({...record, targetPartId})),
-      matches: (saved: ScoreLiveRecord | undefined) => saved?.targetPartId === targetPartId &&
-        (saved.targetGroupId ?? 'legacy-clip') === group && isDeepStrictEqual(saved.baseline.identity, record.baseline.identity)};
-  }
-  if (remaining.size === 1) throw new ScoreError('invalid-edit', 'The original Clip part is ambiguous. Capture the Clip in a new draft to change these parts.');
-}
-
 export async function prepareLeafClipRefresh(transaction: StorageTransactionContext, directory: string, sessionId: string, draftId: string, before: ScoreLiveBaseline, baseline: ScoreLiveBaseline) {
   const record = await readScoreLiveRecordInDraft(transaction,directory,sessionId,draftId);
   if (!record || record.pending || record.receipts.some(r=>!r.eventRecorded) || !isDeepStrictEqual(record.baseline,before)) throw new ScoreDraftRevisionError();
@@ -164,17 +165,17 @@ export function withScoreLiveRecord<T>(directory: string, sessionId: string, dra
 export function readScoreLiveRecord(directory: string, sessionId: string, draftId: string, options: ScoreLiveDraftMutation = {}) {
   return withScoreLiveRecord(directory, sessionId, draftId, options, record => record);
 }
-export function matchesCapturedScoreClip(saved: ScoreLiveBaseline, capture: ScoreLiveBaseline, projectKey: string) {
+export function matchesCapturedScoreClip(saved: ScoreLiveBaseline, capture: Pick<ScoreLiveBaseline, 'identity'>, projectKey: string) {
   return saved.projectKey === projectKey && isDeepStrictEqual(saved.identity, capture.identity);
 }
-export async function captureScoreLiveBaseline(directory: string, sessionId: string, draftId: string, baseline: ScoreLiveBaseline, options: ScoreDraftMutation & { targetGroupId?: string; targetPartId?: string } = {}) {
+export async function captureScoreLiveBaseline(directory: string, sessionId: string, draftId: string, baseline: ScoreLiveBaseline, options: ScoreDraftMutation & { targetGroupId: string; targetPartId: string }) {
   return withStorageTransaction(directory, async transaction => {
     const draft = await readScoreDraftInTransaction(transaction, directory, sessionId, draftId, options);
     if (draft.document.version === 3) throw new ScoreDraftRevisionError();
-    const existing = await read(directory, sessionId, draftId), targetGroupId = options.targetGroupId ?? 'legacy-clip';
-    const targetPartId = resolveLinkedPart(draft.document, targetGroupId, options.targetPartId);
+    const existing = await read(directory, sessionId, draftId);
+    const { targetGroupId, targetPartId } = options;
     if (existing) {
-      if ((existing.targetGroupId ?? 'legacy-clip') !== targetGroupId || resolveLinkedPart(draft.document, targetGroupId, existing.targetPartId) !== targetPartId || !isDeepStrictEqual(existing.baseline, baseline)) throw new ScoreDraftRevisionError();
+      if (existing.targetGroupId !== targetGroupId || existing.targetPartId !== targetPartId || !isDeepStrictEqual(existing.baseline, baseline)) throw new ScoreDraftRevisionError();
       return existing;
     }
     if (draft.document.revision !== baseline.documentRevision || !isDeepStrictEqual(await projectLinkedClip(draft.document, targetGroupId, targetPartId), baseline.sources)) throw new ScoreDraftRevisionError();
@@ -196,9 +197,7 @@ export async function beginScoreLiveIntent(directory: string, sessionId: string,
     const document = options.acceptedDraft?.document ?? draft.document;
     if (record.pending || record.receipts.some(receipt => !receipt.eventRecorded) || !isDeepStrictEqual(record.baseline, intent.baseline) ||
       intent.documentRevision < record.baseline.documentRevision || document.revision !== intent.documentRevision) throw new ScoreDraftRevisionError();
-    const groupId = record.targetGroupId ?? 'legacy-clip';
-    const partId = resolveLinkedPart(document, groupId, record.targetPartId);
-    if (!isDeepStrictEqual(await projectLinkedClip(document, groupId, partId, options.signal), intent.sources)) throw new ScoreDraftRevisionError();
+    if (!isDeepStrictEqual(await projectLinkedClip(document, record.targetGroupId, record.targetPartId, options.signal), intent.sources)) throw new ScoreDraftRevisionError();
     options.assertCurrent?.();
     return write(directory, sessionId, draftId, { ...record, pending: intent }, options);
   });

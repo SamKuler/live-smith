@@ -10,11 +10,10 @@ import { boundPartChannels, declaredInstrumentChannels, instrumentPort, partInst
 import { eventPorts, performanceNotes } from './midi-performance.js';
 import { playbackBindingMembers, playbackBindingKey } from './playback-bindings.js';
 import { mixedPartRoutes, mixedRouteAllocation, reservePartRecordings, type PlaybackRoute } from './mixed-part-route.js';
-import type { transactionPerformance } from './performance-groups.js';
-import type { ScorePerformanceGroup } from './types.js';
+import type { ScoreDocument, ScorePerformanceGroup } from './types.js';
 
 export interface RoutedPeer { route: PlaybackRoute; noteIds: string[] }
-export type RoutingSnapshot = () => ReturnType<typeof transactionPerformance>;
+export type RoutingSnapshot = () => Pick<ScoreDocument, 'groups' | 'bindings'>;
 
 /** Read receiving tracks and first-use channel reservations without projecting unrelated MIDI expressions. */
 export function rhythmRouteTable(index: ReturnType<typeof indexMusicXml>, groups: readonly ScorePerformanceGroup[], defaults: ReadonlyMap<string, string>,

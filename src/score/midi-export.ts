@@ -8,7 +8,6 @@ import { joinPlaybackTies } from './playback-ties.js';
 import { indexPlaybackTies, tieNumber } from './ties.js';
 import { allocatePlaybackLanes, declaredInstrumentChannels } from './playback-routing.js';
 import { soundInstruction, unsupportedPlayback } from './playback-diagnostic.js';
-import { scorePerformanceView } from './performance-groups.js';
 import { notationMidiTickGrid } from './midi-tick-grid.js';
 import Fraction from 'fraction.js';
 import { uiMessage, type UiMessageDescriptor } from '../i18n/ui-message.js';
@@ -140,8 +139,7 @@ export async function exportScoreMidi(document: import('./project.js').ScoreOwne
   const partIds = namedScoreLayout(document.layouts, options.layoutId).partIds;
   const playback = { ...(signal ? { signal } : {}), ...(partIds ? { parts: new Set(partIds) } : {}) };
   if (document.version === 3) return exportProjectMidi(document, playback);
-  const validated = scorePerformanceView(document);
-  if (validated.groups.length) return exportMixedScoreMidi(validated, playback);
+  if (document.groups.length) return exportMixedScoreMidi(document, playback);
   return exportXmlScoreMidi(document, playback);
 }
 
@@ -159,10 +157,10 @@ function* prepareXmlPlayback(document: ScoreDocument, options: ScorePlaybackOpti
   const clock = measureTimeline(index);
   const events = yield* sourceEvents(index.measures, clock, selectedParts, {
     signal, projection, mixed, includeTempo: !options.omitTempo, includeMeter: !projection && options.projectMeter !== 'omit',
-    meterPart: options.projectMeter === 'primary' || document.version===2 && document.meterPlayback==='primary-part' ? index.view.parts[0]?.id : undefined,
+    meterPart: options.projectMeter === 'primary' || document.meterPlayback==='primary-part' ? index.view.parts[0]?.id : undefined,
   });
   const changes = instrumentPatchesByPart(events);
-  const {channels,occupied}=declaredInstrumentChannels(partList,boundPartChannels(document.version===2?document.groups:[]),!projection, selectedParts, changes);
+  const {channels,occupied}=declaredInstrumentChannels(partList,boundPartChannels(document.groups),!projection, selectedParts, changes);
   for (const part of childElements(partList, 'score-part')) {
     const id = part.getAttribute('id')!;
     if (!selectedParts.has(id)) continue;
@@ -185,7 +183,7 @@ function* prepareXmlPlayback(document: ScoreDocument, options: ScorePlaybackOpti
 export function* playbackMapSteps(document: ScoreDocument, index: ReturnType<typeof indexMusicXml>, events: SourceEvent[], mixed: boolean, signal: AbortSignal | undefined, clock: MeasureTimeline) {
   const itinerary = yield* playbackItinerarySteps(clock, signal);
   let maps = events.filter(value => value.event?.type === 'setTempo' || value.event?.type === 'timeSignature');
-  if(document.version===2 && document.meterPlayback) {
+  if(document.meterPlayback) {
     const primary=index.view.parts[0]!.id;
     const route=document.defaults.find(d=>d.partId===primary), group=document.groups.find(g=>g.id===route?.groupId);
     if(group?.kind==='midi' && !group.routing) {
@@ -201,7 +199,7 @@ export function* playbackMapSteps(document: ScoreDocument, index: ReturnType<typ
       }
     }
   }
-  if (mixed && document.version === 2 && !document.meterPlayback && document.meterProjections?.length) {
+  if (mixed && !document.meterPlayback && document.meterProjections?.length) {
     const current = projectedMeterMaps(document.xml);
     const signature = (value: { at: string; numerator: number; denominator: number }) => JSON.stringify([value.at,value.numerator,value.denominator]);
     const projected = new Map(document.meterProjections.map(projection => {
@@ -217,7 +215,7 @@ export function* xmlPlaybackSteps(document: ScoreDocument, options: ScorePlaybac
   const unavailableReleases = inspection?.unavailable;
   const { signal } = options;
   const { index, instruments, events, eventsByPart, occupied, itinerary, clock, maps } = yield* prepareXmlPlayback(document, options, !!mixed, projection, inspection);
-  const bindings = indexPlaybackBindings(document.version === 2 ? document.bindings : [], index);
+  const bindings = indexPlaybackBindings(document.bindings, index);
   const playbackNotes = [...index.notes.values()].filter(note => !note.alternate && (!note.view.grace || !note.view.cue));
   const notesByPart = new Map<string, IndexedScoreNote[]>(index.view.parts.map(part => [part.id, []]));
   for (const note of playbackNotes) notesByPart.get(note.view.partId)!.push(note);

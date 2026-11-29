@@ -11,15 +11,14 @@ export interface MidiWriteTrack {
   notes: readonly Pick<NoteDescription, "pitch" | "startTime" | "duration" | "velocity">[];
 }
 
-const PPQ = 960;
 interface NoteEvent { tick: number; pitch: number; velocity: number; off: boolean }
 
-/** Writes SMF format 1. Omitted settings preserve the legacy 960 PPQN byte encoding. */
+/** Writes SMF format 1 at the supplied resolution. */
 export function writeStandardMidi(input: {
   tracks: readonly MidiWriteTrack[];
   durationBeats: number;
   signal?: AbortSignal;
-  midiFile?: MidiFileSettings;
+  midiFile: MidiFileSettings;
 }): Uint8Array {
   throwIfAborted(input.signal);
   if (!Number.isFinite(input.durationBeats) || input.durationBeats <= 0 || input.durationBeats > 100_000 ||
@@ -27,9 +26,8 @@ export function writeStandardMidi(input: {
     throw invalid("Choose 1–32 MIDI tracks and a positive duration of at most 100000 beats.");
   }
   const midiFile = input.midiFile;
-  if (midiFile !== undefined && !isMidiFileSettings(midiFile)) throw invalid("Invalid MIDI file timing settings.");
-  const ppq = midiFile?.ticksPerQuarterNote ?? PPQ;
-  const globals = midiFile?.globalEvents ?? [];
+  if (!isMidiFileSettings(midiFile)) throw invalid("Invalid MIDI file timing settings.");
+  const { ticksPerQuarterNote: ppq, globalEvents: globals } = midiFile;
   const trackCount = input.tracks.length + Number(globals.length > 0);
   if (trackCount > 32) throw invalid("MIDI output including its tempo map may contain at most 32 tracks.");
   const endTick = Math.round(input.durationBeats * ppq);

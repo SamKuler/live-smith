@@ -3,7 +3,6 @@ import { compressMusicXml } from '../../src/score/mxl-export.js';
 import { importScoreFile } from '../../src/score/files.js';
 import { importClipScore } from '../../src/score/clip-source.js';
 import { exportScoreMidi } from '../../src/score/midi-export.js';
-import { scorePerformanceView } from '../../src/score/performance-groups.js';
 import { DEFAULT_SCORE_PAGE } from '../../src/score/layouts.js';
 import { layoutXml } from '../../src/score/layout-xml.js';
 import assert from 'node:assert/strict';
@@ -16,7 +15,7 @@ import type { ScoreLayout } from '../../src/score/types.js';
 import { prepareScoreEngraving } from '../../src/ui/client/score/binding.js';
 
 const auto: ScoreLayout = {id:'full-score',name:'Score',multiMeasureRests:{splitBefore:[]}};
-const duo = () => createScoreDocument({title:'Duo',parts:[{id:'A',name:'Cello',clef:'bass'},{id:'B',name:'Viola',clef:'treble'}],measures:7,meter:{beats:4,beatType:4}});
+const duo = () => createScoreDocument({title:'Duo',parts:[{id:'A',name:'Cello',presetId: 'bass-staff'},{id:'B',name:'Viola',presetId: 'treble-staff'}],measures:7,meter:{beats:4,beatType:4}});
 function counts(xml:string) {
   return childElements(parseMusicXml(xml,true).documentElement!,'part').map(part => childElements(part,'measure').flatMap((measure,i) =>
     Array.from(measure.getElementsByTagName('multiple-rest')).map(mark=>[i,Number(mark.textContent)])));
@@ -99,7 +98,7 @@ test('full and standalone parts restore native styles and generated attributes, 
 });
 test('V2 performance and V3 occurrence sources survive folded MusicXML and MXL round trips',async()=>{
   const clip=await importClipScore([{pitch:60,startTime:0,duration:1,velocity:87},{pitch:67,startTime:24,duration:1,velocity:91}],{title:'Flute',sourceEndBeat:28});
-  const leaf=scorePerformanceView(clip.document), partId=inspectScoreDocument(leaf).parts[0]!.id;
+  const leaf=structuredClone(clip.document), partId=inspectScoreDocument(leaf).parts[0]!.id;
   leaf.layouts=[{...auto,multiMeasureRests:{splitBefore:[{partId,measureIndex:3}]}}];
   const project=projectFromLeaf(leaf);
   assert.notEqual(project.layouts![0]!.multiMeasureRests!.splitBefore[0]!.partId,partId);
@@ -163,7 +162,7 @@ test('portable rest baselines retain comments and processing instructions at the
 });
 
 test('indented native staff rest styles, comments and processing instructions roundtrip through saved automatic layouts',async()=>{
-  const grand=createScoreDocument({title:'Grand',parts:[{id:'P',name:'Piano',clef:'grand'}],measures:3,meter:{beats:4,beatType:4}});
+  const grand=createScoreDocument({title:'Grand',parts:[{id:'P',name:'Piano',presetId: 'piano'}],measures:3,meter:{beats:4,beatType:4}});
   const native=(staff:number)=>'<measure-style number="'+staff+'"><multiple-rest use-symbols="yes">2</multiple-rest></measure-style>';
   for (const sequence of [
     [native(1),native(2)],['<!-- first staff -->',native(1),'<?engraver pen?>','<!-- between staff styles -->',native(2),'<!-- after styles -->'],

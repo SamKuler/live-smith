@@ -9,6 +9,7 @@ import { handleAgentRequest, type AgentModelTurnRequester } from "../../../src/a
 import { runtimeProfileForSavedProfile } from "../../../src/app/model/model-request.js";
 import { listSessionArtifacts, selectSessionArtifact } from "../../../src/app/session/session-artifacts.js";
 import type { DirectApiProfile } from "../../../src/model/profile.js";
+import { parseStandardMidi } from "../../../src/attachments/midi.js";
 import { createHostAbortController } from "../../../src/runtime/host.js";
 import { appendSessionEvent, loadSessionEvents, type SessionEvent } from "../../../src/storage/events.js";
 import { inspectMidiArtifacts, midiArtifactVersion, readMidiArtifact, saveMidiArtifact } from "../../../src/storage/midi-artifacts.js";
@@ -78,6 +79,8 @@ test("ordinary chat authors multitrack MIDI in an empty read-only Session and in
   const saved = await readMidiArtifact(h.directory, h.session.id, ref);
   assert.deepEqual(saved.artifact.source, { kind: "model", profileId: "profile", model: "model" });
   assert.equal(saved.artifact.toolName, "save_midi_artifact");
+  assert.equal(parseStandardMidi(saved.bytes).ticksPerQuarterNote, 960);
+  assert.deepEqual(saved.parsed.timing, { tempoEventCount: 0, timeSignatureEventCount: 0 });
   assert.equal(saved.parsed.durationBeats, 8, "the saved artifact keeps its trailing silence");
   assert.deepEqual(saved.parsed.parts.map((part) => part.notes), authored().tracks.map((track) => track.notes));
   const candidates = await listSessionArtifacts(h.input);

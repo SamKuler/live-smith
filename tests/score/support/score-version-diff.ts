@@ -2,7 +2,6 @@ import { importScoreDocument, inspectScoreDocument } from '../../../src/score/do
 import { applyLeafScoreEdits } from '../../../src/score/leaf-transaction.js';
 import { createScoreOwnerEditor } from '../../../src/score/editor.js';
 import { DEFAULT_SCORE_PAGE } from '../../../src/score/layouts.js';
-import { scorePerformanceView } from '../../../src/score/performance-groups.js';
 import { appendScoreSource, projectFromLeaf, scoreOwnerView } from '../../../src/score/project.js';
 
 export function scoreVersionDiffLeafFixture() {
@@ -61,7 +60,7 @@ export async function scoreNotationDiffProjectFixture() {
   const before = editor.snapshot();
   if (before.version !== 3 || !before.timing?.tempo?.length) throw new Error('Expected a saved project tempo');
   const updated = await createScoreOwnerEditor({ ...before, title: 'Final Trio',
-    sources: [{ ...before.sources[0]!, document: scorePerformanceView(importScoreDocument(leaf.after.xml.replace('Trio', 'Source &lt;final&gt;'))) }] });
+    sources: [{ ...before.sources[0]!, document: structuredClone(importScoreDocument(leaf.after.xml.replace('Trio', 'Source &lt;final&gt;'))) }] });
   await updated.apply([
     { type: 'set-layout', layout: { id: 'reading', name: 'Final & <part>', partIds: [partId], breaks: [],
       page: { ...DEFAULT_SCORE_PAGE, orientation: 'landscape' }, multiMeasureRests: { splitBefore: [] } } },

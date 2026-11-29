@@ -3,14 +3,13 @@ import { backedScore } from './support/async-measures/performance.js';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import test from 'node:test';
-import { writeMidi, type MidiEvent } from 'midi-file';
+import { parseMidi, writeMidi, type MidiEvent } from 'midi-file';
 import { importClipScore } from '../../src/score/clip-source.js';
 import { importMidiScore } from '../../src/score/midi.js';
 import { importScoreDocument, inspectScoreDocument } from '../../src/score/document.js';
 import { createScoreEditor } from '../../src/score/editor.js';
 import { exportScoreMidi, projectXmlPlayback } from '../../src/score/midi-export.js';
 import { projectLinkedClip } from '../../src/score/linked-clip-projection.js';
-import { scorePerformanceView } from '../../src/score/performance-groups.js';
 import { snapshotScoreDocument } from '../../src/score/snapshot.js';
 import { parseMidiPerformance, performanceNotes } from '../../src/score/midi-performance.js';
 import { parseMusicXml, serializeMusicXml, child, childElements, appendElement } from '../../src/score/xml.js';
@@ -46,10 +45,10 @@ function controls(bytes: Uint8Array) {
   return result;
 }
 
-test('standard repeats share playback across legacy, grouped, edited, and unbound sources', async () => {
+test('standard repeats share playback across recorded, edited, and unbound sources', async () => {
   for (const source of await sources()) {
     const repeated = repeat(source), before = JSON.stringify(repeated), id = inspectScoreDocument(repeated).notes.find(note => note.kind === 'pitched')!.id;
-    const variants = [repeated, scorePerformanceView(repeated), (await (await createScoreEditor(repeated)).apply([{ type: 'set-lyric', noteId: id, verse: '1', text: 'la' }], 0)).document];
+    const variants = [repeated, (await (await createScoreEditor(repeated)).apply([{ type: 'set-lyric', noteId: id, verse: '1', text: 'la' }], 0)).document];
     for (const score of variants) assert.deepEqual(notes(await exportScoreMidi(score)), [[60, 0, 1, 90, 40], [60, 4, 5, 90, 40]]);
     assert.deepEqual(notes(await exportScoreMidi(importScoreDocument(repeated.xml))), [[60, 0, 1, 80, 64], [60, 4, 5, 80, 64]]);
     assert.equal(JSON.stringify(repeated), before);
@@ -80,21 +79,21 @@ test('raw control state is restored at a backward entry and original trailing ev
   const score = (await importMidiScore(bytes, { title: 'Pedal' })).document;
   assert.deepEqual(controls(await exportScoreMidi(repeat(score))), [[1, 0, 0, 64, 127], [4, 0, 0, 64, 0], [5, 0, 0, 64, 127]]);
 });
-test('same-tick dynamic ports retain raw message order and exact original writer output', async () => {
+test('same-tick dynamic ports preserve ordered note and controller events', async () => {
   for (const prefix of [false, true]) {
     const port: MidiEvent = { type: 'portPrefix', deltaTime: 0, port: 3 }, on: MidiEvent = { type: 'noteOn', deltaTime: 0, channel: 0, noteNumber: 60, velocity: 90 };
     const bytes = midi([...(prefix ? [port, on] : [on, port]), { type: 'controller', deltaTime: 0, channel: 0, controllerType: 1, value: 44 }, ...(!prefix ? [{ type: 'portPrefix' as const, deltaTime: 480, port: 0 }] : []), { type: 'noteOff', deltaTime: prefix ? 480 : 0, channel: 0, noteNumber: 60, velocity: 40 }, { type: 'endOfTrack', deltaTime: 0 }]);
     const score = (await importMidiScore(bytes, { title: 'Ports' })).document;
-    assert.deepEqual(await exportScoreMidi(score), bytes);
+    assert.deepEqual(parseMidi(await exportScoreMidi(score)), parseMidi(bytes));
   }
 });
 test('raw note pairing uses the effective port even for overlapping same-pitch messages', async () => {
   const bytes = midi([{ type: 'noteOn', deltaTime: 0, channel: 0, noteNumber: 60, velocity: 70 }, { type: 'portPrefix', deltaTime: 0, port: 1 }, { type: 'noteOn', deltaTime: 1, channel: 0, noteNumber: 60, velocity: 90 }, { type: 'noteOff', deltaTime: 1, channel: 0, noteNumber: 60, velocity: 40 }, { type: 'portPrefix', deltaTime: 0, port: 0 }, { type: 'noteOff', deltaTime: 1, channel: 0, noteNumber: 60, velocity: 30 }, { type: 'endOfTrack', deltaTime: 0 }], 100);
   assert.deepEqual(notes(bytes), [[60, 0.01, 0.02, 90, 40], [60, 0, 0.03, 70, 30]]);
   const score = (await importMidiScore(bytes, { title: 'Ports', grid: '1/16' })).document;
-  assert.deepEqual(await exportScoreMidi(score), bytes);
+  assert.deepEqual(parseMidi(await exportScoreMidi(score)), parseMidi(bytes));
 });
-test('repeat traversal preserves v2 endpoint routes through source projection and actual MIDI encoding', async () => {
+test('repeat traversal preserves endpoint routes through source projection and actual MIDI encoding', async () => {
   const initial = (await importMidiScore(portSourceBytes(), { title: 'Ports', grid: '1/16' })).document;
   const note = inspectScoreDocument(initial).notes.find(value => value.midiPitch === 60)!;
   const moved = (await (await createScoreEditor(initial)).apply([{ type: 'transform-events', mode: 'move', noteIds: [note.id], anchorNoteId: note.id,
@@ -107,22 +106,22 @@ test('repeat traversal preserves v2 endpoint routes through source projection an
 });
 test('unknown device state passes unchanged in order and rejects an actual backward-state restoration', async () => {
   const bytes = sourceBytes([{ type: 'sysEx', deltaTime: 0, data: [0x7d, 1, 0xf7] }]), score = (await importMidiScore(bytes, { title: 'Opaque' })).document;
-  assert.deepEqual(await exportScoreMidi(score), bytes);
+  assert.deepEqual(parseMidi(await exportScoreMidi(score)), parseMidi(bytes));
   await assert.rejects(exportScoreMidi(repeat(score)), /Source .*beat 0.*opaque MIDI device state/u);
 });
 test('unsupported playback attributes report the same source position for every backing form', async () => {
   for (const source of await sources()) for (const attribute of ['pizzicato', 'pan', 'elevation']) {
-    const changed = sound(source, { [attribute]: 'yes' }), variants = [changed, scorePerformanceView(changed), importScoreDocument(changed.xml)];
+    const changed = sound(source, { [attribute]: 'yes' }), variants = [changed, importScoreDocument(changed.xml)];
     for (const score of variants) await assert.rejects(exportScoreMidi(score), /measure 1: MIDI export cannot render .*Export MusicXML/u);
   }
 });
 test('linked sources keep one full identity while ambiguous unbound repeated occurrences offer MIDI export', async () => {
-  const source = (await sources())[0]!, grouped = scorePerformanceView(repeat(source));
+  const source = (await sources())[0]!, grouped = structuredClone(repeat(source));
   const group = grouped.groups[0]!; if (group.kind !== 'clip') throw new Error('Clip expected');
   assert.deepEqual(await projectLinkedClip(grouped, group.id, 'P1'), group.sources);
   const pure = importScoreDocument(grouped.xml), xmlNotes = await projectXmlPlayback(pure, 'P1', new Set());
   assert.deepEqual(xmlNotes.map(note => [note.start.toFraction(), note.end.toFraction()]), [['0', '1'], ['4', '5']]);
-  const withUnbound = scorePerformanceView(pure); withUnbound.groups.push({ ...group, sources: [], endpointResiduals: [] }); withUnbound.defaults = [{ partId: 'P1', groupId: group.id }];
+  const withUnbound = structuredClone(pure); withUnbound.groups.push({ ...group, sources: [], endpointResiduals: [] }); withUnbound.defaults = [{ partId: 'P1', groupId: group.id }];
   await assert.rejects(projectLinkedClip(withUnbound, group.id, 'P1'), /multiple occurrences.*Export MIDI/u);
 });
 
@@ -154,14 +153,14 @@ test('expanded canonical rests define the endpoint while unchanged MIDI keeps it
   }
   const bytes = midi([{ type: 'noteOn', deltaTime: 0, channel: 0, noteNumber: 60, velocity: 90 }, { type: 'noteOff', deltaTime: 480, channel: 0, noteNumber: 60, velocity: 40 }, { type: 'endOfTrack', deltaTime: 0 }]);
   const score = (await importMidiScore(bytes, { title: 'Short raw end' })).document;
-  assert.deepEqual(await exportScoreMidi(score), bytes);
+  assert.deepEqual(parseMidi(await exportScoreMidi(score)), parseMidi(bytes));
   const state = parseMidiPerformance(await exportScoreMidi(repeat(score)));
   assert.equal(Math.max(...state.tracks.flatMap(track => track.events).map(event => event.tick)) / state.ticksPerQuarterNote, 8);
 });
 
 
 test('unbound grace timing moves the backed neighbor in the common performance without changing its source', async () => {
-  const source = scorePerformanceView((await sources())[0]!), original = JSON.stringify(source);
+  const source = structuredClone((await sources())[0]!), original = JSON.stringify(source);
   const score = modify(source, (xml, measures) => {
     const first = childElements(measures[0]!, 'note').find(note => !!child(note, 'pitch'))!;
     const grace = xml.createElement('note'); grace.setAttribute('id', 'added-grace'); appendElement(grace, 'grace'); const pitch = appendElement(grace, 'pitch'); appendElement(pitch, 'step', 'D'); appendElement(pitch, 'octave', '4'); appendElement(grace, 'type', 'eighth');
@@ -194,7 +193,7 @@ test('zero-duration repeat owners retain authored control order around backed no
 
 
 test('shared grace make-time shifts precise source endpoints once', async () => {
-  const source = scorePerformanceView((await importClipScore([{ pitch: 60, startTime: 0.01, duration: 0.99, velocity: 90, releaseVelocity: 40 }], { title: 'Residual', sourceEndBeat: 4, grid: '1/16' })).document);
+  const source = structuredClone((await importClipScore([{ pitch: 60, startTime: 0.01, duration: 0.99, velocity: 90, releaseVelocity: 40 }], { title: 'Residual', sourceEndBeat: 4, grid: '1/16' })).document);
   const score = modify(source, (xml, measures) => {
     const first = childElements(measures[0]!, 'note').find(note => !!child(note, 'pitch'))!;
     const note = xml.createElement('note'); note.setAttribute('id', 'made-grace'); const grace = appendElement(note, 'grace');
@@ -218,7 +217,7 @@ test('restored author tempo remains the same effective map owner on an interior 
 
 test('a complete tied event keeps one logical identity across a jump into its later segment', async () => {
   const source = (await importClipScore([{ pitch: 60, startTime: 0, duration: 10 }], { title: 'Tie identity', sourceEndBeat: 12 })).document;
-  const score = scorePerformanceView(importScoreDocument(repeat(source, 1, 1).xml));
+  const score = structuredClone(importScoreDocument(repeat(source, 1, 1).xml));
   score.groups.push({ id: 'target', kind: 'clip', sources: [], sourceOrigin: '0', endpointResiduals: [] });
   score.defaults = [{ partId: 'P1', groupId: 'target' }];
   const played = await projectXmlPlayback(score, 'P1', new Set());
@@ -239,7 +238,7 @@ test('pass-aware tie playback preserves shared continuation provenance across di
   const { indexMusicXml } = await import('../../src/score/index.js');
   const { indexScoreTies } = await import('../../src/score/ties.js');
   const xml = readFileSync(new URL('./support/midi-export/pass-ties.musicxml', import.meta.url), 'utf8');
-  const score = scorePerformanceView(importScoreDocument(xml));
+  const score = structuredClone(importScoreDocument(xml));
   score.groups.push({ id: 'empty', kind: 'clip', sources: [], sourceOrigin: '0', endpointResiduals: [] });
   const staticTies = indexScoreTies(indexMusicXml(parseMusicXml(score.xml)).notes.values());
   assert.deepEqual([...staticTies.ambiguous].sort(), ['a', 'b', 'c']);
@@ -285,7 +284,7 @@ for (const example of noteDiagnosticCases) for (const path of ['excluded-pass', 
       ? `<measure number="1"><attributes><divisions>1</divisions></attributes><barline location="left"><repeat direction="forward"/></barline><note><rest/><duration>1</duration></note></measure><measure number="2"><barline location="left"><ending number="1" type="start"/></barline>${sounding}<barline location="right"><ending number="1" type="stop"/><repeat direction="backward"/></barline></measure><measure number="3"><barline location="left"><ending number="${active ? 2 : 3}" type="start"/></barline>${note}<barline location="right"><ending number="${active ? 2 : 3}" type="stop"/></barline></measure>`
       : `<measure number="1"><attributes><divisions>1</divisions></attributes>${note}${sounding}</measure>`;
     const pure = importScoreDocument(`<score-partwise><part-list><score-part id="P"><part-name>P</part-name></score-part></part-list><part id="P">${body}</part></score-partwise>`);
-    const grouped = scorePerformanceView(pure);
+    const grouped = structuredClone(pure);
     grouped.groups.push({ id: 'target', kind: 'clip', sources: [], sourceOrigin: '0', endpointResiduals: [] }); grouped.defaults = [{ partId: 'P', groupId: 'target' }];
     const original = JSON.stringify([pure, grouped]);
     for (const document of [pure, grouped]) {

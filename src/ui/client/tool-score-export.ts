@@ -10,16 +10,17 @@ export interface ToolScoreExportRequest extends ScoreExportOptions {
 export function resolveToolScore(state: InteractiveToolState, request: ToolScoreExportRequest): { data: MidiPianoRollData; title: string } {
   if (state.tool.id !== request.toolId || (state.input?.ref.id ?? null) !== request.inputId || (state.result?.resultId ?? null) !== request.resultId)
     throw new Error('The MIDI preview changed. Export the score again.');
+  const source = state.result ?? state.input;
   const midi = request.side === 'result' ? state.result?.output : state.result ? state.result.input : state.input?.midi;
   const track = midi?.tracks[request.partIndex];
-  if (!midi || !track) throw new Error('Choose a MIDI part to export.');
-  const midiFile = state.result ? state.result.midiFile : state.input?.midiFile;
+  if (!source || !midi || !track) throw new Error('Choose a MIDI part to export.');
+  const { midiFile } = source;
   return {
     title: `${request.side === 'original' ? state.input?.label ?? state.tool.name : state.tool.name}${track.name ? ` · ${track.name}` : ''}`,
     data: { notes: track.notes, durationBeats: midi.durationBeats, sourceTrackIndex: request.partIndex,
-      ...(midiFile ? { notationTiming: { ticksPerQuarterNote: midiFile.ticksPerQuarterNote,
+      notationTiming: { ticksPerQuarterNote: midiFile.ticksPerQuarterNote,
         timeSignatures: midiFile.globalEvents.flatMap(event => event.type === 'time_signature'
-          ? [{ tick: event.tick, sourceTrackIndex: 0, numerator: event.numerator, denominatorPower: event.denominatorPower }] : []) } } : {}) },
+          ? [{ tick: event.tick, sourceTrackIndex: 0, numerator: event.numerator, denominatorPower: event.denominatorPower }] : []) } },
   };
 }
 export async function exportToolScore(readState: () => InteractiveToolState, request: ToolScoreExportRequest, signal?: AbortSignal): Promise<void> {

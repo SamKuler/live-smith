@@ -6,7 +6,6 @@ import { createScoreEditor, createScoreOwnerEditor } from '../../../src/score/ed
 import { importMidiScore } from '../../../src/score/midi.js';
 import { performanceNotes } from '../../../src/score/midi-performance.js';
 import { exportScoreMidi } from '../../../src/score/midi-export.js';
-import { scorePerformanceView } from '../../../src/score/performance-groups.js';
 import type { ScoreProjectV3 } from '../../../src/score/project.js';
 import { parseMusicXml } from '../../../src/score/xml.js';
 
@@ -37,7 +36,7 @@ test('a split MIDI tie keeps the inherited port across intervening prefix change
     editor = await createScoreEditor(doc);
   const tie = inspectScoreDocument(doc).annotations.find((a) => a.kind === 'tie')!;
   const result = await editor.apply([{ type: 'delete-annotation', annotationId: tie.id }], 0);
-  const group = scorePerformanceView(result.document).groups[0]!;
+  const group = structuredClone(result.document).groups[0]!;
   assert.ok(group.kind === 'midi');
   assert.deepEqual(
     performanceNotes(group.performance).map((n) => [n.port, n.startTick, n.endTick]),
@@ -129,7 +128,7 @@ function crop(sourceStart = '1', sourceEnd = '3') {
     version: 3,
     title: 'Crop',
     revision: 0,
-    sources: [{ id: 'take', document: scorePerformanceView(doc), originalId: 'file' }],
+    sources: [{ id: 'take', document: structuredClone(doc), originalId: 'file' }],
     occurrences: [{ id: 'visit', sourceId: 'take', sourceStart, sourceEnd }],
   };
   return createScoreOwnerEditor(project);

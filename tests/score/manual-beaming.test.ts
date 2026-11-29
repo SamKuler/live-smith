@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { writeMidi, type MidiEvent } from 'midi-file';
 import { importMidiScore } from '../../src/score/midi.js';
-import { scorePerformanceView } from '../../src/score/performance-groups.js';
 import { importScoreDocument, inspectScoreDocument } from '../../src/score/document.js';
 import { createScoreEditor, createScoreOwnerEditor } from '../../src/score/editor.js';
 import { exportScoreMidi } from '../../src/score/midi-export.js';
@@ -127,7 +126,7 @@ test('MIDI-backed beaming preserves original endpoints, source identities and MI
   const editor=await createScoreEditor(initial);
   const notes=inspectScoreDocument(initial).notes.filter(n=>n.kind==='pitched').map(n=>n.id);
   await editor.apply([{type:'set-beaming',noteIds:notes,change:{kind:'group'}}],0);
-  const before=scorePerformanceView(initial), after=scorePerformanceView(editor.snapshot());
+  const before=structuredClone(initial), after=structuredClone(editor.snapshot());
   assert.deepEqual(after.groups,before.groups); assert.deepEqual(after.bindings,before.bindings);
   assert.deepEqual(await exportScoreMidi(editor.snapshot()),await exportScoreMidi(initial));
 });

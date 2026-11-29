@@ -1,4 +1,5 @@
 import { readLeafDraft as readScoreDraft } from '../../score/support/leaf-storage.js';
+import { midiGroup } from '../../score/support/performance.js';
 import { readScoreLiveRecord } from '../../../src/storage/score-live.js';
 import { scorePublicationHost, takeLanePublicationHost, score, playedNote } from '../../live/support/score-publication-host.js';
 import { scoreEditFixture } from '../../live/support/score-edit.test-harness.js';
@@ -7,7 +8,6 @@ import { LiveMutationQueue } from '../../../src/app/live-mutation-queue.js';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { once } from 'node:events';
-import { readFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { StatementSync } from 'node:sqlite';
 import { setImmediate } from 'node:timers/promises';
@@ -21,7 +21,6 @@ import { importScoreFile } from '../../../src/score/files.js';
 import { exportScoreOwnerXml, importPortableScore, scoreOwnerView } from '../../../src/score/project.js';
 import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
 import { parseMidiPerformance } from '../../../src/score/midi-performance.js';
-import { scorePerformanceView } from '../../../src/score/performance-groups.js';
 import { writeStandardMidi } from '../../../src/attachments/midi-writer.js';
 import { readScoreOriginal, listScoreDrafts, readScoreDraft as readStoredScoreDraft } from '../../../src/storage/score-drafts.js';
 import { saveScoreArtifact } from '../../../src/storage/score-artifacts.js';
@@ -32,7 +31,7 @@ import { interceptStoredWrites } from '../../storage/support/sqlite-fault-test-h
 import { channelUrl, connectScoreWindow, scoreWindowFixture, waitForScore } from './support/window-fixture.js';
 import { annotatedScore } from '../../score/support/musicxml.js';
 import { fragmentTuningProject } from '../../score/support/fragment-tuning.js';
-import { clarinetLayoutProject, clarinetScore, historicalProjectFile, mixedPitchBoundaryProject } from './support/transposing-score.js';
+import { clarinetLayoutProject, clarinetScore, mixedPitchBoundaryProject, transposingProject } from './support/transposing-score.js';
 
 const pitchEdit = (noteId: string, step = 'F') => [{ type: 'set-pitch', noteId, pitch: { step, octave: 4 } }];
 const selected = (state: ReturnType<Awaited<ReturnType<typeof createScoreWindowState>>['snapshot']>) => ({ draftId: state.draft.id, expectedRevision: state.workspace.document.revision });
@@ -192,17 +191,8 @@ test('opening a project outside both full-score pitch ranges preserves the curre
   const initial = await h.state.importFile('Clarinet.musicxml', original);
   const changed = await channel.call('edit', { ...selected(initial), edits: pitchEdit('clarinet', 'E') });
   const draftIds = (await listScoreDrafts(h.directory, h.session.id)).map(draft => draft.id);
-  const owner = mixedPitchBoundaryProject(), bytes = historicalProjectFile(owner);
-  const url = new URL(h.bridge.url); url.pathname = '/import';
-  const response = await fetch(url, { method: 'POST', body: bytes, headers: {
-    Origin: url.origin, 'Content-Type': 'application/octet-stream', 'X-Score-Filename': 'Wind.musicxml',
-  } });
-  assert.equal(response.status, 400);
-  const failure = await response.json() as { error: Parameters<typeof formatUiMessage>[0]; state: typeof changed };
+  const owner = mixedPitchBoundaryProject();
   const diagnostic = /Written: Note \S*concert-limit .*Concert: Note \S*written-limit /;
-  assert.match(formatUiMessage(failure.error), diagnostic);
-  assert.deepEqual(failure.state.draft, changed.draft);
-  assert.deepEqual(failure.state.workspace, changed.workspace);
   const artifact = await saveScoreArtifact(h.directory, h.session.id, { document: owner, label: 'Wind duet', source: { kind: 'editor' } });
   const denied = await channel.request('open_artifact', { artifactId: artifact.id });
   assert.match(formatUiMessage(denied.error!), diagnostic);
@@ -215,13 +205,11 @@ test('opening a project outside both full-score pitch ranges preserves the curre
   assert.equal(inspectScoreDocument(undone.workspace.document).notes[0]!.midiPitch, 60);
 });
 
-for (const scenario of ['unplaced', 'cropped'] as const) test(`the historical ${scenario} source file restores its source graph and original bytes`, async t => {
+for (const scenario of ['unplaced', 'cropped'] as const) test(`the current ${scenario} MusicXML export restores its source graph and original bytes`, async t => {
   const h = await scoreWindowFixture(t), channel = await connectScoreWindow(h.bridge.url, h.configuration.instanceId);
   await channel.call('state'); await h.bridge.ready;
-  // These MusicXML files were exported by the original project implementation.
-  const file = `legacy-${scenario}-source.musicxml`;
-  const fixture = scenario === 'cropped' ? '../../score/fixtures/cropped-transposing-project-v3.musicxml' : `./support/fixtures/${file}`;
-  const bytes = await readFile(new URL(fixture, import.meta.url));
+  const file = `${scenario}-source.musicxml`;
+  const bytes = Buffer.from(exportScoreOwnerXml(transposingProject(scenario)));
   const url = new URL(h.bridge.url); url.pathname = '/import';
   const response = await fetch(url, { method: 'POST', body: Uint8Array.from(bytes), headers: {
     Origin: url.origin, 'Content-Type': 'application/octet-stream', 'X-Score-Filename': file,
@@ -343,7 +331,7 @@ test('HTTP and socket admission reject foreign authority and malformed envelopes
 
 test('actual MIDI upload retains its original while invalid imports preserve the active score', async t => {
   const h = await scoreWindowFixture(t);
-  const bytes = Buffer.from(writeStandardMidi({ durationBeats: 4, tracks: [{ name: 'Piano', channel: 1, notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 90 }] }] }));
+  const bytes = Buffer.from(writeStandardMidi({ midiFile: { version: 1, ticksPerQuarterNote: 960, globalEvents: [] }, durationBeats: 4, tracks: [{ name: 'Piano', channel: 1, notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 90 }] }] }));
   const url = new URL(h.bridge.url); url.pathname = '/import';
   const headers = { Origin: url.origin, 'Content-Type': 'application/octet-stream', 'X-Score-Filename': encodeURIComponent('Piano 🎵.mid') };
   for (const override of [{ Origin: 'https://foreign.example' }, { Origin: '' }]) {
@@ -356,7 +344,8 @@ test('actual MIDI upload retains its original while invalid imports preserve the
   assert.deepEqual(original!.bytes, Buffer.from(bytes)); assert.equal(original!.metadata.name, 'Piano 🎵.mid');
   assert.equal(inspectScoreDocument(snapshot.workspace.document).notes.some(note => note.midiPitch === 60), true);
   assert.deepEqual(Object.keys(snapshot.workspace.document).sort(), ['format', 'pitchView', 'revision', 'version', 'xml']);
-  assert.equal(Object.hasOwn((await readScoreDraft(h.directory, h.session.id, snapshot.draft.id)).document, 'midi'), true);
+  const stored = (await readScoreDraft(h.directory, h.session.id, snapshot.draft.id)).document;
+  assert.deepEqual(midiGroup(stored).performance, parseMidiPerformance(bytes));
   for (const [name, body] of [['empty.xml', Buffer.alloc(0)], ['invalid.xml', Buffer.from('<score-partwise/>')]] as const) {
     const invalid = await fetch(url, { method: 'POST', headers: { ...headers, 'X-Score-Filename': name }, body });
     assert.equal(invalid.status, 400); const reply = await invalid.json() as { state: typeof snapshot };
@@ -403,7 +392,7 @@ test('original download preserves imported XML bytes and its filename after nota
   assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes); assert.deepEqual(h.state.snapshot(), before);
   const wrong = new URL(url); wrong.searchParams.set('token', 'foreign'); assert.equal((await fetch(wrong)).status, 403);
   const stale = new URL(url); stale.pathname = '/original/other_draft'; assert.equal((await fetch(stale)).status, 400);
-  await h.state.operate('create', { title: 'New', kind: 'piano', measures: 1, meter: { beats: 4, beatType: 4 } });
+  await h.state.operate('create', { title: 'New', parts: ['piano'], measures: 1, meter: { beats: 4, beatType: 4 } });
   assert.equal((await fetch(url)).status, 400);
 });
 
@@ -424,7 +413,7 @@ test('abandoning a MIDI download cancels its projection without closing the edit
 
 test('notation download selects the same layout and pitch view without packaging performance backing', async t => {
   const h = await scoreWindowFixture(t);
-  const midi = writeStandardMidi({ durationBeats: 4, tracks: [{ name: 'Rhythm', channel: 1, notes: [{ pitch: 72, startTime: 0.13, duration: 1.37, velocity: 77 }] }] });
+  const midi = writeStandardMidi({ midiFile: { version: 1, ticksPerQuarterNote: 960, globalEvents: [] }, durationBeats: 4, tracks: [{ name: 'Rhythm', channel: 1, notes: [{ pitch: 72, startTime: 0.13, duration: 1.37, velocity: 77 }] }] });
   const imported = await h.state.importFile('Rhythm.mid', midi);
   const project = await h.state.importFile('Clarinet.musicxml', Buffer.from(clarinetScore), selected(imported));
   const clarinet = inspectScoreDocument(project.workspace.document).parts.find(part => part.name === 'B-flat Clarinet')!;
@@ -453,9 +442,10 @@ test('notation download selects the same layout and pitch view without packaging
   const visibleNotes = (document: typeof view) => inspectScoreDocument(document).notes.map(({ pitch, midiPitch }) => [pitch, midiPitch]);
   assert.deepEqual(visibleNotes(view), visibleNotes(portable));
   const importedView = importPortableScore(view), importedPortable = importPortableScore(portable);
-  assert.ok(importedView.version === 1);
+  assert.ok(importedView.version === 2);
+  assert.deepEqual(importedView.groups, []);
   assert.ok(importedPortable.version === 3);
-  const performance = importedPortable.sources.flatMap(source => scorePerformanceView(source.document).groups).find(group => group.kind === 'midi');
+  const performance = importedPortable.sources.flatMap(source => source.document.groups).find(group => group.kind === 'midi');
   assert.ok(performance);
   assert.deepEqual(performance.performance, parseMidiPerformance(midi));
 
@@ -746,7 +736,7 @@ test('binary append keeps both source files on one versioned score and exports b
     return fetch(url, { method: 'POST', body: Uint8Array.from(bytes), headers: { ...headers, 'X-Score-Filename': encodeURIComponent(name),
       ...(revision !== undefined ? { 'X-Score-Draft': id!, 'X-Score-Revision': String(revision) } : {}) } });
   };
-  const midi = Buffer.from(writeStandardMidi({ durationBeats: 6, tracks: [{ name: 'Keys', channel: 1, notes: [{ pitch: 60, startTime: 0.1, duration: .83, velocity: 74 }] }] }));
+  const midi = Buffer.from(writeStandardMidi({ midiFile: { version: 1, ticksPerQuarterNote: 960, globalEvents: [] }, durationBeats: 6, tracks: [{ name: 'Keys', channel: 1, notes: [{ pitch: 60, startTime: 0.1, duration: .83, velocity: 74 }] }] }));
   const imported = await upload('/import', 'Music.mid', midi); assert.equal(imported.status, 200);
   const first = h.state.snapshot(), id = first.draft.id;
   const common = inspectScoreDocument(first.workspace.document).notes.find(n => n.kind === 'pitched')!;
@@ -799,7 +789,7 @@ test('binary append keeps both source files on one versioned score and exports b
 
 test('MXL download binds the selected revision and layout while preserving the imported original', async t => {
   const h = await scoreWindowFixture(t);
-  const score = createScoreDocument({ title: '合奏', parts: [{ id: 'V', name: 'Violin', clef: 'treble' }, { id: 'C', name: 'Cello', clef: 'bass' }], measures: 2, meter: { beats: 3, beatType: 4 } });
+  const score = createScoreDocument({ title: '合奏', parts: [{ id: 'V', name: 'Violin', presetId: 'violin' }, { id: 'C', name: 'Cello', presetId: 'cello' }], measures: 2, meter: { beats: 3, beatType: 4 } });
   const original = Buffer.from(score.xml), imported = await h.state.importFile('ensemble.musicxml', original);
   await h.state.operate('edit', { ...selected(imported), edits: [{ type: 'set-layout', layout: { id: 'cello', name: '大提琴', partIds: ['C'] } }] });
   const before = h.state.snapshot(), url = new URL(h.bridge.url); url.pathname = '/export/mxl';

@@ -5,7 +5,6 @@ import { createScoreOwnerEditor } from '../../src/score/editor.js';
 import { importMidiScore } from '../../src/score/midi.js';
 import { exportScoreMidi } from '../../src/score/midi-export.js';
 import { occurrencePlayback } from '../../src/score/occurrence-playback.js';
-import { scorePerformanceView } from '../../src/score/performance-groups.js';
 import type { ScoreProjectV3 } from '../../src/score/project.js';
 
 test('compact visits re-enter retained MIDI controls and preserve exact endpoints on the source grid',async () => {
@@ -19,7 +18,7 @@ test('compact visits re-enter retained MIDI controls and preserve exact endpoint
   ]]}));
   const source = (await importMidiScore(bytes,{title:'Keys'})).document;
   const window = {sourceStart:'0',sourceEnd:'3',playLength:'5',repeatFrom:'1'};
-  const project: ScoreProjectV3 = {format:'score-project',version:3,revision:0,title:'Keys',sources:[{id:'keys',document:scorePerformanceView(source)}],occurrences:[{id:'phrase',sourceId:'keys',...window}]};
+  const project: ScoreProjectV3 = {format:'score-project',version:3,revision:0,title:'Keys',sources:[{id:'keys',document:structuredClone(source)}],occurrences:[{id:'phrase',sourceId:'keys',...window}]};
   const editor = await createScoreOwnerEditor(project);
   const exportBytes = await exportScoreMidi(editor.snapshot());
   const midi = parseMidi(exportBytes), ppq = midi.header.ticksPerBeat!;

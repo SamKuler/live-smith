@@ -216,7 +216,7 @@ export async function createInteractiveWindowState(options: InteractiveToolAutho
           const saved = await (method === 'save' ? instance.save(id) : instance.recover(id));
           const result = { artifactRef: saved.artifact.id, runId: saved.runId };
           const receipt = method === 'recover' ? await interactiveStorage(() => readToolRunReceipt(options.storageDirectory, options.sessionId, id)) : undefined;
-          if (!closed && current === generation) { unresolvedRunId = undefined; if (receipt) state.result = { resultId: id, input: receipt.input, output: validateInteractiveMidi(receipt.output, true, receipt.midiFile).snapshot, ...(receipt.midiFile ? { midiFile: receipt.midiFile } : {}), parameters: receipt.parameters, seed: receipt.seed, saved: result }; else if (state.result?.resultId === id) state.result.saved = result; state.status = 'saved'; notify(true); }
+          if (!closed && current === generation) { unresolvedRunId = undefined; if (receipt) state.result = { resultId: id, input: receipt.input, output: validateInteractiveMidi(receipt.output, receipt.midiFile, true).snapshot, midiFile: receipt.midiFile, parameters: receipt.parameters, seed: receipt.seed, saved: result }; else if (state.result?.resultId === id) state.result.saved = result; state.status = 'saved'; notify(true); }
           return { ...result, receiptStatus: saved.receiptStatus };
         } catch (error) { if (!closed && current === generation) { state.status = 'error'; if (isStorageCommitOutcomeUnknownError(error)) unresolvedRunId = id; notify(); } if (isStorageCommitOutcomeUnknownError(error)) throw new InteractiveSaveUnknownError(id); throw error; }
       }

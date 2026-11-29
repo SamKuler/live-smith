@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { gunzipSync } from 'node:zlib';
 import test from 'node:test';
 import { importScoreDocument } from '../../src/score/document.js';
 import { createScoreOwnerEditor } from '../../src/score/editor.js';
@@ -11,10 +9,9 @@ import { parseMidiPerformance, performanceNotes } from '../../src/score/midi-per
 import { compressMusicXml } from '../../src/score/mxl-export.js';
 import { exportScoreOwnerXml, importPortableScore, projectFromLeaf, scoreOwnerView } from '../../src/score/project.js';
 import { resetsStaffTuning } from '../../src/score/staff-tuning.js';
-import { child, childElements, parseMusicXml, scoreProjectFields, serializeMusicXml, xmlAddressOwners, xmlReferenceTokens } from '../../src/score/xml.js';
+import { child, childElements, parseMusicXml, serializeMusicXml, xmlAddressOwners, xmlReferenceTokens } from '../../src/score/xml.js';
 
 const open = (xml: string) => importPortableScore(importScoreDocument(xml));
-const oldXml = readFileSync(new URL('./fixtures/portable-capo-unversioned.musicxml', import.meta.url), 'utf8');
 const tuning = (line: string, step: string) => `<staff-tuning line="${line}"><tuning-step>${step}</tuning-step><tuning-octave>4</tuning-octave></staff-tuning>`;
 const patch = (fields: string) => `<attributes><staff-details>${fields}</staff-details></attributes>`;
 const note = (id: string) => `<note id="${id}"><pitch><step>E</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><notations><technical><string>1</string><fret>0</fret></technical></notations></note>`;
@@ -29,14 +26,11 @@ function repeat(owner: ReturnType<typeof project>) {
 }
 const details = (xml: string) => Array.from(parseMusicXml(xml, true).getElementsByTagName('staff-details'));
 const tuningOf = (xml: string) => [...indexScoreView({ xml }, true).notes.values()].map(item => item.tuning && [...item.tuning]);
-function envelope(xml: string) {
-  const doc = parseMusicXml(xml, true), field = scoreProjectFields(doc.documentElement!)[0]!;
-  return { doc, field, data: JSON.parse(gunzipSync(Buffer.from(field.textContent!.slice('gzip-base64:'.length), 'base64')).toString()) };
-}
-
-test('old full TAB project reopens, current joins restore sparse strings and capo, and edited MIDI uses the shared source', async () => {
-  const owner = open(oldXml);
-  assert.ok(owner.version === 3);
+test('a repeated TAB take restores sparse tuning and capo, and its source edit drives both MIDI passes', async () => {
+  const owner = repeat(project([
+    patch('<staff-lines>6</staff-lines>' + tuning('6','E')) + note('entry'),
+    patch(tuning('1','D') + '<capo>2</capo>') + note('return').replace('<step>E</step>','<step>F</step><alter>1</alter>'),
+  ]));
   const xml = exportScoreOwnerXml(owner), reset = details(xml).filter(resetsStaffTuning);
   assert.equal(reset.length, 1);
   assert.equal(child(reset[0]!, 'capo')?.textContent, '0');
@@ -44,7 +38,6 @@ test('old full TAB project reopens, current joins restore sparse strings and cap
   assert.deepEqual(states[0], states[2]);
   assert.deepEqual(states[1], states[3]);
   assert.deepEqual([states[2]?.[0], states[2]?.[5]], [64, undefined]);
-  assert.deepEqual(envelope(xml).data.projectionVersion, 2);
   const reopened = importPortableScore(importScoreFile(compressMusicXml(Buffer.from(xml)), 'guitar.mxl'));
   assert.deepEqual(reopened, owner);
   const editor = await createScoreOwnerEditor(reopened), heads = [...indexScoreView(editor.documentView(), true).notes.values()];
@@ -56,14 +49,10 @@ test('old full TAB project reopens, current joins restore sparse strings and cap
     else if (edit === 'drop-zero') node.removeChild(child(node, 'capo')!);
     else child(node, 'capo')!.textContent = '4';
     const leaf = open(serializeMusicXml(document));
-    assert.equal(leaf.version, 1);
+    assert.equal(leaf.version, 2);
     assert.deepEqual(tuningOf(scoreOwnerView(leaf).xml), tuningOf(serializeMusicXml(document)));
   }
-  for (const unknown of [0, 3, null, '1']) {
-    const { doc, field, data } = envelope(xml);
-    field.textContent = JSON.stringify({ ...data, projectionVersion: unknown });
-    assert.equal(open(serializeMusicXml(doc)).version, 1);
-  }
+
 });
 
 test('a repeated source and a single window crossing a backward repeat restore its implicit five lines', () => {
@@ -105,23 +94,21 @@ test('a cropped declaration merges native numeric lines while preserving same-na
   assert.deepEqual(open(xml), owner);
 });
 
-test('an external TAB pitch edit uses its declared generation and reopens for current edits', async () => {
-  const prior = readFileSync(new URL('./fixtures/portable-capo-pitch-unversioned.musicxml', import.meta.url), 'utf8');
-  const body = parseMusicXml(prior, true);
-  body.getElementsByTagName('step')[0]!.textContent = 'F';
-  const owner = open(serializeMusicXml(body));
-  assert.ok(owner.version === 3);
-  assert.equal(child(details(owner.sources[0]!.document.xml)[0]!, 'capo')?.textContent, '+002');
-  const current = parseMusicXml(exportScoreOwnerXml(open(prior)), true);
+test('an external TAB pitch edit reconciles only when it agrees with the source capo and fret', async () => {
+  const owner = project([
+    patch('<staff-lines>6</staff-lines>' + tuning('6','E') + '<capo>+002</capo>') +
+      note('attack').replace('<step>E</step>', '<step>G</step><alter>1</alter>').replace('<fret>0', '<fret>2'),
+  ]);
+  const current = parseMusicXml(exportScoreOwnerXml(owner), true);
   current.getElementsByTagName('step')[0]!.textContent = 'F';
-  assert.equal(open(serializeMusicXml(current)).version, 1);
+  assert.equal(open(serializeMusicXml(current)).version, 2);
   current.getElementsByTagName('fret')[0]!.textContent = '0';
   const currentEdit = open(serializeMusicXml(current));
   assert.ok(currentEdit.version === 3);
   assert.deepEqual(indexScoreView(currentEdit.sources[0]!.document).view.notes.map(n => [n.midiPitch, n.tab?.fret]), [[66,0]]);
-  const editor = await createScoreOwnerEditor(owner);
+  assert.equal(child(details(currentEdit.sources[0]!.document.xml)[0]!, 'capo')?.textContent, '+002');
+  const editor = await createScoreOwnerEditor(currentEdit);
   const original = indexScoreView(editor.documentView(), true).view.notes[0]!;
-  assert.deepEqual([original.midiPitch, original.tab], [66, { string: 1, fret: 2 }]);
   const result = await editor.apply([{ type: 'set-pitch', noteId: original.id, pitch: { step: 'G', octave: 4 } }], 0);
   assert.equal(indexScoreView(scoreOwnerView(result.document), true).view.notes[0]?.tab?.fret, 1);
 });
@@ -174,7 +161,7 @@ test('a staff-specific reset preserves the other staff and named part export use
   assert.deepEqual(tuningOf(full), tuningOf(part));
   const restored = open(full); assert.ok(restored.version === 3);
   assert.deepEqual(restored.layouts, owner.layouts);
-  assert.equal(open(part).version, 1);
+  assert.equal(open(part).version, 2);
 });
 
 test('source, project and standalone part agree on a string cleared by a same-beat expansion from five to six lines', async () => {

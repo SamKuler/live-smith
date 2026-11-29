@@ -5,7 +5,7 @@ import { createScoreEditor } from '../../src/score/editor.js';
 import { createScoreDocument, inspectScoreDocument } from '../../src/score/document.js';
 
 test('admitted command batches edit a score and own their complete input values', async () => {
-  const editor = await createScoreEditor(createScoreDocument({ title: 'Input', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], meter: { beats: 4, beatType: 4 }, measures: 1 }));
+  const editor = await createScoreEditor(createScoreDocument({ title: 'Input', parts: [{ id: 'P1', name: 'Piano', presetId: 'treble-staff' }], meter: { beats: 4, beatType: 4 }, measures: 1 }));
   const noteId = inspectScoreDocument(editor.snapshot()).notes[0]!.id;
   const request = [{ type: 'set-pitch', noteId, pitch: { step: 'C', octave: 4 } }];
   const accepted = parseScoreEdits(request); request[0]!.pitch.octave = 7;
@@ -47,13 +47,12 @@ test('event transform admission owns optional lane and pitch values while preser
   for (const request of [{ ...minimal, mode: 'replace' }, { ...minimal, replaceNoteIds: ['b'] }, { ...minimal, grant: 'old' }, { ...minimal, noteIds: ['a', 'a'] }, { ...minimal, pitch: { basis: 'sounding', chromatic: 1 } }]) assert.throws(() => parseScoreEdits([request]));
 });
 
-test('admits legacy or preset part templates with an explicit reference staff', () => {
+test('admits preset part templates with an explicit reference staff', () => {
   const common = { type: 'add-part', partId: 'H', referencePartId: 'P' };
-  const legacy = { ...common, name: 'Lead', clef: 'treble' };
   const preset = { ...common, presetId: 'horn-f', referenceStaff: 2 };
-  assert.deepEqual(parseScoreEdits([legacy, preset, { ...preset, name: 'Solo' }]), [legacy, preset, { ...preset, name: 'Solo' }]);
+  assert.deepEqual(parseScoreEdits([preset, { ...preset, name: 'Solo' }]), [preset, { ...preset, name: 'Solo' }]);
   for (const command of [{ ...common, presetId: 'horn-f' }, { ...preset, referencePartId: '' },
-    { ...preset, clef: 'treble' }, { ...legacy, referenceStaff: 1 }, { ...legacy, presetId: 'horn-f' },
+    { ...preset, clef: 'treble' },
     { ...preset, presetId: 'unknown' }, { ...preset, referenceStaff: 0 }, { ...preset, referenceStaff: 1.5 }]) {
     assert.throws(() => parseScoreEdits([command]), /valid score edit/);
   }

@@ -8,13 +8,13 @@ import { midiNotationInputs } from './midi.js';
 import { completeScorePages } from './projection/complete.js';
 import { editableScoreMusicXml } from './projection/musicxml.js';
 import type { StaffScoreGrid } from './projection/score.js';
-import type { ScoreDocumentV2 } from './types.js';
+import type { ScoreDocument } from './types.js';
 import { appendElement, child, childElements, parseMusicXml, serializeMusicXml } from './xml.js';
 
 interface PlacedSourceNotation { xml: string; authoredRestTail: boolean }
-const cache = new WeakMap<ScoreDocumentV2, PlacedSourceNotation>();
+const cache = new WeakMap<ScoreDocument, PlacedSourceNotation>();
 /** Match the importer's actual rest segments before shortening its padded final bar. Source files keep their complete engraving. */
-export function placedSourceNotation(score: ScoreDocumentV2): PlacedSourceNotation {
+export function placedSourceNotation(score: ScoreDocument): PlacedSourceNotation {
   const cached = cache.get(score);
   if (cached) return cached;
   const result = measureSourceTail(score);
@@ -22,7 +22,7 @@ export function placedSourceNotation(score: ScoreDocumentV2): PlacedSourceNotati
   return result;
 }
 
-function measureSourceTail(score: ScoreDocumentV2): PlacedSourceNotation {
+function measureSourceTail(score: ScoreDocument): PlacedSourceNotation {
   const complete = { xml: score.xml, authoredRestTail: false };
   const group = score.groups.length === 1 ? score.groups[0] : undefined;
   if (!group || group.routing || group.kind === 'clip' && group.sourceEnd === undefined) return complete;

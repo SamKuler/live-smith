@@ -7,7 +7,6 @@ import { importMidiScore } from '../../src/score/midi.js';
 import { importClipScore } from '../../src/score/clip-source.js';
 import { exportScoreMidi } from '../../src/score/midi-export.js';
 import { parseMidiPerformance, performanceNotes } from '../../src/score/midi-performance.js';
-import { scorePerformanceView } from '../../src/score/performance-groups.js';
 import { indexMusicXml, type IndexedScoreNote } from '../../src/score/index.js';
 import { appendOrderedNoteChild } from '../../src/score/score-xml-structure.js';
 import { childElements, parseMusicXml, serializeMusicXml } from '../../src/score/xml.js';
@@ -61,13 +60,13 @@ const head = (id: string, step: string, instrument: string, voice: string) => '<
 const definition = (id: string, program: number, extra = '') => '<midi-instrument id="' + id + '"><midi-program>' + program + '</midi-program>' + extra + '</midi-instrument>';
 const score = (declarations: string, music: string) => importScoreDocument('<score-partwise><part-list><score-part id="P1"><part-name>Keys</part-name>' + ['A', 'B'].map(id => '<score-instrument id="' + id + '"><instrument-name>' + id + '</instrument-name></score-instrument>').join('') + declarations + '</score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>2</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>' + music + '</measure></part></score-partwise>');
 for (const kind of ['midi', 'clip'] as const) test(kind + ' first-use automatic channels preserve both the chosen and untouched recorded instruments', async () => {
-  const input = scorePerformanceView(score(definition('A', 1) + definition('B', 2),
+  const input = structuredClone(score(definition('A', 1) + definition('B', 2),
     head('anchor', 'C', 'A', 'x') + '<forward><duration>2</duration></forward>' + head('a', 'D', 'A', 'x') + '<forward><duration>4</duration></forward><backup><duration>4</duration></backup>' + head('b', 'E', 'B', 'y')));
   const raw = midi(96, [{ type: 'noteOn', deltaTime: 144, channel: 5, noteNumber: 62, velocity: 80 }, { type: 'noteOff', deltaTime: 48, channel: 5, noteNumber: 62, velocity: 40 },
   { type: 'noteOn', deltaTime: 0, channel: 5, noteNumber: 64, velocity: 84 }, { type: 'noteOff', deltaTime: 48, channel: 5, noteNumber: 64, velocity: 40 }, { type: 'endOfTrack', deltaTime: 200 }]);
   const recording = kind === 'midi' ? (await importMidiScore(raw, { title: 'Source', grid: '1/16' })).document :
     (await importClipScore([{ startTime: 1.5, duration: .5, pitch: 62 }, { startTime: 2, duration: .5, pitch: 64 }], { title: 'Source', grid: '1/16', sourceEndBeat: 4 })).document;
-  const group = scorePerformanceView(recording).groups[0]!;
+  const group = structuredClone(recording).groups[0]!;
   input.groups = [{ ...group, routing: 'part' }];
   const records = group.kind === 'midi' ? performanceNotes(group.performance) : group.sources;
   input.bindings = records.map(n => ({ noteId: n.pitch === 62 ? 'a' : 'b', source: { groupId: group.id, sourceId: n.id } }));
@@ -85,7 +84,7 @@ function cueTail(note: IndexedScoreNote) {
 
 for (const pasted of [false, true]) {
   test((pasted ? 'pasted part-routed' : 'default') + ' Clip keeps an independent edit separate from a peer’s playback role', async () => {
-    const capture = scorePerformanceView((await importClipScore([
+    const capture = structuredClone((await importClipScore([
       { pitch: 60, startTime: 0, duration: 1 },
       { pitch: 64, startTime: 3, duration: 2, velocity: 81, releaseVelocity: 37, probability: .8 },
     ], { title: 'Two recordings', grid: '1/16' })).document);
@@ -98,7 +97,7 @@ for (const pasted of [false, true]) {
         '<part id="P"><measure><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes><forward><duration>4</duration></forward></measure>' +
         '<measure><forward><duration>4</duration></forward></measure></part></score-partwise>'));
       const paste = await target.pasteClipboard(passage.text, { partId: 'P', staff: 1, voice: '1', measureIndex: 0, offset: '0' }, undefined, 0);
-      raw = scorePerformanceView(paste.document);
+      raw = structuredClone(paste.document);
       assert.equal(raw.groups[0]!.routing, 'part');
       assert.deepEqual(raw.defaults, []);
     }
@@ -120,7 +119,7 @@ for (const pasted of [false, true]) {
       assert.deepEqual(inspectPeer(changed), inspectPeer(original));
       const group = original.groups[0]!;
       if (group.kind !== 'clip') assert.fail();
-      const backing = scorePerformanceView(changed);
+      const backing = structuredClone(changed);
       assert.deepEqual(backing.groups, [{ ...group, sources: group.sources.map(n => n.pitch === 60 ? { ...n, duration: .5 } : n) }]);
       assert.deepEqual(backing.bindings, original.bindings);
       assert.deepEqual(backing.defaults, original.defaults);
@@ -141,7 +140,7 @@ for (const pasted of [false, true]) {
   });
 }
 test('a default Clip with a single mixed-role source keeps its channel reservation during another part’s edit', async () => {
-  const capture = scorePerformanceView((await importClipScore([{ pitch: 64, startTime: 3, duration: 2 }], { title: 'Keys', grid: '1/16' })).document);
+  const capture = structuredClone((await importClipScore([{ pitch: 64, startTime: 3, duration: 2 }], { title: 'Keys', grid: '1/16' })).document);
   const xml = parseMusicXml(capture.xml.replace('</part-list>', '<score-part id="P2"><part-name>Strings</part-name></score-part></part-list>')
     .replace('</score-partwise>', '<part id="P2"><measure><attributes><divisions>1</divisions></attributes><note id="c"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type></note><forward><duration>3</duration></forward></measure><measure><forward><duration>4</duration></forward></measure></part></score-partwise>'));
   const tail = [...indexMusicXml(xml).notes.values()].filter(n => n.view.midiPitch === 64).at(-1)!;
@@ -151,18 +150,18 @@ test('a default Clip with a single mixed-role source keeps its channel reservati
   const leaf = snapshotScoreDocument({ ...ordinary, xml: serializeMusicXml(xml) });
   const editor = await createScoreEditor(leaf), changed = (await editor.apply([scale(['c'], 'half')], 0)).document;
   assert.equal(inspectScoreDocument(changed).notes.find(n => n.id === 'c')!.duration, '1/2');
-  assert.deepEqual(scorePerformanceView(changed).groups, leaf.groups);
+  assert.deepEqual(changed.groups, leaf.groups);
   await assert.rejects(exportScoreMidi(changed), /both cue and ordinary/);
 });
 
 test('a part-routed peer needs a complete playback binding when a scale changes its automatic channel', async () => {
   const patch = '<sound><midi-instrument id="A"><midi-channel>8</midi-channel></midi-instrument></sound>';
-  const input = scorePerformanceView(score(definition('A', 1) + definition('B', 2),
+  const input = structuredClone(score(definition('A', 1) + definition('B', 2),
     patch + head('anchor', 'C', 'A', 'x') + '<forward><duration>2</duration></forward>' + head('a', 'D', 'A', 'x') +
     '<note id="b"><pitch><step>E</step><octave>4</octave></pitch><duration>4</duration><tie type="start"/><instrument id="B"/><voice>y</voice><type>half</type><notations><tied type="start"/></notations></note>' +
     '</measure><measure number="2"><note id="tail"><pitch><step>E</step><octave>4</octave></pitch><duration>1</duration><tie type="stop"/><instrument id="B"/><voice>y</voice><type>eighth</type><notations><tied type="stop"/></notations></note><forward><duration>7</duration></forward>'));
   const capture = await importClipScore([{ startTime: 1.5, duration: .5, pitch: 62 }, { startTime: 2, duration: 2.5, pitch: 64 }], { title: 'Source', grid: '1/16', sourceEndBeat: 8 });
-  const group = scorePerformanceView(capture.document).groups[0]!;
+  const group = structuredClone(capture.document).groups[0]!;
   if (group.kind !== 'clip') assert.fail();
   input.groups = [{ ...group, routing: 'part' }];
   input.bindings = ['a', 'b', 'tail'].map(noteId => ({ noteId, source: { groupId: group.id, sourceId: group.sources.find(n => n.pitch === (noteId === 'a' ? 62 : 64))!.id } }));
@@ -185,9 +184,9 @@ test('a part-routed peer needs a complete playback binding when a scale changes 
 });
 
 test('a handwritten note in a captured MIDI part also follows that part’s effective port', async () => {
-  const source = await mono(480, 60, 3, 4), group = scorePerformanceView(source).groups[0]!;
+  const source = await mono(480, 60, 3, 4), group = structuredClone(source).groups[0]!;
   if (group.kind !== 'midi') assert.fail();
-  const leaf = scorePerformanceView(score(definition('A', 1), head('c', 'C', 'A', 'x') + '<forward><duration>4</duration></forward>' + head('g', 'G', 'A', 'x') + '<forward><duration>2</duration></forward>'));
+  const leaf = structuredClone(score(definition('A', 1), head('c', 'C', 'A', 'x') + '<forward><duration>4</duration></forward>' + head('g', 'G', 'A', 'x') + '<forward><duration>2</duration></forward>'));
   leaf.groups = [group]; leaf.defaults = [{ partId: 'P1', groupId: group.id }]; leaf.bindings = [{ noteId: 'c', source: { groupId: group.id, sourceId: performanceNotes(group.performance)[0]!.id } }];
   const editor = await createScoreEditor(leaf);
   assert.deepEqual(await heard(leaf), [[60, 6, 3, 0, .5], [67, 6, 4, 2.5, 3]]);
@@ -196,12 +195,12 @@ test('a handwritten note in a captured MIDI part also follows that part’s effe
 });
 test('a channel actually used by another native part participates in the default Clip channel allocation', async () => {
   const capture = (await importClipScore([{ startTime: 0, duration: .5, pitch: 60 }, { startTime: 1.5, duration: .5, pitch: 67 }], { title: 'Source', grid: '1/16' })).document;
-  const group = scorePerformanceView(capture).groups[0]!; if (group.kind !== 'clip') assert.fail();
+  const group = structuredClone(capture).groups[0]!; if (group.kind !== 'clip') assert.fail();
   const patch = (id: string, ch: number) => '<sound><midi-instrument id="' + id + '"><midi-channel>' + ch + '</midi-channel></midi-instrument></sound>';
   for (const channel of [1, 2]) {
     const native = score(definition('A', 1), head('c', 'C', 'A', 'x') + '<forward><duration>2</duration></forward>' + head('g', 'G', 'A', 'x') + patch('A', channel) + '<forward><duration>4</duration></forward>');
     const xml = native.xml.replace('</part-list>', '<score-part id="P2"><part-name>P2</part-name><score-instrument id="H"><instrument-name>H</instrument-name></score-instrument>' + definition('H', 1) + '</score-part></part-list>').replace('</score-partwise>', '<part id="P2"><measure number="1"><attributes><divisions>2</divisions></attributes>' + patch('H', 1) + head('h', 'F', 'H', '1') + '<forward><duration>7</duration></forward></measure></part></score-partwise>');
-    const mixed = scorePerformanceView(importScoreDocument(xml)); mixed.groups = [group]; mixed.defaults = [{ partId: 'P1', groupId: group.id }];
+    const mixed = structuredClone(importScoreDocument(xml)); mixed.groups = [group]; mixed.defaults = [{ partId: 'P1', groupId: group.id }];
     mixed.bindings = group.sources.map(n => ({ noteId: n.pitch === 60 ? 'c' : 'g', source: { groupId: group.id, sourceId: n.id } }));
     const editor = await createScoreEditor(mixed);
     assert.deepEqual((await heard(mixed)).find(n => n[0] === 67), [67, 2, 0, 1.5, 2]);
@@ -222,12 +221,12 @@ test('native unison export duplicates the instrument controls while the other vo
   assert.deepEqual(await editor.undo(1), { ...leaf, revision: 2 });
 });
 test('a same-pitch native extension leaves the recording on its source port and channel', async () => {
-  const leaf = scorePerformanceView(score(definition('A', 1),
+  const leaf = structuredClone(score(definition('A', 1),
     head('a', 'E', 'A', 'x').replace('<duration>1', '<duration>2') + head('b', 'E', 'A', 'y').replace('<duration>1', '<duration>2') + '<forward><duration>4</duration></forward>'));
   const raw = midi(96, [{ type: 'portPrefix', port: 7, deltaTime: 0 }, { type: 'programChange', channel: 5, programNumber: 0, deltaTime: 0 },
   { type: 'controller', channel: 5, controllerType: 7, value: 96, deltaTime: 0 }, { type: 'noteOn', deltaTime: 96, channel: 5, noteNumber: 64, velocity: 80 },
   { type: 'noteOff', deltaTime: 96, channel: 5, noteNumber: 64, velocity: 38 }, { type: 'endOfTrack', deltaTime: 192 }]);
-  const group = scorePerformanceView((await importMidiScore(raw, { title: 'Fixed', grid: '1/16' })).document).groups[0]!;
+  const group = structuredClone((await importMidiScore(raw, { title: 'Fixed', grid: '1/16' })).document).groups[0]!;
   if (group.kind !== 'midi') assert.fail();
   leaf.groups = [group]; leaf.defaults = [{ partId: 'P1', groupId: group.id }];
   leaf.bindings = [{ noteId: 'b', source: { groupId: group.id, sourceId: performanceNotes(group.performance)[0]!.id } }];

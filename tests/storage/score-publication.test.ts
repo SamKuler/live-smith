@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,11 +20,11 @@ async function fixture(t: test.TestContext) {
   const draftId = 'draft';
   const imported = await importClipScore([{ pitch: 60, startTime: 1, duration: 1, velocity: 90 }], { title: 'Phrase', sourceEndBeat: 4 });
   await createScoreDraft(directory, session.id, { id: draftId, document: imported.document });
-  const { sources } = imported.clipSource;
+  const sources = imported.group.sources.map(row => ({...row, originHash: null}));
   const identity = { id: 'publish', revision: 0, songId: '1', projectBeat: 0 };
   const output = { targetId: 'output', partId: 'P1', name: 'Phrase', durationBeats: 4, sources };
   const part = { ...output, sessionSlot: { trackId: '12', slotId: '20', slotIndex: 1 } };
-  const intent = { ...identity, parts: [part] };
+  const intent = { ...identity, projectKey, parts: [part] };
   const publication = { ...intent, digest: scorePublicationDigest(intent) };
   const createdSnapshot: ScoreClipSnapshot = {
     clipName: '', trackName: 'Piano', location: { kind: 'session', trackIndex: 0, slotIndex: 1 },
@@ -100,7 +99,7 @@ test('Session publication rejects Arrangement fields, tempo and multiple outputs
   }
   for (const intent of [
     { ...h.intent, tempo: { before: 120, value: 100 } },
-    { ...h.intent, parts: [{ ...h.output, startBeat: 8 }, { ...h.part, partId: 'P2', targetId: 'other' }] },
+    { ...h.intent, parts: [{ ...h.output, laneIndex: 0, startBeat: 8 }, { ...h.part, partId: 'P2', targetId: 'other' }] },
   ]) {
     await h.write({ ...intent, digest: scorePublicationDigest(intent) });
     await assert.rejects(h.read(), ScoreDraftRevisionError);
@@ -119,26 +118,10 @@ test('Session publication validates the full Clip timing and slot range', async 
   }
 });
 
-test('historical Arrangement intents load with or without the explicit primary lane digest entry', async t => {
-  const h = await fixture(t);
-  for (const lane of [{}, { laneIndex: 0 }]) {
-    const part = { ...h.output, startBeat: 12, ...lane };
-    const intent = { ...h.identity, parts: [part] };
-    const persistedOutput = [part.targetId, part.partId, part.name, part.startBeat, part.durationBeats, part.sources];
-    const persistedDigest = createHash('sha256').update(JSON.stringify([
-      intent.id, intent.revision, intent.songId, null, intent.projectBeat,
-      ['laneIndex' in lane ? [...persistedOutput, 0] : persistedOutput], null,
-    ])).digest('hex');
-    await h.write({ ...intent, digest: persistedDigest });
-    assert.equal(scorePublicationDigest(intent), persistedDigest);
-    assert.deepEqual((await h.read())?.publication, { ...intent, digest: persistedDigest });
-  }
-});
-
 test('an existing Arrangement destination pins the original project, track and start independently of creation progress', async t => {
   const h = await fixture(t);
   const part = { ...h.output, startBeat: 32, existingArrangement: { projectKey: 'score', trackId: '12' } };
-  const publication = { ...h.intent, parts: [part], digest: scorePublicationDigest({ ...h.intent, parts: [part] }) };
+  const publication = { ...h.identity, parts: [part], digest: scorePublicationDigest({ ...h.identity, parts: [part] }) };
   await h.write(publication);
   assert.deepEqual((await h.read())?.publication, publication);
   for (const change of [{ projectKey: 'other' }, { trackId: '13' }]) {
@@ -152,7 +135,7 @@ test('an existing Arrangement destination pins the original project, track and s
   }
 });
 
-test('Take Lane publication pins its parent and reviewed row without changing historical Arrangement digests', async t => {
+test('Take Lane publication pins its parent and reviewed row', async t => {
   const h = await fixture(t);
   const takeLane = {laneId: '42', takeLaneIndex: 1, laneName: 'Alternate'};
   const part = {...h.output, startBeat: 32, existingArrangement: {projectKey: 'score', trackId: '12', takeLane}};
@@ -174,29 +157,25 @@ test('Take Lane publication pins its parent and reviewed row without changing hi
     await h.write({...publication, parts: [{...part, ...progress}]});
     assert.equal((await h.read())?.publication?.digest, publication.digest);
   }
-  const legacy = {...part, existingArrangement: {projectKey: 'score', trackId: '12'}};
-  const legacyDigest = createHash('sha256').update(JSON.stringify([intent.id, intent.revision, intent.songId, null, intent.projectBeat,
-    [['arrangement-track', legacy.targetId, legacy.partId, legacy.name, 'score', '12', 32, legacy.durationBeats, legacy.sources]], null])).digest('hex');
-  await h.write({...intent, parts: [legacy], digest: legacyDigest});
-  assert.equal((await h.read())?.publication?.digest, legacyDigest);
+
 });
 
 
-test('publication intents and confirmed targets validate the optional origin hash on persisted JSON reads',async t=>{
+test('publication intents and confirmed targets validate explicit origin evidence on persisted JSON reads',async t=>{
   const h=await fixture(t), key=`live-smith-score-drafts/${h.session.id}/live-project/${h.draftId}.json`;
   const valid='af09'.repeat(16);
   for(const originHash of [undefined,null,valid,{},false,valid.toUpperCase(),valid+'\n']) {
-    const sources=h.part.sources.map(row=>({...row,...(originHash===undefined?{}:{originHash})}));
+    const sources=h.part.sources.map(({originHash:_old,...row})=>({...row,...(originHash===undefined?{}:{originHash})}));
     const part={...h.part,sources}, publication={...h.intent,parts:[part]};
     // Construct the matching digest for the exact JSON under test, including malformed source fields.
     const digest=scorePublicationDigest(publication as typeof h.intent);
     const baseline={projectKey:'score',identity:{song:'1',track:'12',parent:'20',clip:'5'},sourceRevision:0,documentRevision:0,
-      snapshot:{...h.createdSnapshot,notes:h.part.sources.map(({id:_id,...note})=>note)},sources};
-    const target={targetId:'target',projection:'notes',sourceId:'source',partId:'P1',baseline,projectBeat:0};
+      snapshot:{...h.createdSnapshot,notes:h.part.sources.map(({id:_id,originHash:_originHash,...note})=>note)},sources};
+    const target={targetId:'target',projection:'notes',sourceId:'source',laneIndex:0,partId:'P1',baseline,projectBeat:0};
     for (const record of [{version:1,targets:[],operations:[],publication:{...publication,digest}},{version:1,targets:[target],operations:[]}]) {
       await writeStoredJson(h.directory,key,record);
-      if(originHash===undefined || originHash===null || originHash===valid) assert.deepEqual(await h.read(),record);
-      else await assert.rejects(h.read(),/origin evidence/);
+      if(originHash===null || originHash===valid) assert.deepEqual(await h.read(),record);
+      else await assert.rejects(h.read(),originHash===undefined ? ScoreDraftRevisionError : /origin evidence/);
     }
   }
 });
@@ -207,7 +186,7 @@ test('confirmed pressure keys round-trip MIDI keys and reject malformed persiste
   for (const keys of [[0,60,127],[-1],[128],[60.5],[62,62],[62,60],'60']) {
     const sources=h.part.sources.map(note=>({...note,originHash:'a'.repeat(64),pressureKeys:keys}));
     const intent={...h.intent,parts:[{...h.part,sources}]};
-    await h.write({...intent,digest:scorePublicationDigest(intent as typeof h.intent)});
+    await h.write({...intent,digest:scorePublicationDigest(intent as unknown as typeof h.intent)});
     if (Array.isArray(keys) && keys.length===3) assert.deepEqual((await h.read())!.publication!.parts[0]!.sources[0]!.pressureKeys,keys);
     else await assert.rejects(h.read(),/pressure keys/);
   }

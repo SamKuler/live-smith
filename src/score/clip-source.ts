@@ -1,8 +1,8 @@
+import { snapshotScoreDocument } from './snapshot.js';
 import { ScoreError } from './types.js';
-import { scorePerformanceView } from './performance-groups.js';
+import { importedPerformance } from './performance-groups.js';
 import { importScoreDocument } from './document.js';
 import { indexMusicXml } from './index.js';
-import { snapshotScoreDocument } from './snapshot.js';
 import { parseMusicXml } from './xml.js';
 import { completeScore } from './projection/complete.js';
 import { editableScoreMusicXml } from './projection/musicxml.js';
@@ -10,9 +10,9 @@ import { DEFAULT_SCORE_METER, type StaffScoreGrid } from './projection/score.js'
 import { clipNumberFraction, clipFractionNumber, clipExtentNumber } from './clip-time.js';
 import { captureClipNote, clipEndpointResiduals } from './clip-validation.js';
 import { throwIfAborted } from '../runtime/host.js';
-import type { ClipScoreBacking, ClipSourceNote, ScoreDocument, ScoreMeter } from './types.js';
-export type { ClipScoreBacking, ClipScoreSource, ClipSourceNote } from './types.js';
-export interface ImportedClipScore { document: ScoreDocument; clipSource: ClipScoreBacking; quantized: boolean }
+import type { ClipPerformanceGroup, ClipSourceNote, ScoreDocument, ScoreMeter } from './types.js';
+export type { ClipScoreSource, ClipSourceNote } from './types.js';
+export interface ImportedClipScore { document: ScoreDocument; group: ClipPerformanceGroup; partId: string; quantized: boolean }
 
 /** Capture each source occurrence before projecting notation; source coordinates remain unchanged. */
 export async function importClipScore(notes: readonly ClipSourceNote[], options: {
@@ -43,10 +43,10 @@ export async function importClipScore(notes: readonly ClipSourceNote[], options:
     durationBeats: clipExtentNumber(extent) }, { grid: options.grid ?? 'auto', view: 'staff' }, options.signal);
   const partId = 'P1', projection = editableScoreMusicXml(page, { title: options.title, ...(options.tempo === undefined ? {} : { tempo:options.tempo }), partId, partName: options.partName ?? options.title, sourceIds: sources.map(source => source.id) });
   const score = importScoreDocument(projection.xml);
-  const base = { sources, bindings: projection.bindings, partId, sourceOrigin: origin.toFraction(), sourceEnd: extent.toFraction() };
-  const clipSource: ClipScoreBacking = { ...base, endpointResiduals: clipEndpointResiduals(base, indexMusicXml(parseMusicXml(score.xml))) };
+  const group: ClipPerformanceGroup = { id: 'clip', kind: 'clip', sources, sourceOrigin: origin.toFraction(), sourceEnd: extent.toFraction(),
+    endpointResiduals: clipEndpointResiduals(sources, origin.toFraction(), projection.bindings, indexMusicXml(parseMusicXml(score.xml))) };
   throwIfAborted(options.signal);
-  const document = snapshotScoreDocument({ ...score, clipSource });
-  const captured = options.meter ? { ...scorePerformanceView(document), meterPlayback:'primary-part' as const } : document;
-  return { document:captured, clipSource: document.clipSource!, quantized: page.quantized };
+  const document = snapshotScoreDocument({ ...score, ...importedPerformance(score.xml, group, projection.bindings, [partId]),
+    ...(options.meter ? {meterPlayback:'primary-part'} : {}) });
+  return { document, group: document.groups.find(item => item.kind === 'clip')!, partId, quantized: page.quantized };
 }

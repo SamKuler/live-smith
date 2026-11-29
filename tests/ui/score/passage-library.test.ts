@@ -29,7 +29,7 @@ test('Edit menu locates a cropped note in its source, saves its native selection
   const states: Awaited<ReturnType<typeof createScoreWindowState>>[] = [];
   t.after(async () => { for (const state of states) await state.close(); await rm(directory,{recursive:true,force:true}); });
   const project = fragmentTuningProject(), signal = createHostAbortController().signal;
-  const blank = createScoreDocument({ title:'Target',parts:[{id:'P',name:'Guitar',clef:'tab'}],measures:1,meter:{beats:4,beatType:4} });
+  const blank = createScoreDocument({ title:'Target',parts:[{id:'P',name:'Guitar',presetId: 'guitar-tab'}],measures:1,meter:{beats:4,beatType:4} });
   async function mount(document: typeof blank | typeof project.owner) {
     const session = await createSession(directory,{title:'Test',projectKey:'set',scope:{kind:'selection',identity:'set',label:'Set'}});
     await createScoreDraft(directory,session.id,{id:'draft',document});
@@ -135,7 +135,7 @@ test('Edit menu locates a cropped note in its source, saves its native selection
     dest.error() || dest.view.element.querySelector('[role=alert]')?.textContent || 'Passage paste did not update the destination');
   const notes=inspectScoreDocument(dest.state.snapshot().workspace.document).notes.filter(note=>note.kind==='pitched');
   assert.deepEqual(notes.map(note=>[note.pitch?.step,note.pitch?.octave,note.duration]),[['E',3,'1']]);
-  const winds = createScoreDocument({title:'Winds',parts:[{id:'P',name:'Clarinet',clef:'treble'}],measures:1,meter:{beats:4,beatType:4}});
+  const winds = createScoreDocument({title:'Winds',parts:[{id:'P',name:'Clarinet',presetId: 'treble-staff'}],measures:1,meter:{beats:4,beatType:4}});
   const cueDest = await mount(winds), mainId = inspectScoreDocument(winds).notes[0]!.id;
   await cueDest.clickNote(mainId);
   cueDest.control('Insert passage from Library…').click();

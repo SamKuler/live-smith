@@ -14,7 +14,6 @@ import { projectLinkedClip } from '../../src/score/linked-clip-projection.js';
 import { projectScoreNotes } from '../../src/score/note-performance.js';
 import { exportScoreMidi } from '../../src/score/midi-export.js';
 import { parseMidiPerformance, performanceNotes } from '../../src/score/midi-performance.js';
-import { scorePerformanceView } from '../../src/score/performance-groups.js';
 import { appendScoreSource, exportScoreOwnerXml, importPortableScore, scoreOwnerView, type ScoreOwnerDocument } from '../../src/score/project.js';
 import { importScoreFile } from '../../src/score/files.js';
 import { compressMusicXml } from '../../src/score/mxl-export.js';
@@ -161,7 +160,7 @@ test('clearing a recorded release restores the original zero encoding and all un
   const before=await encoded(document), original=await exportScoreMidi(document);
   assert.deepEqual(before.map(n=>n.slice(-2)),[[0x93,64],[0x83,0],[0x83,31]]);
   const edited=(await editor.apply([release(target,45)],0)).document;assert.ok(edited.version===2);
-  assert.deepEqual(edited.groups,scorePerformanceView(document).groups);
+  assert.deepEqual(edited.groups,document.groups);
   assert.deepEqual(await encoded(edited),before.map((n,i)=>i===0?[...n.slice(0,4),0x83,45]:n));
   const cleared=(await editor.apply([release(ids[0]!.id,null)],1)).document;
   assert.deepEqual(await exportScoreMidi(cleared),original);
@@ -355,7 +354,7 @@ test('bound MIDI attacks preserve channel, endpoints, controllers and source rec
     {type:'noteOff',channel:2,noteNumber:60,velocity:35,deltaTime:450},{type:'endOfTrack',deltaTime:0}]]}));
   const imported=await importMidiScore(bytes,{title:'Synth'}), editor=await createScoreOwnerEditor(imported.document);
   const id=inspectScoreDocument(imported.document).notes.find(n=>n.kind==='pitched')!.id;
-  const before=await smf(imported.document), backing=scorePerformanceView(imported.document).groups;
+  const before=await smf(imported.document), backing=structuredClone(imported.document).groups;
   for (const [revision, velocity] of [[0,127],[1,null]] as const) {
     const {document}=await editor.apply([set(id,velocity)],revision);assert.ok(document.version===2);
     assert.deepEqual(document.groups,backing);
@@ -365,30 +364,30 @@ test('bound MIDI attacks preserve channel, endpoints, controllers and source rec
   }
 });
 
-test('captured attacks project one field and retain mixed legacy fragments, fractional backing and three-way reload semantics', async()=>{
+test('captured attacks project one field and retain mixed tie fragments, fractional backing and three-way reload semantics', async()=>{
   const input=[{pitch:60,startTime:.125,duration:.875,velocity:77.5,releaseVelocity:34.5,probability:0,muted:false,velocityDeviation:-10},
     {pitch:62,startTime:1,duration:1,velocity:63,muted:true,probability:.8}];
-  const {document,clipSource}=await importClipScore(input,{title:'Keys',sourceEndBeat:4});
-  const ids=clipSource.bindings.filter(b=>b.sourceIds.includes(clipSource.sources[0]!.id)).map(b=>b.noteId);
+  const {document,group}=await importClipScore(input,{title:'Keys',sourceEndBeat:4});
+  const ids=document.bindings.filter(b=>b.source.sourceId === group.sources[0]!.id).map(b=>b.noteId);
   assert.equal(ids.length,2);
-  const raw=await projectLinkedClip(document,'legacy-clip','P1'), editor=await createScoreOwnerEditor(document);
+  const raw=await projectLinkedClip(document,'clip','P1'), editor=await createScoreOwnerEditor(document);
   const after=(await editor.apply([set(ids[1]!,99)],0)).document;assert.ok(after.version===2);
-  const linked=(score:typeof document)=>projectLinkedClip(score,'legacy-clip','P1');
+  const linked=(score:typeof document)=>projectLinkedClip(score,'clip','P1');
   const target=await linked(after);
   assert.deepEqual(target,raw.map((n,i)=>i===0?{...n,velocity:99}:n));
   assert.deepEqual(deriveScoreClipEditAction('fixture',0,raw,target).changes,[{type:'update',sourceId:raw[0]!.id,velocity:99}]);
   assert.deepEqual((await projectScoreNotes(after)).notes.map(n=>[n.pitch,n.velocity,n.releaseVelocity]),[[60,99,35]]);
   const changed=target.map((n,i)=>i===0?{...n,velocity:58}:n);
-  await assert.rejects(refreshClipNotation(after,'legacy-clip','P1',raw,changed));
-  const adopted=await refreshClipNotation(after,'legacy-clip','P1',target,changed);
+  await assert.rejects(refreshClipNotation(after,'clip','P1',raw,changed));
+  const adopted=await refreshClipNotation(after,'clip','P1',target,changed);
   assert.deepEqual(await linked(adopted.document),changed);
   assert.deepEqual(ids.map(id=>xmlValue(adopted.document.xml,id)),[null,null]);
   const cleared=(await editor.apply([set(ids[0]!,null)],1)).document;assert.ok(cleared.version===2);
   assert.deepEqual(await linked(cleared),raw);
   const oldXml=parseMusicXml(after.xml);oldXml.getElementById(ids[0]!)!.setAttribute('dynamics','50');
-  const legacy={...after,xml:oldXml.toString()};
-  assert.deepEqual(await linked(legacy),raw);
-  assert.equal((await createScoreOwnerEditor(legacy)).documentView().noteVelocities?.[ids[0]!],'mixed');
+  const mixed={...after,xml:oldXml.toString()};
+  assert.deepEqual(await linked(mixed),raw);
+  assert.equal((await createScoreOwnerEditor(mixed)).documentView().noteVelocities?.[ids[0]!],'mixed');
 });
 
 test('a mixed V2 Leaf keeps native, MIDI and Clip recording identities in the same linked target',async()=>{
@@ -396,7 +395,7 @@ test('a mixed V2 Leaf keeps native, MIDI and Clip recording identities in the sa
   const midi=(await importMidiScore(Uint8Array.from(writeMidi({header:{format:0,numTracks:1,ticksPerBeat:100},tracks:[[
     {type:'noteOn',channel:0,deltaTime:0,noteNumber:64,velocity:49},{type:'noteOff',channel:0,deltaTime:100,noteNumber:64,velocity:29},
     {type:'endOfTrack',deltaTime:0}]]})),{title:'MIDI'})).document;
-  const editor=await createScoreEditor(createScoreDocument({title:'Mixed',parts:[{id:'P',name:'Keys',clef:'treble'}],measures:1,meter:{beats:4,beatType:4}}));
+  const editor=await createScoreEditor(createScoreDocument({title:'Mixed',parts:[{id:'P',name:'Keys',presetId: 'treble-staff'}],measures:1,meter:{beats:4,beatType:4}}));
   const pos={partId:'P',measureIndex:0,staff:1,voice:'1'};
   await editor.apply([{type:'insert-event',position:{...pos,offset:'0'},duration:{value:'quarter',dots:0},placement:'overwrite',content:{kind:'chord',notes:[{kind:'pitched',pitch:{step:'C',octave:4}}]}}],0);
   for(const [i,leaf] of [clip,midi,clip].entries()) {
@@ -421,7 +420,7 @@ test('a mixed V2 Leaf keeps native, MIDI and Clip recording identities in the sa
 });
 
 test('new score note entry supports inheriting or overriding the default attack',async()=>{
-  const editor=await createScoreOwnerEditor(createScoreDocument({title:'Bass',parts:[{id:'P',name:'Bass',clef:'bass'}],measures:1,meter:{beats:4,beatType:4}}));
+  const editor=await createScoreOwnerEditor(createScoreDocument({title:'Bass',parts:[{id:'P',name:'Bass',presetId: 'bass-staff'}],measures:1,meter:{beats:4,beatType:4}}));
   const id=inspectScoreDocument(editor.documentView()).notes[0]!.id;
   await editor.apply([{type:'set-pitch',noteId:id,pitch:{step:'C',octave:3}}],0);
   const raw=await smf(editor.snapshot());assert.equal(raw[0]![4],80);

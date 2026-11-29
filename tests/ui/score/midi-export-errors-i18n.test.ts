@@ -62,12 +62,11 @@ test('MIDI export grace and repeat failures reach the same localized formatter',
 
 test('mixed source conflicts, unavailable Clip and invalid bindings reach the localized formatter', async t => {
   const check = formatter(t);
-  const { scorePerformanceView } = await import('../../../src/score/performance-groups.js');
   const { projectLinkedClip } = await import('../../../src/score/linked-clip-projection.js');
   const { snapshotScoreDocument } = await import('../../../src/score/snapshot.js');
   const xml = importScoreDocument('<score-partwise><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>1</divisions></attributes><note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note></measure></part></score-partwise>');
-  const score = scorePerformanceView(xml);
-  const group = (id: string, tempo: string) => ({ id, kind: 'midi' as const, parts: [], endpointResiduals: [], performance: { version: 1 as const, format: 0 as const, ticksPerQuarterNote: 480, nextNoteId: 1,
+  const score = xml;
+  const group = (id: string, tempo: string) => ({ id, kind: 'midi' as const, parts: [], endpointResiduals: [], performance: { version: 2 as const, format: 0 as const, ticksPerQuarterNote: 480, nextNoteId: 1,
     tracks: [{ id: 'track', events: [{ id: 'tempo', tick: 0, kind: 'meta' as const, metaType: 0x51, dataBase64: tempo }, { id: 'end', tick: 1920, kind: 'meta' as const, metaType: 0x2f, dataBase64: '' }] }] } });
   score.groups.push(group('a', 'B6Eg'), group('b', 'CSfA'));
   let conflict: ScoreError | undefined;

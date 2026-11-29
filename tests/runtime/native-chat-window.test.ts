@@ -298,7 +298,7 @@ for (const invalidation of ['set', 'session'] as const) test(`tool owner rejects
   const definition = JSON.parse(await fs.readFile('tests/ui/tools/fixtures/drum.json', 'utf8'));
   const tool = await saveToolArtifact(directory, session.id, { definition, actor: { kind: 'model', profileId: 'fixture', model: 'fixture' } });
   const artifact = await publishToolMidiArtifact(directory, session.id, { id: 'midi_output', toolArtifactId: tool.id, runId: 'run_output', label: 'Output', signal: new AbortController().signal, assertCurrent() {},
-    bytes: writeStandardMidi({ durationBeats: 1, tracks: [{ name: 'Piano', channel: 1, notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 80 }] }] }) });
+    bytes: writeStandardMidi({ midiFile: { version: 1, ticksPerQuarterNote: 960, globalEvents: [] }, durationBeats: 1, tracks: [{ name: 'Piano', channel: 1, notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 80 }] }] }) });
   await saveGlobalSettings(directory, { interfaceMode: 'native' });
   const p = processFixture();
   const nativeHost = createNativeChatHost({ platform: 'darwin', osRelease: '23.0.0', capsule, launch: () => p.child as unknown as ChildProcessWithoutNullStreams });

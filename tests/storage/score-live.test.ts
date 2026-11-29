@@ -10,7 +10,7 @@ import { captureScoreLiveBaseline, readScoreLiveRecord, beginScoreLiveIntent, fi
 import { importClipScore } from '../../src/score/clip-source.js';
 import { createScoreEditor } from '../../src/score/editor.js';
 import { inspectScoreDocument } from '../../src/score/document.js';
-import { storedEntry, writeStoredJson } from '../../src/storage/sqlite.js';
+import { storedEntry } from '../../src/storage/sqlite.js';
 
 async function fixture(t: test.TestContext) {
   const directory = await mkdtemp(join(tmpdir(), 'score-live-storage-')); t.after(() => rm(directory, { recursive: true, force: true }));
@@ -18,17 +18,18 @@ async function fixture(t: test.TestContext) {
   const notes = [{ pitch: 60, startTime: -0.25, duration: 1.125, velocity: 88 }];
   const imported = await importClipScore(notes, { title: 'Phrase', sourceEndBeat: 4 });
   await createScoreDraft(directory, session.id, { id: 'draft', document: imported.document });
-  const baseline: ScoreLiveBaseline = { identity: { song: '1', track: '2', parent: '2', clip: '5' }, sourceRevision: 0, documentRevision: 0,
-    sources: imported.clipSource.sources, snapshot: { clipName: 'Phrase', trackName: 'Track', location: { kind: 'arrangement', trackIndex: 0, clipIndex: 0 },
+  const baseline: ScoreLiveBaseline = { projectKey: 'score', identity: { song: '1', track: '2', parent: '2', clip: '5' }, sourceRevision: 0, documentRevision: 0,
+    sources: imported.group.sources, snapshot: { clipName: 'Phrase', trackName: 'Track', location: { kind: 'arrangement', trackIndex: 0, clipIndex: 0 },
       notes, startTime: 16, endTime: 20, duration: 4, startMarker: -0.25, endMarker: 4, loopStart: 0, loopEnd: 4, looping: true } };
-  await captureScoreLiveBaseline(directory, session.id, 'draft', baseline);
+  const target = {targetGroupId: imported.group.id, targetPartId: imported.partId};
+  await captureScoreLiveBaseline(directory, session.id, 'draft', baseline, target);
   const editor = await createScoreEditor(imported.document);
   const noteId = inspectScoreDocument(imported.document).notes.find(note => note.kind === 'pitched')!.id;
   const document = (await editor.apply([{ type: 'set-pitch', noteId, pitch: { step: 'D', octave: 4 } }], 0)).document;
   await saveScoreDraft(directory, session.id, 'draft', { expectedRevision: 0, document });
-  const value = { operationId: 'operation', documentRevision: document.revision, baseline, sources: await projectLinkedClip(document, 'legacy-clip', 'P1') };
+  const value = { operationId: 'operation', documentRevision: document.revision, baseline, sources: await projectLinkedClip(document, target.targetGroupId, target.targetPartId) };
   const intent = { ...value, digest: intentDigest(value) };
-  return { directory, session, baseline, intent, editor, noteId, document,
+  return { directory, session, target, baseline, intent, editor, noteId, document,
     read: () => readScoreLiveRecord(directory, session.id, 'draft'),
     begin: (value = intent) => beginScoreLiveIntent(directory, session.id, 'draft', value),
   };
@@ -68,23 +69,9 @@ test('deleted Session rejects late receipts and deleted draft removes its Live s
 });
 
 
-test('legacy pending record survives a later v2 edit and retains its original digest', async t => {
-  const h = await fixture(t), begun = await h.begin(), { targetGroupId: _target, ...legacy } = begun;
-  const key = `live-smith-score-drafts/${h.session.id}/live/draft.json`;
-  await writeStoredJson(h.directory, key, legacy);
-  const original = structuredClone(legacy.pending!);
-  const later = (await h.editor.apply([{ type: 'set-pitch', noteId: h.noteId, pitch: { step: 'E', octave: 4 } }], 1)).document;
-  await saveScoreDraft(h.directory, h.session.id, 'draft', { expectedRevision: 1, document: later });
-  assert.deepEqual((await h.read())!.pending, original);
-  const result = { snapshot: { ...h.baseline.snapshot, notes: original.sources.map(({ id: _id, ...note }) => note) }, sources: original.sources };
-  const settled = await finishScoreLiveIntent(h.directory, h.session.id, 'draft', original, result);
-  assert.equal(settled.targetGroupId, undefined); assert.equal(settled.receipts[0]!.digest, original.digest);
-  assert.equal((await projectLinkedClip(later, 'legacy-clip', 'P1'))[0]!.pitch, 64);
-});
-
 test('capture reuse requires the saved target group', async t => {
   const h = await fixture(t);
-  await assert.rejects(captureScoreLiveBaseline(h.directory, h.session.id, 'draft', h.baseline, { targetGroupId: 'other-group' }));
+  await assert.rejects(captureScoreLiveBaseline(h.directory, h.session.id, 'draft', h.baseline, { ...h.target, targetGroupId: 'other-group' }));
 });
 
 test('intent validation includes foreign sources in its selected part', async t => {
@@ -99,7 +86,7 @@ test('intent validation includes foreign sources in its selected part', async t 
   original.endpointResiduals = original.endpointResiduals.filter(value => value.sourceId !== secondId);
   for (const binding of copied.bindings) if (binding.source.sourceId === secondId) binding.source.groupId = 'other';
   await saveScoreDraft(h.directory, h.session.id, 'draft', { expectedRevision: 1, document: copied });
-  const value = { operationId: 'mixed', documentRevision: copied.revision, baseline: h.baseline, sources: await projectLinkedClip(copied, 'legacy-clip', 'P1') };
+  const value = { operationId: 'mixed', documentRevision: copied.revision, baseline: h.baseline, sources: await projectLinkedClip(copied, h.target.targetGroupId, h.target.targetPartId) };
   const result = await beginScoreLiveIntent(h.directory, h.session.id, 'draft', { ...value, digest: intentDigest(value) });
   assert.equal(result.pending!.sources.length, 2);
   assert.equal(result.pending!.sources[0]!.pitch, 62);

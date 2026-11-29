@@ -9,14 +9,14 @@ export function transformDiatonic(from: TransformPitchContext, to: TransformPitc
   if (from.transposeDiatonic !== undefined && to.transposeDiatonic !== undefined) return from.transposeDiatonic - to.transposeDiatonic;
   return from.transpose === to.transpose ? 0 : undefined;
 }
-function spellCoordinate(soundingWritten: Fraction, diatonic: number, asNumber = pitchNumber):WrittenPitch {
+function spellCoordinate(soundingWritten: Fraction, diatonic: number):WrittenPitch {
   const octave = Math.floor(diatonic / 7), step = WRITTEN_PITCH_STEPS[((diatonic % 7) + 7) % 7]!;
   const natural = { step, octave }, coordinate = pitchToMidi({step,octave:0}) + octave * 12;
-  const alter = asNumber(soundingWritten.sub(coordinate));
+  const alter = pitchNumber(soundingWritten.sub(coordinate));
   return { ...natural, ...(alter ? { alter } : {}) };
 }
-export function spelled(soundingWritten: Fraction, diatonic: number, asNumber = pitchNumber):WrittenPitch {
-  const pitch=spellCoordinate(soundingWritten,diatonic,asNumber);
+export function spelled(soundingWritten: Fraction, diatonic: number):WrittenPitch {
+  const pitch=spellCoordinate(soundingWritten,diatonic);
   pitchToMidi(pitch);
   return pitch;
 }

@@ -13,7 +13,6 @@ import { arrangeScore, appendScoreSource, projectFromLeaf, scoreLayoutView, scor
 import type { ScoreLayoutDiffSide, ScoreNotationDiffAnnotation } from '../../../src/score/notation-version-diff.js';
 import type { ProjectTempoEvent } from '../../../src/score/types.js';
 import type { ScoreDiffNote } from '../../../src/score/note-version-diff.js';
-import { scorePerformanceView } from '../../../src/score/performance-groups.js';
 import { applyLeafScoreEdits } from '../../../src/score/leaf-transaction.js';
 import type { ScoreOwnerDocument } from '../../../src/score/project.js';
 import { deleteStoredSessionArtifacts } from '../../../src/storage/delete-artifacts.js';
@@ -151,7 +150,7 @@ test('saved leaf information uses exact XML, ordered authors and empty work titl
   const authored = leaf(title, 'Evening\n version', ['Ada', 'Bea\n  C.', 'Ada'], ['Dee'], 'Line 1\n\nLine 2', 'Movement I');
   const cleared = leaf('', '', ['Ada', 'Ada', 'Bea\n  C.'], [], '', 'Movement II');
   const base = await h.save(authored);
-  const target = await h.save(scorePerformanceView(cleared), base.id);
+  const target = await h.save(cleared, base.id);
   assert.notEqual(base.title, title);
   const input = { ...h, artifactRef: target.id };
   const before = { kind: 'leaf', fields: { title, subtitle: 'Evening\n version',
@@ -166,13 +165,11 @@ test('saved leaf information uses exact XML, ordered authors and empty work titl
   assert.deepEqual((await readScoreArtifactDiff({ ...input, artifactRef: movement.id })).documentInfoChanges, []);
 });
 
-test('saved legacy leaf catalogs with blank titles still compare authored titles', async t => {
+test('saved leaf catalogs compare authored titles', async t => {
   const h = await fixture(t);
   const leaf = importScoreDocument(h.before.xml.replace('<work-title>Trio</work-title>', '<work-number>7</work-number>')
     .replace('<part-list>', '<movement-title>First\n movement</movement-title><part-list>'));
   const base = await h.save(leaf);
-  const directory = `${SCORE_ARTIFACT_ROOT}/${h.sessionId}/versions`;
-  await writeStoredBytes(h.storageDirectory, `${directory}/${base.id}.json`, Buffer.from(JSON.stringify({ ...base, title: '' })));
   const target = await h.save(h.before, base.id);
   const changed = await readScoreArtifactDiff({ ...h, artifactRef: target.id });
   assert.deepEqual(changed.documentInfoChanges, [{ kind: 'work',
@@ -190,7 +187,7 @@ test('project information and same-name native sources keep their own saved iden
     '<credit><credit-type>subtitle</credit-type><credit-words>Native\n Subtitle</credit-words></credit><part-list>'));
   const added = importScoreDocument(h.before.xml.replace('<work-title>Trio</work-title>', '<work-title/>'));
   const next = appendScoreSource({ ...project, documentInfo: { composers: ['Project author'] },
-    sources: [{ ...keep, document: scorePerformanceView(sourceDocument) }], occurrences: [old.occurrences[0]!] }, added);
+    sources: [{ ...keep, document: sourceDocument }], occurrences: [old.occurrences[0]!] }, added);
   const newSource = next.sources[1]!;
   const base = await h.save(old);
   const target = await h.save(next, base.id);

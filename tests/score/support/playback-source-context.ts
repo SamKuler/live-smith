@@ -1,6 +1,5 @@
 import { readFileSync } from 'node:fs';
 import { importScoreDocument } from '../../../src/score/document.js';
-import { scorePerformanceView } from '../../../src/score/performance-groups.js';
 import { parseMusicXml, serializeMusicXml, child, childElements, appendElement } from '../../../src/score/xml.js';
 
 export type SourceContext = 'none' | 'note' | 'rounded' | 'direction' | 'conditional-direction' | 'pass' | 'cue' | 'independent';
@@ -17,7 +16,7 @@ export function sourceContextScore(mode: SourceContext) {
   } else if (mode === 'pass') { alternative.removeAttribute('dynamics'); alternative.setAttribute('time-only', '3'); }
   else if (mode === 'cue') { alternative.removeAttribute('dynamics'); alternative.insertBefore(xml.createElement('cue'), child(alternative, 'pitch')!); }
   else if (mode === 'independent') for (const id of ['b', 'c']) { const note = xml.getElementById(id)!; note.removeChild(child(note, 'tie')!); }
-  const score = scorePerformanceView(importScoreDocument(serializeMusicXml(xml)));
+  const score = structuredClone(importScoreDocument(serializeMusicXml(xml)));
   score.groups.push({ id: 'target', kind: 'clip', sources: [], sourceOrigin: '0', endpointResiduals: [] });
   score.defaults = [{ partId: 'P', groupId: 'target' }];
   return score;

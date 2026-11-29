@@ -10,7 +10,7 @@ import { importScoreFile } from '../../src/score/files.js';
 import { projectFromLeaf, exportScoreOwnerXml, importPortableScore } from '../../src/score/project.js';
 import { exportScoreMidi } from '../../src/score/midi-export.js';
 
-const blank = () => createScoreDocument({ title: 'Harmony', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], measures: 2, meter: { beats: 4, beatType: 4 } });
+const blank = () => createScoreDocument({ title: 'Harmony', parts: [{ id: 'P1', name: 'Piano', presetId: 'treble-staff' }], measures: 2, meter: { beats: 4, beatType: 4 } });
 const position = { partId: 'P1', measureIndex: 0, offset: '1/3', staff: 1 };
 const insert = (symbol: string) => ({ type: 'insert-annotation', annotation: { kind: 'harmony', position, placement: 'above', symbol } });
 const degrees = (symbol: string) => parseHarmonySymbol(symbol).degrees.map(({ printObject: _, ...degree }) => degree);

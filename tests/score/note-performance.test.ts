@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { writeMidi } from 'midi-file';
 import { importScoreDocument } from '../../src/score/document.js';
-import { scorePerformanceView } from '../../src/score/performance-groups.js';
 import { projectFromLeaf, appendScoreSource, scoreOwnerView } from '../../src/score/project.js';
 import { exportScoreMidi, projectXmlPlayback } from '../../src/score/midi-export.js';
 import { parseMidiPerformance } from '../../src/score/midi-performance.js';
@@ -23,16 +22,14 @@ const part=(id:string,body:string)=>`<part id="${id}"><measure><attributes><divi
 const score=(body:string)=>importScoreDocument(`<score-partwise><part-list>${declaration('P')}</part-list>${part('P',body)}</score-partwise>`);
 const values=(result:Awaited<ReturnType<typeof projectScoreNotes>>)=>result.notes.map(n=>[n.pitch,n.start.toFraction(),n.end.toFraction(),n.velocity,n.releaseVelocity]);
 
-test('leaf and grouped notes retain explicit unisons without physical channel allocation',async()=>{
+test('written notes retain explicit unisons without physical channel allocation',async()=>{
   const source=score('<sound tempo="90"/>'+note('a','C',4)+'<backup><duration>4</duration></backup><forward><duration>1</duration></forward>'+note('b','C',1,2));
   const before=JSON.stringify(source);
-  for(const document of [source,scorePerformanceView(source)]) {
-    const result=await projectScoreNotes(document);
-    assert.deepEqual(values(result),[[60,'0','4',80,64],[60,'1','2',80,64]]);
-    assert.equal(result.end.toFraction(),'4');assert.equal(result.initialTempo,90);
-    assert.equal(new Set(result.notes.map(n=>n.id)).size,2);
-    assert.deepEqual((await projectXmlPlayback(document,'P',new Set())).map(n=>n.end.toFraction()),['4','2']);
-  }
+  const result=await projectScoreNotes(source);
+  assert.deepEqual(values(result),[[60,'0','4',80,64],[60,'1','2',80,64]]);
+  assert.equal(result.end.toFraction(),'4');assert.equal(result.initialTempo,90);
+  assert.equal(new Set(result.notes.map(n=>n.id)).size,2);
+  assert.deepEqual((await projectXmlPlayback(source,'P',new Set())).map(n=>n.end.toFraction()),['4','2']);
   assert.equal(JSON.stringify(source),before);
 });
 
@@ -100,7 +97,7 @@ test('recorded part selection keeps exact endpoints, tempo and the original back
       {type: 'noteOff', deltaTime: 480, channel: 1, noteNumber: 67, velocity: 64}, {type: 'endOfTrack', deltaTime: 960}],
   ]}));
   const source = (await importMidiScore(bytes, {title: 'Two recorded parts'})).document;
-  const grouped = scorePerformanceView(source), project = projectFromLeaf(source);
+  const grouped = structuredClone(source), project = projectFromLeaf(source);
   for (const document of [source, grouped, project]) {
     const before = JSON.stringify(document);
     const [first, second] = indexMusicXml(parseMusicXml(scoreOwnerView(document).xml)).view.parts;
@@ -123,14 +120,14 @@ test('selecting notes preserves written time without extending a short source to
   ]]}));
   const recorded = (await importMidiScore(bytes, {title: 'Short take'})).document;
   const blank = applyLeafScoreEdits(recorded, [
-    {type: 'add-part', partId: 'P2', name: 'Written', clef: 'treble', referencePartId: 'P1'},
+    {type: 'add-part', partId: 'P2', name: 'Written', presetId: 'treble-staff', referenceStaff: 1, referencePartId: 'P1'},
   ]).document;
   const mixed = applyLeafScoreEdits(blank, [{
     type: 'insert-event', position: {partId: 'P2', measureIndex: 0, offset: '0', voice: '1', staff: 1},
     duration: {value: 'quarter', dots: 0}, content: {kind: 'chord', notes: [{kind: 'pitched', pitch: {step: 'G', octave: 4}}]},
   }]).document;
   for (const [source, end] of [[recorded, '1'], [blank, '1'], [mixed, '4']] as const) {
-    for (const document of [source, scorePerformanceView(source), projectFromLeaf(source)]) {
+    for (const document of [source, projectFromLeaf(source)]) {
       const parts = indexMusicXml(parseMusicXml(scoreOwnerView(document).xml)).view.parts;
       const full = await projectScoreNotes(document);
       assert.equal(full.end.toFraction(), end);
@@ -154,7 +151,7 @@ test('late written pedal stays in the SMF clock and the note projection uses the
   const pedal = '<direction><direction-type><words>Lift</words></direction-type><offset sound="yes">2</offset><sound damper-pedal="no"/></direction>';
   const source = importScoreDocument('<score-partwise><part-list>' + declaration('P1') + declaration('P2').replace('<midi-channel>1', '<midi-channel>2') + '</part-list>' +
     part('P1', note('a', 'C', 4)) + part('P2', '<sound tempo="96"/>' + note('b', 'E', 4) + pedal) + '</score-partwise>');
-  for (const document of [source, scorePerformanceView(source), projectFromLeaf(source)]) {
+  for (const document of [source, projectFromLeaf(source)]) {
     const [first, second] = indexMusicXml(parseMusicXml(scoreOwnerView(document).xml)).view.parts;
     const full = await projectScoreNotes(document);
     assert.deepEqual(await projectScoreNotes(document, {parts: new Set([first!.id, second!.id])}), full);
@@ -313,9 +310,9 @@ for (const [encoding,release] of [['note-on-zero',64],['note-off-zero',0],['note
     {type:'endOfTrack',deltaTime:0},
   ]]}));
   const source=(await importMidiScore(bytes,{title:'Release encoding'})).document,before=JSON.stringify(source);
-  for(const owner of [source,scorePerformanceView(source),projectFromLeaf(source)]) assert.deepEqual(values(await projectScoreNotes(owner)),[[60,'0','1',91,release]]);
+  for(const owner of [source,projectFromLeaf(source)]) assert.deepEqual(values(await projectScoreNotes(owner)),[[60,'0','1',91,release]]);
   const expressive={...source,xml:source.xml.replace('<note ','<note end-dynamics="50" ')};
-  for(const owner of [expressive,scorePerformanceView(expressive),projectFromLeaf(expressive)]) assert.deepEqual(values(await projectScoreNotes(owner)),[[60,'0','1',91,45]]);
+  for(const owner of [expressive,projectFromLeaf(expressive)]) assert.deepEqual(values(await projectScoreNotes(owner)),[[60,'0','1',91,45]]);
   assert.deepEqual(await exportScoreMidi(source),bytes);
   assert.equal(JSON.stringify(source),before);
 });
@@ -329,7 +326,7 @@ test('project source repetitions retain identities when another staff is added f
 });
 
 test('forward grace projection moves its recorded donor while captured inverse keeps the source protected',async()=>{
-  const source=scorePerformanceView((await importClipScore([{pitch:60,startTime:0.01,duration:0.99,velocity:90,releaseVelocity:40}],{title:'Donor',sourceEndBeat:4,grid:'1/16'})).document);
+  const source=structuredClone((await importClipScore([{pitch:60,startTime:0.01,duration:0.99,velocity:90,releaseVelocity:40}],{title:'Donor',sourceEndBeat:4,grid:'1/16'})).document);
   const xml=parseMusicXml(source.xml),measure=childElements(child(xml.documentElement!,'part')!,'measure')[0]!,first=childElements(measure,'note').find(n=>child(n,'pitch'))!;
   const element=xml.createElement('note');element.setAttribute('id','grace');
   appendElement(element,'grace').setAttribute('make-time',String(Number(childText(child(measure,'attributes')!,'divisions'))/2));
@@ -377,7 +374,7 @@ test('two-part XML projects each performed note above the MIDI file capacity', a
 });
 
 test('mixed XML and captured notes share exact timing and source identities above the MIDI file capacity', async () => {
-  const clip = scorePerformanceView((await importClipScore([
+  const clip = structuredClone((await importClipScore([
     { pitch: 69, startTime: 0.25, duration: 0.5, velocity: 91, releaseVelocity: 37 },
   ], { title: 'Solo', sourceEndBeat: 4, tempo: 96 })).document);
   const document = (visits: number) => ({ ...clip, xml: clip.xml
@@ -538,10 +535,10 @@ test('a hidden recorded note uses the same repeat condition as its written occur
 
 test('a retained tempo source reads the visits of shared insertions independently of its hidden notes', async () => {
   const project = projectFromLeaf(score(note('placeholder', 'C', 4)));
-  project.sources.push({id: 'visible', document: scorePerformanceView(score(note('lead', 'C', 4)))});
+  project.sources.push({id: 'visible', document: structuredClone(score(note('lead', 'C', 4)))});
   project.occurrences = [{id: 'take', sourceId: 'visible'}];
   const grace = '<note><grace make-time="1"/><pitch><step>A</step><octave>4</octave></pitch><type>eighth</type></note>';
-  const authority = (insertion: string) => scorePerformanceView(localExpressionScore(
+  const authority = (insertion: string) => structuredClone(localExpressionScore(
     note('hidden', 'G', 4).replace('id="hidden"', 'time-only="invalid"'),
     '<sound tempo="96"/>' + insertion + note('donor', 'E', 4)));
   project.sources[0]!.document = authority(grace);

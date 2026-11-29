@@ -1,3 +1,4 @@
+import type { ScoreSourceBinding } from '../types.js';
 import { XMLBuilder } from 'fast-xml-parser';
 import type { StaffScorePage } from './score.js';
 import { StaffScoreError } from './rhythm.js';
@@ -5,7 +6,6 @@ import { validateGuitarProjection } from './guitar.js';
 import { GUITAR_OPEN_PITCHES } from '../guitar.js';
 export type ScoreView = 'staff' | 'guitar-tab';
 export interface ScoreMusicXmlOptions { view?: ScoreView; guitarPositions?: ReadonlyMap<number, { string: number; fret: number }>; title?: string }
-export interface ScoreProjectionBinding { noteId: string; sourceIds: string[] }
 interface EditableScoreOptions extends ScoreMusicXmlOptions { tempo?: number; partId: string; partName: string; sourceIds: readonly string[] }
 
 type XmlNode = Record<string, unknown>;
@@ -21,18 +21,18 @@ export function scoreMusicXml(page: StaffScorePage, options: ScoreMusicXmlOption
   return encodeScore(page, options).xml;
 }
 
-export function editableScoreMusicXml(page: StaffScorePage, options: EditableScoreOptions): { xml: string; bindings: ScoreProjectionBinding[] } {
+export function editableScoreMusicXml(page: StaffScorePage, options: EditableScoreOptions): { xml: string; bindings: ScoreSourceBinding[] } {
   return encodeScore(page, options, options);
 }
 
-function encodeScore(page: StaffScorePage, options: ScoreMusicXmlOptions, source?: EditableScoreOptions): { xml: string; bindings: ScoreProjectionBinding[] } {
+function encodeScore(page: StaffScorePage, options: ScoreMusicXmlOptions, source?: EditableScoreOptions): { xml: string; bindings: ScoreSourceBinding[] } {
   const tab = options.view === 'guitar-tab';
-  const bindings: ScoreProjectionBinding[] = [];
+  const bindings: ScoreSourceBinding[] = [];
   let serial = 0;
-  const identity = (indices: readonly number[]): Record<string, string> => {
+  const identity = (index?: number): Record<string, string> => {
     if (!source) return {};
     const noteId = `${source.partId}-note-${++serial}`;
-    bindings.push({ noteId, sourceIds: indices.map(index => source.sourceIds[index]!) });
+    if (index !== undefined) bindings.push({ noteId, sourceId: source.sourceIds[index]! });
     return { id: noteId };
   };
   if (tab) validateGuitarProjection(page, options.guitarPositions);
@@ -62,7 +62,7 @@ function encodeScore(page: StaffScorePage, options: ScoreMusicXmlOptions, source
         const activePeer = measure.voices.some(peer => (tab || peer.clef === voice.clef) && peer.events.some(event => event.pitches.length));
         const firstVoice = measure.voices.find(peer => (tab || peer.clef === voice.clef));
         content.push(node('note', [node('rest', [], { measure: 'yes' }), text('duration', barDuration), text('voice', voice.id), text('staff', staff)],
-          { ...identity([]), ...(activePeer || firstVoice !== voice ? { 'print-object': 'no' } : {}) }));
+          { ...identity(), ...(activePeer || firstVoice !== voice ? { 'print-object': 'no' } : {}) }));
         continue;
       }
       for (const [eventIndex, event] of voice.events.entries()) {
@@ -102,7 +102,7 @@ function encodeScore(page: StaffScorePage, options: ScoreMusicXmlOptions, source
             if (tupletEnd) notations.push(node('tuplet', [], { type: 'stop', number: 1 }));
           }
           if (notations.length) values.push(node('notations', notations));
-          content.push(node('note', values, identity(pitch?.sourceIndices ?? [])));
+          content.push(node('note', values, identity(pitch?.sourceIndices[0])));
         }
       }
     }

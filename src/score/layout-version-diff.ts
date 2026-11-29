@@ -22,7 +22,7 @@ export interface LayoutDiffChange {
 type SourceIndexes = ReadonlyMap<string | undefined, VersionDiffSourceIndex>;
 
 function layoutScoreIndex(owner: ScoreOwnerDocument, sources: SourceIndexes) {
-  const projection = owner.version === 3 ? projectNotation(owner, 'stable', 'native-pitch') : undefined;
+  const projection = owner.version === 3 ? projectNotation(owner, 'native-pitch') : undefined;
   const score = projection ? indexMusicXml(parseMusicXml(projection.view.xml, true)).view : sources.get(undefined)!.view;
   const parts = new Map(score.parts.map((part, partIndex) => [part.id, { part, partIndex }]));
   const firstSource = owner.version === 3 ? owner.sources[0]!.id : undefined;

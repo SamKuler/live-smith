@@ -228,7 +228,6 @@ test('full native sources survive mixed pitch formats and cropped repeats; each 
   const { createScoreOwnerEditor } = await import('../../src/score/editor.js');
   const { appendScoreSource, scoreOwnerView, exportScoreOwnerXml, importPortableScoreWithView } = await import('../../src/score/project.js');
   const { projectNotation } = await import('../../src/score/project-notation.js');
-  const { scorePerformanceView } = await import('../../src/score/performance-groups.js');
   const concert = score([{ id: 'P', setup: key(0) + '<clef>' + clef('F') + '</clef><for-part><part-clef>' + clef('G') + '</part-clef><part-transpose>' + interval(-1, -2, -1) + '</part-transpose></for-part>', step: 'C', octave: 3 }], true);
   const horn = score([{ id: 'H', setup: written(1, -4, -7), step: 'G', octave: 4 }]);
   const project = appendScoreSource(concert, horn);
@@ -240,7 +239,7 @@ test('full native sources survive mixed pitch formats and cropped repeats; each 
   assert.deepEqual(indexScoreView(editor.documentView(first.sourceId)).notes.get('note-P')!.view.pitch, { step: 'D', octave: 3 });
   await editor.apply([{ type: 'set-pitch', noteId: 'note-P', pitch: { step: 'C', octave: 3 } }], 1, { sourceId: first.sourceId });
   assert.deepEqual(indexScoreView(editor.documentView()).notes.get(display)!.view.pitch, { step: 'D', octave: 4 });
-  const extended = scorePerformanceView(horn);
+  const extended = horn;
   extended.xml = extended.xml.replace('</part>', '<measure number="2"><note id="repeat"><pitch><step>G</step><octave>4</octave></pitch><duration>1</duration></note></measure></part>');
   const repeated = {
     ...project, sources: project.sources.map((s, i) => i === 1 ? { ...s, document: extended } : s),
@@ -278,32 +277,14 @@ test('portable projection protects source text whitespace and declines an incomp
   leaf.xml = leaf.xml.replace('<score-partwise ', '<score-partwise xmlns:x="urn:author" ').replace('<note id="note-P">', '<direction><direction-type><words>  <x:display>Text</x:display> </words></direction-type></direction><note id="note-P">');
   const owner = importScoreDocument(leaf.xml), portable = exportScoreOwnerXml(owner, undefined, 'concert');
   const exact = importPortableScoreWithView(importScoreDocument(portable)).document;
-  assert.equal(exact.version, 1);
+  assert.equal(exact.version, 2);
   assert.equal(exact.xml, owner.xml);
   const edited = portable.replace('  <x:display>', ' <x:display>');
   const visible = importPortableScoreWithView(importScoreDocument(edited));
   assert.equal(visible.openingPitchView, 'concert');
-  assert.equal(visible.document.version, 1);
+  assert.equal(visible.document.version, 2);
   assert.equal(parseMusicXml(visible.document.xml).getElementsByTagName('words')[0]!.firstChild!.nodeValue, ' ');
   assert.deepEqual(indexScoreView(visible.document).view.notes[0]!.pitch, { step: 'C', octave: 4 });
-});
-
-test('older mixed project files with placed time windows recover their editable source graph', async () => {
-  const { appendScoreSource, importPortableScoreWithView } = await import('../../src/score/project.js');
-  const { projectNotation } = await import('../../src/score/project-notation.js');
-  const { writeScoreField } = await import('../../src/score/layout-xml.js');
-  const { SCORE_PROJECT_FIELD, serializeMusicXml } = await import('../../src/score/xml.js');
-  const concert = score([{ id: 'P', setup: key(0) + '<clef>' + clef('F') + '</clef><for-part><part-clef>' + clef('G') + '</part-clef><part-transpose>' + interval(-1, -2, -1) + '</part-transpose></for-part>', step: 'C', octave: 3 }], true);
-  const writtenHorn = score([{ id: 'H', setup: written(1, -4, -7), step: 'G', octave: 4 }]);
-  const project = appendScoreSource(concert, writtenHorn);
-  project.occurrences[1] = { ...project.occurrences[1]!, at: '1' };
-  const historical = parseMusicXml(projectNotation(project, 'stable', 'native-pitch').view.xml, true);
-  writeScoreField(historical.documentElement!, SCORE_PROJECT_FIELD, JSON.stringify(project));
-  const loaded = importPortableScoreWithView(importScoreDocument(serializeMusicXml(historical)));
-  assert.equal(loaded.openingPitchView, 'concert');
-  assert.equal(loaded.document.version, 3);
-  assert.deepEqual(loaded.document.occurrences, project.occurrences);
-  assert.deepEqual(loaded.document.sources, project.sources);
 });
 
 for (const decimal of ['0.5', '0.0000001']) test(`an instrument interval of ${decimal} projects seven MusicXML key alterations`, () => {
@@ -454,7 +435,7 @@ test('structured harmony changes its absolute tonic and uses visible accidentals
   assert.equal(doc.getElementsByTagName('bass-alter')[0]!.textContent, '-1');
   assert.deepEqual(['numeral-root', 'numeral-fifths', 'numeral-mode'].map(n => doc.getElementsByTagName(n)[0]!.textContent), ['5', '1', 'major']);
   const loaded = importPortableScoreWithView(importScoreDocument(exportScoreOwnerXml(leaf, undefined, 'concert'))).document;
-  assert.equal(loaded.version, 1); assert.equal(loaded.xml, leaf.xml);
+  assert.equal(loaded.version, 2); assert.equal(loaded.xml, leaf.xml);
   await editor.apply([{ type: 'move-harmony', harmonyId: 'V', position: { partId: 'Horn', measureIndex: 0, offset: '0', staff: 1 } }], 0);
   assert.equal(parseMusicXml(editor.documentView(undefined, 'concert').xml).getElementsByTagName('numeral-fifths')[0]!.textContent, '1');
   assert.equal(parseMusicXml(editor.snapshot().xml).getElementsByTagName('numeral-fifths')[0]!.textContent, '2');

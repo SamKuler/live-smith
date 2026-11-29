@@ -1,20 +1,18 @@
 import Fraction from 'fraction.js';
 import { randomUUID } from 'node:crypto';
-import type { Document } from '@xmldom/xmldom';
-import { indexMusicXml } from './index.js';
 import { clipPlaybackNotes } from './clip-midi-export.js';
 import { clipFractionNumber, clipRational } from './clip-time.js';
-import { snapshotClipBacking } from './clip-validation.js';
 import { sourceBackend, type SourceOperations } from './source-sync.js';
-import { type ClipScoreBacking, type ClipScoreSource } from './types.js';
+import { type ClipPerformanceGroup, type ScoreSourceBinding, type ClipScoreSource } from './types.js';
 
 interface SourceCell { current: ClipScoreSource | undefined; startResidual: Fraction; endResidual: Fraction }
-export function createClipScoreTransaction(groupId: string, backing: ClipScoreBacking, document: Document) {
+export function createClipScoreTransaction(backing: ClipPerformanceGroup, inputBindings: ScoreSourceBinding[]) {
+  const groupId = backing.id;
   const origin = clipRational(backing.sourceOrigin), residuals = new Map(backing.endpointResiduals.map(value => [value.sourceId, value]));
   const sources: SourceCell[] = backing.sources.map(source => ({ current: { ...source },
     startResidual: clipRational(residuals.get(source.id)!.startBeats), endResidual: clipRational(residuals.get(source.id)!.endBeats) }));
   const byId = new Map(sources.map(source => [source.current!.id, source]));
-  const bindings = new Map(backing.bindings.map(binding => [binding.noteId, binding.sourceIds.map(id => byId.get(id)!)]));
+  const bindings = new Map(inputBindings.map(({noteId,sourceId}) => [noteId,byId.get(sourceId)!]));
   const operations: SourceOperations<SourceCell> = {
     playback(source) {
       const note=clipPlaybackNotes({sourceOrigin:backing.sourceOrigin,sources:[source.current!]})[0];
@@ -56,9 +54,9 @@ export function createClipScoreTransaction(groupId: string, backing: ClipScoreBa
       source.endResidual=source.endResidual.add(delta.end).add(new Fraction(before.end).sub(after.end));
     },
   };
-  return sourceBackend(groupId, bindings, operations, (finalBindings): ClipScoreBacking => {
-      return snapshotClipBacking({ ...backing, sources: sources.flatMap(source => source.current ? [source.current] : []),
-        bindings: [...finalBindings].map(([noteId, sources]) => ({ noteId, sourceIds: sources.map(source => source.current!.id) })),
-        endpointResiduals: sources.flatMap(source => source.current ? [{ sourceId: source.current.id, startBeats: source.startResidual.toFraction(), endBeats: source.endResidual.toFraction() }] : []) }, indexMusicXml(document), true);
-    });
+  return sourceBackend(groupId, bindings, operations, finalBindings => ({
+    group: { ...backing, sources: sources.flatMap(source => source.current ? [source.current] : []),
+      endpointResiduals: sources.flatMap(source => source.current ? [{ sourceId: source.current.id, startBeats: source.startResidual.toFraction(), endBeats: source.endResidual.toFraction() }] : []) },
+    bindings: [...finalBindings].map(([noteId, source]) => ({ noteId, source: {groupId, sourceId:source.current!.id} })),
+  }));
 }

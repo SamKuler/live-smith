@@ -3,7 +3,6 @@ import type { ProjectNotation } from './project-notation.js';
 import { indexMusicXml } from './index.js';
 import { scoreReleaseTargets } from './note-release-velocity.js';
 import { noteVelocityTargets } from './note-velocity.js';
-import { scorePerformanceView } from './performance-groups.js';
 import { playbackBindingKey, soundTieSourceReader } from './playback-bindings.js';
 import { noteVelocityValue } from './playback-note.js';
 import type { ScoreDocument, ScoreDocumentView, SoundTieSource } from './types.js';
@@ -13,10 +12,9 @@ type Velocity = NonNullable<ScoreDocumentView['noteVelocities']>[string];
 /** Attack overrides use the source notation; tie ownership is queried for the heads in each final view. */
 function nativeNotePlayback(score: ScoreDocument) {
   const index = indexMusicXml(parseMusicXml(score.xml));
-  const performance = score.version === 2 ? score : score.midi || score.clipSource ? scorePerformanceView(score) : undefined;
-  const bindings = new Map(performance?.bindings.map(({noteId, source}) => [noteId, playbackBindingKey(source.groupId, source.sourceId)]));
-  const tieSource = performance && soundTieSourceReader(bindings, performance.groups);
-  const targets = noteVelocityTargets(index, bindings, performance?.groups ?? []);
+  const bindings = new Map(score.bindings.map(({noteId, source}) => [noteId, playbackBindingKey(source.groupId, source.sourceId)]));
+  const tieSource = score.groups.length ? soundTieSourceReader(bindings, score.groups) : undefined;
+  const targets = noteVelocityTargets(index, bindings, score.groups);
   const values = new Map<string, Velocity>(), inspected = new Set<string>();
   for (const note of index.notes.values()) {
     const id = note.view.id;
@@ -31,7 +29,7 @@ function nativeNotePlayback(score: ScoreDocument) {
     }
   }
   const releases = new Map<string, Velocity>();
-  const targetsForRelease = scoreReleaseTargets(performance ?? score, index);
+  const targetsForRelease = scoreReleaseTargets(score, index);
   for (const note of index.notes.values()) {
     if (note.view.kind === 'rest') continue;
     const ends = targetsForRelease(note.view.id);

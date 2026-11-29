@@ -7,23 +7,18 @@ import { ScoreError, type ScoreDocument, type ScoreOccurrenceWindow } from './ty
 export interface OccurrencePlayback extends Partial<ScoreOccurrenceWindow> {
   /** Total time occupied in the project, including a repeated or silent tail. */
   playLength?: string;
-  /** Where an older source's notated zero falls after a captured silent pickup. */
-  sourcePadding?: string;
   /** Source-local entry for each visit after the first source window ends. */
   repeatFrom?: string;
 }
 function unsupported(): never {
   throw new ScoreError('invalid-edit', 'The Clip playback markers do not describe a supported forward source window.');
 }
-export function occurrencePlayback(start: unknown, end: unknown, length?: unknown, repeat?: unknown, padding?: unknown): OccurrencePlayback {
-  if (start === undefined && end === undefined && length === undefined && repeat === undefined && padding === undefined) return {};
+export function occurrencePlayback(start: unknown, end: unknown, length?: unknown, repeat?: unknown): OccurrencePlayback {
+  if (start === undefined && end === undefined && length === undefined && repeat === undefined) return {};
   if (typeof start !== 'string' || typeof end !== 'string') throw new ScoreError('invalid-edit', 'Enter both source window endpoints, or clear both.');
   const left = rational(start), right = rational(end);
   if (left.compare(0) < 0 || right.compare(left) <= 0) throw new ScoreError('invalid-edit', 'Choose a nonnegative source start and a later source end.');
-  if (padding !== undefined && typeof padding !== 'string') unsupported();
-  const inset = typeof padding === 'string' ? rational(padding) : undefined;
-  if (inset && inset.compare(0) < 0) unsupported();
-  const bounds = { sourceStart: left.toFraction(), sourceEnd: right.toFraction(), ...(inset && !inset.equals(0) ? {sourcePadding:inset.toFraction()} : {}) };
+  const bounds = { sourceStart: left.toFraction(), sourceEnd: right.toFraction() };
   if (length === undefined && repeat === undefined) return bounds;
   if (typeof length !== 'string') unsupported();
   const duration = rational(length), first = right.sub(left);
@@ -39,10 +34,9 @@ export function occurrencePlayback(start: unknown, end: unknown, length?: unknow
 }
 
 export function capturedOccurrencePlayback(snapshot: ScoreClipSnapshot, document: ScoreDocument, groupId: string): OccurrencePlayback {
-  const group = document.version === 1 ? undefined : document.groups.find(group => group.id === groupId);
-  const origin = document.version === 1 ? document.clipSource?.sourceOrigin : group?.kind === 'clip' ? group.sourceOrigin : undefined;
-  if (!origin) unsupported();
-  const offset = rational(origin), start = clipNumberFraction(snapshot.startMarker).sub(offset);
+  const group = document.groups.find(group => group.id === groupId);
+  if (group?.kind !== 'clip') unsupported();
+  const offset = rational(group.sourceOrigin), start = clipNumberFraction(snapshot.startMarker).sub(offset);
   const end = clipNumberFraction(snapshot.looping ? snapshot.loopEnd : snapshot.endMarker).sub(offset);
   const first = end.sub(start);
   if (first.compare(0) <= 0) unsupported();
@@ -50,11 +44,8 @@ export function capturedOccurrencePlayback(snapshot: ScoreClipSnapshot, document
   if (length.compare(0) <= 0) unsupported();
   const repeats = snapshot.looping && length.compare(first) > 0;
   const restart = repeats ? clipNumberFraction(snapshot.loopStart).sub(offset) : undefined;
-  const earliest = restart && restart.compare(start) < 0 ? restart : start;
-  const padding = earliest.compare(0) < 0 ? earliest.neg() : rational('0');
   const stop = length.compare(first) < 0 ? start.add(length) : end;
-  return occurrencePlayback(start.add(padding).toFraction(), stop.add(padding).toFraction(), length.toFraction(),
-    restart?.add(padding).toFraction(), padding.toFraction());
+  return occurrencePlayback(start.toFraction(), stop.toFraction(), length.toFraction(), restart?.toFraction());
 }
 
 /** Visit keys are internal. Stored occurrence IDs contain no colon; all visits keep the owner's staff. */
@@ -66,13 +57,13 @@ export function* occurrenceVisits(occurrences: readonly ScoreProjectOccurrence[]
     const restart = rational(repeatFrom), period = end.sub(restart), duration = rational(playLength!);
     const at = rational(first.at ?? '0'), laneId = first.laneId ?? first.id;
     // Direct editor construction and portable snapshot admission share the same expansion bound.
-    occurrencePlayback(first.sourceStart, first.sourceEnd, playLength, repeatFrom, first.sourcePadding);
+    occurrencePlayback(first.sourceStart, first.sourceEnd, playLength, repeatFrom);
     yield {...first, persistentId:first.id};
     let elapsed = end.sub(start), visit = 1;
     while (elapsed.compare(duration) < 0) {
       const remaining = duration.sub(elapsed), span = remaining.compare(period) < 0 ? remaining : period;
       yield { persistentId:first.id, id: first.id + ':' + visit++, laneId, sourceId: first.sourceId, at: at.add(elapsed).toFraction(),
-        sourceStart: restart.toFraction(), sourceEnd: restart.add(span).toFraction(), ...(first.sourcePadding ? {sourcePadding:first.sourcePadding} : {}) };
+        sourceStart: restart.toFraction(), sourceEnd: restart.add(span).toFraction() };
       elapsed = elapsed.add(span);
     }
   }
@@ -80,6 +71,5 @@ export function* occurrenceVisits(occurrences: readonly ScoreProjectOccurrence[]
 
 export function visitSourceWindow(occurrence: ScoreProjectOccurrence) {
   if (occurrence.sourceStart === undefined) return;
-  const padding = rational(occurrence.sourcePadding ?? '0');
-  return { start:rational(occurrence.sourceStart).sub(padding), end:rational(occurrence.sourceEnd!).sub(padding) };
+  return { start:rational(occurrence.sourceStart), end:rational(occurrence.sourceEnd!) };
 }

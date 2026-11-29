@@ -1,5 +1,6 @@
 import { importScoreDocument } from '../../../src/score/document.js';
-import { projectFromLeaf } from '../../../src/score/project.js';
+import { createScoreOwnerEditor } from '../../../src/score/editor.js';
+import { exportScoreOwnerXml, projectFromLeaf } from '../../../src/score/project.js';
 
 export const projectTieReadbackXml = `<score-partwise version="4.0"><part-list>
 <score-part id="P"><part-name>Clarinet</part-name><score-instrument id="clarinet"><instrument-name>Clarinet</instrument-name></score-instrument><midi-instrument id="clarinet"><midi-channel>1</midi-channel><midi-program>72</midi-program></midi-instrument></score-part>
@@ -24,4 +25,15 @@ export function projectTieEndpoints(mode: 'both' | 'start' | 'stop' | 'neither' 
   project.sources[0]!.id = 'source';
   project.occurrences = [{id:'occ',sourceId:'source'}];
   return project;
+}
+
+export async function rebarTieProjectXml() {
+  const leaf = importScoreDocument(`<score-partwise version="4.0"><part-list><score-part id="P"><part-name>Piano</part-name></score-part></part-list><part id="P">
+    <measure number="1"><attributes><divisions>1</divisions><time><beats>2</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>
+    <note id="held"><pitch><step>D</step><octave>4</octave></pitch><duration>2</duration><voice>1</voice><type>half</type></note></measure>
+    <measure number="2"><note id="a"><pitch><step>E</step><octave>4</octave></pitch><duration>1</duration><tie type="start"/><voice>1</voice><type>quarter</type><notations><tied id="native-start" type="start"/></notations></note>
+    <note id="b"><pitch><step>E</step><octave>4</octave></pitch><duration>1</duration><tie type="stop"/><voice>1</voice><type>quarter</type><notations><tied id="native-stop" type="stop"/></notations></note></measure></part></score-partwise>`);
+  const editor = await createScoreOwnerEditor(projectFromLeaf(leaf));
+  await editor.apply([{ type: 'set-project-meter', at: '0', groups: [{ beats: 1, beatType: 4 }] }], 0);
+  return exportScoreOwnerXml(editor.snapshot());
 }

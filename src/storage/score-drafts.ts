@@ -1,5 +1,5 @@
 import type { ToolMidiScoreSource } from '../tools/score-contract.js';
-import { matchesLegacyLeafTitle, scoreSummaryTitle, serializeScoreDocument } from './score-content.js';
+import { scoreSummaryTitle, serializeScoreDocument } from './score-content.js';
 import { isArtifactLabel, isArtifactVersion, type ArtifactVersion } from '../agent/artifact-contracts.js';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
@@ -438,9 +438,8 @@ async function readDraftRecord(directory: string, sessionId: string, id: string)
   const body = bytes.subarray(split + 1);
   const document = snapshotScoreOwner(parseJson(body));
   if (summary.revision !== document.revision ||
-      (summary.title !== draftTitle(document, body) && !matchesLegacyLeafTitle(document, summary.title))) throw new ScoreDraftStorageError();
-  // A publication reservation identifies the stored body before XML admission normalizes it.
-  if (summary.pendingPublication && summary.pendingPublication.sha256 !== hash(body)) throw new ScoreDraftStorageError();
+      summary.title !== draftTitle(document, body)) throw new ScoreDraftStorageError();
+  if (summary.pendingPublication && (summary.pendingPublication.sha256 !== hash(body) || !body.equals(Buffer.from(JSON.stringify(document))))) throw new ScoreDraftStorageError();
   return { summary, document };
 }
 async function readDraftSummary(directory: string, sessionId: string, id: string): Promise<ScoreDraftSummary> {

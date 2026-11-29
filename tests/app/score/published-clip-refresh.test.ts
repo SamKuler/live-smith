@@ -10,7 +10,6 @@ import { projectPitchXml } from '../../../src/score/layout-pitch.js';
 import { projectScoreNotes } from '../../../src/score/note-performance.js';
 import { exportScoreMidi } from '../../../src/score/midi-export.js';
 import { performanceNotes, parseMidiPerformance } from '../../../src/score/midi-performance.js';
-import { scorePerformanceView } from '../../../src/score/performance-groups.js';
 import { projectFromLeaf } from '../../../src/score/project.js';
 import { readScoreDraft, readScoreOriginal } from '../../../src/storage/score-drafts.js';
 import { withProjectClipLedger } from '../../../src/storage/score-live-project.js';
@@ -217,7 +216,7 @@ test('published pitch readback preserves the draft and host on '+reason,async t=
 for (const kind of ['midi','clip','mixed'] as const) test('published '+kind+' readback preserves recorded endpoints, expression, IDs and standard MIDI',async t=>{
   const recorded={pitch:60,startTime:.125,duration:1,velocity:83,releaseVelocity:26,probability:.4,velocityDeviation:3};
   const imported=await importClipScore([recorded],{title:'Original',sourceEndBeat:4});
-  const mixed=scorePerformanceView(imported.document);
+  const mixed=imported.document;
   // An unbound written note shares the recorded part, with its own identity and expression.
   mixed.xml=mixed.xml.replace('</measure>',playedNote('written',5)+'</measure>');
   const midi=Uint8Array.from(writeMidi({header:{format:0,numTracks:1,ticksPerBeat:480},tracks:[[
@@ -235,13 +234,13 @@ for (const kind of ['midi','clip','mixed'] as const) test('published '+kind+' re
   const after=await read(), performance=await events(after);
   assert.deepEqual(performanceNotes(performance),recordedNotes.map(n=>n.pitch===60?{...n,pitch:63}:n));
   assert.deepEqual((await h.ledger())!.targets[0]!.baseline.sources.map(n=>n.id),target.baseline.sources.map(n=>n.id));
-  assert.deepEqual(scorePerformanceView(after).bindings,scorePerformanceView(before).bindings);
+  assert.deepEqual(after.bindings,before.bindings);
   if(kind==='midi') {
     assert.ok(performance.tracks.flatMap(t=>t.events).some(e=>e.kind==='channel'&&e.status===0xb0&&e.data[0]===1&&e.data[1]===37));
     assert.deepEqual((await readScoreOriginal(h.dir,h.session.id,h.params().draftId))!.bytes,Buffer.from(midi));
   } else {
-    const group=scorePerformanceView(after).groups[0]!;assert.ok(group.kind==='clip');
-    assert.deepEqual(group.sources[0],{...scorePerformanceView(imported.document).groups.flatMap(g=>g.kind==='clip'?g.sources:[])[0],pitch:63});
+    const group=after.groups[0]!;assert.ok(group.kind==='clip');
+    assert.deepEqual(group.sources[0],{...imported.document.groups.flatMap(g=>g.kind==='clip'?g.sources:[])[0],pitch:63});
   }
   assert.deepEqual(h.writes,writes);
 });
@@ -294,29 +293,6 @@ test('a linked target arriving after the read rejects the publication baseline a
   assert.deepEqual(await readScoreDraft(h.dir,h.session.id,params.draftId),prior);assert.deepEqual(h.writes,writes);
 });
 
-
-for (const localEdit of [false,true]) test('legacy published row ownership with '+(localEdit?'a newer':'the original')+' revision',async t=>{
-  const h=await fixture(t,readbackScore),target=await publishForReadback(h,'P2');
-  await withProjectClipLedger(h.dir,h.session.id,h.params().draftId,{projectKey:'score'},async(ledger,_head,_tx,persist)=>{
-    for (const row of ledger.targets[0]!.baseline.sources) delete row.originHash;
-    await persist();
-  });
-  if (localEdit) await h.call('edit',{edits:[{type:'set-lyric',noteId:'attack',verse:'1',text:'Local lyric'}]});
-  const prior=await h.ledger(), writes={...h.writes};h.created[0]!.notes[0]!.pitch=62;
-  if (localEdit) {
-    await assert.rejects(h.call('live_reload',{targetId:target.targetId}),/changed after publication/);
-    assert.deepEqual(await h.ledger(),prior);
-  } else {
-    await h.call('live_reload',{targetId:target.targetId});
-    const accepted=(await h.ledger())!.targets[0]!.baseline.sources[0]!;
-    assert.equal(accepted.pitch,62);assert.equal(accepted.originHash,target.baseline.sources[0]!.originHash);
-    assert.deepEqual((await h.ledger())!.targets[0]!.baseline.sources.map(n=>n.originHash),target.baseline.sources.map(n=>n.originHash));
-    await h.call('edit',{edits:[{type:'set-lyric',noteId:'attack',verse:'1',text:'Independent'}]});
-    h.created[0]!.notes[1]!.pitch=75;await h.call('live_reload',{targetId:target.targetId});
-    assert.equal(inspectScoreDocument(h.window.snapshot().workspace.document).notes.find(n=>n.id==='second')!.midiPitch,75);
-  }
-  assert.deepEqual(h.writes,writes);
-});
 
 test('reading one unison voice cannot move the second voice between Live outputs',async t=>{
   const upper=playedNote('upper',4).replace('<duration>1','<duration>2').replace('quarter','half').replace('<type>','<voice>1</voice><type>');

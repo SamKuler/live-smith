@@ -11,7 +11,7 @@ import type { StorageTransactionContext } from '../../storage/persistence.js';
 import type { ScoreOwnerDocument } from '../../score/project.js';
 import { createStorageId } from '../../storage/id.js';
 import { ScoreDraftRevisionError } from '../../storage/score-drafts.js';
-import { activeProjectClipTargets, finishProjectClipIntent, projectIntentDigest, projectTargetId, scorePublicationPending, readProjectClipLedger, unresolvedProjectOperation, withProjectClipLedger, type ProjectClipLedger, type ProjectClipIntent, type ProjectClipReceipt } from '../../storage/score-live-project.js';
+import { activeProjectClipTargets, finishProjectClipIntent, projectIntentDigest, scorePublicationPending, readProjectClipLedger, unresolvedProjectOperation, withProjectClipLedger, type ProjectClipLedger, type ProjectClipIntent, type ProjectClipReceipt } from '../../storage/score-live-project.js';
 import { appendSessionEvent, loadSessionRecoveryEvents } from '../../storage/events.js';
 import type { AgentSession } from '../../storage/sessions.js';
 import { createToolScope } from '../tools/tool-scope.js';
@@ -29,11 +29,12 @@ export async function prepareProjectClipPlan(context: Api, projectKey: string, d
   const activeTargets=activeProjectClipTargets(document,ledger).filter(target => target.baseline.projectKey === projectKey);
   for (const target of activeTargets) {
     if(!liveTargetAvailable(document,target,ledger.leafSourceId)) continue;
-    const targetId=projectTargetId(target);
+    const targetId=target.targetId;
     const binding = bindings.get(targetId);
     if (!binding) throw new ScoreClipEditError('binding-unavailable');
     const before = target.baseline;
-    const availableLanes=new Set(activeTargets.filter(item=>item.projection==='notes'&&item.sourceId===target.sourceId&&item.partId===target.partId).map(item=>item.laneIndex??0));
+    const availableLanes = new Set(activeTargets.flatMap(item =>
+      item.projection === 'notes' && item.sourceId === target.sourceId && item.partId === target.partId ? [item.laneIndex] : []));
     const candidateSources = await projectLiveTarget(document, target, ledger.leafSourceId, signal,availableLanes);
     assertCurrent();
     const observed = readBoundScoreClip(context, binding);
@@ -57,7 +58,7 @@ export async function prepareProjectClipPlan(context: Api, projectKey: string, d
 function observe(context: Api, bindings: ProjectBindings, operation: ProjectClipIntent) {
   for (const change of operation.changes) {
     try {
-      const binding = bindings.get(projectTargetId(change));
+      const binding = bindings.get(change.targetId);
       if (!binding) throw new ScoreClipEditError('binding-unavailable');
       const snapshot = readBoundScoreClip(context, binding);
       change.observed = snapshot;
@@ -120,7 +121,7 @@ export async function applyProjectClipGesture(owner: Owner, input: { context: Ap
     return await input.mutationQueue.run(signal, async () => {
       const locked = await guard();
       const request = { id: createStorageId('score-apply'), revision: document.revision,
-        changes: batch.actions.map(action => ({ targetId: action.bindingId, write: 'unknown' as const, before: saved.targets.find(t => projectTargetId(t) === action.bindingId)!.baseline,
+        changes: batch.actions.map(action => ({ targetId: action.bindingId, write: 'unknown' as const, before: saved.targets.find(t => t.targetId === action.bindingId)!.baseline,
           after: [...batch.resolver(action.bindingId)!.candidateSources] })) };
       const operation: ProjectClipIntent = { ...request, digest: projectIntentDigest(request), status: 'pending', eventRecorded: false };
       await withProjectClipLedger(dir, sessionId, draftId, options, async (ledger, head, tx, persist) => {

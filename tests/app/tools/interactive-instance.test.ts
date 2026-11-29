@@ -1,10 +1,9 @@
 import { deleteStoredSessionArtifacts } from "../../../src/storage/delete-artifacts.js";
-import { createHash } from "node:crypto";
 import { createInteractiveToolset } from "../../../src/app/tools/interactive-toolset.js";
 import { listStoredEntries } from "../../../src/storage/sqlite.js";
 import { sessionMutationFence } from "../../../src/app/session/session-fences.js";
 import { sessionMutationFenceKey } from "../../../src/app/session/session-mutation-fence.js";
-import { midiBytes, event, endTrack, meta, noteTrack, midiText } from "../../attachments/support/midi-test-helpers.js";
+import { midiBytes, event, endTrack, meta, noteTrack } from "../../attachments/support/midi-test-helpers.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -23,6 +22,7 @@ import type { InteractiveAlgorithmRunner } from "../../../src/app/tools/interact
 import { parseStandardMidi } from "../../../src/attachments/midi.js";
 import { writeStandardMidi } from "../../../src/attachments/midi-writer.js";
 
+const midiFile = { version: 1 as const, ticksPerQuarterNote: 960, globalEvents: [] };
 const output = { durationBeats: 4, tracks: [{ name: "Piano", channel: 1, notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 90 }] }] };
 export const definition = (): ToolDefinition => ({ name: "Transpose", description: "A MIDI tool", html: "<button>Run</button>",
   inputKind: "none", parametersSchema: { type: "object", required: ["pitch"], additionalProperties: false, properties: { pitch: { type: "integer", minimum: 0, maximum: 127 } } }, defaults: { pitch: 60 },
@@ -93,7 +93,7 @@ test("instances reject foreign results and input artifacts, empty preview cannot
 
 test("MIDI input is Session-owned, original bytes survive, receipt contains actual note snapshot", async t => {
   const h = await setup(t);
-  const bytes = writeStandardMidi(output);
+  const bytes = writeStandardMidi({ ...output, midiFile });
   const source = await saveMidiArtifact(h.directory, h.session.id, { source: { kind: "model", profileId: "profile", model: "model" }, serverId: "host", toolName: "save", label: "Input", bytes, signal: createHostAbortController().signal });
   const transform = await h.save({ ...definition(), inputKind: "midi", source: "function generate({input,parameters}) {input.tracks[0].notes[0].pitch=parameters.pitch;return input;}" });
   const instance = await createInteractiveToolInstance({ ...h.authority, toolArtifactId: transform.id }); t.after(() => instance.close());
@@ -141,7 +141,7 @@ test("pending receipt recovers orphan bytes and unknown committed MIDI without d
     assert.equal((await resumed.recover(result.resultId)).artifact.id, midi.id);
     assert.equal((await readToolRunReceipt(h.directory, h.session.id, result.resultId)).status, "completed");
     await assert.rejects(publishToolMidiArtifact(h.directory, h.session.id, { id: midi.id, toolArtifactId: h.tool.id, runId: result.resultId,
-      bytes: writeStandardMidi(output), label: "Different", signal: createHostAbortController().signal, assertCurrent() {} }), /different/);
+      bytes: writeStandardMidi({ ...output, midiFile }), label: "Different", signal: createHostAbortController().signal, assertCurrent() {} }), /different/);
   }
   assert.equal((await listMidiArtifacts(h.directory, h.session.id)).length, 2);
 });
@@ -215,7 +215,7 @@ test("closing an instance cancels queued recovery before the unrelated Session o
   const result = await h.instance.preview({ parameters: { pitch: 60 }, seed: 0 });
   const receipt = await saveToolRunReceipt(h.directory, h.session.id, {
     id: result.resultId, toolArtifactId: h.tool.id, parameters: result.parameters, seed: result.seed,
-    input: null, output: result.output, outputMidiId: "midi_recover_queued", outputLabel: "Queued",
+    input: null, output: result.output, midiFile: result.midiFile, outputMidiId: "midi_recover_queued", outputLabel: "Queued",
   });
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
@@ -276,7 +276,7 @@ test("full MIDI capacity rejects a new save before accepting its receipt while e
   const accepted = await h.instance.save(first.resultId);
   for (let i = 1; i < 64; i++) await saveMidiArtifact(h.directory, h.session.id, {
     source: { kind: "model", profileId: "profile", model: "model" }, serverId: "host", toolName: "fill", label: `MIDI ${i}`,
-    bytes: writeStandardMidi(output), signal: createHostAbortController().signal,
+    bytes: writeStandardMidi({ ...output, midiFile }), signal: createHostAbortController().signal,
   });
   const before = await listToolRunReceipts(h.directory, h.session.id);
   const next = await h.instance.preview({ parameters: { pitch: 65 }, seed: 0 });
@@ -398,24 +398,6 @@ test("generator preview uses the saved tick grid", async t => {
   assert.deepEqual(result.output.tracks[0]!.notes, parsed.notes);
 });
 
-
-test("legacy V1 receipt recovery preserves the historical bytes and digest", async t => {
-  const h = await setup(t, { run: async () => output });
-  for (const [index, name] of ["Old", "\uFEFF", "\uFEFF\uFEFF"].entries()) {
-    const oldOutput = { durationBeats: 1.0002, tracks: [{ name, channel: 1, notes: [{ pitch: 60, velocity: 90, startTime: 0.0006, duration: 0.5001 }] }] };
-    const receipt = await saveToolRunReceipt(h.directory, h.session.id, { id: `run_legacy_${index}`, toolArtifactId: h.tool.id,
-      parameters: { pitch: 60 }, seed: 0, input: null, output: oldOutput, outputMidiId: `midi_legacy_${index}`, outputLabel: "Legacy" });
-    const expected = midiBytes({ format: 1, division: 960, tracks: [[...midiText(0, 3, name), ...event(1, 0x90, 60, 90), ...event(480, 0x80, 60, 0), ...endTrack(479)]] });
-    assert.equal(receipt.midiFile, undefined);
-    const published = await publishToolMidiArtifact(h.directory, h.session.id, { id: receipt.outputMidiId, toolArtifactId: h.tool.id,
-      runId: receipt.id, label: receipt.outputLabel, bytes: expected, signal: createHostAbortController().signal, assertCurrent() {} });
-    const recovered = await h.instance.recover(receipt.id);
-    assert.equal(recovered.artifact.sha256, createHash("sha256").update(expected).digest("hex"));
-    assert.equal(recovered.artifact.sha256, published.sha256);
-    assert.deepEqual((await readMidiArtifact(h.directory, h.session.id, recovered.artifact.id)).bytes, expected);
-    assert.deepEqual((await readToolRunReceipt(h.directory, h.session.id, receipt.id)).output, oldOutput);
-  }
-});
 
 test("model and MCP tool runs reject unsupported MIDI before execution or receipt publication", async t => {
   let calls = 0;

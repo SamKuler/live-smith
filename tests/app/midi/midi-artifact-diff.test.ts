@@ -27,7 +27,7 @@ async function setup(t: { after(fn: () => Promise<unknown>): void }) {
     bytes, signal: createHostAbortController().signal, ...(revisionOf ? { revisionOf } : {}),
   });
   const save = (tracks: MidiWriteTrack[], revisionOf?: string, durationBeats = 32) =>
-    saveBytes(writeStandardMidi({ tracks, durationBeats }), revisionOf);
+    saveBytes(writeStandardMidi({ midiFile: { version: 1, ticksPerQuarterNote: 960, globalEvents: [] }, tracks, durationBeats }), revisionOf);
   const read = (artifactRef: string, signal = createHostAbortController().signal, sessionId = session.id) =>
     readMidiArtifactDiff({ storageDirectory: directory, sessionId, artifactRef, signal });
   return { directory, session, saveBytes, save, read };
@@ -199,7 +199,7 @@ test("MIDI diff rejects missing parent, cross-Session access, unavailable files,
   const metadata = JSON.parse(await readStoredText(h.directory, metadataPath));
   const foreign = await saveMidiArtifact(h.directory, other.id, {
     connectionId: "generator", serverId: "midi", toolName: "generate_midi", label: "Other",
-    bytes: writeStandardMidi({ tracks: [track("Piano")], durationBeats: 4 }), signal: createHostAbortController().signal,
+    bytes: writeStandardMidi({ midiFile: { version: 1, ticksPerQuarterNote: 960, globalEvents: [] }, tracks: [track("Piano")], durationBeats: 4 }), signal: createHostAbortController().signal,
   });
   await writeStoredTestFile(h.directory, metadataPath, JSON.stringify({ ...metadata, version: { ...metadata.version, derivedFromId: foreign.id } }));
   await assert.rejects(h.read(second.id), /source MIDI version is unavailable in this Session/);

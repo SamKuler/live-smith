@@ -18,7 +18,7 @@ const id = (row: ScoreNoteDiffRow) => ('after' in row ? row.after : row.before).
 
 test('saved leaf edits retain the original V1 address in the grouped V2 leaf and preview', async () => {
   const { before, after } = scoreVersionDiffLeafFixture();
-  assert.equal(before.version, 1);
+  assert.equal(before.version, 2);
   assert.equal(after.version, 2);
   const diff = await compareScoreVersions(before, after);
   assert.deepEqual(diff.counts, { added: 0, removed: 0, modified: 1, unchanged: 0, incomparable: 0 });

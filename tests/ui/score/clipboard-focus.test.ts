@@ -30,7 +30,7 @@ async function harness(t: test.TestContext, multi = false, annotated = false, de
   };
   win.eval(bundle + '\nglobalThis.createWorkspace = ScoreWorkspace.createScoreWorkspace;');
   const create = workspaceWire(win, (win as unknown as { createWorkspace: typeof createScoreWorkspace }).createWorkspace);
-  const document = destination ?? (annotated ? importScoreDocument(annotatedScore) : createScoreDocument({ title: 'Destination', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } }));
+  const document = destination ?? (annotated ? importScoreDocument(annotatedScore) : createScoreDocument({ title: 'Destination', parts: [{ id: 'P1', name: 'Piano', presetId: 'treble-staff' }], measures: 1, meter: { beats: 4, beatType: 4 } }));
   const editor = await createScoreEditor(document), source = await createScoreEditor(multi ? two : sourceDocument);
   let text = source.prepareClipboard(multi ? ['a', 'b'] : ['a'], multi ? 'b' : 'a', 0).text;
   const snapshot = (): ScoreWorkspaceState => ({ document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo });

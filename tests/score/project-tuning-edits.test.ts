@@ -646,7 +646,7 @@ for (const write of ['entry','move'] as const)
   });
 
 test('a point inside a shortened tuplet member follows its written ratio',async () => {
-  const leaf=await createScoreEditor(createScoreDocument({title:'Triplet',parts:[{id:'P',name:'Guitar',clef:'treble'}],measures:1,meter:{beats:4,beatType:4}}));
+  const leaf=await createScoreEditor(createScoreDocument({title:'Triplet',parts:[{id:'P',name:'Guitar',presetId: 'treble-staff'}],measures:1,meter:{beats:4,beatType:4}}));
   const start={...position('P'),voice:'1'}, quarter={value:'quarter' as const,dots:0};
   const group=await leaf.apply([{type:'create-tuplet',position:start,actual:3,normal:2,unit:quarter}],0);
   await leaf.apply([{type:'insert-event',position:start,duration:quarter,content:{kind:'chord',notes:[{kind:'pitched',pitch:{step:'C',octave:4}}]}}],1);

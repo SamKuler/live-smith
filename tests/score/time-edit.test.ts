@@ -95,7 +95,7 @@ import { importClipScore } from '../../src/score/clip-source.js';
 import { importMidiScore } from '../../src/score/midi.js';
 import { performanceNotes } from '../../src/score/midi-performance.js';
 import { writeMidi } from 'midi-file';
-import { midiBacking, clipBacking } from './support/performance.js';
+import { midiGroup, clipGroup } from './support/performance.js';
 import { createScoreOwnerEditor } from '../../src/score/editor.js';
 import { appendScoreSource } from '../../src/score/project.js';
 
@@ -121,12 +121,12 @@ for (const scope of ['voice', 'score'] as const)
         { title: 'MIDI', grid: '1/16' }
       )
     ).document;
-    const originalMidi = midiBacking(original),
+    const originalMidi = midiGroup(original),
       editor = await createScoreEditor(original);
     const root = notes(original)[0]!,
       position = { ...pos('1'), partId: root.partId, staff: root.staff, voice: root.voice };
     const changed = await editor.apply([{ type: 'insert-time', position, scope, durationBeats: '1' }], 0),
-      after = midiBacking(changed.document);
+      after = midiGroup(changed.document);
     assert.deepEqual(
       performanceNotes(after.performance).map((n) => [n.startTick, n.endTick, n.velocity, n.releaseVelocity]),
       [
@@ -143,7 +143,7 @@ for (const scope of ['voice', 'score'] as const)
       { ...cc, tick: scope === 'score' ? 1440 : 960 }
     );
     assert.deepEqual(
-      midiBacking((await editor.apply([{ type: 'remove-time', position, scope, durationBeats: '1' }], 1)).document)
+      midiGroup((await editor.apply([{ type: 'remove-time', position, scope, durationBeats: '1' }], 1)).document)
         .performance.tracks[0]!.events,
       originalMidi.performance.tracks[0]!.events
     );
@@ -160,7 +160,7 @@ test('Clip sustain crosses the insertion at a tied barline, retains expression, 
     muted: true,
   };
   const original = (await importClipScore([note], { title: 'Clip', sourceEndBeat: 8, grid: '1/16' })).document,
-    before = clipBacking(original);
+    before = clipGroup(original);
   const editor = await createScoreEditor(original),
     root = notes(original)[0]!;
   const result = await editor.apply(
@@ -174,14 +174,14 @@ test('Clip sustain crosses the insertion at a tied barline, retains expression, 
     ],
     0
   );
-  const resultBacking = clipBacking(result.document);
+  const resultBacking = clipGroup(result.document);
   assert.deepEqual(resultBacking.sources, [{ ...before.sources[0], duration: 3.03 }]);
   assert.deepEqual(resultBacking.endpointResiduals, before.endpointResiduals);
-  for (const binding of before.bindings.filter((b) => b.sourceIds.includes(before.sources[0]!.id)))
+  for (const binding of original.bindings.filter((b) => b.source.sourceId === before.sources[0]!.id))
     assert.ok(
-      resultBacking.bindings.some((b) => b.noteId === binding.noteId && b.sourceIds.includes(before.sources[0]!.id))
+      result.document.bindings.some((b) => b.noteId === binding.noteId && b.source.sourceId === before.sources[0]!.id)
     );
-  assert.deepEqual(clipBacking(await editor.undo(1)), before);
+  assert.deepEqual(clipGroup(await editor.undo(1)), before);
 });
 test('explicit source edits update repeated occurrences and preserve arrangement origins and other sources', async () => {
   const original = appendScoreSource(fixture(note('c', 'C') + note('d', 'D')), fixture(note('f', 'F')));

@@ -42,7 +42,7 @@ export async function interactiveWindowFixture(t: { after(fn: () => Promise<void
   const tool = await saveToolArtifact(directory, session.id, { definition, actor: { kind: 'model', profileId: 'fixture', model: 'fixture' } });
   await saveToolArtifact(directory, session.id, { definition: { ...definition, name: `${definition.name} II` }, revisionOf: tool.id, actor: { kind: 'model', profileId: 'fixture', model: 'fixture' } });
   await saveMidiArtifact(directory, session.id, { label: 'Piano phrase', source: { kind: 'model', profileId: 'fixture', model: 'fixture' }, serverId: 'host', toolName: 'fixture', signal: createHostAbortController().signal,
-    bytes: writeStandardMidi({ durationBeats: 4, tracks: [{ name: 'Piano', channel: 1, notes: [60,64,67].map((pitch,i) => ({ pitch, startTime: i, duration: 1, velocity: 90 })) }] }) });
+    bytes: writeStandardMidi({ midiFile: { version: 1, ticksPerQuarterNote: 960, globalEvents: [] }, durationBeats: 4, tracks: [{ name: 'Piano', channel: 1, notes: [60,64,67].map((pitch,i) => ({ pitch, startTime: i, duration: 1, velocity: 90 })) }] }) });
   let bridge: Awaited<ReturnType<typeof startInteractiveWindowBridge>> | undefined;
   let current = true;
   const options = { storageDirectory: directory, sessionId: session.id, projectKey: 'fixture', toolArtifactId: tool.id, runner: runtime, locale,

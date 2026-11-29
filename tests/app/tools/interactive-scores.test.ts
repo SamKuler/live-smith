@@ -14,7 +14,6 @@ import { saveToolArtifact } from '../../../src/storage/tool-artifacts.js';
 import { createScoreDraft, listScoreDrafts, readScoreOriginal, openToolMidiScoreDraft, readScoreDraft as readScoreOwnerDraft } from '../../../src/storage/score-drafts.js';
 import { createInteractiveWindowState } from '../../../src/app/tools/interactive-window-state.js';
 import { createHostAbortController } from '../../../src/runtime/host.js';
-import { scorePerformanceView } from '../../../src/score/performance-groups.js';
 import { exportScoreMidi } from '../../../src/score/midi-export.js';
 import { importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
 import { appendScoreSource, projectFromLeaf, scoreOwnerStructure } from '../../../src/score/project.js';
@@ -81,7 +80,7 @@ const pitch = (state: ToolScoreState, step = 'D') => [{ type: 'set-pitch', noteI
 
 test('embedded score edits can add a built-in part and reject a private notation preset at its current revision', async t => {
   const h = await setup(t);
-  const reference = await changeInstrument(h.directory, 'score-instrument_embedded', 0, { name: 'Reduction', kind: 'pitched', clefs: ['treble', 'bass'] }, () => {});
+  const reference = await changeInstrument(h.directory, 'score-instrument_embedded', 0, { name: 'Reduction', kind: 'pitched', clefs: [{ clef: 'treble' }, { clef: 'bass' }] }, () => {});
   const opened = await h.call('scoreOpen', { source: { kind: 'midi-input', artifactRef: h.midi.id } }) as ToolScoreState;
   const parts = inspectScoreDocument(opened.workspace.document).parts;
   const part = { type: 'add-part', partId: 'solo', referencePartId: parts[0]!.id, referenceStaff: 1 };
@@ -283,8 +282,10 @@ test('MIDI capture preserves complete bytes, shares owner, persists edits and re
   assert.equal((await listScoreDrafts(h.directory, h.session.id)).length, 1);
   assert.deepEqual((await readScoreOriginal(h.directory, h.session.id, first!.draftId))!.bytes, Buffer.from(h.bytes));
   const doc = (await readScoreDraft(h.directory, h.session.id, first!.draftId)).document;
-  assert.equal(doc.midi!.performance.tracks.length, 3);
-  assert.equal(doc.midi!.performance.ticksPerQuarterNote, 1920);
+  const midi = doc.groups.find(group => group.kind === 'midi');
+  assert.ok(midi);
+  assert.equal(midi.performance.tracks.length, 3);
+  assert.equal(midi.performance.ticksPerQuarterNote, 1920);
   const edited = await h.call('scoreEdit', { ...selected(first!), edits: pitch(first!) }) as ToolScoreUpdate;
   assert.ok(edited.edit?.selection.length); assert.ok(h.changes.every(value => !Object.hasOwn(value, 'edit')));
   await h.call('scoreDetach', { editorId: first!.editorId });
@@ -497,8 +498,8 @@ test('shared score edits preserve source identities and omit feedback for struct
   assert.equal(changed.edit, undefined); assert.equal(changed.workspace.document.revision, 1);
   assert.deepEqual(inspectScoreDocument(changed.workspace.document).parts.map(part => part.id), [...ids].reverse());
   const after = (await readScoreDraft(h.directory, h.session.id, first.draftId)).document;
-  const { xml: _beforeXml, revision: _beforeRevision, ...beforeSource } = scorePerformanceView(before);
-  const { xml: _afterXml, revision: _afterRevision, ...afterSource } = scorePerformanceView(after);
+  const { xml: _beforeXml, revision: _beforeRevision, ...beforeSource } = before;
+  const { xml: _afterXml, revision: _afterRevision, ...afterSource } = after;
   assert.deepEqual(afterSource, beforeSource);
   assert.deepEqual(await exportScoreMidi(after), await exportScoreMidi(before));
   assert.ok(h.changes.every(value => !Object.hasOwn(value, 'edit')));

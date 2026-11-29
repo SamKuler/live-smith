@@ -12,7 +12,7 @@ import Fraction from 'fraction.js';
 import type { Document, Element } from '@xmldom/xmldom';
 import { contextAt, indexMusicXml, readTransposition, type IndexedScoreMeasure, type IndexedScoreNote, type InstrumentTransposition } from './index.js';
 import { stepIndex } from './event-transform-pitch.js';
-import { PitchViewError, WRITTEN_PITCH_STEPS, type ScorePitchView, type ScoreProjectionVersion, type WrittenPitch } from './types.js';
+import { PitchViewError, WRITTEN_PITCH_STEPS, type ScorePitchView, type WrittenPitch } from './types.js';
 import { appendElement, child, childElements, childText, directText, orderedChild, parseMusicXml, replaceText, serializeMusicXml } from './xml.js';
 
 const header = ['work', 'movement-number', 'movement-title', 'identification', 'defaults', 'credit', 'part-list', 'part'];
@@ -30,13 +30,11 @@ function pitchClassField(field: Element, prefix: string, value: PitchViewInterva
     else step.removeAttribute('text');
     if (alter?.getAttribute('print-object') === 'no') alter.removeAttribute('print-object');
   }
-  const decimal = value.historical ? String : pitchDecimalText;
   replaceText(step, pitch.step);
   if (alter) {
-    if (pitch.alter || alter.attributes.length || Array.from(alter.childNodes).some(n => n.nodeType !== 3 && n.nodeType !== 4)) replaceText(alter, decimal(pitch.alter ?? 0));
+    if (pitch.alter || alter.attributes.length || Array.from(alter.childNodes).some(n => n.nodeType !== 3 && n.nodeType !== 4)) replaceText(alter, pitchDecimalText(pitch.alter ?? 0));
     else field.removeChild(alter);
-  } else if (pitch.alter) replaceText(orderedChild(field, name('alter'), [name('step'), name('alter'), name('octave')]), decimal(pitch.alter));
-
+  } else if (pitch.alter) replaceText(orderedChild(field, name('alter'), [name('step'), name('alter'), name('octave')]), pitchDecimalText(pitch.alter));
 }
 export function transposeHarmony(harmony: Element, value: PitchViewInterval): void {
   for (const group of harmonyGroups(harmony)) {
@@ -160,14 +158,14 @@ export interface ProjectPitchContext {
   segments: ReadonlyMap<string, SustainPitchContext>;
   nativeNote?(visibleId: string): IndexedScoreNote | undefined;
 }
-export function projectPitchXml(xml: string, target: ScorePitchView, scope?: ProjectPitchContext, version: ScoreProjectionVersion = 2): string {
+export function projectPitchXml(xml: string, target: ScorePitchView, scope?: ProjectPitchContext): string {
   const doc = parseMusicXml(xml, true);
-  return projectPitchDocument(doc, target, scope, undefined, version === 0) ? serializeMusicXml(doc) : xml;
+  return projectPitchDocument(doc, target, scope) ? serializeMusicXml(doc) : xml;
 }
 
 /** Retain native sounding pitch and range when the visible spelling loses precision. */
-export function projectPitchView(xml: string, pitchView: ScorePitchView, scope?: ProjectPitchContext, version: ScoreProjectionVersion = 2) {
-  const doc = parseMusicXml(xml, true), source = projectPitchDocument(doc, pitchView, scope, undefined, version === 0);
+export function projectPitchView(xml: string, pitchView: ScorePitchView, scope?: ProjectPitchContext) {
+  const doc = parseMusicXml(xml, true), source = projectPitchDocument(doc, pitchView, scope);
   const visible = {pitchView, xml: source ? serializeMusicXml(doc) : xml};
   const nativeNote = scope?.nativeNote ?? (source && ((id: string) => source.notes.get(id)));
   if (!nativeNote) return visible;
@@ -193,7 +191,7 @@ export function projectDeclarationDocument(xml: string, target: ScorePitchView, 
 }
 
 /** Project one private parse tree before arranging, cropping or serializing it. */
-function projectPitchDocument(doc: Document, target: ScorePitchView, scope?: ProjectPitchContext, declarationId?: string, historical = false) {
+function projectPitchDocument(doc: Document, target: ScorePitchView, scope?: ProjectPitchContext, declarationId?: string) {
   const root = doc.documentElement!, headerMode = nativePitchView(root);
   const sourceMode = (part: string) => scope?.parts.get(part) ?? headerMode;
   if (headerMode === target && !scope?.segments.size && (!scope || childElements(root, 'part').every(p => sourceMode(p.getAttribute('id')!) === target))) return;
@@ -223,7 +221,7 @@ function projectPitchDocument(doc: Document, target: ScorePitchView, scope?: Pro
           const staff = i + 1, src = contextAt(measure, at, staff).key;
           if (!src) return;
           const k = JSON.stringify([measure.partId, staff]), previous = lastKeys.get(k);
-          const change = viewInterval(measure, at, staff, native, target, historical);
+          const change = viewInterval(measure, at, staff, native, target);
           const out = transformKey(src, change, previous?.interval, !authored.includes(src));
           const signature = out.toString(), differs = previous?.source !== src || previous.interval.chromatic !== change.chromatic || previous.interval.diatonic !== change.diatonic;
           lastKeys.set(k, { source: src, interval: change });
@@ -261,7 +259,7 @@ function projectPitchDocument(doc: Document, target: ScorePitchView, scope?: Pro
     for (const entry of events.filter(e => e.node.localName === 'harmony')) {
       const harmony = entry.node as Element, staff = Number(childText(harmony, 'staff') ?? 1);
       const at = entry.before.add(new Fraction(childText(harmony, 'offset') ?? 0).div(entry.divisions));
-      const value = viewInterval(measure, at, staff, native, target, historical);
+      const value = viewInterval(measure, at, staff, native, target);
       transposeHarmony(harmony, value);
     }
   }
@@ -271,12 +269,12 @@ function projectPitchDocument(doc: Document, target: ScorePitchView, scope?: Pro
     const segment = scope?.segments.get(view.id);
     if (native === target && !segment) continue;
     const bar = bars.get(JSON.stringify([view.partId, view.measureIndex]))!;
-    const change = segment ? fragmentViewInterval(segment, native, target, historical) : viewInterval(bar, new Fraction(view.at).sub(bar.start), view.staff, native, target, historical);
+    const change = segment ? fragmentViewInterval(segment, native, target) : viewInterval(bar, new Fraction(view.at).sub(bar.start), view.staff, native, target);
     if (!change.chromatic && !change.diatonic) continue;
     const octave = Math.floor((stepIndex(view.pitch) + change.diatonic) / 7);
     if (octave < 0 || octave > 9) throw new PitchViewError(uiMessage('Note {id} in part {part}, measure {measure}, falls outside MusicXML octaves 0–9.', { id: view.id, part: view.partId, measure: view.measureIndex + 1 }));
     const pitch = mapViewPitch(view.pitch, change);
-    writeNotationPitch(child(element, 'pitch')!, pitch, historical ? String : pitchDecimalText);
+    writeNotationPitch(child(element, 'pitch')!, pitch);
     const accidental = child(element, 'accidental');
     if (accidental && (pitch.alter ?? 0) !== (view.pitch.alter ?? 0)) writeAccidental(accidental, pitch.alter ?? 0, view.id);
     for (const ornaments of notationChildren(element, 'ornaments')) {

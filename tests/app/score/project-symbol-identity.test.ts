@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createSession } from '../../../src/storage/sessions.js';
@@ -8,7 +8,7 @@ import { createScoreArtifactToolset } from '../../../src/app/score/artifact-tool
 import { createHostAbortController } from '../../../src/runtime/host.js';
 import type { ScoreAnnotation } from '../../../src/score/annotation-types.js';
 import { listScoreArtifacts, readScoreArtifact } from '../../../src/storage/score-artifacts.js';
-import { projectTieEndpoints } from '../../score/support/project-tie-endpoints.js';
+import { projectTieEndpoints, rebarTieProjectXml } from '../../score/support/project-tie-endpoints.js';
 import { createScoreOwnerEditor } from '../../../src/score/editor.js';
 import { exportScoreOwnerXml } from '../../../src/score/project.js';
 import type { ScoreEdit } from '../../../src/score/types.js';
@@ -91,7 +91,7 @@ test('model inspection reports one generated tie with stable identity and the na
   const tools=createScoreArtifactToolset({storageDirectory,sessionId:session.id,projectKey:'fixture',signal:createHostAbortController().signal,
     actor:{kind:'model',profileId:'profile',model:'composer'},assertLiveSetCurrent(){}});
   const call=(name:string,args:unknown)=>tools.callTool({id:'inspect',name,arguments:JSON.stringify(args)});
-  const xml=await readFile(new URL('../../score/fixtures/project-rebar-generated-tie-v2.musicxml',import.meta.url),'utf8');
+  const xml=await rebarTieProjectXml();
   const saved=await call('save_score_artifact',{label:'Piano',xml});assert.ok(!saved.failed,saved.content);
   const artifactRef=saved.artifacts![0]!.id;
   const read=async()=>{const result=await call('inspect_score_artifact',{artifactRef,section:'annotations'});assert.ok(!result.failed,result.content);return JSON.parse(result.content).annotations as ScoreAnnotation[];};

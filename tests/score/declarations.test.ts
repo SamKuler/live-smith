@@ -1,4 +1,3 @@
-import { unversionedProjectEnvelope } from './support/portable-project.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseScoreEdits } from '../../src/score/commands.js';
@@ -106,17 +105,13 @@ test('key context inherits the last applicable staff or part declaration and ret
   assert.equal(at(1,'0',2)?.id,'unusual'); assert.equal(at(1,'0',2)?.value,null);
 });
 
-test('portable projects admit old missing declaration identities while observing source-authored identities and externally edited values', () => {
+test('portable projects preserve declaration identities and retain externally edited declarations as visible music', () => {
   const project = appendScoreSource(initial(), initial());
-  const raw = parseMusicXml(project.sources[0]!.document.xml,true);
-  raw.getElementsByTagName('time')[0]!.removeAttribute('id');
-  project.sources[0]!.document.xml = serializeMusicXml(raw);
-  const portable = parseMusicXml(unversionedProjectEnvelope(exportScoreOwnerXml(project)),true);
-  portable.getElementsByTagName('time')[0]!.removeAttribute('id');
+  const portable = parseMusicXml(exportScoreOwnerXml(project),true);
   const reopen = () => importPortableScore(importScoreDocument(serializeMusicXml(portable)));
-  assert.equal(reopen().version,3);
+  assert.deepEqual(reopen(),project);
   portable.getElementsByTagName('fifths')[0]!.textContent = '4';
-  const externallyEdited = reopen(); assert.equal(externallyEdited.version,1);
+  const externallyEdited = reopen(); assert.equal(externallyEdited.version,2);
   assert.deepEqual(inspectScoreDocument(externallyEdited).declarations[0]?.value,{fifths:4,mode:null});
 });
 
@@ -132,10 +127,9 @@ test('positioning a declaration in an empty measured bar preserves its inferred 
 
 test('crop context is inspectable, while positioned creation routes to the real source offset and preserves Clip data', async () => {
   const {importClipScore} = await import('../../src/score/clip-source.js');
-  const {scorePerformanceView} = await import('../../src/score/performance-groups.js');
   const {indexScoreView} = await import('../../src/score/document.js');
   const imported = await importClipScore([{pitch:60,startTime:0,duration:4,velocity:83}],{title:'Take',sourceEndBeat:4});
-  const owned = scorePerformanceView(imported.document);
+  const owned = imported.document;
   const editor = await createScoreOwnerEditor({format:'score-project',version:3,revision:0,title:'Crop',sources:[{id:'take',document:owned}],
     occurrences:[{id:'crop',sourceId:'take',sourceStart:'1',sourceEnd:'3'}]});
   const {view} = indexScoreView(editor.documentView(),true);
@@ -147,7 +141,7 @@ test('crop context is inspectable, while positioned creation routes to the real 
   assert.ok(result.declarationSelection);
   const local = editor.leaf('take');
   assert.deepEqual(inspectScoreDocument(local).declarations.find(d=>d.kind==='key-signature' && d.offset==='3/2')?.value,{fifths:-4,mode:'minor'});
-  assert.deepEqual(scorePerformanceView(local),{...owned,xml:local.xml,revision:local.revision});
+  assert.deepEqual(local,{...owned,xml:local.xml,revision:local.revision});
   assert.deepEqual(await exportScoreMidi(local),await exportScoreMidi(imported.document));
   const selectedId = result.declarationSelection!;
   const moved = await editor.apply([{type:'move-declaration',declarationId:selectedId,position:pos(0,'1',null,partId)}],1);
@@ -174,11 +168,10 @@ test('divisions normalization for a positioned key preserves the exported MIDI e
 
 test('a key at a truncated right edge rejects the whole project batch on ordinary and repeated crops', async () => {
   const {indexScoreView} = await import('../../src/score/document.js');
-  const {scorePerformanceView} = await import('../../src/score/performance-groups.js');
   for (const repeat of [false,true]) {
     const source = score(`<measure number="1">${repeat ? '<barline location="left"><repeat direction="forward"/></barline>' : ''}
       ${note('n','C','1')}${repeat ? '<barline location="right"><repeat direction="backward"/></barline>' : ''}</measure>`);
-    const editor = await createScoreOwnerEditor({format:'score-project',version:3,revision:0,title:'Visits',sources:[{id:'take',document:scorePerformanceView(source)}],
+    const editor = await createScoreOwnerEditor({format:'score-project',version:3,revision:0,title:'Visits',sources:[{id:'take',document:source}],
       occurrences:[{id:'crop',sourceId:'take',sourceStart:repeat ? '0' : '1',sourceEnd:repeat ? '6' : '3'}]});
     const before = editor.snapshot(), view = indexScoreView(editor.documentView(),true).view, part = view.parts[0]!;
     const last = part.measures.length - 1;

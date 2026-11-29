@@ -14,7 +14,7 @@ import { exportScoreOwnerXml, importPortableScore, projectFromLeaf, scoreLayoutV
 import type { ScoreLayout } from '../../src/score/types.js';
 import { appendElement, child, childElements, parseMusicXml, scoreProjectFields, serializeMusicXml } from '../../src/score/xml.js';
 
-const leaf = () => createScoreDocument({title:'Duo', parts:[{id:'A',name:'Violin',clef:'treble'},{id:'B',name:'Cello',clef:'bass'}], measures:3, meter:{beats:4,beatType:4}});
+const leaf = () => createScoreDocument({title:'Duo', parts:[{id:'A',name:'Violin',presetId: 'treble-staff'},{id:'B',name:'Cello',presetId: 'bass-staff'}], measures:3, meter:{beats:4,beatType:4}});
 const parts = (xml:string) => inspectScoreDocument({xml}).parts.map(part=>part.id);
 const violin:ScoreLayout = {id:'violin',name:'Violin',partIds:['A'],breaks:[{partId:'A',measureIndex:1,kind:'page'}]};
 const full:ScoreLayout = {id:'full-score',name:'Conductor',page:{paper:'letter',orientation:'landscape',margins:{top:5,right:10,bottom:15,left:20},staffSize:8,systemDistance:13}};

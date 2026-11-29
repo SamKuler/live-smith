@@ -44,10 +44,9 @@ function nonNotes(state: MidiPerformanceState) {
 }
 const endTick = (state: MidiPerformanceState, index = 0) => state.tracks[index]!.events.find(entry => entry.kind === 'meta' && entry.metaType === 0x2f)!.tick;
 
-test('endpoint routing upgrades only when needed, survives JSON and preserves release encoding and source controls', () => {
+test('endpoint routing survives JSON and preserves release encoding and source controls', () => {
   const original = parseMidiPerformance(portSourceBytes()), note = performanceNotes(original)[0]!;
   const moved = applyMidiPerformanceEdits(original, [{ type: 'update-note', id: note.id, startTick: 840, endTick: 1080 }]);
-  assert.equal(original.version, 1); assert.equal(moved.version, 2);
   assert.deepEqual(nonNotes(moved), nonNotes(original));
   const saved = cloneJsonValue(moved); validateMidiPerformanceState(saved);
   assert.deepEqual(saved, moved);
@@ -55,7 +54,6 @@ test('endpoint routing upgrades only when needed, survives JSON and preserves re
   assert.deepEqual(noteValues(actual), noteValues(moved));
   assert.deepEqual(noteValues(actual).find(value => value.pitch === 60), { trackId: 'track-0', channel: 1, port: 3, pitch: 60, startTick: 840, endTick: 1080, velocity: 91, releaseVelocity: 37 });
   const shortened = applyMidiPerformanceEdits(moved, [{ type: 'update-note', id: note.id, endTick: 900, pitch: 62, velocity: 77 }]);
-  assert.equal(shortened.version, 2);
   assert.deepEqual(performanceNotes(shortened).map(value => [value.pitch, value.port, value.velocity]), [[62, 3, 77], [67, 4, 82]]);
   assert.ok(shortened.tracks[0]!.events.every(value => value.kind !== 'channel' || value.notePort === undefined));
   const inserted = applyMidiPerformanceEdits(original, [{ type: 'insert-note', trackId: 'track-0', channel: 1, pitch: 62,
@@ -69,7 +67,7 @@ test('endpoint routing upgrades only when needed, survives JSON and preserves re
 test('endpoint routing is computed from final batch positions and future edits see only original port controls', () => {
   const initial = parseMidiPerformance(portSourceBytes()), id = performanceNotes(initial)[0]!.id;
   const whole = applyMidiPerformanceEdits(initial, [{ type: 'update-note', id, startTick: 1440, endTick: 1680 }]);
-  assert.equal(whole.version, 1); assert.equal(performanceNotes(whole).find(note => note.id === id)!.port, 4);
+  assert.equal(performanceNotes(whole).find(note => note.id === id)!.port, 4);
   const batch = applyMidiPerformanceEdits(initial, [{ type: 'update-note', id, startTick: 1440, endTick: 1680 },
     { type: 'update-note', id, startTick: 0, endTick: 1080 }]);
   assert.equal(performanceNotes(batch).find(note => note.id === id)!.port, 3);
@@ -103,11 +101,10 @@ test('retrigger ordering distinguishes ports and restores the original route bef
   assert.deepEqual(controls(parseMidiPerformance(writeMidiPerformance(longer))), controls(initial));
 });
 
-test('versioned admission rejects misplaced, malformed and unpaired endpoint routes while accepting full-byte ports', () => {
+test('MIDI source admission rejects misplaced, malformed and unpaired endpoint routes while accepting full-byte ports', () => {
   const initial = parseMidiPerformance(portSourceBytes()), id = performanceNotes(initial)[0]!.id;
   const good = applyMidiPerformanceEdits(initial, [{ type: 'update-note', id, endTick: 1080 }]);
   const invalid = [
-    (state: MidiPerformanceState) => { state.version = 1; },
     ...[-1, 256, 1.5, NaN].map(port => (state: MidiPerformanceState) => { const off = state.tracks[0]!.events.find(event => event.kind === 'channel' && event.notePort !== undefined)!; if (off.kind === 'channel') off.notePort = port; }),
     (state: MidiPerformanceState) => { Object.assign(state.tracks[0]!.events[0]!, { notePort: 3 }); },
     (state: MidiPerformanceState) => { Object.assign(state.tracks[0]!.events.find(event => event.kind === 'channel' && event.status === 0xc0)!, { notePort: 3 }); },

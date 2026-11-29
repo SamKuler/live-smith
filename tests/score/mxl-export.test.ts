@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { gunzipSync } from 'node:zlib';
+import { gzipSync, gunzipSync } from 'node:zlib';
 import { Buffer } from 'node:buffer';
 import test from 'node:test';
 import AdmZip from 'adm-zip';
@@ -13,7 +12,6 @@ import { importScoreDocument, inspectScoreDocument } from '../../src/score/docum
 import { exportScoreOwnerXml, importPortableScore, appendScoreSource, scoreOwnerView, scoreLayoutView } from '../../src/score/project.js';
 import { importClipScore } from '../../src/score/clip-source.js';
 import { importMidiScore } from '../../src/score/midi.js';
-import { scorePerformanceView } from '../../src/score/performance-groups.js';
 import { exportScoreMidi } from '../../src/score/midi-export.js';
 import { writeStandardMidi } from '../../src/attachments/midi-writer.js';
 import { childElements, parseMusicXml, SCORE_PERFORMANCE_FIELD, serializeMusicXml } from '../../src/score/xml.js';
@@ -43,10 +41,10 @@ test('MXL writes the standard uncompressed first MIME entry and preserves the fu
 });
 
 test('MXL roundtrips source performance, layouts and composed projects through the actual importer', async () => {
-  const midi = writeStandardMidi({ durationBeats: 4, tracks: [{ name: 'Piano', channel: 2, notes: [{ pitch: 60, startTime: 0.125, duration: 0.75, velocity: 91 }] }] });
+  const midi = writeStandardMidi({ midiFile: { version: 1, ticksPerQuarterNote: 960, globalEvents: [] }, durationBeats: 4, tracks: [{ name: 'Piano', channel: 2, notes: [{ pitch: 60, startTime: 0.125, duration: 0.75, velocity: 91 }] }] });
   const imported = await importMidiScore(midi, { title: '钢琴 🎵' });
   const clip = await importClipScore([{ pitch: 67, startTime: 0.125, duration: 0.75, velocity: 87, releaseVelocity: 33 }], { title: '现场', sourceEndBeat: 4 });
-  const leaf = scorePerformanceView(imported.document), captured = scorePerformanceView(clip.document);
+  const leaf = imported.document, captured = clip.document;
   const partId = inspectScoreDocument(leaf).parts[0]!.id;
   leaf.layouts = [{ id: 'piano', name: '钢琴', partIds: [partId] }];
   const project = appendScoreSource(leaf, captured);
@@ -55,81 +53,106 @@ test('MXL roundtrips source performance, layouts and composed projects through t
     assert.equal(readArchive(bytes).xml.toString(), xml);
     const restored = importPortableScore(importScoreFile(bytes, 'score.mxl'));
     assert.deepEqual(restored, importPortableScore(importScoreDocument(xml)));
-    if (owner.version !== 1) assert.deepEqual(await exportScoreMidi(restored), await exportScoreMidi(owner));
+    assert.deepEqual(await exportScoreMidi(restored), await exportScoreMidi(owner));
   }
   const projectedId = inspectScoreDocument(scoreOwnerView(project)).parts[0]!.id;
   project.layouts = [{ id: 'solo', name: '独奏', partIds: [projectedId] }];
   const solo = importPortableScore(importScoreFile(compressMusicXml(Buffer.from(exportScoreOwnerXml(project, 'solo'))), 'solo.mxl'));
-  assert.equal(solo.version, 1);
+  assert.ok(solo.version === 2); assert.deepEqual(solo.groups, []);
   assert.deepEqual(inspectScoreDocument(scoreOwnerView(solo)).parts.map(part => part.id), [projectedId]);
   assert.deepEqual(solo.layouts, project.layouts);
 });
 
 
-for (const [kind, version, tag, legacy, exact] of [
-  ['notation', 1, 'alter', '0.3', '0.30000000001'],
-  ['clip', 2, 'root-alter', '0.1', '0.10000000001'],
-] as const) test(`full concert ${kind} restores its original source only against its own projection`, () => {
-  const old = readFileSync(new URL(`./fixtures/portable-concert-${kind}-unversioned.musicxml`, import.meta.url), 'utf8');
-  const sourceField = (xml: string) => parseMusicXml(xml, true).getElementsByTagName('miscellaneous-field')[0]!;
-  const decode = (xml: string) => JSON.parse(gunzipSync(Buffer.from(sourceField(xml).textContent!.slice('gzip-base64:'.length), 'base64')).toString());
-  const open = (xml: string) => importPortableScore(importScoreDocument(xml));
-  const original = snapshotScoreDocument(decode(old));
-  const current = exportScoreOwnerXml(original, undefined, 'concert');
-  for (const [file, bodyAlter, otherGenerationAlter] of [[old, legacy, exact], [current, exact, legacy]] as const) {
-    const body = parseMusicXml(file);
-    const visible = body.getElementsByTagName(tag)[0]!;
-    assert.equal(visible.textContent, bodyAlter);
-    const restored = open(file);
-    assert.deepEqual(restored, original);
-    assert.equal(restored.version, version);
-    if (restored.version === 2) {
-      assert.deepEqual(restored.bindings, [{noteId:'P1-note-1',source:{groupId:'legacy-clip',sourceId:'clip-note-1'}}]);
-      assert.deepEqual(restored.groups[0], {id:'legacy-clip',kind:'clip',sourceOrigin:'0',sourceEnd:'4',
-        sources:[{id:'clip-note-1',pitch:64,startTime:0.037,duration:0.92,velocity:91,releaseVelocity:37,probability:0.63}],
-        endpointResiduals:[{sourceId:'clip-note-1',startBeats:'37/1000',endBeats:'-43/1000'}]});
-    } else {
-      assert.equal(restored.xml, decode(old).xml);
-      assert.equal(inspectScoreDocument(restored).notes[0]!.midiPitch, 62.30000000001);
-    }
-    visible.textContent = otherGenerationAlter;
-    const changed = open(serializeMusicXml(body));
-    assert.equal(changed.version, 1);
-    assert.equal(parseMusicXml(changed.xml).getElementsByTagName('concert-score').length, 1);
-    assert.equal(parseMusicXml(changed.xml).getElementsByTagName(tag)[0]!.textContent, otherGenerationAlter);
+const portableField = (doc: ReturnType<typeof parseMusicXml>, name: string) =>
+  Array.from(doc.getElementsByTagName('miscellaneous-field')).find(field => field.getAttribute('name') === name)!;
+const encodePortable = (value: object) => 'gzip-base64:' + gzipSync(Buffer.from(JSON.stringify(value))).toString('base64');
+const decodePortable = (raw: string) => JSON.parse(gunzipSync(Buffer.from(raw.slice('gzip-base64:'.length),'base64')).toString());
+
+test('concert notation keeps authored microtonal precision and accepts a changed standard body', () => {
+  const owner = importScoreDocument(`<score-partwise version="4.0"><part-list><score-part id="P"><part-name>Wind</part-name></score-part></part-list>
+    <part id="P"><measure number="1"><attributes><divisions>1</divisions><transpose><diatonic>0</diatonic><chromatic>0.2</chromatic></transpose></attributes>
+    <note id="n"><pitch><step>D</step><alter>0.10000000001</alter><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type></note>
+    </measure></part></score-partwise>`);
+  const xml = exportScoreOwnerXml(owner, undefined, 'concert'), body = parseMusicXml(xml);
+  const alter = body.getElementsByTagName('alter')[0]!;
+  assert.equal(alter.textContent, '0.30000000001');
+  assert.deepEqual(importPortableScore(importScoreDocument(xml)), owner);
+  alter.textContent = '0.3';
+  const changed = importPortableScore(importScoreDocument(serializeMusicXml(body)));
+  assert.ok(changed.version === 2);
+  assert.equal(parseMusicXml(changed.xml).getElementsByTagName('alter')[0]!.textContent, '0.3');
+  assert.equal(parseMusicXml(changed.xml).getElementsByTagName('concert-score').length, 1);
+});
+
+test('concert Clip exports preserve raw performance and reject stale or mismatched envelopes', async () => {
+  const capture = await importClipScore([{ pitch: 64, startTime: 0.037, duration: 0.92, velocity: 91, releaseVelocity: 37, probability: 0.63 }],
+    { title: 'Expressive', sourceEndBeat: 4, grid: '1/16' });
+  const owner = snapshotScoreDocument({ ...capture.document, xml: capture.document.xml
+    .replace('</attributes>', '<transpose><diatonic>1</diatonic><chromatic>2</chromatic></transpose></attributes><harmony><root><root-step>C</root-step><root-alter>0.10000000001</root-alter></root><kind>major</kind></harmony>')
+    .replace('<step>E</step>', '<step>D</step>') });
+  const xml = exportScoreOwnerXml(owner, undefined, 'concert');
+  const restored = importPortableScore(importScoreDocument(xml));
+  assert.deepEqual(restored, owner);
+  assert.ok(restored.version === 2);
+  assert.deepEqual(restored.groups, [capture.group]);
+
+  const body = parseMusicXml(xml), alter = body.getElementsByTagName('root-alter')[0]!;
+  assert.equal(alter.textContent, '0.10000000001');
+  const field = portableField(body, SCORE_PERFORMANCE_FIELD), envelope = decodePortable(field.textContent!);
+  const openVisible = () => {
+    const visible = importPortableScore(importScoreDocument(serializeMusicXml(body)));
+    assert.ok(visible.version === 2);
+    assert.deepEqual(visible.groups, []);
+    assert.equal(parseMusicXml(visible.xml).getElementsByTagName('concert-score').length, 1);
+    return parseMusicXml(visible.xml).getElementsByTagName('root-alter')[0]!.textContent;
+  };
+  alter.textContent = '0.1';
+  assert.equal(openVisible(), '0.1');
+  alter.textContent = '0.10000000001';
+  for (const bad of [
+    JSON.stringify(envelope),
+    ...[undefined, 1, 3, '2', null].map(projectionVersion => encodePortable({...envelope, projectionVersion})),
+    encodePortable({...envelope, pitchView: undefined}),
+    encodePortable({...envelope, pitchView: 'written'}),
+  ]) {
+    field.textContent = bad;
+    assert.equal(openVisible(), '0.10000000001');
   }
-  const field = sourceField(current), envelope = decode(current);
-  for (const projectionVersion of [3, '1', null]) {
-    field.textContent = JSON.stringify({...envelope, projectionVersion});
-    const retained = open(serializeMusicXml(field.ownerDocument!));
-    assert.equal(retained.version, 1);
-    assert.equal(parseMusicXml(retained.xml).getElementsByTagName('concert-score').length, 1);
-    assert.equal(parseMusicXml(retained.xml).getElementsByTagName(tag)[0]!.textContent, exact);
-  }
+});
+
+test('a leaf without recorded groups retains its authored playback-meter mode through MXL', () => {
+  const owner = snapshotScoreDocument({ ...importScoreDocument(annotatedScore), meterPlayback: 'primary-part' });
+  assert.deepEqual(owner.groups, []);
+  const xml = exportScoreOwnerXml(owner);
+  const restored = importPortableScore(importScoreFile(compressMusicXml(Buffer.from(xml)), 'score.mxl'));
+  assert.deepEqual(restored, owner);
 });
 
 test('portable leaf performance retains its layout baseline and yields to changed or malformed visible notation', async () => {
   const { document } = await importClipScore([{ pitch: 67, startTime: 0.125, duration: 0.75, velocity: 87 }], { title: '独奏', sourceEndBeat: 4 });
-  const owner = scorePerformanceView(document);
+  const owner = document;
   owner.layouts = [{ id: 'full-score', name: 'Full score', page: { ...DEFAULT_SCORE_PAGE, staffSize: 8 } }, { id: 'solo', name: 'Solo', partIds: [inspectScoreDocument(owner).parts[0]!.id] }];
   const exported = exportScoreOwnerXml(owner), reopened = importPortableScore(importScoreDocument(exported));
   assert.equal(reopened.version, 2); assert.equal(reopened.xml, owner.xml); assert.deepEqual(reopened.layouts, owner.layouts);
   const notation = parseMusicXml(exported), note = Array.from(notation.getElementsByTagName('note')).find(note => childElements(note, 'pitch').length)!;
   note.getElementsByTagName('step')[0]!.textContent = 'A';
   const changed = importPortableScore(importScoreDocument(serializeMusicXml(notation)));
-  assert.equal(changed.version, 1); assert.equal(inspectScoreDocument(changed).notes.find(note => note.kind === 'pitched')!.midiPitch, 69);
+  assert.ok(changed.version === 2); assert.deepEqual(changed.groups, []); assert.equal(inspectScoreDocument(changed).notes.find(note => note.kind === 'pitched')!.midiPitch, 69);
   assert.deepEqual(changed.layouts, owner.layouts);
   assert.equal(parseMusicXml(changed.xml).getElementsByTagName('defaults').length, parseMusicXml(owner.xml).getElementsByTagName('defaults').length);
-  for (const payload of ['{broken', 'gzip-base64:invalid', JSON.stringify({ ...owner, bindings: [{ noteId: 'missing', source: { groupId: 'missing', sourceId: 'missing' } }] })]) {
+  const envelope = decodePortable(portableField(parseMusicXml(exported), SCORE_PERFORMANCE_FIELD).textContent!);
+  const invalidBinding = encodePortable({ ...envelope, bindings: [{ noteId: 'missing', source: { groupId: 'missing', sourceId: 'missing' } }] });
+  for (const payload of ['{broken', 'gzip-base64:invalid', invalidBinding]) {
     const malformed = parseMusicXml(exported);
-    Array.from(malformed.getElementsByTagName('miscellaneous-field')).find(field => field.getAttribute('name') === SCORE_PERFORMANCE_FIELD)!.textContent = payload;
+    portableField(malformed, SCORE_PERFORMANCE_FIELD).textContent = payload;
     const retained = importPortableScore(importScoreDocument(serializeMusicXml(malformed)));
-    assert.equal(retained.version, 1); assert.equal(inspectScoreDocument(retained).notes.find(note => note.kind === 'pitched')!.midiPitch, 67);
+    assert.ok(retained.version === 2); assert.deepEqual(retained.groups, []); assert.equal(inspectScoreDocument(retained).notes.find(note => note.kind === 'pitched')!.midiPitch, 67);
     assert.deepEqual(retained.layouts, owner.layouts);
   }
   const selected = layoutXml(exported, { id: 'solo', name: 'Solo', partIds: [inspectScoreDocument(owner).parts[0]!.id] });
   const part = importPortableScore(importScoreDocument(selected));
-  assert.equal(part.version, 1);
+  assert.equal(part.version, 2);
   assert.equal(Array.from(parseMusicXml(selected).getElementsByTagName('miscellaneous-field')).some(field => field.getAttribute('name') === SCORE_PERFORMANCE_FIELD), false);
 });
 
@@ -137,7 +160,7 @@ test('portable leaf performance retains its layout baseline and yields to change
 test('empty authored metadata containers survive an exact performance-backed MXL roundtrip', async () => {
   const { document } = await importClipScore([{ pitch: 60, startTime: 0.13, duration: 0.79, velocity: 93, releaseVelocity: 27 }], { title: '元数据', sourceEndBeat: 4 });
   for (const metadata of ['<identification/>', '<identification><creator>Composer</creator><miscellaneous/></identification>', '<identification><miscellaneous><!-- retain --></miscellaneous></identification>']) {
-    const owner = snapshotScoreDocument({ ...scorePerformanceView(document), xml: document.xml.replace('<part-list>', metadata + '<part-list>') });
+    const owner = snapshotScoreDocument({ ...document, xml: document.xml.replace('<part-list>', metadata + '<part-list>') });
     const reopened = importPortableScore(importScoreFile(compressMusicXml(Buffer.from(exportScoreOwnerXml(owner))), 'metadata.mxl'));
     assert.equal(reopened.version, 2); assert.deepEqual(reopened, owner);
     assert.deepEqual(await exportScoreMidi(reopened), await exportScoreMidi(owner));
@@ -158,7 +181,7 @@ test('normalization past the UTF-8 import limit fails before XML or MXL export s
 
 test('a damaged independent layout baseline preserves the matching performance owner and its validated page', async () => {
   const { document } = await importClipScore([{ pitch: 60, startTime: 0.13, duration: 0.79, velocity: 93 }], { title: 'A3', sourceEndBeat: 4 });
-  const owner = scorePerformanceView(document);
+  const owner = document;
   owner.layouts = [{ id: 'full-score', name: 'Full score', page: { ...DEFAULT_SCORE_PAGE, paper: 'a3', orientation: 'landscape' } }, { id: 'solo', name: 'Solo', partIds: [inspectScoreDocument(owner).parts[0]!.id] }];
   const exported = parseMusicXml(exportScoreOwnerXml(owner));
   const layoutField = Array.from(exported.getElementsByTagName('miscellaneous-field')).find(field => field.getAttribute('name') === LAYOUT_FIELD)!;

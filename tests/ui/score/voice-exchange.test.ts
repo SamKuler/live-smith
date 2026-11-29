@@ -4,6 +4,7 @@ import { scoreWorkspaceState } from '../../../src/score/workspace-state.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readFileSync} from 'node:fs';
+import {recordedDrumTies, meterCutDrumTies} from '../../score/support/recorded-drum-ties.js';
 import { importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
 import { scoreWorkspaceHarness } from './support/workspace.js';
 import { changeScoreShortcut, DEFAULT_SCORE_SHORTCUTS, scoreShortcutCommand, validateScoreShortcutConfig } from '../../../src/score/shortcuts.js';
@@ -180,12 +181,9 @@ test('the exchange form requires both staves of a sounding drum tie before submi
   assert.equal(h.calls.length,1);assert.deepEqual(inspectScoreDocument(h.snapshot().document).notes.map(n=>n.voice),['2','2']);
 });
 
-for (const [file,admitted] of [['mixed-inherited-drum-tie',false],['mixed-captured-drum-tie',true]] as const)
-  test('the exchange form reads native ownership for '+file,async t=>{
-    const {importScoreFile}=await import('../../../src/score/files.js');
-    const {importPortableScore}=await import('../../../src/score/project.js');
-    const filename=file+'.musicxml',score=importPortableScore(importScoreFile(readFileSync(new URL('../../score/support/'+filename,import.meta.url)),filename));
-    assert.ok(score.version===2);
+for (const [backing,admitted] of [['inherited',false],['captured',true]] as const)
+  test('the exchange form reads native ownership for '+backing,async t=>{
+    const score=await recordedDrumTies(backing);
     const h=await scoreWorkspaceHarness(t,score);await h.view.whenIdle();await h.clickNote('A0');open(h);
     const form=h.view.element.querySelector<HTMLElement>('.score-voice-exchange')!,end=form.querySelector<HTMLSelectElement>('[name=swap-voices-end-measure]')!;
     end.value='1';end.dispatchEvent(new h.dom.window.Event('change',{bubbles:true}));
@@ -195,9 +193,7 @@ for (const [file,admitted] of [['mixed-inherited-drum-tie',false],['mixed-captur
 
 for(const scope of ['full-score','kit','source'] as const)
   test('the voice form accepts a complete native tie beside a meter-split recording in '+scope,async t=>{
-    const {importScoreFile}=await import('../../../src/score/files.js'),{importPortableScore}=await import('../../../src/score/project.js');
-    const file='meter-cut-captured-drum.musicxml';
-    const project=importPortableScore(importScoreFile(readFileSync(new URL('../../score/support/'+file,import.meta.url)),file));assert.ok(project.version===3);
+    const project=await meterCutDrumTies();
     const source=project.sources[0]!,editor=await createScoreOwnerEditor(project);
     let sourceId:string|undefined, requests=0;
     const h=await scoreWorkspaceHarness(t,source.document,undefined,{workspace:scoreWorkspaceState(editor),actions:{

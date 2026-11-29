@@ -3,7 +3,6 @@ import { respellScorePitch } from './event-transform-pitch.js';
 import { indexMusicXml } from './index.js';
 import { applyLeafScoreEdits } from './leaf-transaction.js';
 import type { PerformanceOrigin } from './note-performance.js';
-import { scorePerformanceView } from './performance-groups.js';
 import { pitchFraction, soundingPitchFraction } from './pitch-arithmetic.js';
 import type { NativeReviewChange } from './review-comments.js';
 import { rational } from './rhythm-time.js';
@@ -23,9 +22,8 @@ function incomplete(): never {
 
 /** The pitch setter must own exactly the native members heard in the published row. */
 export function applyPublishedPitches(leaf: ScoreDocument, changes: readonly PublishedPitchChange[], review?: NativeReviewChange) {
-  const score = leaf.version === 2 ? leaf : scorePerformanceView(leaf);
-  const index = indexMusicXml(parseMusicXml(score.xml));
-  const keys = scoreSustainKeys(index.notes, score.bindings);
+  const index = indexMusicXml(parseMusicXml(leaf.xml));
+  const keys = scoreSustainKeys(index.notes, leaf.bindings);
   const sustains = new Map<string, string[]>();
   for (const [id, key] of keys) {
     const members = sustains.get(key) ?? [];

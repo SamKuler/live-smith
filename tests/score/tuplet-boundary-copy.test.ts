@@ -27,7 +27,7 @@ function notes(prefix: string, actual: 3 | 5 | 6, rest = false) {
     return `<note id="${prefix}${i}">${sound}<duration>${30/actual}</duration><voice>1</voice><type>${value}</type><time-modification><actual-notes>${actual}</actual-notes><normal-notes>${normal}</normal-notes><normal-type>${value}</normal-type></time-modification><staff>1</staff>${mark}</note>`;
   });
 }
-const groups = (document: ScoreDocument) => markedTuplets(indexMusicXml(parseMusicXml(document.xml)).notes.values());
+const groups = (document: Pick<ScoreDocument, 'xml'>) => markedTuplets(indexMusicXml(parseMusicXml(document.xml)).notes.values());
 async function capture(document: ScoreDocument, ids?: string[], anchor?: string) {
   const editor = await createScoreEditor(document);
   ids ??= [...indexMusicXml(parseMusicXml(document.xml)).notes.keys()];
@@ -36,7 +36,7 @@ async function capture(document: ScoreDocument, ids?: string[], anchor?: string)
 const boundary = (role: string, prefix: string) => `<tuplet type="${role}" id="${prefix}-${role}"/>`;
 
 test('native hidden brackets and performed triplet notes copy into an existing project source in one undo', async () => {
-  const empty = createScoreDocument({ title: 'Triplets', parts: [{id:'P',name:'Piano',clef:'treble'}], measures: 1, meter:{beats:1,beatType:4} });
+  const empty = createScoreDocument({ title: 'Triplets', parts: [{id:'P',name:'Piano',presetId: 'treble-staff'}], measures: 1, meter:{beats:1,beatType:4} });
   const source = await createScoreEditor(empty), target = await createScoreEditor(empty);
   const create = { type:'create-tuplet' as const, position, actual:3, normal:2, unit:{value:'eighth' as const,dots:0} };
   const sourceId = (await source.apply([create],0)).tupletSelection!;

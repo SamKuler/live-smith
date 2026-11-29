@@ -209,7 +209,7 @@ function updateControls() {
   const live = snapshot?.live;
   liveMenu.element.hidden = !live?.canChoose && !live?.canReadSource && !live?.sources?.length && !live?.canSetTempo && !live?.canPublish;
   importLocators.hidden = !live?.canImportLocators;
-  chooseLive.hidden = !live?.canChoose; rereadLive.hidden = !live?.canReadSource; captureNew.hidden = !(live?.canCaptureSource ?? live?.canReadSource);
+  chooseLive.hidden = !live?.canChoose; rereadLive.hidden = !live?.canReadSource; captureNew.hidden = !live?.canCaptureSource;
   sendLive.hidden = !live?.canPublish;
   if (panelMode === 'publish' && !ownsPublishTarget(publishTarget)) closePanel();
   updatePublishControls();
@@ -231,7 +231,7 @@ function updateControls() {
     if (live.status !== 'offline' && live.status !== 'synced') summary.push(t(labels[live.status]));
     liveState.textContent = summary.join(' · ');
     const targets = live.sources.map(source => {
-      const result = checked?.targets.find(target => source.targetId ? target.targetId === source.targetId : target.sourceId === source.sourceId)?.outcome;
+      const result = checked?.targets.find(target => target.targetId === source.targetId)?.outcome;
       return [source.trackName, source.clipName, t(liveClipStatus(source.available, live.status)), result && t(outcomeLabels[result])].filter(Boolean).join(' · ');
     });
     if (live.error) targets.push(localization.format(live.error));
@@ -246,7 +246,7 @@ function updateControls() {
     liveState.title = [message, liveState.title].filter(Boolean).join('\n');
   }
   checkLive.hidden = live?.status !== 'unconfirmed'; checkLive.disabled = !connected || !(live?.canRecheck ?? live?.canReadSource) || closing;
-  const projectReview = !!live?.preview?.purpose && live.preview.purpose !== 'notes';
+  const projectReview = !!live?.preview && live.preview.purpose !== 'notes';
   syncLive.dataset.text = projectReview ? 'Apply to Live' : 'Sync current changes';
   keepOffline.dataset.text = projectReview ? 'Cancel' : 'Continue offline';
   syncLive.textContent = t(syncLive.dataset.text); keepOffline.textContent = t(keepOffline.dataset.text);
@@ -612,12 +612,11 @@ async function readBoundSource(method: 'live_reload' | 'live_capture_new') {
   const matches = choices.filter(source => source.sourceId !== undefined && source.sourceId === workspace?.sourceId);
   const selected = matches.length === 1 ? matches[0] : choices.length === 1 ? choices[0] : undefined;
   if (selected || !choices.length) {
-    await fileOperation(() => request(method, { ...input, ...(selected?.targetId ? { targetId: selected.targetId } : selected ? { sourceId: selected.sourceId } : {}) }), true); return;
+    await fileOperation(() => request(method, { ...input, ...(selected ? { targetId: selected.targetId } : {}) }), true); return;
   }
   sourceRead = { method, ...input };
   sourceChoice.replaceChildren(...choices.map(source => {
-    const option = document.createElement('option'); option.value = source.targetId ?? source.sourceId!;
-    if (source.targetId) option.dataset.targetId = source.targetId;
+    const option = document.createElement('option'); option.value = source.targetId;
     option.textContent = [source.trackName, source.clipName, source.partId,
       source.laneIndex ? localization.format({source:'Output lane {number}',values:{number:source.laneIndex+1}}) : undefined,
       source.location?.kind === 'take-lane' ? source.location.laneName : undefined].filter(Boolean).join(' · ');
@@ -630,9 +629,9 @@ rereadLive.addEventListener('click', () => { void readBoundSource('live_reload')
 captureNew.addEventListener('click', () => { void readBoundSource('live_capture_new').catch(showError); });
 sourceForm.addEventListener('submit', event => {
   event.preventDefault(); if (!sourceRead || !sourceChoice.value) return;
-  const { method, ...input } = sourceRead, targetId = sourceChoice.selectedOptions[0]?.dataset.targetId;
-  const target = targetId ? { targetId } : { sourceId: sourceChoice.value };
-  void fileOperation(() => request(method, { ...input, ...target }), true);
+  const { method, ...input } = sourceRead;
+  const targetId = sourceChoice.value;
+  void fileOperation(() => request(method, { ...input, targetId }), true);
 });
 function ownsPublishTarget(target: PublishTarget | undefined): boolean {
   return !!target && target === publishTarget && panelMode === 'publish' && connected && !closing &&
@@ -785,17 +784,17 @@ syncLocators.addEventListener('click', () => {
 reviewLive.addEventListener('click', () => { if (snapshot?.live?.preview) { openPanel('review'); syncLive.focus(); } });
 linkLive.addEventListener('click', () => {
   if (!snapshot) return;
-  if (snapshot.live?.linked || snapshot.live?.preview && (snapshot.live.preview.purpose ?? 'notes') === 'notes') { void request('live_off', { draftId: snapshot.draft.id }).catch(showError); return; }
+  if (snapshot.live?.linked || snapshot.live?.preview?.purpose === 'notes') { void request('live_off', { draftId: snapshot.draft.id }).catch(showError); return; }
   void workspace?.whenIdle().then(() => request('live_enable', { draftId: snapshot!.draft.id, expectedRevision: snapshot!.workspace.document.revision })).catch(showError);
 });
 syncLive.addEventListener('click', () => {
   if (syncLive.disabled || !snapshot?.live?.preview) return;
-  const { token, revision, purpose = 'notes' } = snapshot.live.preview, draftId = snapshot.draft.id;
+  const { token, revision, purpose } = snapshot.live.preview, draftId = snapshot.draft.id;
   void fileOperation(() => request(purpose === 'notes' ? 'live_confirm' : 'live_confirm_project', { draftId, expectedRevision: revision, token }));
 });
 keepOffline.addEventListener('click', () => {
   if (keepOffline.disabled || !snapshot?.live?.preview) return;
-  const { token, revision, purpose = 'notes' } = snapshot.live.preview, draftId = snapshot.draft.id;
+  const { token, revision, purpose } = snapshot.live.preview, draftId = snapshot.draft.id;
   void fileOperation(() => purpose === 'notes' ? request('live_off', { draftId }) : request('live_cancel_project', { draftId, expectedRevision: revision, token }));
 });
 checkLive.addEventListener('click', () => { if (snapshot) void request('live_recheck', { draftId: snapshot.draft.id }).catch(showError); });

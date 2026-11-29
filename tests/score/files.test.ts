@@ -31,7 +31,6 @@ test('plain UTF-8 import preserves lyrics, pitches, TAB, unknown metadata and or
   assert.equal(xml.getElementsByTagNameNS('urn:score-fixture', 'keep')[0]!.textContent, 'unchanged');
   assert.equal(xml.getElementsByTagName('staff-tuning').length, 6);
   assert.deepEqual(bytes, before);
-  assert.deepEqual(Object.keys(document).sort(), ['format', 'revision', 'version', 'xml']);
 });
 
 test('UTF-8 byte-order marks preserve the selected score text', () => {

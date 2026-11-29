@@ -6,7 +6,7 @@ import { StatementSync } from 'node:sqlite';
 import { scoreWindowFixture, connectScoreWindow, waitForScore } from './support/window-fixture.js';
 import { passagePreviewXml } from '../../score/support/passage-preview.js';
 import { deleteLibraryMaterial, inspectLibraryMaterial, readLibraryPassage, MATERIAL_LIBRARY_ROOT } from '../../../src/storage/material-library.js';
-import { removeStoredEntry, listStoredEntries, readStoredText, writeStoredJson, writeStoredBytes } from '../../../src/storage/sqlite.js';
+import { removeStoredEntry, listStoredEntries, writeStoredBytes } from '../../../src/storage/sqlite.js';
 import { createHostAbortController } from '../../../src/runtime/host.js';
 import { mutateMaterialLibrary } from '../../../src/app/session/material-library-events.js';
 import { setSessionArchived } from '../../../src/storage/sessions.js';
@@ -138,7 +138,7 @@ for(const field of ['part','voice'] as const) test(`saved ${field} names at the 
   assert.equal(await readLibraryPassage(h.directory,id!,createHostAbortController().signal),text);
 });
 
-test('notation reads are exact, local, and optional for immutable legacy items',async t=>{
+test('notation reads are exact and local',async t=>{
   const h=await scoreWindowFixture(t), channel=await connectScoreWindow(h.bridge.url,h.configuration.instanceId);
   await channel.call('state'); await h.bridge.ready;
   const score=await h.state.importFile('Fixture.musicxml',Buffer.from(passagePreviewXml));
@@ -150,19 +150,12 @@ test('notation reads are exact, local, and optional for immutable legacy items',
   assert.ok(isPassageNotationPreview(result.passagePreview));
   assert.equal(result.id,id); assert.deepEqual(h.state.snapshot(),before);
   const entries=await listStoredEntries(h.directory,MATERIAL_LIBRARY_ROOT);
-  const display=entries.find(e=>e.key.endsWith('/notation.xml'))!, meta=entries.find(e=>e.key.endsWith('/item.json'))!;
-  const record=JSON.parse(await readStoredText(h.directory,meta.key)), clipboard=await readLibraryPassage(h.directory,id!,signal);
+  const display=entries.find(e=>e.key.endsWith('/notation.xml'))!;
+  const clipboard=await readLibraryPassage(h.directory,id!,signal);
   await writeStoredBytes(h.directory,display.key,Buffer.from('<private/>'));
   const bad=await channel.request('passage_preview',input);
   assert.ok(bad.error);assert.equal(bad.state,undefined);
   assert.equal((await inspectLibraryMaterial(h.directory,id!,signal)).entry.id,id);
-  assert.equal(await readLibraryPassage(h.directory,id!,signal),clipboard);
-  delete record.notation; await writeStoredJson(h.directory,meta.key,record); await removeStoredEntry(h.directory,display.key);
-  const same=await h.state.trustedOperate('passage_save',save);
-  assert.equal(same.favoriteId,id);
-  const roll=(await h.state.trustedOperate('passage_preview',{...target,id})).passagePreview;
-  assert.ok(isScorePassagePreview(roll));assert.equal(roll.notationAvailable,undefined);
-  assert.ok((await channel.request('passage_preview',input)).error);
   assert.equal(await readLibraryPassage(h.directory,id!,signal),clipboard);
   assert.equal(await deleteLibraryMaterial(h.directory,id!,()=>{}),true);
   assert.deepEqual(await listStoredEntries(h.directory,MATERIAL_LIBRARY_ROOT),[]);

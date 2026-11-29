@@ -1,7 +1,6 @@
 import { Buffer } from 'node:buffer';
 import Fraction from 'fraction.js';
 import { snapshotScoreDocument } from './snapshot.js';
-import { scorePerformanceView } from './performance-groups.js';
 import { indexMusicXml } from './index.js';
 import { parseMusicXml } from './xml.js';
 import { performanceNotes } from './midi-performance.js';
@@ -21,7 +20,7 @@ export async function projectLinkedClip(document: ScoreDocument, groupId: string
 }
 
 export async function linkedClipPlayback(document: ScoreDocument, groupId: string, partId: string, signal?: AbortSignal) {
-  const score = scorePerformanceView(snapshotScoreDocument(document));
+  const score = snapshotScoreDocument(document);
   const index = indexMusicXml(parseMusicXml(score.xml));
   const target = score.groups.find(group => group.id === groupId);
   if (!target || target.kind !== 'clip') return fail('The linked Clip source group is unavailable.');
@@ -91,17 +90,7 @@ export async function linkedClipPlayback(document: ScoreDocument, groupId: strin
   return {sources:result, authoredReleases};
 }
 
-export function linkedPartCandidates(document: ScoreDocument, groupId: string): string[] {
-  if (document.version === 1 && groupId === 'legacy-clip' && document.clipSource) return [document.clipSource.partId];
-  const routes = document.version === 2 ? document.defaults : scorePerformanceView(document).defaults;
-  return routes.filter(route => route.groupId === groupId).map(route => route.partId);
-}
-
-export function resolveLinkedPart(document: ScoreDocument, groupId: string, recorded?: string): string {
-  const candidates = recorded ? [recorded] : linkedPartCandidates(document, groupId);
-  const parts = [...new Set(candidates)];
-  if (parts.length !== 1 || !indexMusicXml(parseMusicXml(document.xml)).view.parts.some(part => part.id === parts[0])) {
-    return fail('The linked score part cannot be identified. Capture the Clip again.');
-  }
-  return parts[0]!;
+export function linkedClipTargetAvailable(document: ScoreDocument, groupId: string, partId: string): boolean {
+  return document.groups.some(group => group.id === groupId && group.kind === 'clip') &&
+    indexMusicXml(parseMusicXml(document.xml)).view.parts.some(part => part.id === partId);
 }

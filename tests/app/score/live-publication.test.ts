@@ -1,16 +1,16 @@
+import { createHash } from 'node:crypto';
 import { UiMessageError } from '../../../src/i18n/ui-message.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { StatementSync } from 'node:sqlite';
 import { Buffer } from 'node:buffer';
-import { createHash } from 'node:crypto';
 import { writeMidi } from 'midi-file';
 import { CuePoint, MidiClip, type NoteDescription } from '@ableton-extensions/sdk';
 import { validateAgentPlan } from '../../../src/agent/actions.js';
 import { executeAgentPlanWithProgress } from '../../../src/live/executor.js';
 import { createScoreWindowState } from '../../../src/app/score/window-state.js';
 import { restoreSession, updateSession } from '../../../src/storage/sessions.js';
-import { readProjectClipLedger, scorePublicationDigest, withProjectClipLedger, type ScorePublicationIntent } from '../../../src/storage/score-live-project.js';
+import { readProjectClipLedger, withProjectClipLedger, scorePublicationDigest, type ScorePublicationIntent } from '../../../src/storage/score-live-project.js';
 import { listScoreArtifacts, readScoreArtifact } from '../../../src/storage/score-artifacts.js';
 import { ScoreError } from '../../../src/score/types.js';
 import { readScoreDraft, readScoreOriginal } from '../../../src/storage/score-drafts.js';
@@ -107,7 +107,7 @@ test('Arrangement publication reserves the written staff rest tail when only a r
     duration: {value: 'quarter', dots: 0}, content: {kind: 'chord', notes: [{kind: 'pitched', pitch: {step, octave: 4}}]},
   });
   await h.call('edit', {edits: [
-    {type: 'add-part', partId: 'P2', name: 'Written', clef: 'treble', referencePartId: 'P1'},
+    {type: 'add-part', partId: 'P2', name: 'Written', presetId: 'treble-staff', referencePartId: 'P1', referenceStaff: 1 },
     insert('P2', '0', 'G'),
   ]});
   const preview = (await h.call('live_publish_prepare', {partIds: ['P1'], startBeat: 16, syncTempo: false})).live!.preview!;
@@ -164,7 +164,7 @@ for (const [backing, nativeParts, publishedEnd, projectEnd] of [
       text = editor.prepareClipboard([note.id], note.id, donor.revision).text;
     }
     if (nativeParts === 1) await h.call('edit', {edits: [
-      {type: 'add-part', partId: 'P2', name: 'Pasted', clef: 'treble', referencePartId: 'P1'},
+      {type: 'add-part', partId: 'P2', name: 'Pasted', presetId: 'treble-staff', referencePartId: 'P1', referenceStaff: 1 },
     ]});
     await h.call('clipboard_paste', {text, target: {partId: 'P2', measureIndex: 0, offset: '2', voice: '1', staff: 1}});
     const pasted = await owner();
@@ -462,25 +462,11 @@ test('a rest-only part retains one empty primary output lane',async t=>{
   assert.equal(h.created.length,1);assert.deepEqual(h.created[0]!.notes,[]);await h.call('live_enable');assert.equal(h.window.snapshot().live?.status,'synced');
 });
 
-test('an earlier single-output unison intent keeps its original digest and unmatched notes during recheck',async t=>{
-  const h=await unisonFixture(t);await h.publish();await h.confirm();let expectedDigest='';
-  await withProjectClipLedger(h.dir,h.session.id,h.params().draftId,{projectKey:'score'},async(ledger,_head,_tx,persist)=>{
-    const target=ledger.targets[0]!,part={targetId:'legacy-output',partId:'P1',name:'Piano',startBeat:16,durationBeats:target.baseline.snapshot.duration,
-      sources:ledger.targets.flatMap(t=>t.baseline.sources),trackStarted:true as const,trackId:target.baseline.identity.track,clipStarted:true as const,clipId:target.baseline.identity.clip,createdSnapshot:target.baseline.snapshot};
-    const intent:ScorePublicationIntent={id:'legacy-unison',revision:h.params().expectedRevision,songId:target.baseline.identity.song,projectBeat:0,sourceId:ledger.leafSourceId!,parts:[part],digest:''};
-    expectedDigest=createHash('sha256').update(JSON.stringify([intent.id,intent.revision,intent.songId,intent.sourceId,0,[[part.targetId,part.partId,part.name,part.startBeat,part.durationBeats,part.sources]],null])).digest('hex');
-    assert.equal(scorePublicationDigest(intent),expectedDigest);intent.digest=expectedDigest;ledger.publication=intent;await persist();
-  });
-  await h.window.close();const reopened=await createScoreWindowState({...h.options,source:{kind:'draft' as const,id:h.params().draftId}});t.after(()=>reopened.close());
-  await assert.rejects(reopened.trustedOperate('live_recheck',{draftId:h.params().draftId}));
-  const pending=(await h.ledger())!.publication!;assert.equal(pending.digest,expectedDigest);assert.equal(pending.parts[0]!.sources.length,3);assert.equal(pending.parts[0]!.laneIndex,undefined);assert.equal(h.created.length,2);
-});
-
 test('a new bass output keeps its notes through undoing the new part and restoring the original part', async t => {
   const h = await fixture(t);
   await h.call('edit', {edits: [{type: 'delete-part', partId: 'P1'}]});
   const bass = (partId: string) => [
-    {type: 'add-part', partId, name: 'New bass', clef: 'bass', referencePartId: 'P2'},
+    {type: 'add-part', partId, name: 'New bass', presetId: 'bass-staff', referencePartId: 'P2', referenceStaff: 1 },
     {type: 'insert-event', position: {partId, measureIndex: 0, offset: '0', staff: 1, voice: '1'},
       duration: {value: 'quarter', dots: 0}, content: {kind: 'chord', notes: [{kind: 'pitched', pitch: {step: 'B', octave: 1}}]}},
   ];
@@ -510,7 +496,7 @@ test('reopened draft protects a published native part even when that part is abs
   const reopened = await createScoreWindowState({...h.options, source: {kind: 'draft', id: params.draftId}});
   t.after(() => reopened.close());
   await assert.rejects(reopened.trustedOperate('edit', {...params, edits: [
-    {type: 'add-part', partId: 'P1', name: 'New bass', referencePartId: 'P2', clef: 'bass'},
+    {type: 'add-part', partId: 'P1', name: 'New bass', referencePartId: 'P2', presetId: 'bass-staff', referenceStaff: 1 },
   ]}), /part ID.*Live Clip/i);
   assert.equal(reopened.snapshot().workspace.document.revision, params.expectedRevision);
   assert.equal(reopened.snapshot().workspace.canUndo, false);
@@ -520,7 +506,7 @@ test('reopened draft protects a published native part even when that part is abs
   assert.deepEqual(await h.ledger(), ledger);
 });
 
-const recreateP1 = {type: 'add-part', partId: 'P1', name: 'New bass', clef: 'bass', referencePartId: 'P2'};
+const recreateP1 = {type: 'add-part', partId: 'P1', name: 'New bass', presetId: 'bass-staff', referencePartId: 'P2', referenceStaff: 1 };
 const deleteP1 = {type: 'delete-part', partId: 'P1'};
 
 test('a project output on a second arrangement lane reserves only its native source part after reopening', async t => {
@@ -602,8 +588,8 @@ test('an unresolved publication reserves its exact native address independently 
   await withProjectClipLedger(h.dir, h.session.id, params.draftId, {projectKey: 'score'}, async (ledger, _head, _tx, persist) => {
     const old = ledger.targets[0]!; old.retired = true;
     const intent: ScorePublicationIntent = {id: 'pending-output', digest: '', revision: old.baseline.documentRevision,
-      songId: old.baseline.identity.song, projectBeat: 0, sourceId: ledger.leafSourceId!,
-      parts: [{targetId: 'next-output', partId: 'P1', name: 'Piano', durationBeats: 8, startBeat: 24, sources: old.baseline.sources}]};
+      songId: old.baseline.identity.song, projectKey: 'score', projectBeat: 0, sourceId: ledger.leafSourceId!,
+      parts: [{targetId: 'next-output', partId: 'P1', name: 'Piano', laneIndex: 0, durationBeats: 8, startBeat: 24, sources: old.baseline.sources}]};
     intent.digest = scorePublicationDigest(intent); ledger.publication = intent; await persist();
   });
   await h.window.close();
@@ -620,7 +606,7 @@ for (const destination of ['Live', 'artifact'] as const) test(`publishing to ${d
   await updateSession(h.dir, h.session.id, {approvalMode: 'everything'});
   const old = h.params(), restore = loseStructuralSaveAndRead(t);
   await assert.rejects(h.call('edit', {edits: [
-    {type: 'add-part', partId: 'bass', name: 'Bass', clef: 'bass', referencePartId: 'P2'},
+    {type: 'add-part', partId: 'bass', name: 'Bass', presetId: 'bass-staff', referencePartId: 'P2', referenceStaff: 1 },
     {type: 'set-pitch', noteId: 'note-P1', pitch: {step: 'E', octave: 4}},
   ]})); restore();
   assert.equal(old.expectedRevision, 0);
@@ -658,7 +644,7 @@ test('a stale Live publication leaves the original linked revisions queued in or
     await h.call('edit', {edits: [{type: 'set-pitch', noteId: 'note-P1', pitch: {step: 'D', octave: 4}}]});
     const previous = h.params(), restore = loseStructuralSaveAndRead(t);
     await assert.rejects(h.call('edit', {edits: [
-      {type: 'add-part', partId: 'bass', name: 'Bass', clef: 'bass', referencePartId: 'P2'},
+      {type: 'add-part', partId: 'bass', name: 'Bass', presetId: 'bass-staff', referencePartId: 'P2', referenceStaff: 1 },
       {type: 'set-pitch', noteId: 'note-P1', pitch: {step: 'E', octave: 4}},
     ]})); restore();
     await assert.rejects(h.window.trustedOperate('live_publish_prepare', {...previous, partIds: ['P1'], startBeat: 24, syncTempo: false}),
@@ -703,7 +689,7 @@ test('a published part keeps its silent tail and linked identity beside an indep
   await entered.promise;
   try {
     await h.call('edit', {edits: [
-      {type: 'add-part', partId: 'P3', name: 'Cello', clef: 'bass', referencePartId: 'P1'},
+      {type: 'add-part', partId: 'P3', name: 'Cello', presetId: 'bass-staff', referencePartId: 'P1', referenceStaff: 1 },
       {type: 'set-pitch', noteId: 'note-P1', pitch: {step: 'E', octave: 4}},
     ]});
     await assert.rejects(h.call('edit', {edits: [deleteP1, recreateP1]}), /part ID/i);
@@ -1016,24 +1002,6 @@ test('completed Arrangement output binds only in its publishing activation and a
   const ledger=await readProjectClipLedger(h.dir,h.session.id,draftId,{projectKey:'second-set'});
   assert.deepEqual(ledger!.targets.map(t=>[t.baseline.projectKey,!!t.retired]),[['score',true],['score',false],['second-set',false]]);
   assert.deepEqual(ledger!.publicationReceipts!.slice(0,3),original.publicationReceipts);assert.equal(h.created[0]!.notes[0]!.pitch,60);
-});
-
-test('an unscoped archived output remains readable without acquiring a numeric match, and a new publication can be linked',async t=>{
-  const h=await fixture(t);await h.song.createMidiTrack();
-  const form=trackForm(h.window);
-  await form.send((await form.read()).choices[0]!.token,0);await h.confirm();
-  const params=h.params();
-  await withProjectClipLedger(h.dir,h.session.id,params.draftId,{projectKey:'score'},async(ledger,_head,_tx,write)=>{
-    delete ledger.targets[0]!.baseline.projectKey;await write();
-  });
-  await h.window.close();
-  const next=await createScoreWindowState({...h.options,source:{kind:'draft',id:params.draftId}});t.after(()=>next.close());
-  assert.equal(next.snapshot().live?.lastResult?.status,'applied');assert.equal(next.snapshot().live?.sources?.[0]?.available,false);
-  const counts={...h.writes};await assert.rejects(next.trustedOperate('live_enable',params));assert.deepEqual(h.writes,counts);
-  const fresh=trackForm(next);await fresh.send((await fresh.read()).choices[0]!.token,32);
-  await next.trustedOperate('live_confirm_project',{...params,token:next.snapshot().live!.preview!.token});
-  await next.trustedOperate('live_enable',params);assert.equal(next.snapshot().live?.linked,true);
-  assert.deepEqual((await h.ledger())!.targets.map(t=>[t.retired,t.baseline.projectKey]),[[true,undefined],[undefined,'score']]);
 });
 
 test('queued gestures recheck the target origin after Link was granted', async t=>{

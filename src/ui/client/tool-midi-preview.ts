@@ -37,6 +37,7 @@ export function createToolMidiPreview({ id, view = 'piano-roll', exportScore }: 
   function render() {
     if (!state) return;
     const result = state.result;
+    const source = result ?? state.input;
     const original = result ? result.input : state.input?.midi;
     const midi = side === 'original' && original ? original : result?.output ?? original;
     comparison.hidden = !original || !result;
@@ -45,7 +46,7 @@ export function createToolMidiPreview({ id, view = 'piano-roll', exportScore }: 
     originalButton.setAttribute('aria-pressed', String(side === 'original'));
     resultButton.setAttribute('aria-pressed', String(side === 'result'));
     element.hidden = !midi;
-    if (!midi) { previewKey = undefined; renderedContent = undefined; return; }
+    if (!source || !midi) { previewKey = undefined; renderedContent = undefined; return; }
     const activeSide = visibleSide();
     let selectedPart = selectedParts[activeSide];
     if (selectedPart && !midi.tracks[Number(selectedPart)]) selectedPart = '';
@@ -69,15 +70,15 @@ export function createToolMidiPreview({ id, view = 'piano-roll', exportScore }: 
         for (const note of track.notes) { low = Math.min(low, note.pitch); high = Math.max(high, note.pitch); }
       }
     }
-    const midiFile = result ? result.midiFile : state.input?.midiFile;
+    const { midiFile } = source;
     const selectedTrack = selectedPart ? Number(selectedPart) : midi.tracks.length === 1 ? 0 : undefined;
     const renderedKey = JSON.stringify([contentKey, selectedPart]);
     preview.update({ notes: (selectedTrack === undefined ? midi.tracks : [midi.tracks[selectedTrack]!]).flatMap(track => track.notes),
       durationBeats: Math.max(original?.durationBeats ?? 0, result?.output.durationBeats ?? 0),
       ...(selectedTrack === undefined ? {} : { sourceTrackIndex: selectedTrack }),
-      ...(midiFile ? { notationTiming: { ticksPerQuarterNote: midiFile.ticksPerQuarterNote,
+      notationTiming: { ticksPerQuarterNote: midiFile.ticksPerQuarterNote,
         timeSignatures: midiFile.globalEvents.flatMap(event => event.type === 'time_signature'
-          ? [{ tick: event.tick, sourceTrackIndex: 0, numerator: event.numerator, denominatorPower: event.denominatorPower }] : []) } } : {}),
+          ? [{ tick: event.tick, sourceTrackIndex: 0, numerator: event.numerator, denominatorPower: event.denominatorPower }] : []) },
       ...(low <= high ? { pitchRange: { low, high } } : {}),
     }, renderedContent !== renderedKey);
     previewKey = key; renderedContent = renderedKey;

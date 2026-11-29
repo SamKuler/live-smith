@@ -1,3 +1,4 @@
+import { midiGroup } from './support/performance.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -66,10 +67,10 @@ test('uses exact MIDI backing writer including retained opaque events', async ()
     {type:'noteOn',deltaTime:20,channel:2,noteNumber:60,velocity:71}, {type:'noteOff',deltaTime:123,channel:2,noteNumber:60,velocity:33}, {type:'endOfTrack',deltaTime:4},
   ]]}));
   const document = (await importMidiScore(bytes, { title: 'Original' })).document;
-  assert.deepEqual(await exportScoreMidi(document), writeMidiPerformance(document.midi!.performance));
+  assert.deepEqual(await exportScoreMidi(document), writeMidiPerformance(midiGroup(document).performance));
 });
 test('exports a zero-note score with tempo and meter', async () => {
-  const result = decode(await exportScoreMidi(createScoreDocument({title:'Silence',parts:[{id:'P1',name:'Piano',clef:'treble'}],measures:1,meter:{beats:3,beatType:4}})));
+  const result = decode(await exportScoreMidi(createScoreDocument({title:'Silence',parts:[{id:'P1',name:'Piano',presetId: 'treble-staff'}],measures:1,meter:{beats:3,beatType:4}})));
   assert.deepEqual(result.notes, []); assert.ok(result.events.some(event=>event.type==='setTempo')); assert.ok(result.events.some(event=>event.type==='timeSignature'&&event.numerator===3));
 });
 test('grace defaults, explicit borrowed previous time, groups and make-time', async () => {
@@ -403,9 +404,9 @@ test('a retained lyric and the following track-wide text keep distinct MIDI chan
     {type:'endOfTrack',deltaTime:13},
   ];
   const bytes = Uint8Array.from(writeMidi({header:{format:0,numTracks:1,ticksPerBeat:480},tracks:[track]}));
-  const {document,midi} = await importMidiScore(bytes,{title:'Lyrics'});
-  document.layouts=[{id:'solo',name:'Solo',partIds:[midi.parts.find(p=>p.channel===4)!.partId]}];
-  await assert.rejects(exportScoreMidi(document,{layoutId:'solo'}),/Track legacy-midi:track-0, tick 12:.*channel prefix/u);
+  const {document} = await importMidiScore(bytes,{title:'Lyrics'});
+  document.layouts=[{id:'solo',name:'Solo',partIds:[midiGroup(document).parts.find(p=>p.channel===4)!.partId]}];
+  await assert.rejects(exportScoreMidi(document,{layoutId:'solo'}),/Track midi:track-0, tick 12:.*channel prefix/u);
   const full = decode(await exportScoreMidi(document));
   assert.deepEqual(full.events.flatMap(e=>e.type==='lyrics'||e.type==='text'?[e.text]:[]),['Solo','Duet']);
 });
@@ -442,7 +443,6 @@ test('a hidden recorded release extends the file from its exact SMF endpoint bel
 });
 
 test('part exports keep the performed end of routed hidden controls across leaf and project clocks', async () => {
-  const {scorePerformanceView} = await import('../../src/score/performance-groups.js');
   const declaration = '<score-instrument id="Bell"><instrument-name>Bell</instrument-name></score-instrument><midi-instrument id="Bell"><midi-program>9</midi-program></midi-instrument>';
   const hidden = note('C',48), rest = '<note><rest/><duration>48</duration><voice>1</voice><type>whole</type></note>';
   const atSix = (sound: string) => '<direction><direction-type><words>End</words></direction-type><offset sound="yes">24</offset>'+sound+'</direction>';
@@ -455,7 +455,7 @@ test('part exports keep the performed end of routed hidden controls across leaf 
       <score-part id="P2"><part-name>Bell</part-name>${declaration}</score-part></part-list><part id="P1">${measure(attributes+note('E',48))}</part>
       <part id="P2">${measure(attributes+body+atSix(control))}</part></score-partwise>`);
     doc.layouts=[{id:'solo',name:'Solo',partIds:['P1']}];
-    const project = {format:'score-project' as const,version:3 as const,revision:0,title:'Ensemble',sources:[{id:'take',document:scorePerformanceView(doc)}],
+    const project = {format:'score-project' as const,version:3 as const,revision:0,title:'Ensemble',sources:[{id:'take',document:structuredClone(doc)}],
       occurrences:[{id:'staff',sourceId:'take'}],layouts:[{id:'solo',name:'Solo',partIds:['staff-P1']}]};
     for (const [owner, end] of [[doc,leafEnd],[project,projectEnd]] as const) {
       const full=decode(await exportScoreMidi(owner)), solo=decode(await exportScoreMidi(owner,{layoutId:'solo'}));
@@ -475,8 +475,8 @@ test('recorded note bindings select their resolved physical channel controls acr
       {type:'noteOff',deltaTime:100,channel:0,noteNumber:60,velocity:27}, {type:'noteOn',deltaTime:100,channel:1,noteNumber:67,velocity:72},
       {type:'noteOff',deltaTime:100,channel:1,noteNumber:67,velocity:41},{type:'endOfTrack',deltaTime:170}],
   ]}));
-  const {document,midi}=await importMidiScore(bytes,{title:'Duet'});
-  const id=midi.parts.find(p=>p.channel===1)!.partId;
+  const {document}=await importMidiScore(bytes,{title:'Duet'});
+  const id=midiGroup(document).parts.find(p=>p.channel===1)!.partId;
   const {parseMusicXml,serializeMusicXml,childElements,child,appendElement}=await import('../../src/score/xml.js');
   const xml=parseMusicXml(document.xml), decl=childElements(child(xml.documentElement!,'part-list')!,'score-part').find(p=>p.getAttribute('id')===id)!;
   const instrument=appendElement(decl,'score-instrument'); instrument.setAttribute('id','Solo'); appendElement(instrument,'instrument-name','Lead');
@@ -504,7 +504,6 @@ test('a hidden grace donor shares performed borrowing and release timing with th
 });
 
 test('one native destination supplies original controls to both its bound and its handwritten instrument', async () => {
-  const {scorePerformanceView}=await import('../../src/score/performance-groups.js');
   const {parseMusicXml,serializeMusicXml,childElements,child,appendElement}=await import('../../src/score/xml.js');
   const bytes = Uint8Array.from(writeMidi({header:{format:0,numTracks:1,ticksPerBeat:480},tracks:[[
     {type:'portPrefix',deltaTime:0,port:5},
@@ -515,8 +514,8 @@ test('one native destination supplies original controls to both its bound and it
     {type:'noteOn',deltaTime:100,channel:1,noteNumber:67,velocity:72},
     {type:'noteOff',deltaTime:100,channel:1,noteNumber:67,velocity:41},{type:'endOfTrack',deltaTime:170},
   ]]}));
-  const {document,midi}=await importMidiScore(bytes,{title:'Duet'});
-  const score=scorePerformanceView(document),part=midi.parts.find(p=>p.channel===1)!.partId, other=midi.parts.find(p=>p.channel===2)!.partId;
+  const {document}=await importMidiScore(bytes,{title:'Duet'});
+  const score=structuredClone(document),part=midiGroup(document).parts.find(p=>p.channel===1)!.partId, other=midiGroup(document).parts.find(p=>p.channel===2)!.partId;
   const xml=parseMusicXml(score.xml),root=xml.documentElement!;
   const decl=childElements(child(root,'part-list')!,'score-part').find(p=>p.getAttribute('id')===part)!;
   const body=childElements(root,'part').find(p=>p.getAttribute('id')===part)!;

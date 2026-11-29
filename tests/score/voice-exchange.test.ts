@@ -1,3 +1,4 @@
+import { recordedDrumTies, meterCutDrumTies } from './support/recorded-drum-ties.js';
 import { createVoiceExchangePreview } from '../../src/score/voice-exchange.js';
 import { readFileSync } from 'node:fs';
 import { Buffer } from 'node:buffer';
@@ -7,7 +8,6 @@ import { markedTuplets } from '../../src/score/rhythm-tuplets.js';
 import { exportScoreMidi } from '../../src/score/midi-export.js';
 import { importMidiScore } from '../../src/score/midi.js';
 import { importClipScore } from '../../src/score/clip-source.js';
-import { scorePerformanceView } from '../../src/score/performance-groups.js';
 import { appendScoreSource, exportScoreOwnerXml, importPortableScore, projectFromLeaf } from '../../src/score/project.js';
 import { importScoreFile } from '../../src/score/files.js';
 import { compressMusicXml } from '../../src/score/mxl-export.js';
@@ -65,7 +65,7 @@ test('partial cross-staff beam rejects atomically and explicitly selecting both 
 });
 
 const midi = async(doc:Parameters<typeof exportScoreMidi>[0])=>parseMidi(await exportScoreMidi(doc));
-const backing=(doc:ScoreDocument)=>{const {xml:_xml,revision:_revision,...rest}=scorePerformanceView(doc);return rest;};
+const backing=(doc:ScoreDocument)=>{const {xml:_xml,revision:_revision,...rest}=structuredClone(doc);return rest;};
 
 test('grace, chords, explicit stems and opaque leaf payloads travel with the same native heads and exact SMF events',async()=>{
   const score=make('<direction id="dir"><direction-type><words>Solo</words></direction-type><voice><![CDATA[alto]]><!--voice--><x:data>foreign</x:data></voice><staff>1</staff></direction>'+
@@ -103,7 +103,7 @@ test('cross-bar ties and same-pitch peers retain separate complete relations; pa
 });
 
 test('complete nested tuplets retain their original bracket identities and membership while partial inner or outer groups reject',async()=>{
-  const editor=await createScoreEditor(createScoreDocument({title:'Nested',parts:[{id:'P',name:'Piano',clef:'grand'}],measures:1,meter:{beats:4,beatType:4}}));
+  const editor=await createScoreEditor(createScoreDocument({title:'Nested',parts:[{id:'P',name:'Piano',presetId: 'piano'}],measures:1,meter:{beats:4,beatType:4}}));
   const position={partId:'P',staff:1,voice:'1',measureIndex:0,offset:'0'};
   await editor.apply([{type:'create-tuplet',position,actual:5,normal:4,unit:{value:'eighth',dots:0}}],0);
   await editor.apply([{type:'create-tuplet',position,actual:3,normal:2,unit:{value:'16th',dots:0}}],1);
@@ -165,7 +165,7 @@ for(const kind of ['midi','clip'] as const)test(`${kind} backing, exact endpoint
   const last=part.measures.at(-1)!, edit=swap('0',last.duration,[1],labels);edit.range={start:{partId:part.id,measureIndex:0,offset:'0'},end:{partId:part.id,measureIndex:part.measures.length-1,offset:last.duration},staves:[{partId:part.id,staff:1}]};
   const editor=await createScoreEditor(document), result=await editor.apply(parseScoreEdits([edit]),0);
   assert.deepEqual(backing(result.document),backing(document));assert.deepEqual(await midi(result.document),await midi(document));
-  if(kind==='clip'){const perf=scorePerformanceView(document),group=perf.groups.find(g=>g.kind==='clip')!;assert.deepEqual(await projectLinkedClip(result.document,group.id,part.id),await projectLinkedClip(document,group.id,part.id));}
+  if(kind==='clip'){const perf=structuredClone(document),group=perf.groups.find(g=>g.kind==='clip')!;assert.deepEqual(await projectLinkedClip(result.document,group.id,part.id),await projectLinkedClip(document,group.id,part.id));}
   for(const compressed of [false,true]) {const bytes=Buffer.from(exportScoreOwnerXml(result.document)),reopened=importPortableScore(importScoreFile(compressed?compressMusicXml(bytes):bytes,compressed?'swap.mxl':'swap.musicxml'));assert.deepEqual(await midi(reopened),await midi(result.document));assert.deepEqual(backing(reopened as ScoreDocument),backing(result.document));}
   assert.deepEqual(await editor.undo(1),{...document,revision:2});assert.equal((await editor.redo(2)).xml,result.document.xml);
 });
@@ -525,10 +525,6 @@ test('same-key drum ties on separate repeat passes retain the actual owners on e
   assert.deepEqual(other.snapshot(),crossing);
 });
 
-function portableDrumScore(kind: 'inherited' | 'captured') {
-  const file = 'mixed-'+kind+'-drum-tie.musicxml';
-  return importPortableScore(importScoreFile(readFileSync(new URL('./support/'+file,import.meta.url)),file));
-}
 function drumExchange(partId:string, staves:number[], lastMeasure=1) {
   const command=swap('0','1',staves);
   command.range.start.partId=partId;command.range.end.partId=partId;command.range.end.measureIndex=lastMeasure;
@@ -538,7 +534,7 @@ function drumExchange(partId:string, staves:number[], lastMeasure=1) {
   return parsed;
 }
 test('inherited MIDI channels protect native sounding ties in leaf, source and projected part views',async()=>{
-  const score=portableDrumScore('inherited');assert.ok(score.version===2);
+  const score=await recordedDrumTies('inherited');assert.ok(score.version===2);
   const project=projectFromLeaf(score),sourceId=project.sources[0]!.id;
   for(const scope of ['leaf','source','project'] as const) {
     const e=await createScoreOwnerEditor(scope==='leaf'?score:project);
@@ -560,7 +556,7 @@ test('inherited MIDI channels protect native sounding ties in leaf, source and p
   }
 });
 for(const muted of [true,false])test('bound Clip fragments keep their own performance during a native tie exchange, muted='+muted,async()=>{
-  const score=portableDrumScore('captured');assert.ok(score.version===2);
+  const score=await recordedDrumTies('captured');assert.ok(score.version===2);
   for(const group of score.groups)if(group.kind==='clip')for(const source of group.sources) {
     source.muted=muted;
     if(!muted)source.pitch=40;
@@ -578,21 +574,21 @@ for(const muted of [true,false])test('bound Clip fragments keep their own perfor
   assert.throws(()=>preview.inspect(drumExchange(part,[2],0)),/complete tie/);
   assert.deepEqual(preview.inspect(cmd).selection,['A0','B1']);
   const {projectScoreNotes}=await import('../../src/score/note-performance.js');
-  const bytes=await exportScoreMidi(score),sound=await projectScoreNotes(score),bound=await projectLinkedClip(score,'legacy-clip',part);
+  const bytes=await exportScoreMidi(score),sound=await projectScoreNotes(score),bound=await projectLinkedClip(score,'clip',part);
   const result=await e.apply([cmd],0);assert.ok(result.document.version===2);
   assert.deepEqual(result.document.bindings,score.bindings);assert.deepEqual(result.document.groups,score.groups);
   assert.deepEqual(await exportScoreMidi(result.document),bytes);assert.deepEqual(await projectScoreNotes(result.document),sound);
-  assert.deepEqual(await projectLinkedClip(result.document,'legacy-clip',part),bound);
+  assert.deepEqual(await projectLinkedClip(result.document,'clip',part),bound);
   assert.deepEqual(bound.filter(n=>recordedIds.has(n.id)).map(n=>[n.pitch,n.velocity,n.probability,n.releaseVelocity,n.muted]),[[muted?38:40,74,.2,41,muted]]);
   const velocity=await e.apply([{type:'set-note-velocity',noteId:'B1',velocity:111}],1);
   assert.deepEqual(e.documentView().noteVelocities,{A0:111,B1:111});
   assert.ok(velocity.document.version===2);
-  const after=await projectLinkedClip(velocity.document,'legacy-clip',part);
+  const after=await projectLinkedClip(velocity.document,'clip',part);
   assert.deepEqual(after.filter(n=>recordedIds.has(n.id)),bound.filter(n=>recordedIds.has(n.id)));assert.equal(after.find(n=>!recordedIds.has(n.id))!.velocity,111);
 });
 
 test('named parts expose only their own visible tie ownership when two sources reuse local note IDs',async()=>{
-  const drums=portableDrumScore('inherited'),captured=portableDrumScore('captured');assert.ok(drums.version===2 && captured.version===2);
+  const drums=await recordedDrumTies('inherited'),captured=await recordedDrumTies('captured');assert.ok(drums.version===2 && captured.version===2);
   const editor=await createScoreOwnerEditor(appendScoreSource(drums,captured)),full=editor.documentView(),idx=indexMusicXml(parseMusicXml(full.xml));
   const parts=idx.view.parts.map(p=>p.id);assert.equal(parts.length,2);
   const layouts=parts.map((id,i)=>({id:'part-'+i,name:'Study '+i,partIds:[id]}));
@@ -611,9 +607,7 @@ test('named parts expose only their own visible tie ownership when two sources r
 });
 
 test('project meter cuts recover the recording for each visible tie head and preserve the performed sources',async()=>{
-  const name='meter-cut-captured-drum.musicxml';
-  const project=importPortableScore(importScoreFile(readFileSync(new URL('./support/'+name,import.meta.url)),name));
-  assert.ok(project.version===3);
+  const project = await meterCutDrumTies();
   const editor=await createScoreOwnerEditor(project),src=project.sources[0]!;
   assert.ok(src.document.version===2);
   const sourceId=src.document.bindings[0]!.noteId, native=indexMusicXml(parseMusicXml(editor.documentView(src.id).xml));
@@ -630,17 +624,17 @@ test('project meter cuts recover the recording for each visible tie head and pre
     assert.deepEqual(picked.selection,[...index.notes.values()].filter(n=>n.view.staff===1).map(n=>n.view.id));
   }
   const {projectScoreNotes}=await import('../../src/score/note-performance.js');
-  const midi=await exportScoreMidi(project),linked=await projectLinkedClip(src.document,'legacy-clip',native.view.parts[0]!.id);
+  const midi=await exportScoreMidi(project),linked=await projectLinkedClip(src.document,'clip',native.view.parts[0]!.id);
   const saved=await editor.apply([cmd],project.revision);assert.ok(saved.document.version===3);
   assert.deepEqual(await exportScoreMidi(saved.document),midi);
   assert.deepEqual((await projectScoreNotes(saved.document)).notes.map(n=>[n.pitch,n.start.toFraction(),n.end.toFraction(),n.velocity]),[[38,'0','2',90]]);
   const leaf=saved.document.sources[0]!.document;
-  assert.deepEqual(await projectLinkedClip(leaf,'legacy-clip',native.view.parts[0]!.id),linked);
+  assert.deepEqual(await projectLinkedClip(leaf,'clip',native.view.parts[0]!.id),linked);
   assert.deepEqual(linked.filter(n=>n.muted).map(n=>[n.id,n.velocity,n.releaseVelocity,n.probability]),[['clip-note-1',74,41,0.2]]);
 });
 
 test('a visible tie created from an untied native note uses its own source part channel on every visit',async()=>{
-  const leaf=portableDrumScore('inherited');assert.ok(leaf.version===2);
+  const leaf=await recordedDrumTies('inherited');assert.ok(leaf.version===2);
   const xml=parseMusicXml(leaf.xml),head=xml.getElementById('A0')!,tail=xml.getElementById('B1')!;
   const tie=child(head,'tie')!;head.removeChild(tie);
   child(head,'duration')!.textContent='2';child(head,'type')!.textContent='half';
@@ -658,7 +652,7 @@ test('a visible tie created from an untied native note uses its own source part 
 });
 for (const kind of ['inherited','captured'] as const)
   test('cropping out the other half of a tie omits its view routing for '+kind,async()=>{
-    const origin=portableDrumScore(kind);assert.ok(origin.version===2);
+    const origin=await recordedDrumTies(kind);assert.ok(origin.version===2);
     for(const [start,end] of [['0','1'],['1','2']] as const){
       const project=projectFromLeaf(origin);
       Object.assign(project.occurrences[0]!,{sourceStart:start,sourceEnd:end});

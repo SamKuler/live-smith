@@ -25,7 +25,7 @@ const kit:InstrumentDefinition = {kind:'percussion',name:'Metal',drums:[
 ]};
 const choices = ['kit','trumpet','drop'].map(key => ({instrumentId:'score-instrument_'+key,instrumentRevision:1}));
 const specs:InstrumentDefinition[] = [kit,
-  {kind:'pitched',clefs:['treble'],name:'Trumpet',transpose:{diatonic:-1,chromatic:-2},midiProgram:56,midiBank:129},
+  {kind:'pitched',clefs:[{clef:'treble'}],name:'Trumpet',transpose:{diatonic:-1,chromatic:-2},midiProgram:56,midiBank:129},
   {kind:'tab',name:'Drop D',tuning:[{step:'E',octave:4},{step:'B',octave:3},{step:'G',octave:3},{step:'D',octave:3},{step:'A',octave:2},{step:'D',octave:2}]}
 ];
 const definitions:InstrumentDefinitions = new Map(choices.map((choice,index) => [choice.instrumentId,{revision:1,definition:specs[index]!}]));
@@ -49,7 +49,7 @@ test('materialized drum identities, transposition and string tuning drive SMF an
   assert.deepEqual(projectedPartLanes((await projectScoreNotes(edited)).notes).flat().map(n => n.pitch).sort((a,b)=>a-b),[23,38,58,81]);
   const notes = inspectScoreDocument(edited).notes.filter(n=>n.kind === 'unpitched');
   const passage = captureScorePassage(edited,notes.map(n=>n.id),notes[0]!.id);
-  const empty = createScoreDocument({title:'Passage',parts:[{id:'P1',name:'Empty',clef:'treble'}],measures:1,meter:{beats:4,beatType:4}});
+  const empty = createScoreDocument({title:'Passage',parts:[{id:'P1',name:'Empty',presetId: 'treble-staff'}],measures:1,meter:{beats:4,beatType:4}});
   const pasted = (await (await createScoreEditor(empty)).pasteClipboard(passage.text,target,undefined,0)).document;
   const imported = inspectScoreDocument(pasted).parts[0]!.percussion!;
   for (const drum of drums) {
@@ -97,7 +97,7 @@ test('TAB authoring spells fretted and open keys around the lowest staff octave 
 test('ordinary and cue paste preserve concert spelling between two enharmonic transposing presets', async () => {
   const choices = [{instrumentId:'score-instrument_aug',instrumentRevision:1},{instrumentId:'score-instrument_dim',instrumentRevision:1}];
   const definitions:InstrumentDefinitions = new Map(choices.map((choice,i) => [choice.instrumentId,{revision:1,definition:{
-    kind:'pitched',name:i ? 'Diminished fifth' : 'Augmented fourth',clefs:['treble'],transpose:{diatonic:i ? -4 : -3,chromatic:-6},
+    kind:'pitched',name:i ? 'Diminished fifth' : 'Augmented fourth',clefs:[{clef:'treble'}],transpose:{diatonic:i ? -4 : -3,chromatic:-6},
   }}]));
   const initial = createWindowScoreDocument({title:'Unison',parts:choices,measures:1,meter:{beats:4,beatType:4}},'en',definitions);
   const pitches = [{step:'F',alter:1,octave:4},{step:'G',alter:-1,octave:4}] as const;

@@ -1,3 +1,4 @@
+import { clipGroup, midiGroup } from '../score/support/performance.js';
 import { readLeafDraft as readScoreDraft, readLeafArtifact as readScoreArtifact } from '../score/support/leaf-storage.js';
 import { projectLinkedClip } from '../../src/score/linked-clip-projection.js';
 import assert from 'node:assert/strict';
@@ -32,7 +33,7 @@ async function setup(t: test.TestContext) {
   const lifecycle = createSessionLifecycle({ storageDirectory: directory, withSessionMutation: async (_id, _signal, operation) => operation(), notifySessionStateChanged() {} });
   return { directory, session, target, signal, lifecycle, newSession };
 }
-const emptyScore = () => createScoreDocument({ title: 'Sketch', parts: [{ id: 'P1', name: 'Keys', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+const emptyScore = () => createScoreDocument({ title: 'Sketch', parts: [{ id: 'P1', name: 'Keys', presetId: 'treble-staff' }], measures: 1, meter: { beats: 4, beatType: 4 } });
 const assertCurrent = () => {};
 
 test('Clip performance survives draft revisions, retained favorites and an independent Session copy', async t => {
@@ -48,13 +49,13 @@ test('Clip performance survives draft revisions, retained favorites and an indep
   const first = await publishScoreDraftVersion(h.directory, h.session.id, 'clip-draft', { expectedRevision: 0, label: 'Live phrase' });
   const favorite = await saveLibraryMaterial(h.directory, { sessionId: h.session.id, artifact: { kind: 'score', id: first.id }, signal: h.signal, assertCurrent });
   const editor = await createScoreEditor(document);
-  const noteId = document.clipSource!.bindings.find(binding => binding.sourceIds.includes(document.clipSource!.sources[0]!.id))!.noteId;
+  const noteId = document.bindings.find(binding => binding.source.sourceId === clipGroup(document).sources[0]!.id)!.noteId;
   const changed = (await editor.apply([{ type: 'set-pitch', noteId, pitch: { step: 'D', octave: 4 } }], 0)).document;
   await saveScoreDraft(h.directory, h.session.id, 'clip-draft', { expectedRevision: 0, document: changed });
   const second = await publishScoreDraftVersion(h.directory, h.session.id, 'clip-draft', { expectedRevision: 1, label: 'Live phrase' });
   assert.equal(second.version.number, 2);
   assert.deepEqual((await readScoreArtifact(h.directory, h.session.id, first.id)).document, document);
-  assert.deepEqual((await projectLinkedClip((await readScoreArtifact(h.directory, h.session.id, second.id)).document, 'legacy-clip', 'P1')).map(({ id: _id, ...note }) => note),
+  assert.deepEqual((await projectLinkedClip((await readScoreArtifact(h.directory, h.session.id, second.id)).document, 'clip', 'P1')).map(({ id: _id, ...note }) => note),
     [{ ...notes[0], pitch: 62 }, notes[1]]);
   await h.lifecycle.remove(h.session.id, h.signal, assertCurrent);
   const retained = await inspectLibraryMaterial(h.directory, favorite.id, h.signal);
@@ -64,7 +65,7 @@ test('Clip performance survives draft revisions, retained favorites and an indep
   await deleteLibraryMaterial(h.directory, favorite.id, assertCurrent);
   const reopened = (await readScoreArtifact(h.directory, h.target.id, copy.id)).document;
   assert.deepEqual(reopened, document);
-  assert.deepEqual(reopened.clipSource!.sources.map(({ id: _id, ...note }) => note), notes);
+  assert.deepEqual(clipGroup(reopened).sources.map(({ id: _id, ...note }) => note), notes);
 });
 
 test('score favorites retain complete documents and original ownership through source and copy deletion', async t => {
@@ -182,7 +183,7 @@ test('draft, publication and retained material carry layout metadata and the exa
   const first=await publishScoreDraftVersion(h.directory,h.session.id,'layout-draft',{expectedRevision:0,label:'Part'});
   const editor=await createScoreEditor(document);
   const sourceChanges:boolean[]=[];
-  const layout={id:'part',name:'Solo',partIds:[document.midi!.parts[0]!.partId]};
+  const layout={id:'part',name:'Solo',partIds:[midiGroup(document).parts[0]!.partId]};
   const work={revisionAccepted:(_revision:number,sourceChanged:boolean)=>{sourceChanges.push(sourceChanged);}};
   const edit=await editor.apply([{type:'set-layout',layout}],0,work);
   await editor.undo(1,work); await editor.redo(2,work);

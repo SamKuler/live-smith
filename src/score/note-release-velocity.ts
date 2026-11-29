@@ -35,8 +35,8 @@ function releaseOwnership() {
 export function scoreReleaseTargets(document: ScoreDocument, index: ReturnType<typeof indexMusicXml>) {
   type Targets = ReturnType<typeof releaseOwnership>['read'];
   const byPart = new Map<string, Targets>();
-  const groups = document.version === 2 ? document.groups : [];
-  const excluded = new Set(document.version === 2 ? document.bindings.map(b => b.noteId) : []);
+  const groups = document.groups;
+  const excluded = new Set(document.bindings.map(b => b.noteId));
   function project(parts?: Set<string>) {
     const unavailable = new Set<string>(), ownership = releaseOwnership();
     const xml = finishPlayback(xmlPlaybackSteps(document, parts ? {parts} : {}, {excluded}, true, {index, unavailable}));

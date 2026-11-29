@@ -23,12 +23,12 @@ export function readAccidental(mark: Element): number | undefined {
 }
 
 /** Change simple pitch fields in place, preserving author formatting and foreign children. */
-export function writeNotationPitch(element: Element, pitch: WrittenPitch, decimal = pitchDecimalText): void {
+export function writeNotationPitch(element: Element, pitch: WrittenPitch): void {
   const order = ['step', 'alter', 'octave'], alter = child(element, 'alter');
   replaceText(orderedChild(element, 'step', order), pitch.step);
   if (pitch.alter || alter) {
     if (pitch.alter || alter!.hasAttributes() || Array.from(alter!.childNodes).some(n => n.nodeType !== 3 && n.nodeType !== 4))
-      replaceText(orderedChild(element, 'alter', order), decimal(pitch.alter ?? 0));
+      replaceText(orderedChild(element, 'alter', order), pitchDecimalText(pitch.alter ?? 0));
     else element.removeChild(alter!);
   }
   replaceText(orderedChild(element, 'octave', order), String(pitch.octave));

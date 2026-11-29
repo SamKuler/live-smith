@@ -138,12 +138,12 @@ function encodeRequest(request: ToolAlgorithmRequest): string {
   try {
     assertJson(request.input, new Set(), 0);
     assertJson(request.parameters, new Set(), 0);
-    const timing = request.timing === undefined ? { ticksPerQuarterNote: 960 } : request.timing;
-    assertJson(timing, new Set(), 0);
-    if (timing === null || typeof timing !== "object" || Array.isArray(timing) || Object.keys(timing).length !== 1 ||
+    const { timing } = request;
+    if (!timing || typeof timing !== "object" || Array.isArray(timing) || Object.keys(timing).length !== 1 ||
         !Number.isInteger(timing.ticksPerQuarterNote) || timing.ticksPerQuarterNote < 1 || timing.ticksPerQuarterNote > 32767) {
       throw failure("invalid_input", "Algorithm timing requires an integer ticksPerQuarterNote from 1 to 32767.");
     }
+    assertJson(timing, new Set(), 0);
     const payload = { input: request.input, parameters: request.parameters, seed: request.seed, timing };
     const data = JSON.stringify(payload);
     if (Buffer.byteLength(data) > limits.inputBytes) throw new Error("input limit");

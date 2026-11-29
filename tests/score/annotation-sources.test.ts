@@ -1,4 +1,3 @@
-import { scorePerformanceView } from '../../src/score/performance-groups.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseMidi, writeMidi } from 'midi-file';
@@ -27,8 +26,8 @@ test('annotation batches preserve complete MIDI event backing and Clip propertie
   const clip=(await importClipScore([{pitch:60,startTime:0.031,duration:1.097,velocity:89,releaseVelocity:31,probability:.37,muted:false,velocityDeviation:13,selected:true}],{title:'Clip',sourceEndBeat:4,grid:'1/16'})).document;
   for(const initial of [midi,clip]){
     const originalMidi=await exportScoreMidi(initial),editor=await createScoreEditor(initial),result=(await editor.apply(annotationBatch(initial),0)).document;
-    assert.deepEqual(scorePerformanceView(result).groups, scorePerformanceView(initial).groups);
-    if (initial.midi) await assert.rejects(exportScoreMidi(result), /conflicting effective tempo or meter/u);
+    assert.deepEqual(result.groups, initial.groups);
+    if (initial.groups[0]!.kind === 'midi') await assert.rejects(exportScoreMidi(result), /conflicting effective tempo or meter/u);
     else {
       const rendered = parseMidi(await exportScoreMidi(result));
       assert.ok(rendered.tracks.flat().some(event => event.type === 'setTempo' && event.microsecondsPerBeat === 833333));
@@ -38,12 +37,12 @@ test('annotation batches preserve complete MIDI event backing and Clip propertie
     assert.equal((await editor.undo(result.revision)).xml,initial.xml);assert.equal((await editor.redo(editor.snapshot().revision)).xml,result.xml);
     const note=inspectScoreDocument(result).notes.find(value=>value.kind==='pitched')!;
     const mixed=(await editor.apply([{type:'set-pitch',noteId:note.id,pitch:{step:'D',octave:4}},{type:'set-lyric',noteId:note.id,verse:'2',text:'new'}],editor.snapshot().revision)).document;
-    assert.notDeepEqual(scorePerformanceView(mixed).groups, scorePerformanceView(initial).groups);
+    assert.notDeepEqual(mixed.groups, initial.groups);
   }
 });
 
 test('new numeric tempo projects at its rational position while explicit sound tempo keeps priority',async()=>{
-  const initial=createScoreDocument({title:'Tempo',parts:[{id:'P1',name:'Piano',clef:'treble'}],measures:1,meter:{beats:4,beatType:4}}),editor=await createScoreEditor(initial);
+  const initial=createScoreDocument({title:'Tempo',parts:[{id:'P1',name:'Piano',presetId: 'treble-staff'}],measures:1,meter:{beats:4,beatType:4}}),editor=await createScoreEditor(initial);
   const result=await editor.apply([{type:'insert-annotation',annotation:{kind:'tempo',position:{partId:'P1',measureIndex:0,offset:'1/3',staff:null,voice:null},placement:'above',beat:{value:'quarter',dots:0},perMinute:'60'}}],0);
   const midi=parseMidi(await exportScoreMidi(result.document));let tick=0;const tempos:number[]=[];
   for(const event of midi.tracks[0]!){tick+=event.deltaTime;if(event.type==='setTempo'&&event.microsecondsPerBeat===1000000)tempos.push(tick/midi.header.ticksPerBeat!);}
@@ -51,7 +50,7 @@ test('new numeric tempo projects at its rational position while explicit sound t
 });
 
 test('tempo movement retains listening time and numeric editing retains explicit sound tempo',async()=>{
-  const base=createScoreDocument({title:'Tempo',parts:[{id:'P1',name:'Piano',clef:'treble'}],measures:1,meter:{beats:4,beatType:4}});
+  const base=createScoreDocument({title:'Tempo',parts:[{id:'P1',name:'Piano',presetId: 'treble-staff'}],measures:1,meter:{beats:4,beatType:4}});
   const direction='<direction id="d"><direction-type><metronome id="t"><beat-unit>quarter</beat-unit><per-minute>60</per-minute></metronome></direction-type><offset sound="yes">1</offset><listening><sync type="tempo"/><offset>2</offset></listening></direction>';
   const source=importScoreDocument(base.xml.replace('</attributes>','</attributes>'+direction)),editor=await createScoreEditor(source),before=inspectScoreDocument(source).directions[0]!.listening;
   const moved=(await editor.apply([{type:'update-direction',directionId:'d',position:{partId:'P1',measureIndex:0,offset:'1/3',staff:null,voice:null}}],0)).document;

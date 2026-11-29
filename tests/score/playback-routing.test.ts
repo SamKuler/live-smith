@@ -5,7 +5,6 @@ import { importScoreDocument } from '../../src/score/document.js';
 import { exportScoreMidi, projectXmlPlayback } from '../../src/score/midi-export.js';
 import { importMidiScore } from '../../src/score/midi.js';
 import { importClipScore } from '../../src/score/clip-source.js';
-import { scorePerformanceView } from '../../src/score/performance-groups.js';
 import { snapshotScoreDocument } from '../../src/score/snapshot.js';
 import { parseMidiPerformance, performanceNotes } from '../../src/score/midi-performance.js';
 import { projectFromLeaf, appendScoreSource } from '../../src/score/project.js';
@@ -18,7 +17,7 @@ const unisons = note('long', 'C', 4) + '<backup><duration>4</duration></backup><
 
 test('explicit nested unisons retain endpoints and complete controls in each export form', async () => {
   const source = score(declared('P', '<midi-instrument id="I"><midi-channel>1</midi-channel><midi-bank>130</midi-bank><midi-program>42</midi-program><volume>50</volume><pan>0</pan></midi-instrument>'), part('P', '<sound damper-pedal="yes"/>' + unisons + '<sound damper-pedal="no"/>'));
-  const grouped = scorePerformanceView(source); grouped.groups.push({ id: 'empty', kind: 'clip', sources: [], sourceOrigin: '0', endpointResiduals: [] });
+  const grouped = structuredClone(source); grouped.groups.push({ id: 'empty', kind: 'clip', sources: [], sourceOrigin: '0', endpointResiduals: [] });
   const before = JSON.stringify(source);
   for (const value of [source, grouped, projectFromLeaf(source)]) {
     const state = parseMidiPerformance(await exportScoreMidi(value)), notes = performanceNotes(state);
@@ -41,9 +40,9 @@ async function rawShared(step = 'C') {
     {type:'noteOn',channel:0,noteNumber:67,velocity:88,deltaTime:0}, {type:'noteOff',channel:0,noteNumber:67,velocity:43,deltaTime:1920},
     {type:'controller',channel:0,controllerType:64,value:0,deltaTime:0}, {type:'endOfTrack',deltaTime:0},
   ];
-  const imported = scorePerformanceView((await importMidiScore(Uint8Array.from(writeMidi({header:{format:0,numTracks:1,ticksPerBeat:480},tracks:[raw]})), {title:'Source'})).document);
+  const imported = structuredClone((await importMidiScore(Uint8Array.from(writeMidi({header:{format:0,numTracks:1,ticksPerBeat:480},tracks:[raw]})), {title:'Source'})).document);
   const group = imported.groups[0]!; if (group.kind !== 'midi') assert.fail();
-  const document = scorePerformanceView(score(declared('P1'), part('P1', note('bound','G',4) + '<backup><duration>4</duration></backup>' + unisons.replace('<step>C</step>', `<step>${step}</step>`))));
+  const document = structuredClone(score(declared('P1'), part('P1', note('bound','G',4) + '<backup><duration>4</duration></backup>' + unisons.replace('<step>C</step>', `<step>${step}</step>`))));
   document.groups = [group]; document.bindings = [{noteId:'bound',source:{groupId:group.id,sourceId:performanceNotes(group.performance)[0]!.id}}]; document.defaults = [{partId:'P1',groupId:group.id}];
   return snapshotScoreDocument(document);
 }
@@ -68,8 +67,8 @@ for (const pitch of ['C','G']) test(`XML spills retain raw channel state alongsi
 });
 
 test('explicit XML addresses are reserved before implicit Clip routes', async () => {
-  const document = scorePerformanceView(score(declared('P1','<midi-instrument id="I"><midi-channel>1</midi-channel><midi-program>42</midi-program></midi-instrument>')+declared('P2'),part('P1',note('xml','C',1))+part('P2',note('bound','G',1))));
-  const group = scorePerformanceView((await importClipScore([{pitch:67,startTime:0,duration:1,velocity:88}],{title:'Clip'})).document).groups[0]!;
+  const document = structuredClone(score(declared('P1','<midi-instrument id="I"><midi-channel>1</midi-channel><midi-program>42</midi-program></midi-instrument>')+declared('P2'),part('P1',note('xml','C',1))+part('P2',note('bound','G',1))));
+  const group = structuredClone((await importClipScore([{pitch:67,startTime:0,duration:1,velocity:88}],{title:'Clip'})).document).groups[0]!;
   if(group.kind!=='clip')assert.fail();
   document.groups=[group];document.bindings=[{noteId:'bound',source:{groupId:group.id,sourceId:group.sources[0]!.id}}];document.defaults=[{partId:'P2',groupId:group.id}];
   const notes=performanceNotes(parseMidiPerformance(await exportScoreMidi(snapshotScoreDocument(document))));

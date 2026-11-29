@@ -17,7 +17,7 @@ export type MidiPerformanceEvent = EventPosition & (
 export interface MidiPerformanceTrack { id: string; events: MidiPerformanceEvent[] }
 /** Event array order resolves equal ticks; IDs remain stable when events move. */
 export interface MidiPerformanceState {
-  version: 1 | 2;
+  version: 2;
   format: 0 | 1;
   ticksPerQuarterNote: number;
   nextNoteId: number;
@@ -114,7 +114,7 @@ function sourceEvent(trackIndex: number, event: RawStandardMidiEvent): MidiPerfo
 export function parseMidiPerformance(bytes: Uint8Array, options: { signal?: AbortSignal } = {}): MidiPerformanceState {
   const parsed = parseStandardMidiWithEvents(bytes, { purpose: 'artifact', ...options });
   const state: MidiPerformanceState = {
-    version: 1, format: parsed.midi.format as 0 | 1, ticksPerQuarterNote: parsed.midi.ticksPerQuarterNote, nextNoteId: 1,
+    version: 2, format: parsed.midi.format as 0 | 1, ticksPerQuarterNote: parsed.midi.ticksPerQuarterNote, nextNoteId: 1,
     tracks: parsed.tracks.map((events, index) => ({ id: `track-${index}`, events: events.map(event => sourceEvent(index, event)) })),
   };
   if (parsed.midi.durationBeats > MAX_BEATS) throw new MidiPerformanceError('MIDI performance duration exceeds 100000 beats.');
@@ -179,7 +179,7 @@ export function validateMidiPerformanceState(value: unknown): asserts value is M
     known.add(value);
   }
   const state = record(value);
-  if (state.version !== 1 && state.version !== 2 || state.format !== 0 && state.format !== 1) throw new MidiPerformanceError('Unsupported MIDI performance state version or format.');
+  if (state.version !== 2 || state.format !== 0 && state.format !== 1) throw new MidiPerformanceError('Unsupported MIDI performance state version or format.');
   const ppq = integer(state.ticksPerQuarterNote as number, 1, 0x7fff, 'MIDI ticks per quarter note');
   integer(state.nextNoteId as number, 1, Number.MAX_SAFE_INTEGER, 'MIDI note identity counter');
   if (!Array.isArray(state.tracks) || state.tracks.length < 1 || state.tracks.length > 32 || state.format === 0 && state.tracks.length !== 1) {
@@ -197,8 +197,8 @@ export function validateMidiPerformanceState(value: unknown): asserts value is M
       const event = record(rawEvent); identity(event.id, eventIds);
       previousTick = integer(event.tick as number, previousTick, MAX_BEATS * ppq, 'MIDI event tick');
       if ('notePort' in event) {
-        if (state.version !== 2 || event.kind !== 'channel' || ![0x80, 0x90].includes((event.status as number) & 0xf0)) {
-          throw new MidiPerformanceError('MIDI endpoint routing requires version 2 note events.');
+        if (event.kind !== 'channel' || ![0x80, 0x90].includes((event.status as number) & 0xf0)) {
+          throw new MidiPerformanceError('MIDI endpoint routing requires note events.');
         }
         integer(event.notePort as number, 0, 255, 'MIDI port');
       }
@@ -362,7 +362,7 @@ export function applyMidiPerformanceEditsWithResult(state: MidiPerformanceState,
       if (event.kind !== 'channel' || !isOn(event) && !isOff(event)) continue;
       const port = ports.get(event.id)!;
       if (port === originalPort) delete event.notePort;
-      else { event.notePort = port; next.version = 2; }
+      else event.notePort = port;
     }
   }
   const actual = performanceNotes(next);

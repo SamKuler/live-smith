@@ -5,7 +5,7 @@ import { effectiveScoreDeclaration } from '../../../src/score/declaration-index.
 import { scoreWorkspaceHarness } from './support/workspace.js';
 
 test('symbol search authors G3 on the second staff, edits F2 and octaves, moves and deletes the same declaration', async t => {
-  const initial = createScoreDocument({title:'Piano',parts:[{id:'P1',name:'Piano',clef:'grand'}],measures:2,meter:{beats:4,beatType:4}});
+  const initial = createScoreDocument({title:'Piano',parts:[{id:'P1',name:'Piano',presetId: 'piano'}],measures:2,meter:{beats:4,beatType:4}});
   const h = await scoreWorkspaceHarness(t,initial); await h.view.whenIdle();
   const set = (name:string,value:string) => {const field=h.view.element.querySelector<HTMLInputElement|HTMLSelectElement>(`[name=${name}]`)!;field.value=value;field.dispatchEvent(new h.dom.window.Event('change',{bubbles:true}));return field;};
   h.control('Sidebar').click();
@@ -39,7 +39,7 @@ test('symbol search authors G3 on the second staff, edits F2 and octaves, moves 
 
 
 test('the initial fallback submits an octave-only change through the workspace transaction and keeps cancellation inert',async t=>{
-  const source=createScoreDocument({title:'Initial',parts:[{id:'P1',name:'Staff',clef:'treble'}],measures:1,meter:{beats:4,beatType:4}});
+  const source=createScoreDocument({title:'Initial',parts:[{id:'P1',name:'Staff',presetId: 'treble-staff'}],measures:1,meter:{beats:4,beatType:4}});
   const h=await scoreWorkspaceHarness(t,source);await h.view.whenIdle();
   const open=()=>h.interactions().clef!({partId:'P1',staff:1});
   open();
@@ -47,7 +47,7 @@ test('the initial fallback submits an octave-only change through the workspace t
   const octave=form.querySelector<HTMLSelectElement>('[name=clef-octave]')!;
   octave.value='-2';octave.dispatchEvent(new h.dom.window.Event('change'));
   form.querySelector<HTMLButtonElement>('[type=submit]')!.click();await h.view.whenIdle();
-  assert.deepEqual(JSON.parse(JSON.stringify(h.calls)),[{revision:0,edits:[{type:'set-clef',partId:'P1',staff:1,clef:'treble',octaveChange:-2}]}]);
+  assert.deepEqual(JSON.parse(JSON.stringify(h.calls)),[{revision:0,edits:[{type:'set-clef',partId:'P1',staff:1, measureIndex: 0, offset: '0',clef:'treble',octaveChange:-2}]}]);
   assert.deepEqual(inspectScoreDocument(h.editor.snapshot()).declarations.find(d=>d.kind==='clef')?.value,{clef:'treble',octaveChange:-2});
   open();const panel=h.view.element.querySelector<HTMLFormElement>('.score-clef-properties')!;
   assert.equal(panel.querySelector<HTMLSelectElement>('[name=clef-octave]')!.value,'-2');

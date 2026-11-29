@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { importPortableScore, scoreOwnerStructure, scoreOwnerView } from '../../../src/score/project.js';
 import { importScoreFile } from '../../../src/score/files.js';
 import { exportScoreMidi } from '../../../src/score/midi-export.js';
-import { inspectScoreDocument } from '../../../src/score/document.js';
+import { importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
 import { saveMidiArtifact } from "../../../src/storage/midi-artifacts.js";
 import { createHostAbortController } from "../../../src/runtime/host.js";
 import { waitForPromiseWithSignal } from '../../../src/runtime/cancellation.js';
@@ -451,7 +451,7 @@ test('staff previews show one real tool part and remember original and result ch
   const source = await saveMidiArtifact(fixture.directory, fixture.session.id, {
     source: { kind: 'model', profileId: 'fixture', model: 'fixture' }, serverId: 'host', toolName: 'fixture', label: 'Two parts',
     signal: createHostAbortController().signal,
-    bytes: writeStandardMidi({ durationBeats: 4, tracks: [
+    bytes: writeStandardMidi({ midiFile: { version: 1, ticksPerQuarterNote: 960, globalEvents: [] }, durationBeats: 4, tracks: [
       { name: 'First', channel: 1, notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 90 }] },
       { name: 'Second', channel: 2, notes: [{ pitch: 67, startTime: 0, duration: 1, velocity: 90 }] },
     ] }),
@@ -1158,7 +1158,7 @@ test('embedded score keyboard paste focuses the new anchor after its rendered st
   const opened = await editor.ready(); t.after(() => editor.dispose());
   const { createScoreEditor } = await import('../../../src/score/editor.js');
   const sourceId = inspectScoreDocument(opened.workspace.document).notes.find(note => note.kind === 'pitched')!.id;
-  const text = (await createScoreEditor(JSON.parse(JSON.stringify(opened.workspace.document)))).prepareClipboard([sourceId], sourceId, 0).text;
+  const text = (await createScoreEditor(importScoreDocument(opened.workspace.document.xml))).prepareClipboard([sourceId], sourceId, 0).text;
   Object.defineProperty(dom.window.navigator, 'clipboard', { value: { async readText() { return text; } } });
   const rest = inspectScoreDocument(opened.workspace.document).notes.find(note => note.kind === 'rest')!;
   const doc = scoreDoc(editor.element); await waitForCondition(() => Boolean(doc.querySelector(`[data-note-id="${rest.id}"]`)));
@@ -1433,7 +1433,7 @@ test('clipboard validation errors reach the embedded score in Chinese and a late
   const opened = await editor.ready(); t.after(() => editor.dispose());
   const doc = scoreDoc(editor.element), note = inspectScoreDocument(opened.workspace.document).notes.find(value => value.kind === 'pitched')!, rest = inspectScoreDocument(opened.workspace.document).notes.find(value => value.kind === 'rest')!;
   const { createScoreEditor } = await import('../../../src/score/editor.js');
-  const valid = (await createScoreEditor(JSON.parse(JSON.stringify(opened.workspace.document)))).prepareClipboard([note.id], note.id, 0).text;
+  const valid = (await createScoreEditor(importScoreDocument(opened.workspace.document.xml))).prepareClipboard([note.id], note.id, 0).text;
   let clipboard = 'LiveSmith-Score-Clipboard/1;deflate-base64\nprivate-invalid-payload';
   Object.defineProperty(dom.window.navigator, 'clipboard', { value: { async readText() { return clipboard; } } });
   fixture.state.updateLanguage('zh-CN'); await waitForCondition(() => doc.documentElement.lang === 'zh-CN');
@@ -1849,7 +1849,7 @@ for (const format of ['musicxml', 'mxl'] as const) test(`${format} SDK and compo
   const soloFile = importScoreFile(files[0]!, `score.${format}`);
   assert.deepEqual(inspectScoreDocument(soloFile).notes.map(note => [note.pitch?.step, note.midiPitch]), [['C', 60]]);
   const exported = importPortableScore(soloFile);
-  assert.equal(exported.version, 1); assert.deepEqual(inspectScoreDocument(scoreOwnerView(exported)).parts.map(row => row.id), [part]);
+  assert.equal(exported.version, 2); assert.deepEqual(inspectScoreDocument(scoreOwnerView(exported)).parts.map(row => row.id), [part]);
   assert.deepEqual(exported.layouts?.map(layout => layout.id), ['solo']);
   await assert.rejects(editor.export(format, 0, { layoutId: 'solo' }));
   await assert.rejects(editor.export(format, 1, { layoutId: 'missing' }));

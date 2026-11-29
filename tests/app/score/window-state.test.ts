@@ -1,5 +1,4 @@
 import { readLeafDraft as readScoreDraft, readLeafArtifact as readScoreArtifact } from '../../score/support/leaf-storage.js';
-import { scorePerformanceView } from '../../../src/score/performance-groups.js';
 import { subscribeMaterialLibraryInvalidations } from '../../../src/app/session/material-library-events.js';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
@@ -37,10 +36,10 @@ async function harness(t: test.TestContext, callbacks: Pick<Parameters<typeof cr
   return { directory, session, options, state, input, firstId, edit };
 }
 
-for(const version of [1,2,3] as const)test('review content survives closing a draft, publishing and reopening owner v'+version,async t=>{
+for(const kind of ['leaf','project'] as const)test('review content survives closing, publishing and reopening a '+kind,async t=>{
   const h=await harness(t);
   const original=importScoreDocument('<score-partwise><part-list><score-part id="P"><part-name>Keys</part-name></score-part></part-list><part id="P"><measure number="1"><note id="head"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration></note></measure></part></score-partwise>');
-  const owner=version===1?original:version===2?scorePerformanceView(original):projectFromLeaf(original,{currentSourceId:'keys'});
+  const owner=kind==='leaf'?original:projectFromLeaf(original,{currentSourceId:'keys'});
   await h.state.importFile('Study.musicxml',Buffer.from(exportScoreOwnerXml(owner)));
   const target=inspectScoreDocument(h.state.snapshot().workspace.document).notes[0]!.id;
   const added=await h.state.operate('edit',{...h.input(),edits:[{type:'add-review-comment',text:'Check attack',target:[{kind:'note',noteId:target}]}]});
@@ -102,11 +101,11 @@ test('creating a score saves ordered duplicate instruments in a separate draft a
   assert.deepEqual(score.parts.map(part => part.measures.map(measure => measure.meter)), [[meter, meter], [meter, meter], [meter, meter]]);
 });
 
-test('legacy guitar creation preserves its localized name, standard tuning and sounding MIDI input', async t => {
+test('tablature guitar creation preserves its localized name, standard tuning and sounding MIDI input', async t => {
   const h = await harness(t);
-  const created = await h.state.operate('create', { title: 'Etude', kind: 'guitar', measures: 2, meter: { beats: 4, beatType: 4 } });
+  const created = await h.state.operate('create', { title: 'Etude', parts: ['guitar-tab'], measures: 2, meter: { beats: 4, beatType: 4 } });
   const index = indexScoreView(created.workspace.document);
-  assert.deepEqual(index.view.parts.map(part => [part.id, part.name]), [['P1', '吉他']]);
+  assert.deepEqual(index.view.parts.map(part => [part.id, part.name]), [['P1', '吉他六线谱']]);
   const staff = contextAt(index.measures[0]!, new Fraction(0), 1);
   assert.equal(staff.clef, 'TAB');
   assert.deepEqual(staff.tuning, [64, 59, 55, 50, 45, 40]);
@@ -266,7 +265,7 @@ test('score import accepts host-realm byte views and preserves their exact origi
 
 test('MIDI import owns the supplied bytes and saves source events without exposing them to the browser', async t => {
   const h = await harness(t);
-  const bytes = Buffer.from(writeStandardMidi({ tracks: [{ name: 'Phrase', channel: 1, notes: [{ pitch: 60, startTime: 0.1, duration: 0.9, velocity: 76 }] }], durationBeats: 4 }));
+  const bytes = Buffer.from(writeStandardMidi({ midiFile: { version: 1, ticksPerQuarterNote: 960, globalEvents: [] }, tracks: [{ name: 'Phrase', channel: 1, notes: [{ pitch: 60, startTime: 0.1, duration: 0.9, velocity: 76 }] }], durationBeats: 4 }));
   const original = Buffer.from(bytes), pending = h.state.importFile('Phrase.mid', bytes); bytes.fill(0);
   const imported = await pending;
   assert.equal('midi' in imported.workspace.document, false);
@@ -274,7 +273,7 @@ test('MIDI import owns the supplied bytes and saves source events without exposi
   const sourceId = inspectScoreDocument(imported.workspace.document).notes.find(note => note.kind === 'pitched')!.id;
   await h.state.operate('edit', { ...h.input(), edits: [{ type: 'set-pitch', noteId: sourceId, pitch: { step: 'D', octave: 4 } }] });
   const saved = await readScoreDraft(h.directory, h.session.id, imported.draft.id);
-  const group = scorePerformanceView(saved.document).groups[0]!; assert.equal(group.kind, 'midi'); if (group.kind !== 'midi') throw new Error('expected MIDI');
+  const group = saved.document.groups[0]!; assert.equal(group.kind, 'midi'); if (group.kind !== 'midi') throw new Error('expected MIDI');
   assert.deepEqual(performanceNotes(group.performance).map(note => [note.pitch, note.startTick, note.endTick, note.velocity]), [[62, 96, 960, 76]]);
   const beforeExport = h.state.snapshot();
   const exported = parseMidiPerformance(await h.state.exportMidi(h.input()));
@@ -439,7 +438,7 @@ test('an unknown import publication can accept another edit and reconcile under 
     afterCommit() { if (writing && !failed) { writing = false; failed = true; throw new Error('lost acknowledgement'); } },
   });
   // The controller switches to the imported document before publishing it.
-  const bytes = Buffer.from(writeStandardMidi({ tracks: [{ name: 'Import', channel: 1, notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 80 }] }], durationBeats: 4 }));
+  const bytes = Buffer.from(writeStandardMidi({ midiFile: { version: 1, ticksPerQuarterNote: 960, globalEvents: [] }, tracks: [{ name: 'Import', channel: 1, notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 80 }] }], durationBeats: 4 }));
   try { await h.state.importFile('Import.mid', bytes); }
   catch (error) { assert.ok(error instanceof StorageCommitOutcomeUnknownError); }
   finally { restore(); }
@@ -494,7 +493,7 @@ test('close drains an already admitted save and later archive prevents publicati
   assert.equal(inspectScoreDocument((await readScoreDraft(h.directory, h.session.id, h.input().draftId)).document).notes[0]!.midiPitch, 60);
   const second = await createScoreWindowState(h.options); t.after(() => second.close().catch(() => {}));
   await setSessionArchived(h.directory, h.session.id, true);
-  await assert.rejects(second.operate('create', { title: 'Denied', kind: 'piano', measures: 4, meter: { beats: 4, beatType: 4 } }), /Session/);
+  await assert.rejects(second.operate('create', { title: 'Denied', parts: ['piano'], measures: 4, meter: { beats: 4, beatType: 4 } }), /Session/);
   assert.equal((await listScoreDrafts(h.directory, h.session.id)).length, 1);
 });
 
@@ -646,7 +645,7 @@ test('relisting and reopening a project reads its bounded header and the complet
 test('MusicXML export projects a saved layout at its exact draft revision',async t=>{
   const h=await harness(t);
   const referencePartId=inspectScoreDocument(h.state.snapshot().workspace.document).parts[0]!.id;
-  await h.state.operate('edit',{...h.input(),edits:[{type:'add-part',partId:'cello',name:'Cello',clef:'bass',referencePartId}]});
+  await h.state.operate('edit',{...h.input(),edits:[{type:'add-part',partId:'cello',name:'Cello',presetId: 'bass-staff',referencePartId, referenceStaff: 1 }]});
   const old=h.input(), layout={id:'cello-score',name:'Cello',partIds:['cello']};
   await h.state.operate('edit',{...old,edits:[{type:'set-layout',layout}]});
   const file=await h.state.exportFile({...h.input(),layoutId:layout.id},'musicxml');

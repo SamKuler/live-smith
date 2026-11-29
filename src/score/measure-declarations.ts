@@ -1,4 +1,3 @@
-import type { ScoreProjectionVersion } from './types.js';
 import { isStaffTuningReset, resetsStaffTuning, writeStaffTuningReset } from './staff-tuning.js';
 import { readMeterGroups } from './declaration-index.js';
 import type { Element } from '@xmldom/xmldom';
@@ -32,16 +31,14 @@ export function writeMeasureSetup(attributes:Element,elements:Iterable<Element>)
 }
 
 /** Establish a self-contained opening attributes block before any authored music. */
-export function prependMeasureSetup(measures:readonly IndexedScoreMeasure[], measure:IndexedScoreMeasure, divisions:string, version:ScoreProjectionVersion=2, historical=false):Element[] {
-  const declarations=measureDeclarations(measures,measure.measureIndex,false,version);
+export function prependMeasureSetup(measures:readonly IndexedScoreMeasure[], measure:IndexedScoreMeasure, divisions:string):Element[] {
+  const declarations=measureDeclarations(measures,measure.measureIndex);
   const attrs=measure.element.ownerDocument!.createElementNS(measure.element.namespaceURI,'attributes');
   appendElement(attrs,'divisions',divisions);
   const first=childElements(measure.element).find(node=>!['print','bookmark','link'].includes(node.localName!));
   measure.element.insertBefore(attrs,first??null);
-  const inherited=[...declarations.values.values()].map(value=>version===0 ? declarationCopy(value) : value.cloneNode(true) as Element);
-  if (historical) {
-    for(const field of inherited) if(field.localName!=='for-part') attrs.appendChild(field);
-  } else writeMeasureSetup(attrs,inherited);
+  const inherited=[...declarations.values.values()].map(value=>value.cloneNode(true) as Element);
+  writeMeasureSetup(attrs,inherited);
   return inherited;
 }
 
@@ -51,7 +48,7 @@ export function primaryTime(attributes:Element):Element|undefined {
 }
 
 /** Effective native declarations, evaluated in musical time across voices. */
-export function measureDeclarations(measures: readonly IndexedScoreMeasure[], boundary: number, initial = false, version: ScoreProjectionVersion = 2) {
+export function measureDeclarations(measures: readonly IndexedScoreMeasure[], boundary: number, initial = false) {
   const values = new Map<string, Element>();
   let staves = 1;
   for (const measure of measures) {
@@ -70,28 +67,12 @@ export function measureDeclarations(measures: readonly IndexedScoreMeasure[], bo
           const scope = String(Number(element.getAttribute('number') ?? (['clef','staff-details'].includes(name) ? 1 : 0)));
           if (scope === '0') for (const key of values.keys()) if (key.startsWith(`${name}:`)) values.delete(key);
           const key=`${name}:${scope}`,prior=values.get(key);
-          values.set(key,name==='staff-details'&&prior?(version === 0 ? legacyStaffDetails : mergeStaffDetails)(prior,element):element);
+          values.set(key,name==='staff-details'&&prior?mergeStaffDetails(prior,element):element);
         }
       }
     }
   }
   return { staves, values, time: (staff: number) => values.get(`time:${staff}`) ?? values.get('time:0') };
-}
-
-function legacyStaffDetails(prior:Element,patch:Element):Element {
-  const result=declarationCopy(prior),lines=childText(patch,'staff-lines');
-  if(lines!==undefined&&Number(lines)!==Number(childText(prior,'staff-lines')??5)) {
-    for(const node of childElements(result).filter(value=>['staff-tuning','line-detail'].includes(value.localName!)))result.removeChild(node);
-  }
-  for(const attribute of Array.from(patch.attributes))result.setAttributeNS(attribute.namespaceURI,attribute.name,attribute.value);
-  const order=['staff-type','staff-lines','line-detail','staff-tuning','capo','staff-size'];
-  for(const node of childElements(patch)) {
-    const line=node.getAttribute('line');
-    for(const old of childElements(result,node.localName!))if(line===null||old.getAttribute('line')===line)result.removeChild(old);
-    const after=childElements(result).find(value=>order.indexOf(value.localName!)>order.indexOf(node.localName!));
-    result.insertBefore(declarationCopy(node),after??null);
-  }
-  return result;
 }
 
 const detailOrder = ['staff-type','staff-lines','line-detail','staff-tuning','capo','staff-size'];
@@ -205,7 +186,7 @@ export function applyStaffSetup(state: Map<number, StaffSetup>, details: readonl
 }
 
 /** Replay the independent segment's opening over the preceding segment and restore any omitted defaults. */
-export function restoreStaffEntry(setup: Element, previous: ReadonlyMap<number, StaffSetup>, opening: readonly Element[], version: ScoreProjectionVersion): void {
+export function restoreStaffEntry(setup: Element, previous: ReadonlyMap<number, StaffSetup>, opening: readonly Element[]): void {
   const target = new Map<number, StaffSetup>();
   applyStaffSetup(target, opening);
   for (const [staff, prior] of previous) {
@@ -228,7 +209,7 @@ export function restoreStaffEntry(setup: Element, previous: ReadonlyMap<number, 
       reset = !defaultLines;
     }
     const clearCapo = prior.capo !== 0 && patches.every(patch => !child(patch, 'capo'));
-    const clearRole = version >= 2 && prior.alternate && patches.every(patch => !child(patch, 'staff-type'));
+    const clearRole = prior.alternate && patches.every(patch => !child(patch, 'staff-type'));
     if (!defaultLines && !reset && !clearCapo && !clearRole) continue;
     let details = childElements(setup, 'staff-details').find(value => Number(value.getAttribute('number') ?? 1) === staff);
     if (!details) {

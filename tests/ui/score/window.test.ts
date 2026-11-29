@@ -5,7 +5,7 @@ import { Buffer } from 'node:buffer';
 import { TextEncoder, TextDecoder } from 'node:util';
 import { build } from 'esbuild';
 import { JSDOM, VirtualConsole } from 'jsdom';
-import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
+import { createScoreDocument, importScoreDocument, inspectScoreDocument, scoreDocumentView } from '../../../src/score/document.js';
 import { createScoreOwnerEditor,createScoreEditor } from '../../../src/score/editor.js';
 import { importScoreFile } from '../../../src/score/files.js';
 import { compressMusicXml } from '../../../src/score/mxl-export.js';
@@ -245,7 +245,7 @@ test('command search uses the standalone File and Live menus, retaining their fo
 
 test('project timing promotes a standalone score and keeps glyph editing, deletion and undo on its project owner', async t => {
   const h = await harness(t);
-  const editor = await createScoreOwnerEditor(createScoreDocument({ title: 'Timing', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], measures: 3, meter: { beats: 4, beatType: 4 } }));
+  const editor = await createScoreOwnerEditor(createScoreDocument({ title: 'Timing', parts: [{ id: 'P1', name: 'Piano', presetId: 'treble-staff' }], measures: 3, meter: { beats: 4, beatType: 4 } }));
   const state = () => h.state({ workspace: scoreWorkspaceState(editor) });
   h.socket.receive({ state: state() });
   await wait(() => !h.button('Project tempo…').disabled);
@@ -334,7 +334,7 @@ for (const newerDocument of [false, true]) test(`edit selection follows its exac
 
 test('an empty TAB selected through the fallback list renders editable fret heads after note and chord input', async t => {
   const h = await harness(t);
-  const editor = await createScoreEditor(createScoreDocument({ title: 'TAB', parts: [{ id: 'P1', name: 'Guitar', clef: 'tab' }], measures: 1, meter: { beats: 4, beatType: 4 } }));
+  const editor = await createScoreEditor(createScoreDocument({ title: 'TAB', parts: [{ id: 'P1', name: 'Guitar', presetId: 'guitar-tab' }], measures: 1, meter: { beats: 4, beatType: 4 } }));
   const state = () => h.state({ draft: { id: 'tab', sessionId: 'session', title: 'TAB', revision: editor.snapshot().revision, updatedAt: '2026-11-13T00:00:00Z' }, workspace: scoreWorkspaceState(editor) });
   h.socket.receive({ state: state() });
   const id = inspectScoreDocument(editor.snapshot()).notes[0]!.id;
@@ -360,7 +360,7 @@ test('an empty TAB selected through the fallback list renders editable fret head
 
 test('empty score titles follow locale in window, picker and exported filename while authored titles retain their text', async t => {
   const h = await harness(t), blank = h.state({ uiLanguage: 'zh-CN', workspace: {
-    document: importScoreDocument(annotatedScore.replace('Theme &amp; variation &#x1F3B5;', '')), canUndo: false, canRedo: false,
+    document: scoreDocumentView(importScoreDocument(annotatedScore.replace('Theme &amp; variation &#x1F3B5;', ''))), canUndo: false, canRedo: false,
   } });
   blank.draft.title = ''; blank.drafts[0]!.title = ''; blank.drafts[1]!.title = 'Untitled score';
   h.socket.receive({ state: blank });
@@ -397,8 +397,8 @@ test('file controls create, import raw bytes and switch drafts while stale snaps
   doc.querySelector<HTMLButtonElement>('[aria-label="Add instrument"]')!.click();
   h.dom.window.document.querySelector<HTMLFormElement>('.score-new-form')!.dispatchEvent(new h.dom.window.Event('submit', { bubbles: true, cancelable: true }));
   const create = await h.next('create'); assert.equal(create.params.title, 'A <b>safe</b> score'); assert.deepEqual(create.params.parts, ['bass-staff']); assert.equal(create.params.locale, 'en');
-  const replacement = createScoreDocument({ title: 'A <b>safe</b> score', parts: [{ id: 'P1', name: 'Bass', clef: 'bass' }], measures: 2, meter: { beats: 4, beatType: 4 } });
-  const created = h.state({ draft: { id: 'second', sessionId: 'session', title: 'A <b>safe</b> score', revision: 0, updatedAt: '' }, workspace: { document: replacement, canUndo: false, canRedo: false } });
+  const replacement = createScoreDocument({ title: 'A <b>safe</b> score', parts: [{ id: 'P1', name: 'Bass', presetId: 'bass-staff' }], measures: 2, meter: { beats: 4, beatType: 4 } });
+  const created = h.state({ draft: { id: 'second', sessionId: 'session', title: 'A <b>safe</b> score', revision: 0, updatedAt: '' }, workspace: { document: scoreDocumentView(replacement), canUndo: false, canRedo: false } });
   h.reply(create, created); await wait(() => !h.button('File').disabled);
   assert.equal(h.dom.window.document.querySelector('h1')!.textContent, 'A <b>safe</b> score'); assert.equal(h.dom.window.document.querySelector('h1 b'), null);
   h.button('File').click(); h.button('Open saved score…').click(); h.field<HTMLSelectElement>('score-draft').value = 'first'; h.field('score-draft').dispatchEvent(new h.dom.window.Event('change'));
@@ -565,7 +565,7 @@ test('explicit reload rebuilds a lower document revision and disconnect rejects 
   const h = await harness(t); await h.clickNote('melody'); await wait(() => !h.button('Delete note').disabled); h.button('Delete note').click();
   const edit = await h.next('edit'); await h.editor.apply(edit.params.edits as Parameters<typeof h.editor.apply>[0], 0); h.reply(edit); await wait(() => !h.button('File').disabled && !h.button('Undo').disabled);
   h.button('File').click(); h.button('Reload saved score').click();
-  const reload = await h.next('reload'); const initial = importScoreDocument(annotatedScore); h.reply(reload, h.state({ workspace: { document: initial, canUndo: false, canRedo: false } }));
+  const reload = await h.next('reload'); const initial = importScoreDocument(annotatedScore); h.reply(reload, h.state({ workspace: { document: scoreDocumentView(initial), canUndo: false, canRedo: false } }));
   await h.clickNote('melody'); await wait(() => !h.button('Delete note').disabled); h.button('Delete note').click(); await h.next('edit');
   h.socket.disconnect(); await wait(() => h.button('Undo').disabled && h.button('Reload saved score').disabled);
   assert.ok(h.dom.window.document.querySelector('[role=alert]')!.textContent?.includes('disconnected'));
@@ -938,30 +938,31 @@ test('canonical export cancellation releases the shared export lock', async () =
 test('Link reviews existing edits, sends exact confirmation and turns off while input is pending', async t => {
   const h = await harness(t);
   const source = { clipName: 'Phrase', trackName: 'Lead', location: { kind: 'session' as const, trackIndex: 0, slotIndex: 0 } };
-  h.socket.receive({ state: h.state({ live: { status: 'offline', linked: false, canChoose: true, canLink: true, source } }) });
+  const live = { linked: false, canChoose: true, canLink: true, canReadSource: true, canCaptureSource: true, source };
+  h.socket.receive({ state: h.state({ live: { ...live, status: 'offline' } }) });
   h.button('Linked editing').click(); const enable = await h.next('live_enable');
   assert.deepEqual(enable.params, { draftId: 'first', expectedRevision: 0 });
-  h.reply(enable, h.state({ live: { status: 'review', linked: false, canChoose: true, canLink: true, source,
-    preview: { token: 'review-token', revision: 0, previews: [{ kind: 'midi-notes', actionIndex: 0, status: 'proposed', targetLabel: 'Phrase', range: { coordinate: 'clip-beats', start: -0.25, end: 4 },
+  h.reply(enable, h.state({ live: { ...live, status: 'review',
+    preview: { purpose: 'notes', token: 'review-token', revision: 0, previews: [{ kind: 'midi-notes', actionIndex: 0, status: 'proposed', targetLabel: 'Phrase', range: { coordinate: 'clip-beats', start: -0.25, end: 4 },
       before: { notes: [{ pitch: 60, startTime: -0.25, duration: 1 }], totalNoteCount: 1, omittedNoteCount: 0 },
       after: { notes: [{ pitch: 62, startTime: -0.25, duration: 1 }], totalNoteCount: 1, omittedNoteCount: 0 } }] } } }));
   await wait(() => !h.button('Sync current changes').closest<HTMLElement>('[hidden]'));
   assert.equal(h.button('Linked editing').getAttribute('aria-pressed'), 'false');
   h.button('Sync current changes').click(); const confirm = await h.next('live_confirm');
   assert.deepEqual(confirm.params, { draftId: 'first', expectedRevision: 0, token: 'review-token' });
-  h.reply(confirm, h.state({ live: { status: 'pending', linked: true, canChoose: true, canLink: true, source } }));
+  h.reply(confirm, h.state({ live: { ...live, status: 'pending', linked: true } }));
   await h.clickNote('melody'); h.field<HTMLSelectElement>('pitch').value = 'F'; h.field('pitch').dispatchEvent(new h.dom.window.Event('input', { bubbles: true }));
   h.dom.window.document.querySelector<HTMLFormElement>('.score-note-properties')!.dispatchEvent(new h.dom.window.Event('submit', { bubbles: true, cancelable: true }));
   const edit = await h.next('edit');
   h.button('Linked editing').click(); const off = await h.next('live_off');
   assert.deepEqual(off.params, { draftId: 'first' });
-  h.reply(off, h.state({ live: { status: 'offline', linked: false, canChoose: true, canLink: true, source } })); h.reply(edit);
+  h.reply(off, h.state({ live: { ...live, status: 'offline' } })); h.reply(edit);
 });
 
 test('a readable source with a missing target permits checking and rereading while Link is disabled', async t => {
   const h = await harness(t);
   const source = { clipName: 'Phrase', trackName: 'Lead', location: { kind: 'session' as const, trackIndex: 0, slotIndex: 0 } };
-  const live = { status: 'unconfirmed' as const, linked: false, canChoose: true, canLink: false, canReadSource: true, source };
+  const live = { status: 'unconfirmed' as const, linked: false, canChoose: true, canLink: false, canReadSource: true, canCaptureSource: true, source };
   h.socket.receive({ state: h.state({ live }) });
   assert.equal(h.button('Linked editing').disabled, true);
   assert.equal(h.button('Check Live result').disabled, false);
@@ -1000,7 +1001,7 @@ test('Set tempo and locator review use their own confirmation and cancellation w
 });
 
 test('Live publication uses the visible part layout and the shared project review', async t => {
-  const h = await harness(t), editor = await createScoreOwnerEditor(createScoreDocument({title:'Duo',parts:[{id:'A',name:'Violin',clef:'treble'},{id:'B',name:'Cello',clef:'bass'}],measures:2,meter:{beats:4,beatType:4}}));
+  const h = await harness(t), editor = await createScoreOwnerEditor(createScoreDocument({title:'Duo',parts:[{id:'A',name:'Violin',presetId: 'treble-staff'},{id:'B',name:'Cello',presetId: 'bass-staff'}],measures:2,meter:{beats:4,beatType:4}}));
   await editor.apply([{type:'set-layout',layout:{id:'cello',name:'Cello',partIds:['B']}}],0);
   const live = {status:'offline' as const,linked:false,canChoose:true,canPublish:true,canSetTempo:true,setTempo:120};
   const state = h.state({workspace:scoreWorkspaceState(editor),live,uiLanguage:'zh-CN'}); state.draft.revision=1;
@@ -1037,7 +1038,7 @@ test('Live publication freezes the source view and cancels without a creation co
   const initial=h.state({live:{status:'offline',linked:false,canChoose:true,canPublish:true},workspace:{...h.state().workspace,sources:[{id:'source-one',title:'Original'}]}});
   h.socket.receive({state:initial});
   const picker=h.field<HTMLSelectElement>('score-source'); picker.value='source-one';picker.dispatchEvent(new h.dom.window.Event('change',{bubbles:true}));
-  const fetch=await h.next('source_view'); h.reply(fetch,h.state({workspace:{document:source,canUndo:false,canRedo:false,sourceId:'source-one'}}));
+  const fetch=await h.next('source_view'); h.reply(fetch,h.state({workspace:{document:scoreDocumentView(source),canUndo:false,canRedo:false,sourceId:'source-one'}}));
   await wait(()=>!h.button('Note input').disabled);
   h.button('Send to Live…').click(); await wait(()=>!h.field('publish-start-beat').closest('[hidden]'));
   const form=h.field('publish-start-beat').closest('form')!;
@@ -1055,7 +1056,7 @@ test('Live publication freezes the source view and cancels without a creation co
 test('Session publication selects one part and the precise empty slot for shared review', async t => {
   const h = await harness(t);
   const editor = await createScoreOwnerEditor(createScoreDocument({
-    title: 'Duo', parts: [{ id: 'P1', name: ' Violin ', clef: 'treble' }, { id: 'P2', name: ' ', clef: 'bass' }],
+    title: 'Duo', parts: [{ id: 'P1', name: ' Violin ', presetId: 'treble-staff' }, { id: 'P2', name: ' ', presetId: 'bass-staff' }],
     measures: 2, meter: { beats: 4, beatType: 4 },
   }));
   const live = { status: 'offline' as const, linked: false, canChoose: true, canPublish: true };
@@ -1234,7 +1235,7 @@ for (const uiLanguage of ['en', 'zh-CN'] as const) {
 test('Session slot replies stay with their publication form, revision and score view', async t => {
   const h = await harness(t);
   const editor = await createScoreOwnerEditor(createScoreDocument({
-    title: 'Duo', parts: [{ id: 'P1', name: 'Violin', clef: 'treble' }, { id: 'P2', name: 'Cello', clef: 'bass' }],
+    title: 'Duo', parts: [{ id: 'P1', name: 'Violin', presetId: 'treble-staff' }, { id: 'P2', name: 'Cello', presetId: 'bass-staff' }],
     measures: 2, meter: { beats: 4, beatType: 4 },
   }));
   await editor.apply([{ type: 'set-layout', layout: { id: 'cello', name: 'Cello', partIds: ['P2'] } }], 0);
@@ -1320,7 +1321,7 @@ test('Session publication retries with fresh slots and cancels the review from a
   const obsolete = await h.next('live_publish_slots');
   change(sourcePicker, 'source-one');
   const sourceView = await h.next('source_view');
-  h.reply(sourceView, { ...state(), workspace: { document: source, canUndo: false, canRedo: false, sourceId: 'source-one' } });
+  h.reply(sourceView, { ...state(), workspace: { document: scoreDocumentView(source), canUndo: false, canRedo: false, sourceId: 'source-one' } });
   const choice = { token: 'expired-slot', trackIndex: 0, trackName: 'Lead', slotIndex: 1, sceneName: 'Chorus' };
   h.reply(obsolete, { ...state(), publicationSlots: [choice] });
   await wait(() => !!destination.closest('[hidden]') && !h.button('Note input').disabled);
@@ -1401,24 +1402,28 @@ test('Live source commands distinguish several targets from the same document',a
 
 test('multi-source refresh and new capture keep the chosen source and exact draft revision', async t => {
   const h = await harness(t);
-  const live = { status: 'offline' as const, linked: false, canChoose: true, canReadSource: true, sources: ['one', 'two'].map((sourceId, i) => ({ sourceId, trackName: `Track ${i + 1}`, clipName: `Clip ${i + 1}`, projectBeat: i * 4, available: true })) };
+  const live = { status: 'offline' as const, linked: false, canChoose: true, canReadSource: true, canCaptureSource: true, sources: ['one', 'two'].map((sourceId, i) => ({ targetId: sourceId, sourceId, partId: 'P1', canRefresh: true, trackName: `Track ${i + 1}`, clipName: `Clip ${i + 1}`, projectBeat: i * 4, available: true })) };
   h.socket.receive({ state: h.state({ live }) });
+  h.button('Live').click();
+  assert.equal(h.button('Read Clip again').closest('[hidden]'), null);
   h.button('Read Clip again').click(); await wait(() => !!h.field('live-source') && !h.field('live-source').closest('[hidden]'));
   const source = h.field<HTMLSelectElement>('live-source'); source.value = 'two';
   source.closest('form')!.dispatchEvent(new h.dom.window.Event('submit', { bubbles: true, cancelable: true }));
-  const reload = await h.next('live_reload'); assert.deepEqual(reload.params, { draftId: 'first', expectedRevision: 0, sourceId: 'two' }); h.reply(reload, h.state({ live }));
-  await wait(() => !h.button('Live').disabled); h.button('Capture as new score').click();
+  const reload = await h.next('live_reload'); assert.deepEqual(reload.params, { draftId: 'first', expectedRevision: 0, targetId: 'two' }); h.reply(reload, h.state({ live }));
+  await wait(() => !h.button('Live').disabled); h.button('Live').click();
+  assert.equal(h.button('Capture as new score').closest('[hidden]'), null);
+  h.button('Capture as new score').click();
   await wait(() => !source.closest('[hidden]')); source.value = 'one'; source.closest('form')!.dispatchEvent(new h.dom.window.Event('submit', { bubbles: true, cancelable: true }));
-  const capture = await h.next('live_capture_new'); assert.deepEqual(capture.params, { draftId: 'first', expectedRevision: 0, sourceId: 'one' }); h.reply(capture, h.state({ live }));
+  const capture = await h.next('live_capture_new'); assert.deepEqual(capture.params, { draftId: 'first', expectedRevision: 0, targetId: 'one' }); h.reply(capture, h.state({ live }));
 });
 
 test('Live source context opens its local meter without overwriting project timing', async t => {
-  const h = await harness(t), editor = await createScoreOwnerEditor(createScoreDocument({ title: 'Context', parts: [{ id: 'P1', name: 'Lead', clef: 'treble' }], measures: 2, meter: { beats: 4, beatType: 4 } }));
+  const h = await harness(t), editor = await createScoreOwnerEditor(createScoreDocument({ title: 'Context', parts: [{ id: 'P1', name: 'Lead', presetId: 'treble-staff' }], measures: 2, meter: { beats: 4, beatType: 4 } }));
   await editor.apply([{ type: 'set-project-meter', at: '0', groups: [{ beats: 3, beatType: 4 }] }], 0);
   const sourceId = editor.projectSources![0]!.id;
   const context = { startTime: 8, endTime: 16, startMarker: 0, endMarker: 8, loopStart: 0, loopEnd: 4, looping: true, sceneMeter: { beats: 4, beatType: 4 }, setTempo: 96 };
-  const live = { status: 'offline' as const, linked: false, canChoose: true, canReadSource: true, canSetTempo: true, setTempo: 96,
-    sources: [{ sourceId, trackName: 'Lead', clipName: 'Theme', projectBeat: 0, available: true, location: { kind: 'session' as const, trackIndex: 0, slotIndex: 2 }, context }] };
+  const live = { status: 'offline' as const, linked: false, canChoose: true, canReadSource: true, canCaptureSource: true, canSetTempo: true, setTempo: 96,
+    sources: [{ targetId: 'captured', sourceId, trackName: 'Lead', clipName: 'Theme', projectBeat: 0, available: true, location: { kind: 'session' as const, trackIndex: 0, slotIndex: 2 }, context }] };
   const state = () => h.state({ workspace: scoreWorkspaceState(editor), live }); h.socket.receive({ state: state() });
   const sourceButton = () => h.dom.window.document.querySelector<HTMLButtonElement>(`[data-source-meter="${sourceId}"]`)!;
   await wait(() => !!sourceButton() && !sourceButton().disabled); sourceButton().click();
@@ -1439,14 +1444,14 @@ test('Live source context opens its local meter without overwriting project timi
 for (const linked of [true, false]) test(`Link can stop ${linked ? 'a retained grant after save failure' : 'an outstanding preview'} when the target is unavailable`, async t => {
   const h = await harness(t);
   const source = { clipName: 'Phrase', trackName: 'Lead', location: { kind: 'session' as const, trackIndex: 0, slotIndex: 0 } };
-  const live = { status: linked ? 'synced' as const : 'review' as const, linked, canChoose: true, canLink: false, canReadSource: true, source,
-    ...(!linked ? { preview: { token: 'review-token', revision: 0, previews: [] } } : {}) };
+  const live = { status: linked ? 'synced' as const : 'review' as const, linked, canChoose: true, canLink: false, canReadSource: true, canCaptureSource: true, source,
+    ...(!linked ? { preview: { purpose: 'notes' as const, token: 'review-token', revision: 0, previews: [] } } : {}) };
   h.socket.receive({ state: h.state({ saveState: 'unsaved', live }) });
   assert.equal(h.button('Linked editing').getAttribute('aria-pressed'), String(linked));
   assert.equal(h.button('Linked editing').disabled, false);
   h.button('Linked editing').click(); const off = await h.next('live_off');
   assert.deepEqual(off.params, { draftId: 'first' });
-  h.reply(off, h.state({ saveState: 'unsaved', live: { linked: false, status: 'offline', canChoose: true, canLink: false, canReadSource: true, source } }));
+  h.reply(off, h.state({ saveState: 'unsaved', live: { linked: false, status: 'offline', canChoose: true, canLink: false, canReadSource: true, canCaptureSource: true, source } }));
   await wait(() => h.button('Linked editing').disabled);
   assert.equal(h.button('Linked editing').getAttribute('aria-pressed'), 'false');
 });
@@ -1630,8 +1635,8 @@ test('the Live picker appends the selected Session Clip to its listed draft at a
 
 test('a settled project receipt exposes Check Live result when both source Clips have been deleted', async t => {
   const h = await harness(t);
-  const state = h.state({ live: { status: 'unconfirmed', linked: false, canChoose: true, canReadSource: false, canRecheck: true,
-    sources: [{ sourceId: 'removed', trackName: 'Lead', clipName: 'Phrase', projectBeat: 0, available: false }] } });
+  const state = h.state({ live: { status: 'unconfirmed', linked: false, canChoose: true, canReadSource: false, canCaptureSource: false, canRecheck: true,
+    sources: [{ targetId: 'removed', sourceId: 'removed', trackName: 'Lead', clipName: 'Phrase', projectBeat: 0, available: false }] } });
   h.socket.receive({ state });
   const check = h.button('Check Live result'); await wait(() => !check.hidden && !check.disabled);
   check.click(); const op = await h.next('live_recheck'); assert.deepEqual(op.params, { draftId: state.draft.id }); h.reply(op);
@@ -1682,7 +1687,7 @@ test('the normal annotation editor creates a timed project section from a select
 
 test('the standalone measure range form edits its labeled parts and format, cancels, and downloads the selected bars',async t=>{
   const h=await harness(t), doc=h.dom.window.document;
-  const score=createScoreDocument({title:'Range',parts:[{id:'piano',name:'Piano',clef:'treble'},{id:'cello',name:'Cello',clef:'bass'}],measures:3,meter:{beats:4,beatType:4}});
+  const score=createScoreDocument({title:'Range',parts:[{id:'piano',name:'Piano',presetId: 'treble-staff'},{id:'cello',name:'Cello',presetId: 'bass-staff'}],measures:3,meter:{beats:4,beatType:4}});
   const editor=await createScoreOwnerEditor(score), view=inspectScoreDocument(score), part=view.parts[0]!.id;
   h.socket.receive({state:h.state({workspace:scoreWorkspaceState(editor),uiLanguage:'zh-CN'})}); h.notationResult(()=>score);
   const n=view.notes.find(n=>n.measureIndex===1)!; await h.clickNote(n.id);
@@ -1723,7 +1728,7 @@ test('the standalone measure range form edits its labeled parts and format, canc
 
 test('the standalone export menu sends the selected layout or the full score to the revision-bound MusicXML exporter', async t => {
   const h = await harness(t);
-  await h.editor.apply([{ type: 'add-part', partId: 'Viola', name: 'Viola', clef: 'treble', referencePartId: 'P1' }], 0);
+  await h.editor.apply([{ type: 'add-part', partId: 'Viola', name: 'Viola', presetId: 'treble-staff', referencePartId: 'P1', referenceStaff: 1 }], 0);
   await h.editor.apply([{ type: 'set-layout', layout: { id: 'viola-layout', name: 'Viola part', partIds: ['Viola'] } }], 1);
   h.socket.receive({ state: h.state() });
   h.dom.window.document.querySelector<HTMLButtonElement>('[data-layout-id=viola-layout]')!.click();
@@ -1923,7 +1928,7 @@ test('Live summary, tooltip and Project details follow each Clip across linked a
 test('Take Lane form rejects late replies after part, track, view, revision and connection changes', async t => {
   const h = await harness(t);
   const editor = await createScoreOwnerEditor(createScoreDocument({title: 'Duo', parts: [
-    {id: 'P1', name: 'Violin', clef: 'treble'}, {id: 'P2', name: 'Cello', clef: 'bass'},
+    {id: 'P1', name: 'Violin', presetId: 'treble-staff'}, {id: 'P2', name: 'Cello', presetId: 'bass-staff'},
   ], measures: 2, meter: {beats: 4, beatType: 4}}));
   await editor.apply([{type: 'set-layout', layout: {id: 'cello', name: 'Cello', partIds: ['P2']}}], 0);
   const state = () => h.state({workspace: scoreWorkspaceState(editor), live: {status: 'offline', linked: false, canChoose: true, canPublish: true}});

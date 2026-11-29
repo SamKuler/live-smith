@@ -5,7 +5,7 @@ import type { Element } from '@xmldom/xmldom';
 import { appendVisualTie, TIE_EDGES, visualTies, type TieEdge } from './note-ties.js';
 import type { IndexedScoreNote } from './index.js';
 import { child, childElements, childText } from './xml.js';
-import { ScoreError, type ScoreDocumentV2 } from './types.js';
+import { ScoreError, type ScoreDocument } from './types.js';
 
 function percussionInstruments(note: IndexedScoreNote): string[] | { unspecified: string } {
   const explicit = childElements(note.element, 'instrument').map(element => element.getAttribute('id')!);
@@ -101,18 +101,18 @@ export function writtenTieBoundaries(notes:Iterable<IndexedScoreNote>) {
 }
 
 /** Index exact tie boundaries once for a document revision. Staff changes are valid within a tie. */
-export function indexScoreTies(notes: Iterable<IndexedScoreNote>, distinguishAlternate = true): ScoreTieIndex {
+export function indexScoreTies(notes: Iterable<IndexedScoreNote>): ScoreTieIndex {
   const entries = [...notes];
-  const connections = indexTieConnections(entries, writtenTieKey, distinguishAlternate);
+  const connections = indexTieConnections(entries, writtenTieKey, true);
   const groups = new Map(connections.groups);
   for (const note of entries) if (connections.ambiguous.has(note.view.id)) groups.set(note.view.id, [note]);
   return { groups, ambiguous: connections.ambiguous };
 }
 
 /** Renditions keep recorded unisons independent, even when their written tie endpoints share a number. */
-export function scoreSustainKeys(notes: ReadonlyMap<string, IndexedScoreNote>, bindings: ScoreDocumentV2['bindings'] | Map<string,string>, distinguishAlternate = true): Map<string, string> {
+export function scoreSustainKeys(notes: ReadonlyMap<string, IndexedScoreNote>, bindings: ScoreDocument['bindings'] | Map<string,string>): Map<string, string> {
   const bound = bindings instanceof Map ? new Map(bindings) : new Map(bindings.map(({ noteId, source }) => [noteId, JSON.stringify(['binding', source.groupId, source.sourceId])]));
-  const written = indexScoreTies([...notes.values()].filter(note => !bound.has(note.view.id)), distinguishAlternate);
+  const written = indexScoreTies([...notes.values()].filter(note => !bound.has(note.view.id)));
   for (const [id, group] of written.groups) bound.set(id, JSON.stringify(['note', group[0]!.view.id]));
   return bound;
 }

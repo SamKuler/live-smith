@@ -171,7 +171,7 @@ interface ExternalRhythmSource {
 }
 
 export function applyRhythmEdit(document: Document, edit: RhythmEdit, targetPeers?: (id: string) => readonly string[] | undefined,
-  externalSource?: ExternalRhythmSource, pitchView?: import('./types.js').ScorePitchView, playbackGroups: readonly import('./types.js').ScorePerformanceGroup[] = [], onRetained?: RetainedNotesObserver, recordedPlayback?: (id:string)=>import('./source-sync.js').RecordedPlayback | undefined, defaults:ReadonlyMap<string,string>=new Map(), currentPerformance?:()=>ReturnType<typeof import('./performance-groups.js').transactionPerformance>): RhythmEffect {
+  externalSource?: ExternalRhythmSource, pitchView?: import('./types.js').ScorePitchView, playbackGroups: readonly import('./types.js').ScorePerformanceGroup[] = [], onRetained?: RetainedNotesObserver, recordedPlayback?: (id:string)=>import('./source-sync.js').RecordedPlayback | undefined, defaults:ReadonlyMap<string,string>=new Map(), currentPerformance?:import('./rhythm-scale-routes.js').RoutingSnapshot): RhythmEffect {
   const retrograde = edit.type === 'retrograde-events';
   const passage = edit.type === 'scale-rhythm' || retrograde;
   const placeTuplet = passage || edit.type === 'transform-events' && edit.mode === 'copy' ? placeCopiedTupletBoundary : placeTupletBoundary;

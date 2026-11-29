@@ -62,7 +62,7 @@ export async function createInteractiveToolInstance(options: InteractiveToolAuth
     // retains its Session fence and verifies the actual Set/Session independently of request cancellation.
     await assertInteractiveToolAuthority({ storageDirectory: input.storageDirectory, sessionId: input.sessionId,
       projectKey: input.projectKey, assertLiveSetCurrent: input.assertLiveSetCurrent });
-    const { bytes } = validateInteractiveMidi(receipt.output, true, receipt.midiFile);
+    const { bytes } = validateInteractiveMidi(receipt.output, receipt.midiFile, true);
     const artifact = await interactiveStorage(() => publishToolMidiArtifact(input.storageDirectory, input.sessionId, {
       id: receipt.outputMidiId, toolArtifactId: receipt.toolArtifactId, runId: receipt.id, label: receipt.outputLabel, bytes,
       signal: createHostAbortController().signal, assertCurrent: input.assertLiveSetCurrent, projectKey: input.projectKey,
@@ -120,7 +120,7 @@ export async function createInteractiveToolInstance(options: InteractiveToolAuth
       if (!result || result.resultId !== resultId) return Promise.reject(new Error("Choose this instance's current preview result."));
       if (saving) return saving.resultId === resultId ? saving.done : Promise.reject(new Error("Another result is being saved."));
       const captured = result;
-      const { bytes } = validateInteractiveMidi(captured.output, true, captured.midiFile);
+      const { bytes } = validateInteractiveMidi(captured.output, captured.midiFile, true);
       const controller = createHostAbortController();
       const signal = input.signal ? combineHostAbortSignals([input.signal, controller.signal]) : controller.signal;
       const done = withFence(signal, async () => {
@@ -130,7 +130,7 @@ export async function createInteractiveToolInstance(options: InteractiveToolAuth
         const receipt = await interactiveStorage(() => saveToolRunReceipt(input.storageDirectory, input.sessionId, {
           id: captured.resultId, toolArtifactId: input.toolArtifactId, parameters: captured.parameters, seed: captured.seed,
           ...(captured.inputArtifactId ? { inputSource: { kind: "artifact", id: captured.inputArtifactId } as const } : {}),
-          input: captured.input, output: captured.output, ...(captured.midiFile ? { midiFile: captured.midiFile } : {}), outputMidiId: captured.outputMidiId, outputLabel: captured.label,
+          input: captured.input, output: captured.output, midiFile: captured.midiFile, outputMidiId: captured.outputMidiId, outputLabel: captured.label,
           signal, projectKey: input.projectKey, assertCurrent: input.assertLiveSetCurrent,
         }), signal);
         return publish(receipt);

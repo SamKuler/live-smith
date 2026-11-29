@@ -7,12 +7,6 @@ export type { ScoreDeclaration, ScoreDeclarationPosition, ScoreDeclarationEdit }
 import type { MidiPerformanceState } from './midi-performance.js';
 import { UiMessageError, uiMessage, type UiMessage, type UiMessageDescriptor } from '../i18n/ui-message.js';
 
-export interface MidiScoreBacking {
-  performance: MidiPerformanceState;
-  bindings: { noteId: string; sourceIds: string[] }[];
-  endpointResiduals?: { sourceId: string; startTicks: string; endTicks: string }[];
-  parts: { partId: string; trackId: string; channel: number }[];
-}
 
 export interface ClipSourceNote {
   pitch: number;
@@ -31,14 +25,6 @@ export interface LiveScoreSource extends ClipScoreSource {
   originHash?: string | null;
   /** Recorded keys with polyphonic pressure inside the confirmed note's lifetime. */
   pressureKeys?: number[];
-}
-export interface ClipScoreBacking {
-  sources: ClipScoreSource[];
-  bindings: { noteId: string; sourceIds: string[] }[];
-  partId: string;
-  sourceOrigin: string;
-  sourceEnd?: string;
-  endpointResiduals: { sourceId: string; startBeats: string; endBeats: string }[];
 }
 
 export interface ScorePageSettings {
@@ -83,20 +69,20 @@ export function isReviewCommentEdit(edit:ScoreOwnerEdit):edit is ReviewCommentEd
   return edit.type==='add-review-comment' || edit.type==='update-review-comment' || edit.type==='delete-review-comment';
 }
 
-export interface ScoreDocumentV1 {
-  reviewComments?: ReviewComment[];
-  layouts?: ScoreLayout[];
-  format: 'musicxml';
-  version: 1;
-  revision: number;
-  xml: string;
-  midi?: MidiScoreBacking;
-  clipSource?: ClipScoreBacking;
+export interface MidiPerformanceGroup {
+  id: string; kind: 'midi'; routing?: 'part';
+  performance: MidiPerformanceState;
+  endpointResiduals: {sourceId: string; startTicks: string; endTicks: string}[];
+  parts: {partId: string; trackId: string; channel: number}[];
 }
-export type ScorePerformanceGroup =
-  | { id: string; kind: 'midi'; routing?: 'part'; performance: MidiPerformanceState; endpointResiduals: NonNullable<MidiScoreBacking['endpointResiduals']>; parts: MidiScoreBacking['parts'] }
-  | { id: string; kind: 'clip'; routing?: 'part'; sources: ClipScoreSource[]; sourceOrigin: string; sourceEnd?: string; endpointResiduals: ClipScoreBacking['endpointResiduals'] };
-export interface ScoreDocumentV2 {
+export interface ClipPerformanceGroup {
+  id: string; kind: 'clip'; routing?: 'part';
+  sources: ClipScoreSource[]; sourceOrigin: string; sourceEnd?: string;
+  endpointResiduals: {sourceId: string; startBeats: string; endBeats: string}[];
+}
+export type ScorePerformanceGroup = MidiPerformanceGroup | ClipPerformanceGroup;
+export interface ScoreSourceBinding { noteId: string; sourceId: string }
+export interface ScoreDocument {
   reviewComments?: ReviewComment[];
   layouts?: ScoreLayout[];
   format: 'musicxml'; version: 2; revision: number; xml: string;
@@ -106,10 +92,7 @@ export interface ScoreDocumentV2 {
   /** After authoring meter, the first written part supplies the SMF time signatures. */
   meterPlayback?: 'primary-part';
   meterProjections?: { partId: string; groupId: string; changes: { at: string; numerator: number; denominator: number }[] }[];
-  midi?: never;
-  clipSource?: never;
 }
-export type ScoreDocument = ScoreDocumentV1 | ScoreDocumentV2;
 export const SCORE_PITCH_VIEWS = ['written', 'concert'] as const;
 export type ScorePitchView = typeof SCORE_PITCH_VIEWS[number];
 export function isScorePitchView(value: unknown): value is ScorePitchView {
@@ -210,12 +193,10 @@ export interface ScoreEventTransform {
   pitch?: { basis: 'sounding' | 'written'; chromatic: number; diatonic: number };
 }
 export type { ScoreClef } from './clefs.js';
-export type LegacyScorePartTemplate = { name: string; clef: 'treble' | 'bass' | 'tab' | 'grand'; presetId?: never };
-export type PresetScorePartTemplate = { presetId: ScoreInstrumentPresetId; name?: string; clef?: never };
-export type AddScorePartEdit = { type: 'add-part'; partId: string; referencePartId: string } & (
-  | (LegacyScorePartTemplate & { referenceStaff?: never })
-  | (PresetScorePartTemplate & { referenceStaff: number })
-  | (InstrumentReference & { name?: string; referenceStaff: number; clef?: never; presetId?: never })
+export type PresetScorePartTemplate = { presetId: ScoreInstrumentPresetId; name?: string };
+export type AddScorePartEdit = { type: 'add-part'; partId: string; referencePartId: string; referenceStaff: number } & (
+  | PresetScorePartTemplate
+  | (InstrumentReference & { name?: string; presetId?: never })
 );
 export type ScoreStructureEdit =
   | import('./staff-tuning-types.js').ScoreStaffTuningEdit
@@ -302,7 +283,7 @@ export type ScoreTimingEdit =
   | ({ type: 'set-project-tempo'; eventId?: string } & Omit<ProjectTempoEvent, 'id'>)
   | { type: 'remove-project-timing'; eventId: string };
 export type ScoreArrangementEdit = ScoreSectionEdit | ScoreTimingEdit
-  | ({ type: 'place-occurrence'; playLength?: string; repeatFrom?: string; sourcePadding?: string; sourceId: string; at: string; laneId?: string } & Partial<ScoreOccurrenceWindow>)
+  | ({ type: 'place-occurrence'; playLength?: string; repeatFrom?: string; sourceId: string; at: string; laneId?: string } & Partial<ScoreOccurrenceWindow>)
   | { type: 'set-occurrence-window'; occurrenceId: string; sourceStart: string | null; sourceEnd: string | null }
   | { type: 'move-occurrence'; occurrenceId: string; at: string }
   | { type: 'remove-occurrence'; occurrenceId: string };
@@ -337,6 +318,3 @@ export class ScoreError extends UiMessageError {
 export class PitchViewError extends ScoreError {
   constructor(message:string|UiMessageDescriptor) { super('unsupported-musicxml',message); }
 }
-
-/** Generation of the visible MusicXML body checked against an embedded notation, performance or project source. */
-export type ScoreProjectionVersion = 0 | 1 | 2;

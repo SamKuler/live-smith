@@ -85,7 +85,7 @@ test('a project owns one set of fields while its editable sources and portable s
 
 const textCredit = (role: string, text: string, attributes = '') => `<credit page="1"><credit-type>${role}</credit-type><credit-words${attributes}>${text}</credit-words></credit>`;
 function scoreWithHeader(header: string, rootAttributes = '') {
-  const score = createScoreDocument({ title: 'Test score', parts: [{ id: 'P1', name: 'Violin', clef: 'treble' }],
+  const score = createScoreDocument({ title: 'Test score', parts: [{ id: 'P1', name: 'Violin', presetId: 'treble-staff' }],
     measures: 1, meter: { beats: 4, beatType: 4 } });
   return importScoreDocument(score.xml.replace('<score-partwise ', '<score-partwise ' + rootAttributes).replace('<part-list>', header + '<part-list>'));
 }

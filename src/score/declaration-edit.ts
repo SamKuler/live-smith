@@ -83,7 +83,7 @@ export function applyDeclarationEdit(document: Document, edit: Exclude<ScoreDecl
     return { selection: [] };
   }
   const position: ScoreDeclarationPosition = edit.type === 'move-declaration' ? edit.position : {
-    partId: edit.partId, staff: edit.staff, measureIndex: edit.measureIndex ?? 0, offset: edit.offset ?? '0',
+    partId: edit.partId, staff: edit.staff, measureIndex: edit.measureIndex, offset: edit.offset,
   };
   if (!index.view.parts.some(part => part.id === position.partId)) fail('Choose an existing score part.');
   const measure = index.measures.find(m => m.partId === position.partId && m.measureIndex === position.measureIndex);
@@ -110,8 +110,7 @@ export function applyDeclarationEdit(document: Document, edit: Exclude<ScoreDecl
   } else if (selected && !matches.includes(selected)) fail('The declaration does not match its position and staff.');
   const current = selected || destination;
   if (kind === 'clef' && (position.staff === null || context.clef && !['F','G','C'].includes(context.clef.trim()))) fail('Choose a pitched staff to change its clef.');
-  const legacyClef = edit.type === 'set-clef' && edit.measureIndex === undefined && !edit.declarationId;
-  if (current && !current.view.value && !legacyClef) fail('This imported declaration requires its original notation.');
+  if (current && !current.view.value) fail('This imported declaration requires its original notation.');
   const node = current?.element ?? document.createElement(kind === 'clef' ? 'clef' : 'key');
   if (!node.hasAttribute('id')) node.setAttribute('id',`ls-declaration-${randomUUID()}`);
   if (edit.type === 'move-declaration' || !current) {
@@ -127,7 +126,6 @@ export function applyDeclarationEdit(document: Document, edit: Exclude<ScoreDecl
     replaceText(orderedChild(node,'fifths',keyOrder),String(edit.fifths));
     replaceText(orderedChild(node,'mode',keyOrder),edit.mode);
   }
-  if (legacyClef) return undefined;
   return { selection: [], declarationSelection: node.getAttribute('id')! };
 }
 
@@ -169,7 +167,7 @@ function partClefEdit(document:Document, edit:Exclude<ScoreDeclarationEdit,{type
     }
   }
   if (selected && selected.kind!=='clef' || !selected && edit.type!=='set-clef') return false;
-  const position=edit.type==='set-clef'?{partId:edit.partId,measureIndex:edit.measureIndex??0,offset:edit.offset??'0',staff:edit.staff}:selected!;
+  const position=edit.type==='set-clef'?{partId:edit.partId,measureIndex:edit.measureIndex,offset:edit.offset,staff:edit.staff}:selected!;
   function locate(pos:ScoreDeclarationPosition) {
     const bar=index.measures.find(m=>m.partId===pos.partId && m.measureIndex===pos.measureIndex);
     if (!bar) fail('Choose an existing score measure.');

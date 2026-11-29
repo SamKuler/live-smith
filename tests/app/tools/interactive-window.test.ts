@@ -508,7 +508,7 @@ test('interactive score SDK accepts part lifecycle commands through its existing
   const score = await channel.call('score', { scope, method: 'scoreOpen', params: { source: { kind: 'midi-input', artifactRef: page.inputs[0]!.id } } });
   const { inspectScoreDocument } = await import('../../../src/score/document.js');
   const partId = inspectScoreDocument(score.workspace.document).parts[0]!.id;
-  const result = await channel.call('score', { scope, method: 'scoreEdit', params: { editorId: score.editorId, draftId: score.draftId, expectedRevision: score.workspace.document.revision, edits: [{ type: 'add-part', partId: 'Added', name: 'Added', clef: 'grand', referencePartId: partId }] } });
+  const result = await channel.call('score', { scope, method: 'scoreEdit', params: { editorId: score.editorId, draftId: score.draftId, expectedRevision: score.workspace.document.revision, edits: [{ type: 'add-part', partId: 'Added', name: 'Added', presetId: 'piano', referencePartId: partId, referenceStaff: 1 }] } });
   assert.equal(inspectScoreDocument(result.workspace.document).parts[1]!.id, 'Added');
   const deleted = await channel.call('score', { scope, method: 'scoreEdit', params: { editorId: score.editorId, draftId: score.draftId, expectedRevision: result.workspace.document.revision, edits: [{ type: 'delete-part', partId }] } });
   assert.ok(!inspectScoreDocument(deleted.workspace.document).parts.some(part => part.id === partId));

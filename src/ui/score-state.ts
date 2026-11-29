@@ -59,12 +59,9 @@ interface NewScoreBasics {
   meter: { beats: number; beatType: number };
 }
 
-export type InstrumentNewScoreOptions = NewScoreBasics & (
-  | { kind: 'piano' | 'guitar' | 'bass'; parts?: never; locale?: never; template?: never }
-  | { parts: InstrumentChoice[]; locale?: UiLocale; kind?: never; template?: never }
-);
+export type InstrumentNewScoreOptions = NewScoreBasics & { parts: InstrumentChoice[]; locale?: UiLocale; template?: never };
 export type NewScoreOptions = InstrumentNewScoreOptions
-  | (Omit<NewScoreBasics,'meter'> & { meter?: NewScoreBasics['meter']; template: ScoreTemplateReference; parts?: never; kind?: never; locale?: never });
+  | (Omit<NewScoreBasics,'meter'> & { meter?: NewScoreBasics['meter']; template: ScoreTemplateReference; parts?: never; locale?: never });
 
 export interface ScoreDocumentConfiguration { token: string; instanceId: string; sessionId: string; native: boolean }
 
@@ -124,12 +121,12 @@ export interface ScoreLiveView {
   canLink?: boolean;
   canReadSource?: boolean;
   canRecheck?: boolean;
-  lastResult?: { revision: number; status: 'pending' | 'applied' | 'partial' | 'cancelled'; targets: { targetId?: string; sourceId?: string; outcome?: 'candidate' | 'baseline' | 'external' | 'unavailable' }[] };
-  sources?: { targetId?: string; sourceId?: string; partId?: string; laneIndex?: number; canRefresh?: boolean; trackName: string; clipName: string; projectBeat: number; available: boolean; location?: import('../live/score-binding.js').ScoreClipLocation; context?: ScoreLiveSourceContext }[];
+  lastResult?: { revision: number; status: 'pending' | 'applied' | 'partial' | 'cancelled'; targets: { targetId: string; outcome?: 'candidate' | 'baseline' | 'external' | 'unavailable' }[] };
+  sources?: { targetId: string; sourceId?: string; partId?: string; laneIndex?: number; canRefresh?: boolean; trackName: string; clipName: string; projectBeat: number; available: boolean; location?: import('../live/score-binding.js').ScoreClipLocation; context?: ScoreLiveSourceContext }[];
   source?: { context?: ScoreLiveSourceContext; clipName: string; trackName: string; location: import('../live/score-binding.js').ScoreClipLocation };
   error?: import('../i18n/ui-message.js').UiMessage;
   preview?: {
-    purpose?: 'tempo' | 'locators' | 'notes' | 'publish';
+    purpose: 'tempo' | 'locators' | 'notes' | 'publish';
     actions?: ScoreLivePlanAction[];
     arrangementDestination?: Pick<ScorePublishSlotChoice, 'trackIndex' | 'trackName'>;
     takeLaneDestination?: Pick<ScorePublishSlotChoice, 'trackIndex' | 'trackName'> & Pick<ScorePublishLaneChoice, 'takeLaneIndex' | 'laneName'>;

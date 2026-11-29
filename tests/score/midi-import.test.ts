@@ -1,3 +1,4 @@
+import { midiGroup } from './support/performance.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { writeMidi, parseMidi, type MidiEvent } from 'midi-file';
@@ -15,25 +16,25 @@ test('MIDI score import keeps expressive timing and all source events independen
   const score = await importMidiScore(bytes, { title: 'Timing', grid: '1/16' });
   const view = inspectScoreDocument(score.document), note = view.notes.find(note => note.kind === 'pitched')!;
   assert.equal(note.at, '0'); assert.equal(note.duration, '1'); assert.equal(score.quantized, true);
-  assert.deepEqual(performanceNotes(score.midi.performance).map(note => [note.startTick, note.endTick, note.velocity, note.releaseVelocity]), [[17, 479, 83, 27]]);
-  assert.deepEqual(parseMidi(writeMidiPerformance(score.midi.performance)), parseMidi(bytes));
-  assert.deepEqual(score.midi.bindings.find(binding => binding.noteId === note.id)!.sourceIds, [performanceNotes(score.midi.performance)[0]!.id]);
+  assert.deepEqual(performanceNotes(midiGroup(score.document).performance).map(note => [note.startTick, note.endTick, note.velocity, note.releaseVelocity]), [[17, 479, 83, 27]]);
+  assert.deepEqual(parseMidi(writeMidiPerformance(midiGroup(score.document).performance)), parseMidi(bytes));
+  assert.deepEqual(score.document.bindings.find(binding => binding.noteId === note.id)!.source.sourceId, performanceNotes(midiGroup(score.document).performance)[0]!.id);
 });
 
 test('one sustained MIDI note binds every written segment across measures to the same performance identity', async () => {
   const score = await importMidiScore(file([[on(60, 0), off(60, 5 * 480), end(3 * 480)]]), { title: 'Held' });
   const notes = inspectScoreDocument(score.document).notes.filter(note => note.kind === 'pitched');
   assert.ok(notes.length > 1);
-  const identities = new Set(notes.flatMap(note => score.midi.bindings.find(binding => binding.noteId === note.id)!.sourceIds));
-  assert.equal(identities.size, 1); assert.equal(performanceNotes(score.midi.performance).length, 1);
+  const identities = new Set(notes.flatMap(note => score.document.bindings.find(binding => binding.noteId === note.id)!.source.sourceId));
+  assert.equal(identities.size, 1); assert.equal(performanceNotes(midiGroup(score.document).performance).length, 1);
 });
 
 test('format zero keeps separate channel score parts and an unchanged single performance track', async () => {
   const score = await importMidiScore(file([[on(60, 0, 0), on(64, 0, 1), off(60, 480, 0), off(64, 0, 1), end()]], 0), { title: 'Channels' });
   assert.equal(inspectScoreDocument(score.document).parts.length, 2);
-  assert.deepEqual(score.midi.parts.map(part => [part.trackId, part.channel]), [['track-0', 1], ['track-0', 2]]);
-  assert.equal(score.midi.performance.format, 0); assert.equal(score.midi.performance.tracks.length, 1);
-  assert.equal(parseMidi(writeMidiPerformance(score.midi.performance)).header.format, 0);
+  assert.deepEqual(midiGroup(score.document).parts.map(part => [part.trackId, part.channel]), [['track-0', 1], ['track-0', 2]]);
+  assert.equal(midiGroup(score.document).performance.format, 0); assert.equal(midiGroup(score.document).performance.tracks.length, 1);
+  assert.equal(parseMidi(writeMidiPerformance(midiGroup(score.document).performance)).header.format, 0);
 });
 
 test('identical source unisons retain two independently bound score notes', async () => {
@@ -41,7 +42,7 @@ test('identical source unisons retain two independently bound score notes', asyn
   const notes = inspectScoreDocument(score.document).notes.filter(note => note.kind === 'pitched');
   assert.equal(notes.length, 2);
   assert.equal(new Set(notes.map(note => note.id)).size, 2);
-  assert.equal(new Set(notes.flatMap(note => score.midi.bindings.find(binding => binding.noteId === note.id)!.sourceIds)).size, 2);
+  assert.equal(new Set(notes.flatMap(note => score.document.bindings.find(binding => binding.noteId === note.id)!.source.sourceId)).size, 2);
 });
 
 test('conductor, empty tracks and trailing time remain in the source while notation uses the source meter', async () => {
@@ -49,13 +50,13 @@ test('conductor, empty tracks and trailing time remain in the source while notat
   const score = await importMidiScore(bytes, { title: 'Three' });
   const view = inspectScoreDocument(score.document);
   assert.deepEqual(view.parts[0]!.measures.map(measure => measure.duration), ['3', '3']);
-  assert.equal(score.midi.performance.tracks.length, 3);
-  assert.deepEqual(parseMidi(writeMidiPerformance(score.midi.performance)), parseMidi(bytes));
+  assert.equal(midiGroup(score.document).performance.tracks.length, 3);
+  assert.deepEqual(parseMidi(writeMidiPerformance(midiGroup(score.document).performance)), parseMidi(bytes));
 });
 
 test('an empty MIDI can start an editable score without inventing performance notes', async () => {
   const score = await importMidiScore(file([[end()]], 0), { title: 'Empty' });
   assert.ok(inspectScoreDocument(score.document).notes.every(note => note.kind === 'rest'));
-  assert.equal(performanceNotes(score.midi.performance).length, 0);
-  assert.equal(score.midi.parts.length, 1);
+  assert.equal(performanceNotes(midiGroup(score.document).performance).length, 0);
+  assert.equal(midiGroup(score.document).parts.length, 1);
 });

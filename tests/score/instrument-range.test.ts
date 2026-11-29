@@ -150,7 +150,7 @@ test('a cropped transposing staff and its repeated part keep native range owners
       assert.deepEqual(inspectScoreDocument(leaf).parts.map(p => p.range),expected);
       const restored = importPortableScore(leaf);
       if (layout === 'solo') {
-        assert.equal(restored.version,1);
+        assert.equal(restored.version, 2);
         assert.deepEqual(inspectScoreDocument(restored).parts.map(p => p.range),expected);
       } else {
         assert.equal(restored.version,3);

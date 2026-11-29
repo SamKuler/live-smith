@@ -1,9 +1,9 @@
 import { Buffer } from 'node:buffer';
-import type { MidiScoreBacking } from './types.js';
+import type { MidiPerformanceGroup } from './types.js';
 import type { PlaybackEvent, PlaybackTrack } from './source-playback.js';
 
 /** Channel state crosses SMF tracks on the same port. Note pairs belong to their bound parts. */
-export function recordedPartSelection(tracks: PlaybackTrack[], groupId: string, parts: MidiScoreBacking['parts'], visible: ReadonlySet<string>) {
+export function recordedPartSelection(tracks: PlaybackTrack[], groupId: string, parts: MidiPerformanceGroup['parts'], visible: ReadonlySet<string>) {
   const declaredTracks = new Set(parts.map(part => groupId+':'+part.trackId));
   const selectedTracks = new Set<string>(), nativeRoutes = new Map<string,string[]>();
   for (const track of tracks) {

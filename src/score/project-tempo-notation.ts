@@ -14,16 +14,15 @@ import {
   normalizeMeasureDivisions,
   restoreInheritedDivisions,
 } from './rhythm-xml.js';
-import { ScoreError, type ProjectTempoEvent } from './types.js';
+import type { ProjectTempoEvent } from './types.js';
 import { appendElement, child, childElements, orderedChild } from './xml.js';
 
 export function writeProjectTempo(
   xml: Document,
   events: ProjectTempoEvent[],
   glyphs: Record<string, string>,
-  locate: (at: Fraction) => { at: Fraction; partId?: string },
   retained: ReadonlyMap<string,boolean>,
-  missing?: (at:Fraction)=>void,
+  missing: (at:Fraction)=>void,
   preferredPart?: (at:Fraction)=>string | undefined,
   encodedBeats?: ReadonlyMap<string,Fraction>
 ) {
@@ -63,19 +62,9 @@ export function writeProjectTempo(
     const at = encodedBeats.get(sample.at.toFraction());
     return at ? [{...sample,at}] : [];
   }) : authored;
-  if (missing) {
-    const positions = tempoPositions(index,clock,missing,preferredPart);
-    bindSourceControls(index,clock,positions.time, samples.map(sample => ({at:sample.at,period:tempoPeriod(sample.bpm)})),retained);
-    writeTempoSamples(clock,samples,glyphs,positions.locate);
-    return;
-  }
-  writeTempoSamples(clock, samples, glyphs, sample => {
-    const point = locate(sample.at), part = point.partId ?? index.view.parts[0]!.id;
-    const target = clock.locate(part, point.at, point.at.equals(clock.scoreEnd) ? 'end' : 'start');
-    if (target.kind !== 'measure')
-      throw new ScoreError('invalid-edit', 'Choose a tempo position within the written project.');
-    return target;
-  });
+  const positions = tempoPositions(index,clock,missing,preferredPart);
+  bindSourceControls(index,clock,positions.time, samples.map(sample => ({at:sample.at,period:tempoPeriod(sample.bpm)})),retained);
+  writeTempoSamples(clock,samples,glyphs,positions.locate);
 }
 
 type Sample = TempoSample | { at:Fraction; bpm:number; visible:false };

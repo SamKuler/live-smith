@@ -21,7 +21,7 @@ export function inspectScoreStaffTuning(owner: ScoreOwnerDocument, position: Sco
   let native = displayed, index: TuningIndex, pitchView: ScorePitchView;
   if (owner.version === 3 && sourceId === undefined) {
     const layout = layoutId === undefined ? undefined : scoreLayoutContext(owner, layoutId, scope.pitchView);
-    const project = layout?.project ?? projectNotation(owner, 'stable', false, scope.pitchView);
+    const project = layout?.project ?? projectNotation(owner, scope.pitchView);
     pitchView = layout?.view.pitchView ?? project.view.pitchView;
     native = projectDeclarationPosition(displayed, project.measures, (id, occurrence) => {
       const part = project.resolve(id, occurrence);

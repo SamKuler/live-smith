@@ -1,4 +1,4 @@
-import { matchesLegacyLeafTitle, scoreSummaryTitle, serializeScoreDocument } from './score-content.js';
+import { scoreSummaryTitle, serializeScoreDocument } from './score-content.js';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { isAbsolute } from 'node:path';
@@ -154,7 +154,6 @@ async function readRetainedScoreDocument(directory: string, key: string, artifac
   const document = snapshotScoreOwner(parsed);
   const { original: _original, originalManifest: _manifest, ...expected } = scoreArtifactSummary(artifact);
   const actual = summary(document);
-  if (actual.title !== expected.title && matchesLegacyLeafTitle(document, expected.title)) actual.title = expected.title;
   if (!isDeepStrictEqual(actual, expected)) throw new ScoreArtifactStorageError();
   return document;
 }
@@ -311,13 +310,11 @@ export async function publishScoreDraftVersion(directory: string | undefined, se
     if (last) {
       await validateBase(directory, sessionId, last);
       const existing = await metadata(directory, sessionId, last.id);
-      if (existing && last.documentRevision === snapshot.document.revision) {
-        const retained = await readRetainedScoreMaterial(directory, keys(sessionId, last.id), existing, options.signal);
-        // Compare admitted documents while immutable bytes retain their original content identity.
-        if (isDeepStrictEqual(retained.document, snapshot.document) && isDeepStrictEqual(draft.summary.original, existing.original) && isDeepStrictEqual(draft.summary.originalManifest, existing.originalManifest)) {
-          await verifyScoreDraftOriginal(directory, draft.summary, options);
-          guard(options)(); return existing;
-        }
+      if (existing && existing.sha256 === snapshot.sha256 && existing.documentRevision === snapshot.document.revision &&
+          isDeepStrictEqual(draft.summary.original, existing.original) && isDeepStrictEqual(draft.summary.originalManifest, existing.originalManifest)) {
+        await readRetainedScoreMaterial(directory, keys(sessionId, last.id), existing, options.signal);
+        await verifyScoreDraftOriginal(directory, draft.summary, options);
+        guard(options)(); return existing;
       }
     }
     const pending: ScoreDraftPendingPublication = { id: createStorageId('score'), label: options.label, createdAt: new Date().toISOString(),

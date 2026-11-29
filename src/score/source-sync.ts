@@ -1,6 +1,5 @@
 import { soundTieSourceReader } from './playback-bindings.js';
 import { noteVelocityTargets } from './note-velocity.js';
-import {transactionPerformance} from './performance-groups.js';
 import type { PlaybackRoute } from './mixed-part-route.js';
 import { serializeMusicXml } from './xml.js';
 import { projectedMeterMaps } from './meter-projection.js';
@@ -14,7 +13,7 @@ import type { RetainedNotesObserver } from './retained-note-segments.js';
 import { applyRhythmEdit, isRhythmEdit, type RhythmEffect } from './rhythm-edit.js';
 import { assertUnambiguousTie, indexScoreTies, scoreSustainKeys } from './ties.js';
 import { sourceSpans, type SourceSpan } from './source-spans.js';
-import { ScoreError, type ScoreSourceEdit, type ScoreIntervalEdit, type ScoreNote } from './types.js';
+import { ScoreError, type ScoreSourceEdit, type ScoreIntervalEdit, type ScoreNote, type ScoreDocument, type ScorePitchView, type ScorePerformanceGroup } from './types.js';
 import { insertScoreMeasures, type InsertMeasures, type InsertMeasuresEffect } from './insert-measures.js';
 import { measureTimeline } from './measure-timeline.js';
 
@@ -47,7 +46,8 @@ export interface SourceOperations<Source> extends ArticulationOperations<Source>
 }
 type PerformanceTimeChange = {boundaryBeat:string;durationBeats:string;endBeat?:string};
 interface SourceHandle { groupId: string; value: unknown }
-export interface SourceBackend<Result> extends ArticulationOperations<SourceHandle> {
+interface FinishedSource { group: ScorePerformanceGroup; bindings: ScoreDocument['bindings'] }
+interface SourceBackend extends ArticulationOperations<SourceHandle> {
   groupId: string;
   bindings: Map<string, SourceHandle>;
   create(note: ScoreNote, inherit?: SourceHandle): SourceHandle;
@@ -57,16 +57,16 @@ export interface SourceBackend<Result> extends ArticulationOperations<SourceHand
   rebase(source: SourceHandle, before: SourceSpan, after: SourceSpan): void;
   shiftEndpoints(source: SourceHandle, delta: SourceSpan, before: SourceSpan, after: SourceSpan, controlsMove?:boolean): void;
   insertTime(effect: PerformanceTimeChange): void;
-  finish(bindings: Map<string, SourceHandle>): Result;
+  finish(bindings: Map<string, SourceHandle>): FinishedSource;
 }
-export function sourceBackend<Source, Result>(groupId: string, initial: Map<string, Source[]>, operations: SourceOperations<Source>,
-  finish: (bindings: Map<string, Source[]>) => Result, insertTime: (effect: PerformanceTimeChange) => void = () => {}): SourceBackend<Result> {
+export function sourceBackend<Source>(groupId: string, initial: Map<string, Source>, operations: SourceOperations<Source>,
+  finish: (bindings: Map<string, Source>) => FinishedSource, insertTime: (effect: PerformanceTimeChange) => void = () => {}): SourceBackend {
   const handles = new Map<Source, SourceHandle>();
   const handle = (source: Source): SourceHandle => {
     let value = handles.get(source); if (!value) { value = { groupId, value: source }; handles.set(source, value); } return value;
   };
   return {
-    groupId, bindings: new Map([...initial].flatMap(([id, sources]) => sources.map(source => [id, handle(source)] as const))),
+    groupId, bindings: new Map([...initial].map(([id, source]) => [id, handle(source)])),
     playback: source => operations.playback(source.value as Source),
     endpoints: source => operations.endpoints(source.value as Source),
     rearticulate: (source,span,endpoints) => operations.rearticulate(source.value as Source,span,endpoints),
@@ -77,12 +77,12 @@ export function sourceBackend<Source, Result>(groupId: string, initial: Map<stri
     rebase: (source, before, after) => operations.rebase(source.value as Source, before, after),
     shiftEndpoints: (source, delta, before, after, controlsMove) => operations.shiftEndpoints(source.value as Source, delta, before, after, controlsMove),
     insertTime,
-    finish: bindings => finish(new Map([...bindings].filter(([, source]) => source.groupId === groupId).map(([id, source]) => [id, [source.value as Source]]))),
+    finish: bindings => finish(new Map([...bindings].filter(([, source]) => source.groupId === groupId).map(([id, source]) => [id, source.value as Source]))),
   };
 }
 
 /** Apply each notation edit once and distribute its effects to the owning sources. */
-export function createSourceScoreTransaction<Result extends import('./types.js').MidiScoreBacking | import('./types.js').ClipScoreBacking>(backends: SourceBackend<Result>[], defaults: ReadonlyMap<string, string>, meterProjections?:import('./types.js').ScoreDocumentV2['meterProjections'],pitchView?:import('./types.js').ScorePitchView, groups:readonly import('./types.js').ScorePerformanceGroup[] = [], review?:import('./review-comments.js').NativeReviewChange) {
+export function createSourceScoreTransaction(backends: SourceBackend[], defaults: ReadonlyMap<string, string>, meterProjections?:ScoreDocument['meterProjections'],pitchView?:ScorePitchView, groups:readonly ScorePerformanceGroup[] = [], review?:import('./review-comments.js').NativeReviewChange) {
   const byGroup = new Map(backends.map(backend => [backend.groupId, backend]));
   const bindings = new Map(backends.flatMap(backend => [...backend.bindings]));
   const active = new Set(bindings.values());
@@ -113,7 +113,7 @@ export function createSourceScoreTransaction<Result extends import('./types.js')
   function createFromNotation(index:ReturnType<typeof indexMusicXml>,ids:readonly string[],inherited?:SourceHandle) {
     const first=index.notes.get(ids[0]!)!.view;
     if (first.kind !== 'pitched') return;
-    const local=sourceSpans(ids.map(noteId=>({noteId,sourceIds:['new']})),index).get('new')!;
+    const local=sourceSpans(ids.map(noteId=>({noteId,sourceId:'new'})),index).get('new')!;
     if(inherited)return create({...first,at:local.start,duration:new Fraction(local.end).sub(local.start).toFraction()},inherited);
     if(!defaults.has(first.partId))return undefined;
     const shared=sharedSpan(index,ids,measureTimeline(index));
@@ -135,7 +135,7 @@ export function createSourceScoreTransaction<Result extends import('./types.js')
     };
     const beforeClock=measureTimeline(index);
     const beforeBindings=new Map([...active].map(source=>[source,[...bindings].filter(([,value])=>value===source).map(([id])=>id)]));
-    const beforeSpans=new Map([...beforeBindings].map(([source,ids])=>[source,{local:sourceSpans(ids.map(noteId=>({noteId,sourceIds:['source']})),index).get('source')!,shared:sharedSpan(index,ids,beforeClock)}]));
+    const beforeSpans=new Map([...beforeBindings].map(([source,ids])=>[source,{local:sourceSpans(ids.map(noteId=>({noteId,sourceId:'source'})),index).get('source')!,shared:sharedSpan(index,ids,beforeClock)}]));
     const effect = mutate(allPeers), after = indexMusicXml(document),afterClock=measureTimeline(after);
     for(const segment of effect.sourceSegments??[]){const source=bindings.get(segment.originalId);if(source)bindings.set(segment.noteId,source);}
     const reshaped=new Set<SourceHandle>();
@@ -187,14 +187,17 @@ export function createSourceScoreTransaction<Result extends import('./types.js')
     reconcile(document); prune();
     for(const source of active)if(!reshaped.has(source)) {
       const old=beforeSpans.get(source);if(!old)continue;
-      const ids=[...bindings].filter(([,value])=>value===source).map(([noteId])=>({noteId,sourceIds:['source']}));
+      const ids=[...bindings].filter(([,value])=>value===source).map(([noteId])=>({noteId,sourceId:'source'}));
       const current=sourceSpans(ids,after).get('source');if(current)byGroup.get(source.groupId)!.rebase(source,old.local,current);
     }
     const {verifyPlayback, ...completed} = effect;
     verifyPlayback?.();
     return completed;
   }
-  function currentPerformance() { return transactionPerformance(groups,backends.map(backend=>backend.finish(bindings))); }
+  function currentPerformance() {
+    const results = backends.map(backend => backend.finish(bindings));
+    return { groups: results.map(result => result.group), bindings: results.flatMap(result => result.bindings) };
+  }
   function recordedPlayback(id:string) {
     const source=bindings.get(id);
     return source && byGroup.get(source.groupId)!.playback(source);
@@ -235,7 +238,7 @@ export function createSourceScoreTransaction<Result extends import('./types.js')
         if (head.ids.length===ids.length && head.ids.every((id,i)=>id===ids[i])) continue;
         for (const id of ids) assertUnambiguousTie(groups,id);
         if (ids.some(id=>originals.get(bindings.get(id)!)!.endpoints.port!==head.endpoints.port)) throw new ScoreError('invalid-edit','A sounding tie requires one MIDI port.');
-        const span=sourceSpans(ids.map(noteId=>({noteId,sourceIds:['tie']})),after).get('tie')!;
+        const span=sourceSpans(ids.map(noteId=>({noteId,sourceId:'tie'})),after).get('tie')!;
         const shared=sharedSpan(after,ids,clock);
         const backend=byGroup.get(attack.groupId)!;
         const retainAttack=head.ids[0]===first, retainRelease=tail.ids.at(-1)===last;
@@ -254,7 +257,7 @@ export function createSourceScoreTransaction<Result extends import('./types.js')
     insertMeasures(document: Document, edit: InsertMeasures): InsertMeasuresEffect {
       const beforeIndex=indexMusicXml(document), timeline=measureTimeline(beforeIndex), drumTies=captureStructuralDrumTies(beforeIndex);
       const ids=new Map([...active].map((source,i)=>[source,String(i)]));
-      const sourceBindings=()=>[...bindings].map(([noteId,source])=>({noteId,sourceIds:[ids.get(source)!]}));
+      const sourceBindings=()=>[...bindings].map(([noteId,source])=>({noteId,sourceId:ids.get(source)!}));
       const before=sourceSpans(sourceBindings(),beforeIndex);
       const shared=new Map<string,SourceSpan>();
       for(const [noteId,source] of bindings) {
@@ -285,7 +288,7 @@ export function createSourceScoreTransaction<Result extends import('./types.js')
           const ids=groups.get(source)??[];
           ids.push(noteId);groups.set(source,ids);
         }
-        const local=sourceSpans([...bindings].map(([noteId,source])=>({noteId,sourceIds:[sourceIds.get(source)!]})),index);
+        const local=sourceSpans([...bindings].map(([noteId,source])=>({noteId,sourceId:sourceIds.get(source)!})),index);
         return new Map([...groups].map(([source,ids])=>[source,{local:local.get(sourceIds.get(source)!)!,shared:sharedSpan(index,ids,timeline)}]));
       };
       const previous=capture(before,clock), drumTies=captureStructuralDrumTies(before);
@@ -349,7 +352,7 @@ export function createSourceScoreTransaction<Result extends import('./types.js')
     structure(document: Document, mutate: (bound: ReadonlyMap<string, string>) => void | import('./measure-structure.js').MeasureSegment[]) {
       const beforeIndex = indexMusicXml(document);
       const ids = new Map([...active].map((source, i) => [source, String(i)]));
-      const sourceBindings = () => [...bindings].map(([noteId, source]) => ({ noteId, sourceIds: [ids.get(source)!] }));
+      const sourceBindings = () => [...bindings].map(([noteId, source]) => ({ noteId, sourceId: ids.get(source)! }));
       const before = sourceSpans(sourceBindings(), beforeIndex);
       const drumTies = captureStructuralDrumTies(beforeIndex);
       const segments=mutate(new Map([...bindings].map(([noteId, source]) => [noteId, source.groupId])));
@@ -363,6 +366,6 @@ export function createSourceScoreTransaction<Result extends import('./types.js')
         if (old && next) byGroup.get(source.groupId)!.rebase(source, old, next);
       }
     },
-    finish() { return backends.map(backend => backend.finish(bindings)); },
+    finish: currentPerformance,
   };
 }

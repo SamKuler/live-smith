@@ -603,7 +603,7 @@ test('review comment comparison displays both texts and opens the requested hist
     const pair={sessionId:'session-1',artifactRef:revised.ref.id,baseArtifactRef:original.ref.id,version:2,baseVersion:1};
     if(path==='/score-artifact-diff-location'){
       if(!held){held=init?.signal;started.resolve();await gate.promise;}
-      return {ok:true,json:async()=>({...pair,side:'before',target:req.target,comment:historical,document:{...document,reviewCommentViews:[historical]}})};
+      return {ok:true,json:async()=>({...pair,side:'before',target:req.target,comment:historical,document:{...scoreDocumentView(document),reviewCommentViews:[historical]}})};
     }
     if(req.scope!=='review-comments')return {ok:true,json:async()=>({...pair,...await compareScoreVersions(document,document,{limit:8})})};
     return {ok:true,json:async()=>({...pair,scope:'review-comments',offset:0,limit:8,total:1,counts:{added:0,removed:0,modified:1,unchanged:0},rows:[{kind:'modified',before:old,after:current}]})};

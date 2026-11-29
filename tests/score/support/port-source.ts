@@ -1,7 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { writeMidi } from 'midi-file';
 import { performanceNotes, type MidiPerformanceState } from '../../../src/score/midi-performance.js';
-import { scorePerformanceView } from '../../../src/score/performance-groups.js';
 import type { ScoreDocument } from '../../../src/score/types.js';
 
 export function portSourceBytes(): Uint8Array {
@@ -21,7 +20,7 @@ export function portSourceBytes(): Uint8Array {
 }
 
 export function midiPerformance(document: ScoreDocument): MidiPerformanceState {
-  const group = scorePerformanceView(document).groups.find(group => group.kind === 'midi');
+  const group = structuredClone(document).groups.find(group => group.kind === 'midi');
   if (!group || group.kind !== 'midi') throw new Error('Missing MIDI source');
   return group.performance;
 }

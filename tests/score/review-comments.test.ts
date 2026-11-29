@@ -8,7 +8,6 @@ import { createScoreOwnerEditor } from '../../src/score/editor.js';
 import { importScoreDocument,inspectScoreDocument } from '../../src/score/document.js';
 import { importPortableScore, importPortableScoreWithView, exportScoreOwnerXml, projectFromLeaf, appendScoreSource, publishedScoreView, type ScoreOwnerDocument } from '../../src/score/project.js';
 import { parseMusicXml,serializeMusicXml, SCORE_PROJECT_FIELD,SCORE_NOTATION_FIELD,SCORE_PERFORMANCE_FIELD } from '../../src/score/xml.js';
-import { scorePerformanceView } from '../../src/score/performance-groups.js';
 import { compressMusicXml } from '../../src/score/mxl-export.js';
 import { importScoreFile } from '../../src/score/files.js';
 import { exportScoreMidi } from '../../src/score/midi-export.js';
@@ -52,8 +51,8 @@ test('review transactions preserve written members, Unicode, history, time posit
 });
 
 test('music-equivalent head replacement commits detached comments once and reports the actual Live source change',async()=>{
-  for(const mode of ['v1','v2','source','project'] as const)for(const step of ['G','F'] as const){
-    const native=leaf(),owner=mode==='v1'?native:mode==='v2'?scorePerformanceView(native):projectFromLeaf(native,{currentSourceId:'keys'});
+  for(const mode of ['leaf','source','project'] as const)for(const step of ['G','F'] as const){
+    const native=leaf(),owner=mode==='leaf'?native:projectFromLeaf(native,{currentSourceId:'keys'});
     const editor=await createScoreOwnerEditor(owner),changes:boolean[]=[];
     const work={...(mode==='source'?{sourceId:'keys'}:{}),revisionAccepted:(_revision:number,changed:boolean)=>changes.push(changed)};
     const head=mode==='project'&&owner.version===3?projectNotation(owner).displayId(owner.occurrences[0]!.id,'c')!:'c';
@@ -262,7 +261,7 @@ test('full XML and MXL round-trip each owner carrier, detached fallback and dama
   const added=await editor.apply([add('相談 <&>\n🎵',note('b'))],0);
   const saved=await editor.apply([{type:'update-review-comment',commentId:added.createdCommentIds![0]!,resolution:'resolved'}],1);
   if(saved.document.version===3)assert.fail();
-  const owners=[saved.document,scorePerformanceView(saved.document),projectFromLeaf(saved.document)];
+  const owners=[saved.document,{ ...saved.document, meterPlayback:'primary-part' as const },projectFromLeaf(saved.document)];
   for(const [i,owner] of owners.entries()){
     const xml=exportScoreOwnerXml(owner), parsed=parseMusicXml(xml,true);
     const field=[...Array.from(parsed.getElementsByTagName('miscellaneous-field'))].find(f=>f.getAttribute('name')===[SCORE_NOTATION_FIELD,SCORE_PERFORMANCE_FIELD,SCORE_PROJECT_FIELD][i])!;
@@ -283,7 +282,7 @@ test('full XML and MXL round-trip each owner carrier, detached fallback and dama
     const external=serializeMusicXml(declaration);
     for(const standard of [importScoreDocument(external),importScoreFile(Buffer.from(compressMusicXml(Buffer.from(external))),'external.mxl')]){
       const restored=importPortableScore(standard);
-      assert.equal(restored.version,1);assert.equal(restored.reviewComments?.[0]?.text,owner.reviewComments![0]!.text);
+      assert.equal(restored.version,2);assert.equal(restored.reviewComments?.[0]?.text,owner.reviewComments![0]!.text);
       assert.equal(restored.reviewComments?.[0]?.anchors[0]?.kind,'detached');assert.equal(restored.reviewComments?.[0]?.resolution,'resolved');
     }
     const damaged={...payload,reviewComments:payload.reviewComments.map((c:object)=>({...c,resolution:'done'}))};
@@ -297,10 +296,10 @@ test('full XML and MXL round-trip each owner carrier, detached fallback and dama
   assert.equal(importPortableScore(importScoreDocument(exportScoreOwnerXml(owner,'keys'))).reviewComments,undefined);
 });
 
-for(const version of [1,2,3] as const)test('review resolution is canonical, undoable and silent in owner v'+version,async()=>{
-  const native=leaf(),owner=version===1?native:version===2?scorePerformanceView(native):projectFromLeaf(native,{currentSourceId:'keys'});
+for(const scope of ['leaf','source'] as const)test('review resolution is canonical, undoable and silent in a '+scope,async()=>{
+  const native=leaf(),owner=scope==='leaf'?native:projectFromLeaf(native,{currentSourceId:'keys'});
   const editor=await createScoreOwnerEditor(owner),accepted:boolean[]=[];
-  const work={...(version===3?{sourceId:'keys'}:{}),revisionAccepted:(_revision:number,changed:boolean)=>accepted.push(changed)};
+  const work={...(scope==='source'?{sourceId:'keys'}:{}),revisionAccepted:(_revision:number,changed:boolean)=>accepted.push(changed)};
   const originalMidi=await exportScoreMidi(owner);
   const first=await editor.apply([add('Listen together',note('b'))],0,work),id=first.createdCommentIds![0]!;
   assert.equal(marker(editor,id,work.sourceId).resolution,'open');

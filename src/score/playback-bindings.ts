@@ -2,7 +2,7 @@ import { boundPartChannels } from './playback-instruments.js';
 import { noteVelocityValue } from './playback-note.js';
 import { uiMessage } from '../i18n/ui-message.js';
 import type { IndexedScoreNote, indexMusicXml } from './index.js';
-import { ScoreError, type ScoreDocumentV2, type ScorePerformanceGroup, type SoundTieSource } from './types.js';
+import { ScoreError, type ScoreDocument, type ScorePerformanceGroup, type SoundTieSource } from './types.js';
 
 /** Written fragments of a captured note can disagree about its playback role. */
 export class PlaybackBindingError extends ScoreError {
@@ -25,7 +25,7 @@ export type PlaybackBindings = ReadonlyMap<string, PlaybackBinding>;
 export const playbackBindingKey = (groupId: string, sourceId: string): string => JSON.stringify([groupId, sourceId]);
 
 /** Gather written fragments by their recording identity before resolving playback roles. */
-export function playbackBindingMembers(bindings: ScoreDocumentV2['bindings'], index: ReturnType<typeof indexMusicXml>) {
+export function playbackBindingMembers(bindings: ScoreDocument['bindings'], index: ReturnType<typeof indexMusicXml>) {
   const groups = new Map<string,{ notes: IndexedScoreNote[]; sourceId: string }>();
   for (const {noteId, source} of bindings) {
     const key = playbackBindingKey(source.groupId, source.sourceId);
@@ -37,7 +37,7 @@ export function playbackBindingMembers(bindings: ScoreDocumentV2['bindings'], in
 }
 
 /** A bound source has one playback state for its complete duration and retains its recorded data. */
-export function indexPlaybackBindings(bindings: ScoreDocumentV2['bindings'], index: ReturnType<typeof indexMusicXml>): PlaybackBindings {
+export function indexPlaybackBindings(bindings: ScoreDocument['bindings'], index: ReturnType<typeof indexMusicXml>): PlaybackBindings {
   return new Map([...playbackBindingMembers(bindings,index)].map(([key,{notes,sourceId}])=>[key,playbackBinding(notes,sourceId)]));
 }
 

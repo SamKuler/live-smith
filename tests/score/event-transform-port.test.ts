@@ -41,7 +41,7 @@ test('continuous moves, copying, deletion and reopening preserve route history w
   const note = inspectScoreDocument(initial).notes.find(note => note.midiPitch === 60)!;
   let editor = await createScoreEditor(initial);
   const crossing = (await editor.apply(parseScoreEdits([transform(note.id, note.partId, '7/4')]), 0)).document;
-  assert.equal(midiPerformance(crossing).version, 2);
+
   const reopened = snapshotScoreDocument(JSON.parse(JSON.stringify(crossing)));
   assert.deepEqual(reopened, crossing); editor = await createScoreEditor(reopened);
   const controls = midiPerformance(initial).tracks[0]!.events.filter(event => event.kind !== 'channel');
@@ -49,7 +49,7 @@ test('continuous moves, copying, deletion and reopening preserve route history w
   for (const [at, port] of [['2', 4], ['3/2', 3], ['3', 4], ['7/4', 3]] as const) {
     const result = (await editor.apply(parseScoreEdits([transform(note.id, note.partId, at)]), editor.snapshot().revision)).document;
     assert.equal(noteValues(parseMidiPerformance(await exportScoreMidi(result))).find(value => value.pitch === 60)!.port, port);
-    assert.equal(midiPerformance(result).version, 2);
+
     assert.deepEqual(midiPerformance(result).tracks[0]!.events.filter(event => event.kind !== 'channel'), controls);
     assert.equal(midiPerformance(result).tracks[0]!.events.length, midiPerformance(initial).tracks[0]!.events.length);
     snapshots.push(result);
@@ -84,20 +84,20 @@ for (const scenario of ['insert-move', 'move-insert', 'insert-insert-move', 'mov
     const noteOut = noteValues(parseMidiPerformance(await exportScoreMidi(result))).find(value => value.pitch === 60)!;
     const start = scenario === 'insert-insert-move' ? 4680 : scenario === 'move-insert-return' ? 1920 : scenario === 'insert-return-origin' ? 0 : 2760;
     assert.deepEqual([noteOut.startTick, noteOut.endTick, noteOut.port, noteOut.velocity, noteOut.releaseVelocity], [start, start + 240, scenario === 'insert-return-origin' ? 0 : 3, 91, 37]);
-    assert.equal(midiPerformance(result).version, scenario === 'move-insert-return' || scenario === 'insert-return-origin' ? 1 : 2);
+
     assert.deepEqual(await editor.undo(result.revision), { ...initial, revision: 2 });
     assert.deepEqual(await editor.redo(2), { ...result, revision: 3 });
   });
 }
 
-test('structural shifts of existing v2 notes keep their paired port across repeated insertions and later moves', async () => {
+test('structural shifts of existing notes keep their paired port across repeated insertions and later moves', async () => {
   const initial = (await importMidiScore(portSourceBytes(), { title: 'Ports', grid: '1/16' })).document;
   const note = inspectScoreDocument(initial).notes.find(note => note.midiPitch === 60)!;
   const editor = await createScoreEditor(initial);
   await editor.apply(parseScoreEdits([transform(note.id, note.partId, '7/4')]), 0);
   for (let i = 1; i <= 2; i++) {
     const result = (await editor.apply([{ type: 'insert-measures', partId: note.partId, staff: 1, beforeMeasureIndex: 0, count: 1 }], editor.snapshot().revision)).document;
-    assert.equal(midiPerformance(result).version, 2);
+
     const played = noteValues(parseMidiPerformance(await exportScoreMidi(result))).find(value => value.pitch === 60)!;
     assert.deepEqual([played.startTick, played.endTick, played.port], [840 + 1920 * i, 1080 + 1920 * i, 3]);
   }
@@ -105,7 +105,7 @@ test('structural shifts of existing v2 notes keep their paired port across repea
   assert.equal(noteValues(parseMidiPerformance(await exportScoreMidi(moved))).find(value => value.pitch === 60)!.port, 4);
 });
 
-test('clipboard fragments from v2 sources use destination controls and remain editable after pasting', async () => {
+test('clipboard fragments from recorded sources use destination controls and remain editable after pasting', async () => {
   const initial = (await importMidiScore(portSourceBytes(), { title: 'Ports', grid: '1/16' })).document;
   const note = inspectScoreDocument(initial).notes.find(note => note.midiPitch === 60)!;
   const editor = await createScoreEditor(initial);

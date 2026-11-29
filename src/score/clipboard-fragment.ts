@@ -6,7 +6,6 @@ import { prepareTransformXml } from './event-transform-xml.js';
 import { assignedTupletStartId } from './rhythm-tuplets.js';
 import { resolveTransformSelection } from './event-transform-plan.js';
 import { indexMusicXml, scoreSourceTitle } from './index.js';
-import { scorePerformanceView } from './performance-groups.js';
 import { performanceNotes } from './midi-performance.js';
 import { snapshotScoreDocument } from './snapshot.js';
 import { child, childElements, childText, orderedChild, parseMusicXml, replaceText } from './xml.js';
@@ -20,7 +19,7 @@ import { ScoreError, type ScoreDocument } from './types.js';
 /** Expand logical events against the same source identities used for edits. */
 export function selectScoreClipboard(document: ScoreDocument, noteIds: readonly string[], anchorNoteId: string) {
   if (!Array.isArray(noteIds) || !noteIds.length || noteIds.length > 4096 || noteIds.some(id => typeof id !== 'string' || !id) || typeof anchorNoteId !== 'string' || !anchorNoteId) throw new ScoreError('invalid-edit', 'Choose up to 4096 score events.');
-  const source = scorePerformanceView(snapshotScoreDocument(document));
+  const source = snapshotScoreDocument(document);
   const xml = parseMusicXml(source.xml), index = indexMusicXml(xml);
   const bound = new Map(source.bindings.map(binding => [binding.noteId, binding.source]));
   const peers = (id: string) => {

@@ -16,7 +16,7 @@ import { performanceNotes } from '../../src/score/midi-performance.js';
 import { importClipScore } from '../../src/score/clip-source.js';
 import { appendScoreSource } from '../../src/score/project.js';
 import type { ScoreEdit, ScorePosition } from '../../src/score/types.js';
-import { midiBacking, clipBacking } from './support/performance.js';
+import { midiGroup, clipGroup } from './support/performance.js';
 
 const position = { partId: 'P', voice: 'upper', staff: 1, measureIndex: 0, offset: '1' };
 type Entry = Extract<ScoreEdit, { type: 'insert-event' }>;
@@ -263,8 +263,8 @@ test('split source MIDI retains raw outer ticks, port, channel, event identity, 
   const result = await (
     await createScoreEditor(document)
   ).apply([insert({ ...position, partId: n.partId, voice: n.voice }, { kind: 'rest' })], 0);
-  const before = performanceNotes(midiBacking(document).performance),
-    after = performanceNotes(midiBacking(result.document).performance);
+  const before = performanceNotes(midiGroup(document).performance),
+    after = performanceNotes(midiGroup(result.document).performance);
   assert.equal(after[0]!.id, before[0]!.id);
   assert.deepEqual(
     after.map((n) => [n.startTick, n.endTick, n.port, n.channel, n.velocity, n.releaseVelocity]),
@@ -305,7 +305,7 @@ test('Clip reattack keeps expressive source properties and exact exposed endpoin
   const result = await (
     await createScoreEditor(document)
   ).apply([insert({ ...position, partId: n.partId, voice: n.voice }, { kind: 'rest' })], 0);
-  const sources = clipBacking(result.document).sources;
+  const sources = clipGroup(result.document).sources;
   assert.deepEqual(
     sources.map(({ id, ...source }) => source),
     [
@@ -313,7 +313,7 @@ test('Clip reattack keeps expressive source properties and exact exposed endpoin
       { ...record, startTime: 2, duration: 2.05 },
     ]
   );
-  assert.equal(sources[0]!.id, clipBacking(document).sources[0]!.id);
+  assert.equal(sources[0]!.id, clipGroup(document).sources[0]!.id);
   assert.notEqual(sources[1]!.id, sources[0]!.id);
   assert.equal(
     parseMidi(await exportScoreMidi(result.document))
@@ -588,7 +588,7 @@ test('overwriting one double-note tremolo endpoint restores its partner to its i
 test('TAB entry can reuse its overwritten string and still respects an overlapping string in another voice', async () => {
   const original = createScoreDocument({
     title: 'Guitar',
-    parts: [{ id: 'P', name: 'Guitar', clef: 'tab' }],
+    parts: [{ id: 'P', name: 'Guitar', presetId: 'guitar-tab' }],
     measures: 1,
     meter: { beats: 4, beatType: 4 },
   });
@@ -795,16 +795,16 @@ test('Clip entry on alternating staves rearticulates the untouched middle segmen
     ...insert({ ...position, partId: root.partId, voice: root.voice }, { kind: 'rest' }),
     duration: { value: 'whole', dots: 0 },
   }], 0);
-  const backing = clipBacking(result.document), printed = parseMusicXml(result.document.xml);
+  const backing = clipGroup(result.document), printed = parseMusicXml(result.document.xml);
   const played = [...backing.sources].sort((a,b) => a.startTime - b.startTime);
   assert.deepEqual(played.map(({ id, ...source }) => source), [
     { ...record, duration: 0.9375 }, { ...record, startTime: 2, duration: 2 }, { ...record, startTime: 5, duration: 2.9375 },
   ]);
-  assert.equal(played[0]!.id, clipBacking(before).sources[0]!.id);
+  assert.equal(played[0]!.id, clipGroup(before).sources[0]!.id);
   assert.equal(new Set(played.map(source => source.id)).size, 3);
   for (const [index, segment] of [[1, oldNotes[1]!], [2, oldNotes[3]!]] as const) {
-    const binding = backing.bindings.find(b => b.noteId === segment.id)!;
-    assert.deepEqual(binding.sourceIds, [played[index]!.id]);
+    const binding = result.document.bindings.find(b => b.noteId === segment.id)!;
+    assert.deepEqual(binding.source.sourceId, played[index]!.id);
     assert.equal(printed.getElementById(segment.id)!.getAttribute('color'), '#345678');
   }
   assert.deepEqual(await editor.undo(1), { ...before, revision: 2 });
@@ -861,14 +861,14 @@ test('retained tails are respelled for their onset transposition and still expor
         .flatMap((e) => (e.type === 'noteOn' ? [e.noteNumber] : [])),
       [60, 60]
     );
-    if (doc.midi)
+    if (doc.groups.some(group=>group.kind==='midi'))
       assert.deepEqual(
-        performanceNotes(midiBacking(result.document).performance).map((n) => n.pitch),
+        performanceNotes(midiGroup(result.document).performance).map((n) => n.pitch),
         [60, 60]
       );
-    if (doc.clipSource)
+    if (doc.groups.some(group=>group.kind==='clip'))
       assert.deepEqual(
-        clipBacking(result.document).sources.map((n) => n.pitch),
+        clipGroup(result.document).sources.map((n) => n.pitch),
         [60, 60]
       );
   }

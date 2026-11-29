@@ -9,7 +9,6 @@ import { scoreWorkspaceState } from '../../../src/score/workspace-state.js';
 import { appendScoreSource, scoreOwnerStructure, type ScoreOwnerDocument } from '../../../src/score/project.js';
 import type { ToolScoreState, ToolScoreUpdate } from '../../../src/tools/score-contract.js';
 import type { ScoreCanvasInteractions } from '../../../src/ui/client/score/workspace.js';
-import { scorePerformanceView } from '../../../src/score/performance-groups.js';
 import type { ScoreEdit, ScoreOwnerEdit, ScorePitchView } from '../../../src/score/types.js';
 import type { exportToolEditor } from '../../../src/ui/client/tool-editor-export.js';
 import {measureExcerptXml} from '../../../src/score/measure-excerpt.js';
@@ -33,7 +32,7 @@ async function harness(t: test.TestContext, twoParts = false) {
   const dom = new JSDOM('<!doctype html><body></body>', { runScripts: 'outside-only' });
   dom.window.eval(bundle + '\nglobalThis.createCarrier = Carrier.createToolScoreEditor;');
   const create = (dom.window as unknown as { createCarrier: typeof createToolScoreEditor }).createCarrier;
-  const editor = await createScoreEditor(createScoreDocument({ title: 'Carrier', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }, ...(twoParts ? [{ id: 'P2', name: 'Violin', clef: 'treble' as const }] : [])], measures: 2, meter: { beats: 4, beatType: 4 } }));
+  const editor = await createScoreEditor(createScoreDocument({ title: 'Carrier', parts: [{ id: 'P1', name: 'Piano', presetId: 'treble-staff' }, ...(twoParts ? [{ id: 'P2', name: 'Violin', presetId: 'treble-staff' as const }] : [])], measures: 2, meter: { beats: 4, beatType: 4 } }));
   const original = inspectScoreDocument(editor.snapshot()).notes[0]!.id; await editor.apply([{ type: 'set-pitch', noteId: original, pitch: { step: 'C', octave: 4 } }], 0);
   let sequence = 0, gate: Promise<void> | undefined; const calls: string[] = [];
   const snapshot = () => ({ editorId: 'e', draftId: 'd', sequence: sequence++, workspace: { document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo }, saveState: 'unsaved' as const });
@@ -70,7 +69,7 @@ test('the embedded note property writes the selected attack through the shared s
 
 test('embedded editor submits the supplied layout when editing a comment', async t => {
   const { carrier, editor, original } = await harness(t);
-  const edits: ScoreOwnerEdit[] = [{ type: 'add-review-comment', text: 'Entrance', target: [{ kind: 'note', noteId: original }] }];
+  const edits: Extract<ScoreOwnerEdit, {type: 'add-review-comment'}>[] = [{ type: 'add-review-comment', text: 'Entrance', target: [{ kind: 'note', noteId: original }] }];
   const before = editor.snapshot();
   await assert.rejects(carrier.handle.edit(edits, before.revision, undefined, undefined, ''), /layout/i);
   assert.deepEqual(editor.snapshot(), before);
@@ -265,7 +264,7 @@ test('tool editor accepts a cancelled delete part without feedback and keeps sur
 test('embedded score arrangement and SDK commands crop an occurrence and independently route a grabbed engraving fragment', async t => {
   const source = importScoreDocument('<score-partwise><part-list><score-part id="P"><part-name>Piano</part-name></score-part></part-list><part id="P"><measure number="1"><attributes><divisions>2</divisions></attributes><forward><duration>6</duration></forward><note id="head"><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration></note><forward><duration>6</duration></forward></measure></part></score-partwise>');
   const editor = await createScoreOwnerEditor({ format:'score-project',version:3,revision:0,title:'Cuts',
-    sources:[{id:'s',document:scorePerformanceView(source)}],occurrences:[{id:'o',sourceId:'s'}] });
+    sources:[{id:'s',document:source}],occurrences:[{id:'o',sourceId:'s'}] });
   const dom = new JSDOM('<!doctype html><body></body>', { runScripts:'outside-only' });
   dom.window.eval(bundle + '\nglobalThis.createCarrier = Carrier.createToolScoreEditor;');
   const create = (dom.window as unknown as { createCarrier:typeof createToolScoreEditor }).createCarrier;
@@ -345,7 +344,7 @@ test('embedded screen entry sends the normal score edits and restores score hist
   assert.deepEqual(pitched(), [['0', 62], ['1', 60], ['2', 60]]);
 });
 
-const screenScore = () => createScoreDocument({ title: 'Screen carrier', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }],
+const screenScore = () => createScoreDocument({ title: 'Screen carrier', parts: [{ id: 'P1', name: 'Piano', presetId: 'treble-staff' }],
   measures: 2, meter: { beats: 4, beatType: 4 } });
 
 async function screenCarrier(t: test.TestContext, score: ScoreOwnerDocument) {

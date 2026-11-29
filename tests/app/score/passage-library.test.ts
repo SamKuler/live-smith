@@ -25,7 +25,7 @@ import { deleteLibraryMaterial, listLibraryMaterials, MATERIAL_LIBRARY_ROOT, sav
 
 const xml = '<score-partwise xmlns:q="urn:extra"><part-list><score-part id="P"><part-name>Keys</part-name></score-part></part-list><part id="P"><measure><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes><note id="a"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><notations><articulations><accent/></articulations></notations><q:ornament>pearl</q:ornament></note><note id="b"><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type></note></measure></part></score-partwise>';
 const target = { partId: 'K', measureIndex: 0, offset: '1', voice: '1', staff: 1 };
-const destination = () => createScoreDocument({ title: 'Target', parts: [{ id: 'K', name: 'Keys', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+const destination = () => createScoreDocument({ title: 'Target', parts: [{ id: 'K', name: 'Keys', presetId: 'treble-staff' }], measures: 1, meter: { beats: 4, beatType: 4 } });
 
 test('a saved selection crosses Sessions, survives removal of its source and becomes one independent edit', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'score-passage-'));
@@ -235,7 +235,7 @@ test('relative preview events match pasted fractional chord, tie and percussion 
   await createScoreDraft(directory,session.id,{id:'source',document:source});
   const signal=createHostAbortController().signal;
   const saved=await saveLibraryPassage(directory,{sessionId:session.id,projectKey:'set',owner:{kind:'draft',id:'source'},expectedRevision:0,label:'Chord',noteIds:['r','a','c','h'],anchorNoteId:'a',signal,assertCurrent(){}});
-  const destination=createScoreDocument({title:'Target',parts:[{id:'K',name:'Keys',clef:'treble'},{id:'D',presetId:'drum-kit'}],measures:2,meter:{beats:4,beatType:4}});
+  const destination=createScoreDocument({title:'Target',parts:[{id:'K',name:'Keys',presetId: 'treble-staff'},{id:'D',presetId:'drum-kit'}],measures:2,meter:{beats:4,beatType:4}});
   await createScoreDraft(directory,session.id,{id:'destination',document:destination});
   const state=await createScoreWindowState({storageDirectory:directory,sessionId:session.id,projectKey:'set',source:{kind:'draft',id:'destination'}});t.after(()=>state.close());
   const request={draftId:'destination',expectedRevision:0,id:saved.id};
@@ -244,7 +244,7 @@ test('relative preview events match pasted fractional chord, tie and percussion 
   const captured=await readLibraryPassage(directory,saved.id,signal),fragment=parseScoreClipboard(captured);
   const lanes=fragment.lanes.map(lane=>({lane:lane.id,to:{partId:fragment.parts.find(p=>p.id===lane.part)!.name==='Kit'?'D':'K',voice:'1',staff:1}}));
   const pasted=await state.trustedOperate('passage_paste',{...request,target:{partId:'K',measureIndex:0,offset:'1',voice:'1',staff:1},lanes});
-  const notes=projectedPartLanes((await projectScoreNotes(pasted.workspace.document)).notes).flat();
+  const notes=projectedPartLanes((await projectScoreNotes((await readScoreDraft(directory,session.id,'destination')).document)).notes).flat();
   const order=(a:number[],b:number[])=>a[0]!-b[0]!||a[1]!-b[1]!;
   assert.deepEqual(notes.map(n=>[n.pitch,n.startTime,n.duration]).sort(order),preview.events.filter(n=>n.kind!=='rest').map(n=>[n.pitch!,n.startTime,n.duration]).sort(order));
   assert.deepEqual(preview.events.filter(n=>n.kind==='rest').map(n=>[n.startTime,n.duration]),[[0,1]]);

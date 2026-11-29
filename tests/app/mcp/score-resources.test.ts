@@ -36,7 +36,7 @@ test('MCP score and original resources preserve their own review text and bytes'
 });
 test('MCP transfers portable score performance and exact retained original bytes', async t => {
   const h = await fixture(t);
-  const bytes = writeStandardMidi({ durationBeats: 4, tracks: [{ name: 'Piano', channel: 1, notes: [{ pitch: 60, startTime: 0.1, duration: 0.9, velocity: 90 }] }] });
+  const bytes = writeStandardMidi({ midiFile: { version: 1, ticksPerQuarterNote: 960, globalEvents: [] }, durationBeats: 4, tracks: [{ name: 'Piano', channel: 1, notes: [{ pitch: 60, startTime: 0.1, duration: 0.9, velocity: 90 }] }] });
   const { document } = await importMidiScore(bytes, { title: 'Input' });
   const artifact = await saveScoreArtifact(h.directory, h.session.id, { document, label: '主题', source: { kind: 'editor' }, original: { name: 'Input.mid', mediaType: 'audio/midi', bytes } });
   const uri = mcpResourceUri(h.session.id, 'score', artifact.id), originalUri = mcpResourceUri(h.session.id, 'score-original', artifact.id);

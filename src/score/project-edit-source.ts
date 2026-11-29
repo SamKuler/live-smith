@@ -10,9 +10,9 @@ import { cloneJsonValue } from '../model/json-clone.js';
 import { rational } from './rhythm-time.js';
 import { measureKey, measureTimeline, type MeasureTimeline } from './measure-timeline.js';
 import { writtenNoteBeat } from './section-note-beats.js';
-import { ScoreError, type ScoreDocumentV2, type ScorePitchView, type ScoreEdit, type ScoreNoteInput, type WrittenPitch } from './types.js';
+import { ScoreError, type ScoreDocument, type ScorePitchView, type ScoreEdit, type ScoreNoteInput, type WrittenPitch } from './types.js';
 
-export function projectEditSource(document: ScoreDocumentV2, pitchView: ScorePitchView, originalNotation: () => ReturnType<typeof indexMusicXml>, review?:import('./review-comments.js').NativeReviewChange) {
+export function projectEditSource(document: ScoreDocument, pitchView: ScorePitchView, originalNotation: () => ReturnType<typeof indexMusicXml>, review?:import('./review-comments.js').NativeReviewChange) {
   const zero = new Fraction(0), rewrites: RetainedNotes[] = [];
   let rebarred = false;
   const leaf = beginLeafScoreEdits(document,pitchView,{

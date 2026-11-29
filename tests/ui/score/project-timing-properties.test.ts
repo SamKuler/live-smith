@@ -12,7 +12,7 @@ async function harness(t: test.TestContext) {
   const dom = new JSDOM('<!doctype html><body></body>', { runScripts: 'outside-only' });
   dom.window.eval(script + '\nglobalThis.properties = Properties;');
   const properties = (dom.window as unknown as { properties: typeof Properties }).properties;
-  const editor = await createScoreOwnerEditor(createScoreDocument({ title: 'Timing', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], measures: 4, meter: { beats: 4, beatType: 4 } }));
+  const editor = await createScoreOwnerEditor(createScoreDocument({ title: 'Timing', parts: [{ id: 'P1', name: 'Piano', presetId: 'treble-staff' }], measures: 4, meter: { beats: 4, beatType: 4 } }));
   let form: ReturnType<typeof Properties.createProjectTimingProperties>;
   let submitted = Promise.resolve();
   function open(category: Properties.ProjectTimingTarget['kind'], id?: string) {

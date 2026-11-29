@@ -1,4 +1,3 @@
-import { unversionedProjectEnvelope } from './support/portable-project.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseMidi } from 'midi-file';
@@ -12,7 +11,7 @@ import type { ScorePosition } from '../../src/score/types.js';
 
 const position: ScorePosition = {partId:'P',measureIndex:0,offset:'0',voice:'1',staff:1};
 const eighth = {value:'eighth',dots:0} as const;
-const blank = () => createScoreDocument({title:'Tuplet',parts:[{id:'P',name:'Part',clef:'treble'}],measures:1,meter:{beats:4,beatType:4}});
+const blank = () => createScoreDocument({title:'Tuplet',parts:[{id:'P',name:'Part',presetId:'treble-staff'}],measures:1,meter:{beats:4,beatType:4}});
 
 test('creating 3:2 gives the ordinary entry path three exact placeholder slots and independent group identity', async () => {
   const editor = await createScoreEditor(blank());
@@ -75,7 +74,7 @@ test('the same group can hide its bracket, change to 5:4, retain chord heads and
 });
 
 test('5:4 creation and group resize reject occupied rhythm atomically without shifting other voices', async () => {
-  const source=createScoreDocument({title:'Grand',parts:[{id:'P',name:'Part',clef:'grand'}],measures:1,meter:{beats:4,beatType:4}});
+  const source=createScoreDocument({title:'Grand',parts:[{id:'P',name:'Part',presetId:'piano'}],measures:1,meter:{beats:4,beatType:4}});
   const editor=await createScoreEditor(source);
   const lower=inspectScoreDocument(editor.snapshot()).notes.find(note=>note.staff===2)!;
   const created=await editor.apply([{type:'create-tuplet',position,actual:5,normal:4,unit:eighth}],0);
@@ -99,7 +98,7 @@ test('full-score tuplet IDs route back to Clip backing and survive portable Musi
   const resized=await editor.apply([{type:'edit-tuplet',tupletId:id,change:{kind:'ratio',actual:5,normal:4}}],3);
   assert.equal(resized.tupletSelection,id);
   const source=editor.leaf(sourceId);
-  if (source.version!==2 || source.groups[0]?.kind!=='clip') assert.fail();
+  if (source.groups[0]?.kind!=='clip') assert.fail();
   assert.deepEqual(source.groups[0].sources.map(note=>[note.pitch,note.startTime,note.duration,note.velocity,note.releaseVelocity]),[
     [67,3,1,91,42],[60,0,.4,80,64],[62,.4,.4,80,64],
   ]);
@@ -110,7 +109,7 @@ test('full-score tuplet IDs route back to Clip backing and survive portable Musi
 });
 
 test('TAB uses the same exact group cursor and keeps explicit string and fret', async () => {
-  const score=createScoreDocument({title:'Guitar',parts:[{id:'P',name:'Guitar',clef:'tab'}],measures:1,meter:{beats:4,beatType:4}});
+  const score=createScoreDocument({title:'Guitar',parts:[{id:'P',name:'Guitar',presetId:'guitar-tab'}],measures:1,meter:{beats:4,beatType:4}});
   const editor=await createScoreEditor(score);
   let cursor=(await editor.apply([{type:'create-tuplet',position,actual:5,normal:4,unit:eighth}],0)).cursor!;
   for (const [index,fret] of [0,2,4,5,7].entries()) {
@@ -136,19 +135,16 @@ test('ordinary entry fills an existing group while a coincident or crossing brac
   assert.equal(filled.cursor?.offset,'1/3');
 });
 
-test('portable scores admit missing legacy tuplet IDs while preserving explicit IDs and visible edits', async () => {
+test('portable scores preserve tuplet IDs and reconcile pitches against the authored tuplet', async () => {
   const editor=await createScoreEditor(blank());
   const created=await editor.apply([{type:'create-tuplet',position,actual:3,normal:2,unit:eighth}],0);
   await editor.apply([{type:'insert-event',position:created.cursor!,duration:eighth,content:{kind:'chord',notes:[{kind:'pitched',pitch:{step:'C',octave:4}}]}}],1);
   const authored=editor.snapshot().xml.replace(`id="${created.tupletSelection}"`,'id="ls-tuplet-1"');
   const project=appendScoreSource(importScoreDocument(authored),importScoreDocument(authored));
   const starts=(xml:ReturnType<typeof parseMusicXml>)=>Array.from(xml.getElementsByTagName('tuplet')).filter(mark=>mark.getAttribute('type')==='start');
-  const legacy=parseMusicXml(project.sources[0]!.document.xml,true); starts(legacy)[0]!.removeAttribute('id');
-  project.sources[0]!.document.xml=serializeMusicXml(legacy);
-  const portable=parseMusicXml(unversionedProjectEnvelope(exportScoreOwnerXml(project)),true);
-  const [legacyBody,authoredBody]=starts(portable);
-  assert.ok(legacyBody && authoredBody);
-  legacyBody.removeAttribute('id');
+  const portable=parseMusicXml(exportScoreOwnerXml(project),true);
+  const [,authoredBody]=starts(portable);
+  assert.ok(authoredBody);
   const reopen=()=>importPortableScore(importScoreDocument(serializeMusicXml(portable)));
   const restored=reopen(); assert.equal(restored.version,3);
   assert.equal(starts(parseMusicXml(restored.sources[1]!.document.xml,true))[0]!.getAttribute('id'),'ls-tuplet-1');
@@ -159,7 +155,7 @@ test('portable scores admit missing legacy tuplet IDs while preserving explicit 
   assert.equal(inspectScoreDocument(respelled.sources[0]!.document).notes.find(note=>note.pitch)?.pitch?.step,'D');
 
   authoredBody.setAttribute('id','ls-tuplet-2');
-  const externallyMarked=reopen(); assert.equal(externallyMarked.version,1);
+  const externallyMarked=reopen(); assert.equal(externallyMarked.version,2);
   assert.ok(parseMusicXml(externallyMarked.xml,true).getElementById('ls-tuplet-2'));
   assert.equal(inspectScoreDocument(externallyMarked).notes.find(note=>note.pitch)?.pitch?.step,'D');
 });

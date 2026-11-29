@@ -2,7 +2,7 @@ import { measureKey, type MeasureTimeline } from './measure-timeline.js';
 import Fraction from 'fraction.js';
 import { shiftedPitch } from './pitch-arithmetic.js';
 import type { Element } from '@xmldom/xmldom';
-import { contextAt, pitchToMidi, soundingPitchFraction, type IndexedScoreMeasure, type IndexedScoreNote, type InstrumentTransposition } from './index.js';
+import { contextAt, soundingPitchFraction, type IndexedScoreMeasure, type IndexedScoreNote, type InstrumentTransposition } from './index.js';
 import { spelled, stepIndex } from './event-transform-pitch.js';
 import type { ScorePitchView, WrittenPitch } from './types.js';
 import { child, childElements, childText } from './xml.js';
@@ -10,27 +10,24 @@ import { child, childElements, childText } from './xml.js';
 export const nativePitchView = (root: Element): ScorePitchView =>
   childElements(root, 'defaults').some(defaults => child(defaults, 'concert-score')) ? 'concert' : 'written';
 export const unison = { chromatic: 0, diatonic: 0 };
-export interface PitchViewInterval { chromatic: number; diatonic: number; historical?: true }
-/** Unversioned portable bodies used Fraction's approximation of numeric pitch coordinates. */
-const historicalShift = (pitch: number, delta: number) => new Fraction(pitch).add(delta).valueOf();
+export interface PitchViewInterval { chromatic: number; diatonic: number }
 const inverse = (value: PitchViewInterval): PitchViewInterval => ({ chromatic: -value.chromatic, diatonic: -value.diatonic });
 export function isOctave(value: InstrumentTransposition) {
   return Number.isInteger(value.chromatic / 12) && (value.diatonic === undefined || value.diatonic === value.chromatic / 12 * 7);
 }
-function interval(source: InstrumentTransposition, target: InstrumentTransposition, fifths: number, historical = false): PitchViewInterval {
-  const chromatic = (historical ? historicalShift : shiftedPitch)(source.chromatic, -target.chromatic);
-  const precision = historical ? {historical: true as const} : {};
+function interval(source: InstrumentTransposition, target: InstrumentTransposition, fifths: number): PitchViewInterval {
+  const chromatic = shiftedPitch(source.chromatic, -target.chromatic);
   if (!chromatic && source.diatonic === target.diatonic) return unison;
   if (source.diatonic !== undefined && target.diatonic !== undefined)
-    return { chromatic, diatonic: source.diatonic - target.diatonic, ...precision };
+    return { chromatic, diatonic: source.diatonic - target.diatonic };
   let diatonic = Math.round(7 * chromatic / 12);
   const result = fifths + 7 * chromatic - 12 * diatonic;
   if (Math.abs(result) > 7) diatonic += Math.round(result / 12);
-  return { chromatic, diatonic, ...precision };
+  return { chromatic, diatonic };
 }
-export function viewInterval(measure: IndexedScoreMeasure, at: Fraction, staff: number, native: ScorePitchView, target: ScorePitchView, historical = false): PitchViewInterval {
+export function viewInterval(measure: IndexedScoreMeasure, at: Fraction, staff: number, native: ScorePitchView, target: ScorePitchView): PitchViewInterval {
   if (native === target) return unison;
-  return contextViewInterval(contextAt(measure, at, staff), native, target, undefined, historical);
+  return contextViewInterval(contextAt(measure, at, staff), native, target);
 }
 function nativeTranspose(context: ReturnType<typeof contextAt>): InstrumentTransposition {
   return { chromatic: context.transpose, ...(context.transposeDiatonic !== undefined ? { diatonic: context.transposeDiatonic } : {}) };
@@ -41,19 +38,15 @@ export function viewTransposition(context: ReturnType<typeof contextAt>, native:
   if (target === 'written') return context.partTranspose?.interval ?? source;
   return isOctave(source) ? source : unison;
 }
-export function contextViewInterval(context: ReturnType<typeof contextAt>, native: ScorePitchView, target: ScorePitchView, fifths?: number, historical = false): PitchViewInterval {
+export function contextViewInterval(context: ReturnType<typeof contextAt>, native: ScorePitchView, target: ScorePitchView, fifths?: number): PitchViewInterval {
   if (native === target) return unison;
   const source = nativeTranspose(context);
-  return interval(source, viewTransposition(context, native, target), fifths ?? (Number(context.key && childText(context.key, 'fifths')) || 0), historical);
+  return interval(source, viewTransposition(context, native, target), fifths ?? (Number(context.key && childText(context.key, 'fifths')) || 0));
 }
 export function mapViewPitch(pitch: WrittenPitch, value: PitchViewInterval, reverse = false): WrittenPitch {
   if (!value.chromatic && !value.diatonic) return { ...pitch };
   const change = reverse ? inverse(value) : value;
   const degree = stepIndex(pitch) + change.diatonic;
-  if (value.historical) {
-    const written = pitchToMidi({...pitch,alter:0}) + (pitch.alter ?? 0);
-    return spelled(new Fraction(historicalShift(written, change.chromatic)), degree, n => n.valueOf());
-  }
   return spelled(soundingPitchFraction(pitch, change.chromatic), degree);
 }
 export function mapViewFifths(fifths: number, value: PitchViewInterval, reverse = false): number {
@@ -74,8 +67,8 @@ export function croppedPitchContext(clock: MeasureTimeline, note: IndexedScoreNo
   const at = where.kind === 'measure' ? where.offset : where.before ? location.span : new Fraction(0);
   return { attack: contextAt(bar, new Fraction(note.view.at).sub(bar.start), note.view.staff), fragment: contextAt(location, at, note.view.staff) };
 }
-export function fragmentViewInterval(segment: SustainPitchContext, native: ScorePitchView, view: ScorePitchView, historical = false) {
-  return interval(nativeTranspose(segment.attack), viewTransposition(segment.fragment, native, view), Number(segment.attack.key && childText(segment.attack.key, 'fifths')) || 0, historical);
+export function fragmentViewInterval(segment: SustainPitchContext, native: ScorePitchView, view: ScorePitchView) {
+  return interval(nativeTranspose(segment.attack), viewTransposition(segment.fragment, native, view), Number(segment.attack.key && childText(segment.attack.key, 'fifths')) || 0);
 }
 export function transferViewPitch(pitch: WrittenPitch, from: ReturnType<typeof contextAt>, to: ReturnType<typeof contextAt>, native: ScorePitchView, view: ScorePitchView) {
   const fifths = mapViewFifths(Number(from.key && childText(from.key, 'fifths')) || 0, contextViewInterval(from, native, view));

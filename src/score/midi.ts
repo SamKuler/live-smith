@@ -1,4 +1,7 @@
 import { snapshotScoreDocument } from './snapshot.js';
+import { importedPerformance } from './performance-groups.js';
+import { endpointResiduals } from './midi-endpoints.js';
+import { indexMusicXml } from './index.js';
 import { Buffer } from 'node:buffer';
 import { TextDecoder } from 'node:util';
 import type { MidiNotationTiming } from '../attachments/midi-notation.js';
@@ -6,13 +9,12 @@ import { throwIfAborted } from '../runtime/host.js';
 import { importScoreDocument } from './document.js';
 import { parseMidiPerformance, performanceNotes, type MidiPerformanceState } from './midi-performance.js';
 import { completeScore } from './projection/complete.js';
-import { editableScoreMusicXml, type ScoreProjectionBinding } from './projection/musicxml.js';
+import { editableScoreMusicXml } from './projection/musicxml.js';
 import type { StaffScoreGrid } from './projection/score.js';
 import { child, childElements, parseMusicXml, serializeMusicXml } from './xml.js';
-import type { MidiScoreBacking, ScoreDocument } from './types.js';
+import type { MidiPerformanceGroup, ScoreDocument, ScoreSourceBinding } from './types.js';
 
-export type { MidiScoreBacking } from './types.js';
-export interface ImportedMidiScore { document: ScoreDocument; midi: MidiScoreBacking; quantized: boolean }
+export interface ImportedMidiScore { document: ScoreDocument; quantized: boolean }
 
 function trackName(state: MidiPerformanceState, trackId: string): string {
   const track = state.tracks.find(track => track.id === trackId)!;
@@ -45,7 +47,7 @@ export function midiNotationInputs(performance: MidiPerformanceState) {
 export async function importMidiScore(bytes: Uint8Array, options: { title: string; grid?: StaffScoreGrid; signal?: AbortSignal }): Promise<ImportedMidiScore> {
   const performance = parseMidiPerformance(bytes, options);
   const { groups, endTick, timing } = midiNotationInputs(performance);
-  const bindings: ScoreProjectionBinding[] = [], parts: MidiScoreBacking['parts'] = [];
+  const bindings: ScoreSourceBinding[] = [], parts: MidiPerformanceGroup['parts'] = [];
   let document: ReturnType<typeof parseMusicXml> | undefined, quantized = false;
   for (const [index, group] of groups.entries()) {
     throwIfAborted(options.signal);
@@ -67,7 +69,8 @@ export async function importMidiScore(bytes: Uint8Array, options: { title: strin
     quantized ||= page.quantized; bindings.push(...projection.bindings); parts.push({ partId, trackId: group.trackId, channel: group.channel });
   }
   throwIfAborted(options.signal);
-  const midi: MidiScoreBacking = { performance, bindings, parts };
-  const score = snapshotScoreDocument({ ...importScoreDocument(serializeMusicXml(document!)), midi });
-  return { document: score, midi: score.midi!, quantized };
+  const leaf = importScoreDocument(serializeMusicXml(document!));
+  const group: MidiPerformanceGroup = { id: 'midi', kind: 'midi', performance, parts,
+    endpointResiduals: endpointResiduals(performance, bindings, indexMusicXml(document!)) };
+  return { document: snapshotScoreDocument({ ...leaf, ...importedPerformance(leaf.xml, group, bindings, parts.map(part => part.partId)) }), quantized };
 }

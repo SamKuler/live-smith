@@ -1,4 +1,4 @@
-import { midiBacking, clipBacking } from './support/performance.js';
+import { midiGroup, clipGroup } from './support/performance.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createScoreEditor } from '../../src/score/editor.js';
@@ -117,40 +117,40 @@ test('MIDI move and copy inherit exact residuals and original off encoding, incl
     [{ type: 'noteOn', channel: 0, noteNumber: 60, velocity: 47, deltaTime: 11 }, { type: 'noteOn', channel: 0, noteNumber: 60, velocity: 0, deltaTime: 936 }, { type: 'endOfTrack', meta: true, deltaTime: 6733 }],
     [{ type: 'noteOn', channel: 3, noteNumber: 67, velocity: 70, deltaTime: 5760 }, { type: 'noteOff', channel: 3, noteNumber: 67, velocity: 23, deltaTime: 960 }, { type: 'endOfTrack', meta: true, deltaTime: 960 }],
   ] })), { title: 'Routes', grid: '1/16' })).document;
-  const before = performanceNotes(midiBacking(initial).performance), source = before.find(n => n.pitch === 60)!, id = midiBacking(initial).bindings.find(b => b.sourceIds[0] === source.id)!.noteId;
-  const sourceNote = inspectScoreDocument(initial).notes.find(n => n.id === id)!, targetPart = midiBacking(initial).parts.find(p => p.partId !== sourceNote.partId)!;
+  const before = performanceNotes(midiGroup(initial).performance), source = before.find(n => n.pitch === 60)!, id = initial.bindings.find(b => b.source.sourceId === source.id)!.noteId;
+  const sourceNote = inspectScoreDocument(initial).notes.find(n => n.id === id)!, targetPart = midiGroup(initial).parts.find(p => p.partId !== sourceNote.partId)!;
   const command = { type: 'transform-events', mode: 'move', noteIds: [id], anchorNoteId: id, target: { partId: targetPart.partId, measureIndex: 1, offset: '0' }, lanes: [{ from: { partId: sourceNote.partId, voice: sourceNote.voice, staff: sourceNote.staff }, to: { partId: targetPart.partId, voice: 'new', staff: 1 } }] } as ScoreEdit;
-  const editor = await createScoreEditor(initial), moved = (await editor.apply([command], 0)).document, movedSource = performanceNotes(midiBacking(moved).performance).find(n => n.id === source.id)!;
+  const editor = await createScoreEditor(initial), moved = (await editor.apply([command], 0)).document, movedSource = performanceNotes(midiGroup(moved).performance).find(n => n.id === source.id)!;
   assert.deepEqual([movedSource.startTick, movedSource.endTick, movedSource.trackId, movedSource.channel], [3851, 4787, targetPart.trackId, targetPart.channel]);
   assert.deepEqual([movedSource.velocity, movedSource.releaseVelocity, movedSource.onEventId, movedSource.offEventId], [47, 64, source.onEventId, source.offEventId]);
-  const off = midiBacking(moved).performance.tracks.flatMap(t => t.events).find(e => e.id === source.offEventId)!;
+  const off = midiGroup(moved).performance.tracks.flatMap(t => t.events).find(e => e.id === source.offEventId)!;
   assert.equal(off.kind === 'channel' && off.status >> 4, 9);
   assert.deepEqual(snapshotScoreDocument(moved), moved);
   const copyCommand = { ...command, mode: 'copy' as const, target: { ...('target' in command ? command.target : {}), partId: targetPart.partId, measureIndex: 0, offset: '2' } } as ScoreEdit;
-  const copied = (await (await createScoreEditor(initial)).apply([copyCommand], 0)).document, copiedNotes = performanceNotes(midiBacking(copied).performance), created = copiedNotes.find(n => !before.some(s => s.id === n.id))!;
+  const copied = (await (await createScoreEditor(initial)).apply([copyCommand], 0)).document, copiedNotes = performanceNotes(midiGroup(copied).performance), created = copiedNotes.find(n => !before.some(s => s.id === n.id))!;
   assert.deepEqual(copiedNotes.find(n => n.id === source.id), source);
   assert.deepEqual([created.startTick, created.endTick, created.velocity, created.releaseVelocity], [1931, 2867, 47, 64]);
-  const copiedOff = midiBacking(copied).performance.tracks.flatMap(t => t.events).find(e => e.id === created.offEventId)!;
+  const copiedOff = midiGroup(copied).performance.tracks.flatMap(t => t.events).find(e => e.id === created.offEventId)!;
   assert.equal(copiedOff.kind === 'channel' && copiedOff.status >> 4, 9);
   assert.deepEqual(snapshotScoreDocument(copied), copied);
   assert.deepEqual(await editor.undo(1), { ...initial, revision: 2 }); assert.deepEqual(await editor.redo(2), { ...moved, revision: 3 });
   const exact = await createScoreEditor(initial);
   await exact.apply([{ type: 'transform-events', mode: 'move', noteIds: [id], anchorNoteId: id, target: { partId: sourceNote.partId, measureIndex: 0, offset: '1/2' } }], 0);
   const returned = (await exact.apply([{ type: 'transform-events', mode: 'move', noteIds: [id], anchorNoteId: id, target: { partId: sourceNote.partId, measureIndex: 0, offset: '0' } }], 1)).document;
-  assert.deepEqual(performanceNotes(midiBacking(returned).performance), before);
+  assert.deepEqual(performanceNotes(midiGroup(returned).performance), before);
 });
 
 test('Clip copies keep full expressive attributes and fixed-origin residuals with independent identities', async () => {
   const initial = (await importClipScore([{ pitch: 60, startTime: 0.013, duration: 0.974, velocity: 67.5, probability: 0.35, velocityDeviation: 9.25, releaseVelocity: 42.5, muted: true, selected: true }], { title: 'Clip', grid: '1/16', sourceEndBeat: 12 })).document;
-  const source = clipBacking(initial).sources[0]!, id = clipBacking(initial).bindings.find(b => b.sourceIds[0] === source.id)!.noteId, partId = clipBacking(initial).partId;
+  const source = clipGroup(initial).sources[0]!, id = initial.bindings.find(b => b.source.sourceId === source.id)!.noteId, partId = initial.defaults[0]!.partId;
   const editor = await createScoreEditor(initial), result = (await editor.apply([{ type: 'transform-events', mode: 'copy', noteIds: [id], anchorNoteId: id, target: { partId, measureIndex: 1, offset: '0' } }], 0)).document;
-  const [original, copy] = clipBacking(result).sources;
+  const [original, copy] = clipGroup(result).sources;
   assert.deepEqual(original, source); assert.notEqual(copy!.id, source.id);
   const { selected: _selected, ...musical } = source;
   assert.deepEqual(copy, { ...musical, id: copy!.id, startTime: 4.013 });
-  assert.equal(copy!.duration, source.duration); assert.equal(clipBacking(result).sourceOrigin, clipBacking(initial).sourceOrigin);
+  assert.equal(copy!.duration, source.duration); assert.equal(clipGroup(result).sourceOrigin, clipGroup(initial).sourceOrigin);
   assert.deepEqual(snapshotScoreDocument(result), result);
-  assert.deepEqual(clipBacking(await editor.redo((await editor.undo(1)).revision)), clipBacking(result));
+  assert.deepEqual(clipGroup(await editor.redo((await editor.undo(1)).revision)), clipGroup(result));
 });
 
 test('cross-part default sounding pitch uses practical spellings with optional diatonic transpose metadata', async () => {
@@ -260,11 +260,11 @@ test('selected events with grace dependencies fail before committing a partial s
 
 test('Clip time moves use the fixed negative origin through serialization and return without residual drift', async () => {
   const initial = (await importClipScore([{ pitch: 67, startTime: -0.25, duration: 0.125 }, { pitch: 60, startTime: 0.013, duration: 0.974, probability: 0.35 }], { title: 'Origin', sourceEndBeat: 12, grid: '1/16' })).document;
-  const source = clipBacking(initial).sources.find(n => n.pitch === 60)!, id = clipBacking(initial).bindings.find(b => b.sourceIds[0] === source.id)!.noteId, partId = clipBacking(initial).partId;
+  const source = clipGroup(initial).sources.find(n => n.pitch === 60)!, id = initial.bindings.find(b => b.source.sourceId === source.id)!.noteId, partId = initial.defaults[0]!.partId;
   const editor = await createScoreEditor(initial), moved = (await editor.apply([{ type: 'transform-events', mode: 'move', noteIds: [id], anchorNoteId: id, target: { partId, measureIndex: 2, offset: '0' } }], 0)).document;
-  assert.equal(clipBacking(moved).sourceOrigin, '-4'); assert.equal(clipBacking(moved).sources.find(n => n.id === source.id)!.startTime, 4.013);
+  assert.equal(clipGroup(moved).sourceOrigin, '-4'); assert.equal(clipGroup(moved).sources.find(n => n.id === source.id)!.startTime, 4.013);
   const reopened = await createScoreEditor(snapshotScoreDocument(moved)), returned = (await reopened.apply([{ type: 'transform-events', mode: 'move', noteIds: [id], anchorNoteId: id, target: { partId, measureIndex: 1, offset: '0' } }], 1)).document;
-  assert.deepEqual(clipBacking(returned).sources, clipBacking(initial).sources); assert.deepEqual(clipBacking(returned).endpointResiduals, clipBacking(initial).endpointResiduals);
+  assert.deepEqual(clipGroup(returned).sources, clipGroup(initial).sources); assert.deepEqual(clipGroup(returned).endpointResiduals, clipGroup(initial).endpointResiduals);
 });
 
 test('MIDI final FIFO pairing conflicts roll back the entire source and notation gesture', async () => {
@@ -275,7 +275,7 @@ test('MIDI final FIFO pairing conflicts roll back the entire source and notation
     { type: 'noteOff', channel: 0, noteNumber: 60, velocity: 30, deltaTime: 973 },
     { type: 'endOfTrack', meta: true, deltaTime: 1920 },
   ]] })), { title: 'Pairing', grid: '1/16' })).document;
-  const source = performanceNotes(midiBacking(initial).performance)[0]!, id = midiBacking(initial).bindings.find(b => b.sourceIds[0] === source.id)!.noteId, selected = inspectScoreDocument(initial).notes.find(n => n.id === id)!;
+  const source = performanceNotes(midiGroup(initial).performance)[0]!, id = initial.bindings.find(b => b.source.sourceId === source.id)!.noteId, selected = inspectScoreDocument(initial).notes.find(n => n.id === id)!;
   const editor = await createScoreEditor(initial);
   await assert.rejects(async () => await editor.apply([{ type: 'transform-events', mode: 'move', noteIds: [id], anchorNoteId: id, target: { partId: selected.partId, measureIndex: 0, offset: '1' } }], 0), /FIFO/u);
   assert.deepEqual(editor.snapshot(), initial); assert.equal(editor.canUndo, false);

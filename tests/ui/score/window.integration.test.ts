@@ -590,7 +590,7 @@ test('Score information applies one editable draft revision, cancels locally and
   assert.equal(doc.activeElement, field('document-info-title'));
   change('title', 'Discarded'); formsButton('Cancel').click();
   assert.equal(h.state.snapshot().draft.revision, 0);
-  assert.equal((await readOwnerDraft(h.directory, h.session.id, draftId)).document.version, 1);
+  assert.equal((await readOwnerDraft(h.directory, h.session.id, draftId)).document.version, 2);
   await openInfo(); change('title', 'Leaf\nUpdated'); change('lyricists', 'New Lyricist'); formsButton('Apply').click();
   await waitForScore(() => h.state.snapshot().draft.revision === 1 && doc.title.startsWith('Leaf Updated'));
   await history('Undo');
@@ -788,7 +788,7 @@ test('a notation preset keeps its edit target through local validation, server r
 
 test('Chinese preset duplication localizes a built-in name and retains a user-defined name', async t => {
   const {h,dom,doc,button,field} = await renderedScoreWindow(t);
-  const definition = {kind:'pitched',name:'Flute',clefs:['bass']};
+  const definition = {kind:'pitched',name:'Flute',clefs:[{clef:'bass'}]};
   await h.state.notationPresets({action:'save',id:'score-instrument_literal_name',expectedRevision:0,definition});
   h.state.updateLanguage('zh-CN'); await waitForScore(()=>doc.documentElement.lang==='zh-CN');
   assert.equal(doc.querySelector('[data-score-command="copy"] [data-label]')?.textContent,'复制');
@@ -961,7 +961,7 @@ test('an occupied same-name Arrangement track stays selected for a new beat and 
 
 test('standalone score screen keys follow RPC state broadcasts and advance by the saved beats', async t => {
   const { h, doc } = await renderedScoreWindow(t);
-  const score = createScoreDocument({ title: 'Screen entry', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }],
+  const score = createScoreDocument({ title: 'Screen entry', parts: [{ id: 'P1', name: 'Piano', presetId: 'treble-staff' }],
     measures: 2, meter: { beats: 4, beatType: 4 } });
   await h.state.importFile('Screen.musicxml', Buffer.from(score.xml));
   await waitForScore(() => doc.querySelector('.score-workspace h1')?.textContent === 'Screen entry');

@@ -13,7 +13,7 @@ const note = (id: string, step: string, duration: number, extra = '', chord = fa
 const times = (xml: string) => inspectScoreDocument(importScoreDocument(xml)).notes.map(value => [value.id, value.at, value.duration, value.voice]);
 
 test('TAB rest input and chord input preserve rhythm and history with distinct strings', async () => {
-  const initial = createScoreDocument({ title: 'Guitar', parts: [{ id: 'P1', name: 'Guitar', clef: 'tab' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+  const initial = createScoreDocument({ title: 'Guitar', parts: [{ id: 'P1', name: 'Guitar', presetId: 'guitar-tab' }], measures: 1, meter: { beats: 4, beatType: 4 } });
   const original = inspectScoreDocument(initial).notes[0]!, editor = await createScoreEditor(initial);
   await editor.apply([{ type: 'set-tab', noteId: original.id, string: 1, fret: 3 }], 0);
   const result = (await editor.apply([{ type: 'add-chord-note', noteId: original.id, input: { kind: 'tab', string: 2, fret: 3 } }], 1)).document;
@@ -37,7 +37,7 @@ test('TAB rest input and chord input preserve rhythm and history with distinct s
 });
 
 test('pitched input on TAB creates visible fingering using available strings without changing authored positions', async () => {
-  const initial = createScoreDocument({ title: 'Guitar', parts: [{ id: 'P1', name: 'Guitar', clef: 'tab' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+  const initial = createScoreDocument({ title: 'Guitar', parts: [{ id: 'P1', name: 'Guitar', presetId: 'guitar-tab' }], measures: 1, meter: { beats: 4, beatType: 4 } });
   const id = inspectScoreDocument(initial).notes[0]!.id, editor = await createScoreEditor(initial);
   const entered = (await editor.apply([{ type: 'set-pitch', noteId: id, pitch: { step: 'G', octave: 4 } }], 0)).document;
   assert.deepEqual(inspectScoreDocument(entered).notes[0]!.tab, { string: 1, fret: 3 });
@@ -48,7 +48,7 @@ test('pitched input on TAB creates visible fingering using available strings wit
 });
 
 test('inserting a written TAB pitch keeps the requested string and enharmonic spelling', async () => {
-  const initial = createScoreDocument({ title: 'Guitar', parts: [{ id: 'P1', name: 'Guitar', clef: 'tab' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+  const initial = createScoreDocument({ title: 'Guitar', parts: [{ id: 'P1', name: 'Guitar', presetId: 'guitar-tab' }], measures: 1, meter: { beats: 4, beatType: 4 } });
   const editor = await createScoreEditor(initial);
   const pitch = { step: 'D', alter: -1, octave: 4 } as const;
   const entry: Extract<ScoreEdit, { type: 'insert-event' }> = {
@@ -82,7 +82,7 @@ test('explicit TAB chords derive each tied segment from its effective tuning and
 });
 
 test('known tuning on an ordinary staff leaves pitched rest and chord input in staff notation', async () => {
-  const initial = createScoreDocument({ title: 'Guitar', parts: [{ id: 'P1', name: 'Guitar', clef: 'tab' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+  const initial = createScoreDocument({ title: 'Guitar', parts: [{ id: 'P1', name: 'Guitar', presetId: 'guitar-tab' }], measures: 1, meter: { beats: 4, beatType: 4 } });
   initial.xml = initial.xml.replace('<sign>TAB</sign>', '<sign>G</sign>');
   const id = inspectScoreDocument(initial).notes[0]!.id, editor = await createScoreEditor(initial);
   const result = (await editor.apply([{ type: 'set-pitch', noteId: id, pitch: { step: 'C', octave: 4 } }, { type: 'add-chord-note', noteId: id, input: { kind: 'pitched', pitch: { step: 'E', octave: 4 } } }], 0)).document;
@@ -161,7 +161,7 @@ test('TAB fingering checks sustained voices on the same staff and part', async (
 });
 
 test('TAB fingering checks string use within a grace chord', async () => {
-  const initial = createScoreDocument({ title: 'Grace TAB', parts: [{ id: 'P1', name: 'Guitar', clef: 'tab' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+  const initial = createScoreDocument({ title: 'Grace TAB', parts: [{ id: 'P1', name: 'Guitar', presetId: 'guitar-tab' }], measures: 1, meter: { beats: 4, beatType: 4 } });
   const xml = parsed(initial.xml), measure = xml.getElementsByTagName('measure').item(0)!;
   const tab = (string: number) => `<notations><technical><string>${string}</string><fret>0</fret></technical></notations>`;
   const grace = (id: string, step: string, octave: number, string: number, chord = false) =>
@@ -177,7 +177,7 @@ test('TAB fingering checks string use within a grace chord', async () => {
 });
 
 test('existing TAB string overlap permits fret edits and a no-op retains redo history', async () => {
-  const initial = createScoreDocument({ title: 'Imported TAB', parts: [{ id: 'P1', name: 'Guitar', clef: 'tab' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+  const initial = createScoreDocument({ title: 'Imported TAB', parts: [{ id: 'P1', name: 'Guitar', presetId: 'guitar-tab' }], measures: 1, meter: { beats: 4, beatType: 4 } });
   const technical = (fret: number) => `<notations><technical><string>1</string><fret>${fret}</fret></technical></notations>`;
   const xml = parsed(initial.xml), measure = xml.getElementsByTagName('measure').item(0)!;
   const input = parsed(`<measure>${note('first', 'E', 1, technical(0))}${note('second', 'G', 1, technical(3), true)}</measure>`);
@@ -222,7 +222,7 @@ test('automatic TAB chords reject atomically when each segment is playable but n
 });
 
 test('new score rests become pitches with the same identity, rhythm and revision history', async () => {
-  const initial = createScoreDocument({ title: 'Piano', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], measures: 2, meter: { beats: 6, beatType: 8 } });
+  const initial = createScoreDocument({ title: 'Piano', parts: [{ id: 'P1', name: 'Piano', presetId: 'treble-staff' }], measures: 2, meter: { beats: 6, beatType: 8 } });
   const original = inspectScoreDocument(initial).notes;
   const editor = await createScoreEditor(initial);
   await editor.apply([{ type: 'set-pitch', noteId: original[0]!.id, pitch: { step: 'C', octave: 4 } }], 0);

@@ -11,7 +11,7 @@ import { makeTimeClock, makeTimeInsertions } from './midi-export-grace.js';
 import { playbackContext, playbackHasTail, playbackNoteOccurrences, playbackRuns, restoredPlaybackMaps } from './playback-clock.js';
 import { playbackContains, type PlaybackItinerary } from './playback-itinerary.js';
 import { authorMidiEvent, sourceTrackSteps, type PlaybackEvent, type PlaybackTrack } from './source-playback.js';
-import type { ScoreDocumentV2 } from './types.js';
+import type { ScoreDocument } from './types.js';
 
 type Index = ReturnType<typeof indexMusicXml>;
 type Clock = ReturnType<typeof measureTimeline>;
@@ -29,7 +29,7 @@ function conductorControls(index: Index, local: Clock, type: MapType) {
   return events;
 }
 
-function* conductorTracks(document:ScoreDocumentV2, index:Index, clock:Clock, itinerary:PlaybackItinerary,
+function* conductorTracks(document:ScoreDocument, index:Index, clock:Clock, itinerary:PlaybackItinerary,
   maps: SourceEvent[], type:MapType, signal?:AbortSignal) {
   const runs = playbackRuns(itinerary);
   const insertions = [...index.notes.values()].filter(note => !note.alternate && !note.view.cue && child(note.element, 'grace')?.hasAttribute('make-time'));
@@ -69,7 +69,7 @@ function* conductorTracks(document:ScoreDocumentV2, index:Index, clock:Clock, it
 }
 
 /** Retained sources can contribute global maps even after their notes have been removed from the arrangement. */
-export function* retainedConductorTracks(document: ScoreDocumentV2, type: MapType, signal?: AbortSignal) {
+export function* retainedConductorTracks(document: ScoreDocument, type: MapType, signal?: AbortSignal) {
   const index = indexMusicXml(parseMusicXml(document.xml));
   const clock = measureTimeline(index);
   const events = conductorControls(index, clock, type);

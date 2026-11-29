@@ -14,7 +14,7 @@ import { deleteSessionMidiArtifacts, saveMidiArtifact } from "../../src/storage/
 import { StorageCommitOutcomeUnknownError, withStorageTransaction } from "../../src/storage/persistence.js";
 import { readSessionStorageUsage } from "../../src/storage/session-usage.js";
 import { createSession, deleteSession, setSessionArchived } from "../../src/storage/sessions.js";
-import { listStoredEntries, removeStoredEntry, readStoredBytes, writeStoredBytes } from "../../src/storage/sqlite.js";
+import { listStoredEntries, removeStoredEntry } from "../../src/storage/sqlite.js";
 import {
   completeToolRunReceipt, deleteToolPreset, listToolArtifacts, listToolPresets, listToolRunReceipts,
   readToolArtifact, readToolPreset, readToolRunReceipt, saveToolArtifact, saveToolPreset, saveToolRunReceipt,
@@ -25,6 +25,7 @@ import { parseToolParameterSchema, TOOL_PARAMETER_LIMITS } from "../../src/tools
 import { midiBytes, noteTrack } from "../attachments/support/midi-test-helpers.js";
 import { interceptStoredWrites } from "./support/sqlite-fault-test-helpers.js";
 
+const midiFile = { version: 1 as const, ticksPerQuarterNote: 960, globalEvents: [] };
 const actor = { kind: "model", profileId: "profile", model: "test-model" } as const;
 
 function definition(): ToolDefinition {
@@ -170,7 +171,7 @@ test("a receipt atomically owns the actual note input and source across restart 
   const output = { ...input, tracks: [{ ...input.tracks[0]!, notes: [{ ...input.tracks[0]!.notes[0]!, pitch: 64 }] }] };
   const request: SaveToolRunReceiptInput = {
     id: "run-1", toolArtifactId: tool.id, outputMidiId: "midi-fixed", outputLabel: "Result", seed: 23,
-    parameters: definition().defaults, input, output, inputSource: { kind: "artifact", id: midi.id },
+    parameters: definition().defaults, input, output, midiFile, inputSource: { kind: "artifact", id: midi.id },
   };
   const admission = saveToolRunReceipt(h.directory, h.session.id, request);
   output.tracks[0]!.notes[0]!.pitch = 67;
@@ -233,7 +234,7 @@ test("tool content usage and both lifecycle cleanup paths account for the full S
   await saveToolArtifact(h.directory, sibling.id, { actor, definition: definition() });
   await saveToolPreset(h.directory, h.session.id, normal.id, { name: "Keep", parameters: definition().defaults, seed: 1 });
   await saveToolRunReceipt(h.directory, h.session.id, {
-    id: "run-1", toolArtifactId: normal.id, input: null,
+    id: "run-1", toolArtifactId: normal.id, input: null, midiFile,
     output: { durationBeats: 1, tracks: [{ name: "Output", channel: 1, notes: [
       { pitch: 64, startTime: 0, duration: 1, velocity: 90 },
     ] }] },
@@ -278,7 +279,7 @@ test("committed source and receipt writes survive lost SQLite acknowledgements",
     assert.deepEqual((await readToolArtifact(h.directory, h.session.id, tool.id)).definition, savedDefinition);
 
     const request: SaveToolRunReceiptInput = {
-      id: "run-1", toolArtifactId: tool.id, input: null,
+      id: "run-1", toolArtifactId: tool.id, input: null, midiFile,
       output: { durationBeats: 1, tracks: [{ name: "Output", channel: 1, notes: [
         { pitch: 64, startTime: 0, duration: 1, velocity: 90 },
       ] }] },
@@ -297,7 +298,7 @@ test("committed source and receipt writes survive lost SQLite acknowledgements",
 });
 
 
-test("receipt timing settings are immutable, validated, and legacy attachment references decode only", async t => {
+test("receipt timing settings are required, immutable, and validated", async t => {
   const h = await setup(t);
   const tool = await h.save();
   const score = { durationBeats: 2, tracks: [{ name: "Keys", channel: 1, notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 90 }] }] };
@@ -305,28 +306,17 @@ test("receipt timing settings are immutable, validated, and legacy attachment re
     seed: 0, parameters: definition().defaults, input: score, output: score, inputSource: { kind: "artifact", id: "midi-source" },
     midiFile: { version: 1, ticksPerQuarterNote: 1920, globalEvents: [{ type: "tempo", tick: 0, microsecondsPerQuarterNote: 500001 }] } };
   const pending = saveToolRunReceipt(h.directory, h.session.id, request);
-  request.midiFile!.ticksPerQuarterNote = 960;
+  request.midiFile.ticksPerQuarterNote = 960;
   const receipt = await pending;
-  assert.equal(receipt.midiFile!.ticksPerQuarterNote, 1920);
+  assert.equal(receipt.midiFile.ticksPerQuarterNote, 1920);
   assert.deepEqual((await readToolRunReceipt(h.directory, h.session.id, receipt.id)).midiFile, receipt.midiFile);
   await assert.rejects(saveToolRunReceipt(h.directory, h.session.id, request), /different saved snapshot/);
   for (const midiFile of [
+    undefined,
     { version: 2, ticksPerQuarterNote: 1920, globalEvents: [] },
     { version: 1, ticksPerQuarterNote: 32768, globalEvents: [] },
     { version: 1, ticksPerQuarterNote: 1920, globalEvents: [{ type: "tempo", tick: 0, microsecondsPerQuarterNote: 0 }] },
     { version: 1, ticksPerQuarterNote: 1920, globalEvents: [{ type: "tempo", tick: 1, microsecondsPerQuarterNote: 500000 }, { type: "tempo", tick: 0, microsecondsPerQuarterNote: 400000 }] },
   ]) await assert.rejects(saveToolRunReceipt(h.directory, h.session.id, { ...request, id: "invalid", midiFile } as SaveToolRunReceiptInput));
-  await assert.rejects(saveToolRunReceipt(h.directory, h.session.id, { ...request, id: "attachment", inputSource: { kind: "attachment", id: "old-file" } } as unknown as SaveToolRunReceiptInput));
-  // A legacy disk record remains readable without granting a new attachment input path.
-  const key = `${TOOL_ARTIFACT_ROOT}/${h.session.id}/runs/${receipt.id}.jsonl`;
-  const raw = await readStoredBytes(h.directory, key);
-  assert.ok(raw);
-  const lines = Buffer.from(raw).toString().trimEnd().split("\n");
-  const snapshot = JSON.parse(lines[1]!); delete snapshot.midiFile;
-  snapshot.inputSource = { kind: "attachment", id: "old-file" };
-  await writeStoredBytes(h.directory, key, Buffer.from(`${lines[0]}\n${JSON.stringify(snapshot)}\n`));
-  const legacy = await readToolRunReceipt(h.directory, h.session.id, receipt.id);
-  assert.deepEqual(legacy.inputSource, snapshot.inputSource);
-  assert.equal(legacy.midiFile, undefined);
-  assert.deepEqual((await completeToolRunReceipt(h.directory, h.session.id, receipt.id)).inputSource, snapshot.inputSource);
+  await assert.rejects(saveToolRunReceipt(h.directory, h.session.id, { ...request, id: "attachment", inputSource: { kind: "attachment", id: "attachment-id" } } as unknown as SaveToolRunReceiptInput));
 });

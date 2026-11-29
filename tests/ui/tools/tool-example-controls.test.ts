@@ -23,7 +23,7 @@ for (const example of ['chord', 'transform']) test(`${example} authored controls
       run: async () => {
         runs++;
         state = { ...state, status: 'ready', result: { resultId: `result-${runs}`, input: null, parameters: state.parameters, seed: 0,
-          output: { durationBeats: 4, tracks: [{ name: 'Piano', channel: 1, notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 90 }] }] } } };
+          midiFile: { version: 1, ticksPerQuarterNote: 960, globalEvents: [] }, output: { durationBeats: 4, tracks: [{ name: 'Piano', channel: 1, notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 90 }] }] } } };
         listener?.(clone()); return state.result;
       },
     } });

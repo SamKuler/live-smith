@@ -1,3 +1,6 @@
+import { indexMusicXml } from '../../src/score/index.js';
+import { endpointResiduals } from '../../src/score/midi-endpoints.js';
+import { midiGroup } from './support/performance.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Element } from '@xmldom/xmldom';
@@ -7,7 +10,6 @@ import { createScoreEditor } from '../../src/score/editor.js';
 import { exportScoreMidi } from '../../src/score/midi-export.js';
 import { importMidiScore } from '../../src/score/midi.js';
 import { parseMidiPerformance, performanceNotes } from '../../src/score/midi-performance.js';
-import { scorePerformanceView } from '../../src/score/performance-groups.js';
 import { child, childElements, parseMusicXml } from '../../src/score/xml.js';
 
 const xml = `<score-partwise><part-list><part-group type="start" number="1"/><score-part id="P"><part-name>P</part-name></score-part><part-group type="stop" number="1"/><score-part id="Q"><part-name>Q</part-name></score-part></part-list><part id="P"><measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes><direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>90</per-minute></metronome></direction-type><sound tempo="90"/></direction><forward><duration>4</duration></forward></measure><measure number="2"><forward><duration>4</duration></forward></measure></part><part id="Q"><measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes><forward><duration>1</duration></forward></measure><measure number="2"><note id="n"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration></note></measure></part></score-partwise>`;
@@ -25,9 +27,8 @@ test('deleting a tempo-owning longest part preserves the surviving MIDI clock an
 });
 test('deleting the sole MIDI mapped part retains its controller events and XML part can play', async () => {
   const bytes = Uint8Array.from(writeMidi({header:{format:0,numTracks:1,ticksPerBeat:480},tracks:[[{type:'controller',deltaTime:0,channel:0,controllerType:7,value:100},{type:'noteOn',deltaTime:483,channel:0,noteNumber:60,velocity:80},{type:'noteOff',deltaTime:480,channel:0,noteNumber:60,velocity:64},{type:'endOfTrack',deltaTime:0}]]}));
-  const original = scorePerformanceView((await importMidiScore(bytes,{title:'Test',grid:'1/16'})).document), id=inspectScoreDocument(original).parts[0]!.id, editor=await createScoreEditor(original);
-  const result=(await editor.apply([{type:'add-part',partId:'Q',name:'Q',clef:'treble',referencePartId:id},{type:'delete-part',partId:id},{type:'insert-event',position:{partId:'Q',measureIndex:0,offset:'0',voice:'1',staff:1},duration:{value:'quarter',dots:0},content:{kind:'chord',notes:[{kind:'pitched',pitch:{step:'D',octave:4}}]}}],0)).document;
-  assert.equal(result.version,2); if(result.version!==2) return;
+  const original = structuredClone((await importMidiScore(bytes,{title:'Test',grid:'1/16'})).document), id=inspectScoreDocument(original).parts[0]!.id, editor=await createScoreEditor(original);
+  const result=(await editor.apply([{type:'add-part',partId:'Q',name:'Q',presetId: 'treble-staff',referenceStaff: 1, referencePartId:id},{type:'delete-part',partId:id},{type:'insert-event',position:{partId:'Q',measureIndex:0,offset:'0',voice:'1',staff:1},duration:{value:'quarter',dots:0},content:{kind:'chord',notes:[{kind:'pitched',pitch:{step:'D',octave:4}}]}}],0)).document;
   const group=result.groups[0]!; assert.equal(group.kind,'midi'); if(group.kind!=='midi') return;
   assert.deepEqual(group.parts,[]); assert.deepEqual(performanceNotes(group.performance),[]);
   const midi=parseMidi(await exportScoreMidi(result)); assert.ok(midi.tracks.flat().some(event=>event.type==='controller'&&event.controllerType===7)); assert.ok(midi.tracks.flat().some(event=>event.type==='noteOn'&&event.noteNumber===62&&event.velocity));
@@ -55,18 +56,18 @@ test('surviving MIDI endpoints retain their current time across part-local clock
   const imported=(await importMidiScore(bytes,{title:'Offsets',grid:'1/16'})).document;
   const dom=parseMusicXml(imported.xml), part=childElements(dom.documentElement!,'part')[1]!, first=childElements(part,'measure')[0]!;
   const attributes=child(first,'attributes')!, divisions=Number(child(attributes,'divisions')!.textContent);
-  const removedRestIds = new Set(childElements(first, 'note').map(node => node.getAttribute('id')));
   for(const node of childElements(first)) if(node.localName==='note'||node.localName==='forward'||node.localName==='backup') first.removeChild(node);
   const forward=dom.createElement('forward'), duration=dom.createElement('duration');duration.textContent=String(divisions);forward.appendChild(duration);first.appendChild(forward);
-  const legacy={...imported,xml:serializeMusicXml(dom),midi:{...imported.midi!, bindings: imported.midi!.bindings.filter(value => !removedRestIds.has(value.noteId))}}; delete legacy.midi.endpointResiduals;
-  const editor=await createScoreEditor(snapshotScoreDocument(legacy)), note=inspectScoreDocument(editor.snapshot()).notes.find(value=>value.partId==='P2'&&value.kind==='pitched')!;
+  const groupBefore = midiGroup(imported);
+  groupBefore.endpointResiduals = endpointResiduals(groupBefore.performance, imported.bindings.map(({noteId,source}) => ({noteId,sourceId:source.sourceId})), indexMusicXml(dom));
+  const relocated = {...imported, xml:serializeMusicXml(dom)};
+  const editor=await createScoreEditor(snapshotScoreDocument(relocated)), note=inspectScoreDocument(editor.snapshot()).notes.find(value=>value.partId==='P2'&&value.kind==='pitched')!;
   const changed=(await editor.apply([{type:'set-duration',noteIds:[note.id],duration:{value:'half',dots:0}},{type:'delete-part',partId:'P1'}],0)).document;
-  assert.equal(changed.version,2); if(changed.version!==2) return;
   const group=changed.groups[0]!; if(group.kind!=='midi') throw Error();
   assert.deepEqual(performanceNotes(group.performance).map(value=>[value.startTick,value.endTick]),[[1923,2883]]);
   assert.deepEqual(group.endpointResiduals.map(value=>[value.startTicks,value.endTicks]),[['3','3']]);
   const next=(await editor.apply([{type:'set-duration',noteIds:[note.id],duration:{value:'quarter',dots:0}}],1)).document;
-  if(next.version!==2||next.groups[0]!.kind!=='midi') throw Error();
+  if(next.groups[0]!.kind!=='midi') throw Error();
   assert.deepEqual(performanceNotes(next.groups[0]!.performance).map(value=>[value.startTick,value.endTick]),[[1923,2403]]);
 });
 
@@ -76,21 +77,20 @@ test('Clip endpoints survive deletion clock relocation and a later duration edit
   const { indexMusicXml } = await import('../../src/score/index.js');
   const { clipEndpointResiduals } = await import('../../src/score/clip-validation.js');
   const imported=(await importClipScore([{pitch:64,startTime:4.05,duration:1}],{title:'Clip',sourceEndBeat:8,grid:'1/16'})).document;
-  const initial=scorePerformanceView(imported), partId=inspectScoreDocument(initial).parts[0]!.id;
-  const extended=(await (await createScoreEditor(initial)).apply([{type:'add-part',partId:'Long',name:'Long',clef:'treble',referencePartId:partId}],0)).document;
-  if(extended.version!==2) throw Error();
+  const initial=structuredClone(imported), partId=inspectScoreDocument(initial).parts[0]!.id;
+  const extended=(await (await createScoreEditor(initial)).apply([{type:'add-part',partId:'Long',name:'Long',presetId: 'treble-staff',referenceStaff: 1, referencePartId:partId}],0)).document;
   const dom=parseMusicXml(extended.xml), part=childElements(dom.documentElement!,'part').find(value=>value.getAttribute('id')===partId)!, first=childElements(part,'measure')[0]!;
   const divisions=Number(child(child(first,'attributes')!,'divisions')!.textContent);
   for(const node of childElements(first)) if(['note','forward','backup'].includes(node.localName!)) first.removeChild(node);
   const f=dom.createElement('forward'),d=dom.createElement('duration');d.textContent=String(divisions);f.appendChild(d);first.appendChild(f);
   extended.xml=serializeMusicXml(dom); const group=extended.groups[0]!; if(group.kind!=='clip') throw Error();
-  group.endpointResiduals=clipEndpointResiduals({...group,partId:'',bindings:extended.bindings.map(value=>({noteId:value.noteId,sourceIds:[value.source.sourceId]}))},indexMusicXml(dom));
+  group.endpointResiduals=clipEndpointResiduals(group.sources, group.sourceOrigin, extended.bindings.map(({noteId,source}) => ({noteId,sourceId:source.sourceId})), indexMusicXml(dom));
   const editor=await createScoreEditor(extended), note=inspectScoreDocument(extended).notes.find(value=>value.partId===partId&&value.kind==='pitched')!;
   const result=(await editor.apply([{type:'delete-part',partId:'Long'}],extended.revision)).document;
-  if(result.version!==2||result.groups[0]!.kind!=='clip')throw Error();
+  if(result.groups[0]!.kind!=='clip')throw Error();
   assert.equal(result.groups[0]!.sources[0]!.startTime,4.05);assert.equal(result.groups[0]!.sources[0]!.duration,1);
   const changed=(await editor.apply([{type:'set-duration',noteIds:[note.id],duration:{value:'half',dots:0}}],result.revision)).document;
-  if(changed.version!==2||changed.groups[0]!.kind!=='clip')throw Error();
+  if(changed.groups[0]!.kind!=='clip')throw Error();
   assert.equal(changed.groups[0]!.sources[0]!.startTime,4.05);assert.equal(changed.groups[0]!.sources[0]!.duration,2);
 });
 
@@ -302,11 +302,11 @@ test('same-track MIDI channels remove only the deleted part notes and preserve o
     {type:'noteOn',channel:0,deltaTime:0,noteNumber:60,velocity:80}, {type:'noteOn',channel:1,deltaTime:0,noteNumber:64,velocity:90},
     {type:'noteOff',channel:0,deltaTime:480,noteNumber:60,velocity:64}, {type:'noteOff',channel:1,deltaTime:0,noteNumber:64,velocity:60}, {type:'endOfTrack',deltaTime:0},
   ]]}));
-  const original=scorePerformanceView((await importMidiScore(bytes,{title:'Channels'})).document), group=original.groups[0]!;if(group.kind!=='midi')throw Error();
+  const original=structuredClone((await importMidiScore(bytes,{title:'Channels'})).document), group=original.groups[0]!;if(group.kind!=='midi')throw Error();
   const before=performanceNotes(group.performance), removed=before.find(value=>value.channel===1)!, retained=before.find(value=>value.channel===2)!;
   const context=group.performance.tracks.flatMap(track=>track.events).filter(event=>![removed.onEventId,removed.offEventId,retained.onEventId,retained.offEventId].includes(event.id));
   const result=(await (await createScoreEditor(original)).apply([{type:'delete-part',partId:'P1'}],0)).document;
-  if(result.version!==2||result.groups[0]!.kind!=='midi')throw Error();
+  if(result.groups[0]!.kind!=='midi')throw Error();
   const after=result.groups[0]!;assert.deepEqual(performanceNotes(after.performance).map(note=>note.id),[retained.id]);
   assert.deepEqual(after.performance.tracks.flatMap(track=>track.events).filter(event=>![retained.onEventId,retained.offEventId].includes(event.id)),context);
 });
@@ -350,12 +350,12 @@ test('later tempo editing in the same batch acts on the migrated marking', async
 
 test('empty Clip groups retain their identity after removing the linked part', async () => {
   const { importClipScore } = await import('../../src/score/clip-source.js');
-  const imported=scorePerformanceView((await importClipScore([{pitch:60,startTime:0,duration:1}],{title:'Clip'})).document);
+  const imported=structuredClone((await importClipScore([{pitch:60,startTime:0,duration:1}],{title:'Clip'})).document);
   const partId=inspectScoreDocument(imported).parts[0]!.id, groupId=imported.groups[0]!.id;
   for (const routing of [undefined, 'part'] as const) {
     const input=structuredClone(imported);if(routing) input.groups[0]!.routing=routing;
-    const result=(await (await createScoreEditor(input)).apply([{type:'add-part',partId:'Q',name:'Q',clef:'treble',referencePartId:partId},{type:'delete-part',partId}],0)).document;
-    if(result.version!==2||result.groups[0]!.kind!=='clip')throw Error();
+    const result=(await (await createScoreEditor(input)).apply([{type:'add-part',partId:'Q',name:'Q',presetId: 'treble-staff',referenceStaff: 1, referencePartId:partId},{type:'delete-part',partId}],0)).document;
+    if(result.groups[0]!.kind!=='clip')throw Error();
     assert.equal(result.groups[0]!.id,groupId);assert.equal(result.groups[0]!.routing,routing);
     assert.deepEqual(result.groups[0]!.sources,[]);assert.deepEqual(result.groups[0]!.endpointResiduals,[]);
   }

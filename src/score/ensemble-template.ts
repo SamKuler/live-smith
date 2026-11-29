@@ -12,7 +12,7 @@ import { readPartRange, writePartRange } from './part-range.js';
 import type { ScoreOwnerDocument } from './project.js';
 import { projectNotation, projectVisiblePitch } from './project-notation.js';
 import { applyStructureEdit } from './structure.js';
-import { ScoreError, type ScoreDocumentV1, type ScoreLayout, type ScoreMeter, type ScorePitchView } from './types.js';
+import { ScoreError, type ScoreDocument, type ScoreLayout, type ScoreMeter, type ScorePitchView } from './types.js';
 import { MAX_SCORE_XML_ELEMENTS, appendElement, child, childElements, childText, directText, parseMusicXml, serializeMusicXml } from './xml.js';
 
 /** The XML holds one generated rest measure per part and carries no source reference. */
@@ -253,7 +253,7 @@ function partMeter(source: NotationSource, id: string) {
 }
 
 function projectEnsemble(owner: Extract<ScoreOwnerDocument,{version:3}>, byId: Map<string,string>) {
-  const visible = projectNotation(owner,'stable','native-pitch');
+  const visible = projectNotation(owner,'native-pitch');
   const whole = parseMusicXml(visible.view.xml, true).documentElement!;
   const output = parseMusicXml('<score-partwise/>');
   const root = output.documentElement!;
@@ -305,7 +305,7 @@ function projectEnsemble(owner: Extract<ScoreOwnerDocument,{version:3}>, byId: M
 }
 
 export function captureScoreEnsemble(owner: ScoreOwnerDocument): ScoreEnsembleTemplate {
-  let result: {document: ScoreDocumentV1; meter: ScoreMeter | null};
+  let result: {document: ScoreDocument; meter: ScoreMeter | null};
   const byId = new Map<string, string>();
   if (owner.version === 3) result = projectEnsemble(owner,byId);
   else {
@@ -318,7 +318,7 @@ export function captureScoreEnsemble(owner: ScoreOwnerDocument): ScoreEnsembleTe
   return {xml, layouts:templateLayouts(owner.layouts ?? [],byId,root), meter:result.meter};
 }
 
-export function createScoreFromEnsemble(template: ScoreEnsembleTemplate, options: {title: string; measures: number; meter?: ScoreMeter}): ScoreDocumentV1 {
+export function createScoreFromEnsemble(template: ScoreEnsembleTemplate, options: {title: string; measures: number; meter?: ScoreMeter}): ScoreDocument {
   const meter = options.meter ?? template.meter;
   if (!meter) throw invalid('Choose a time signature for this score template.');
   const source = documentSource(template.xml);

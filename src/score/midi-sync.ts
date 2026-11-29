@@ -6,16 +6,16 @@ import { sourceBackend, type SourceOperations } from './source-sync.js';
 import { endpointResiduals } from './midi-endpoints.js';
 import { roundTick } from './rhythm-time.js';
 import { checkedNoteTicks, applyMidiPerformanceEditsWithResult, insertMidiPerformanceTime, midiTrackPortAt, performanceNotes, type MidiPerformanceEdit, type MidiPerformanceNote } from './midi-performance.js';
-import { ScoreError, type ScorePerformanceGroup, type MidiScoreBacking } from './types.js';
+import { ScoreError, type MidiPerformanceGroup, type ScoreSourceBinding } from './types.js';
 
 type NoteInput = Omit<Extract<MidiPerformanceEdit, { type: 'insert-note' }>, 'type'>;
 interface SourceNote { articulationPort?:number; original?: MidiPerformanceNote; current: NoteInput | undefined; startResidual: Fraction; endResidual: Fraction; structuralStartShift: number; structuralEndShift: number }
 
 /** One gesture resolves exact source identities and validates MIDI pairing at its final state. */
-export function createMidiScoreTransaction(backing: Extract<ScorePerformanceGroup,{kind:'midi'}>, inputBindings: MidiScoreBacking['bindings'], document: Document) {
+export function createMidiScoreTransaction(backing: MidiPerformanceGroup, inputBindings: ScoreSourceBinding[], document: Document) {
   const groupId=backing.id, partRouted=backing.routing==='part';
   let insertedTime=false;
-  const residuals = new Map(endpointResiduals({...backing,bindings:inputBindings}, indexMusicXml(document)).map(value => [value.sourceId, value]));
+  const residuals = new Map(endpointResiduals(backing.performance,inputBindings,indexMusicXml(document),backing.endpointResiduals).map(value => [value.sourceId, value]));
   const events = new Map(backing.performance.tracks.flatMap(track => track.events).map(event => [event.id, event]));
   function originalEncoding(note:MidiPerformanceNote) {
     const off=events.get(note.offEventId)!;
@@ -26,9 +26,11 @@ export function createMidiScoreTransaction(backing: Extract<ScorePerformanceGrou
       startResidual: new Fraction(residuals.get(note.id)!.startTicks), endResidual: new Fraction(residuals.get(note.id)!.endTicks) };
   });
   const originals = new Map(sources.map(source => [source.original!.id, source]));
-  const bindings = new Map(inputBindings.map(binding => [binding.noteId, binding.sourceIds.map(id => {
-    const source = originals.get(id); if (!source) throw new ScoreError('invalid-edit', 'The bound source MIDI note is missing.'); return source;
-  })]));
+  const bindings = new Map(inputBindings.map(({noteId,sourceId}) => {
+    const source = originals.get(sourceId);
+    if (!source) throw new ScoreError('invalid-edit', 'The bound source MIDI note is missing.');
+    return [noteId,source];
+  }));
   function route(partId: string) {
     let part = backing.parts.find(value => value.partId === partId);
     if (!part && partRouted) {
@@ -97,7 +99,7 @@ export function createMidiScoreTransaction(backing: Extract<ScorePerformanceGrou
       source.endResidual=source.endResidual.add(end).add(new Fraction(before.end).sub(after.end).mul(ppq));
     },
   };
-  return sourceBackend(groupId, bindings, operations, (finalBindings): MidiScoreBacking => {
+  return sourceBackend(groupId, bindings, operations, (finalBindings) => {
       const edits: MidiPerformanceEdit[] = [], inserted: SourceNote[] = [];
       const identities = new Map<SourceNote, string>();
       for (const source of sources) {
@@ -112,8 +114,8 @@ export function createMidiScoreTransaction(backing: Extract<ScorePerformanceGrou
       } : undefined);
       inserted.forEach((source, index) => identities.set(source, result.insertedNoteIds[index]!));
       const finalResiduals = new Map(sources.filter(source => source.current).map(source => [identities.get(source)!, { sourceId: identities.get(source)!, startTicks: source.startResidual.toFraction(), endTicks: source.endResidual.toFraction() }]));
-      return { ...backing, performance: result.state,
-        endpointResiduals: performanceNotes(result.state).map(note => finalResiduals.get(note.id)!),
-        bindings: [...finalBindings].map(([noteId, sources]) => ({ noteId, sourceIds: sources.map(source => identities.get(source)!) })) };
+      return { group: { ...backing, performance: result.state,
+        endpointResiduals: performanceNotes(result.state).map(note => finalResiduals.get(note.id)!) },
+        bindings: [...finalBindings].map(([noteId, source]) => ({ noteId, source: {groupId, sourceId:identities.get(source)!} })) };
     },effect=>{backing.performance=insertMidiPerformanceTime(backing.performance,effect,[...originals.values()].map(source=>source.original!));insertedTime=true;});
 }

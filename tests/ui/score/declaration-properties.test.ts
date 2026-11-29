@@ -12,7 +12,7 @@ async function harness(t: test.TestContext) {
   const dom = new JSDOM('<!doctype html><body></body>', { runScripts: 'outside-only' });
   dom.window.eval(script + '\nglobalThis.createProperties = Properties.createDeclarationProperties;');
   const factory = (dom.window as unknown as { createProperties: typeof createDeclarationProperties }).createProperties;
-  const score = createScoreDocument({ title: 'Score', parts: [{ id: 'P1', name: 'Piano', clef: 'grand' }], measures: 3, meter: { beats: 4, beatType: 4 } });
+  const score = createScoreDocument({ title: 'Score', parts: [{ id: 'P1', name: 'Piano', presetId: 'piano' }], measures: 3, meter: { beats: 4, beatType: 4 } });
   score.xml = score.xml.replaceAll('<measure number="1">', '<measure number="10">');
   const editor = await createScoreEditor(score);
   let form: ReturnType<typeof createDeclarationProperties>;

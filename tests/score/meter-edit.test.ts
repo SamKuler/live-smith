@@ -49,7 +49,7 @@ test('Clip capture projects supplied meter, tempo and negative-origin bar phase'
     meter: { beats: 6, beatType: 8 },
     tempo: 87.5,
   });
-  assert.equal(capture.clipSource.sourceOrigin, '-3');
+  assert.equal(capture.group.sourceOrigin, '-3');
   assert.deepEqual(
     inspectScoreDocument(capture.document).parts[0]!.measures.map((m) => m.duration),
     ['3', '3']
@@ -60,7 +60,7 @@ test('Clip capture projects supplied meter, tempo and negative-origin bar phase'
 import { parseMidi, writeMidi } from 'midi-file';
 import { exportScoreMidi } from '../../src/score/midi-export.js';
 import { importMidiScore } from '../../src/score/midi.js';
-import { clipBacking, midiBacking } from './support/performance.js';
+import { clipGroup, midiGroup } from './support/performance.js';
 import { measureTimeline } from '../../src/score/measure-timeline.js';
 import { indexMusicXml } from '../../src/score/index.js';
 import { createScoreOwnerEditor } from '../../src/score/editor.js';
@@ -172,8 +172,8 @@ test('source-backed rebar retains Clip doubles and touches only meter in exporte
   for (const input of [clip, midi]) {
     const editor = await createScoreEditor(input);
     const changed = (await editor.apply([{ ...edit, partId: 'P1' }], 0)).document;
-    if (input === clip) assert.deepEqual(clipBacking(changed).sources, clipBacking(input).sources);
-    else assert.deepEqual(midiBacking(changed).performance, midiBacking(input).performance);
+    if (input === clip) assert.deepEqual(clipGroup(changed).sources, clipGroup(input).sources);
+    else assert.deepEqual(midiGroup(changed).performance, midiGroup(input).performance);
     assert.deepEqual(await played(changed), await played(input));
     const exported = parseMidi(await exportScoreMidi(changed));
     assert.deepEqual(
@@ -224,7 +224,6 @@ test('project aliases reject contradictory meter edits and full-score scope; cro
 
 test('project placement retains the imported Clip tail after rebar and with an observed meter', async () => {
   const { placedSourceNotation } = await import('../../src/score/project-source-tail.js');
-  const { scorePerformanceView } = await import('../../src/score/performance-groups.js');
   for (const meter of [undefined, { beats: 6, beatType: 8 }]) {
     const document = (
       await importClipScore([{ pitch: 64, startTime: 0, duration: 1 }], {
@@ -235,7 +234,7 @@ test('project placement retains the imported Clip tail after rebar and with an o
     ).document;
     const end = (score: ScoreDocument) =>
       measureTimeline(
-        indexMusicXml(parseMusicXml(placedSourceNotation(scorePerformanceView(score)).xml))
+        indexMusicXml(parseMusicXml(placedSourceNotation(structuredClone(score)).xml))
       ).scoreEnd.toFraction();
     assert.equal(end(document), '5');
     const editor = await createScoreEditor(document),

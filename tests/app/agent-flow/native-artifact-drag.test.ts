@@ -27,7 +27,7 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
 
 test("native drag reads exact saved MIDI and audio and retains handed-off files independently of the Session source", async t => {
   const { storage, runtime, state } = await fixture(t);
-  const midiBytes = writeStandardMidi({ durationBeats: 4, tracks: [{ name: "Lead", channel: 1, notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 80 }] }] });
+  const midiBytes = writeStandardMidi({ midiFile: { version: 1, ticksPerQuarterNote: 960, globalEvents: [] }, durationBeats: 4, tracks: [{ name: "Lead", channel: 1, notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 80 }] }] });
   const midi = await saveMidiArtifact(storage, state.activeSessionId, { pluginId: "fixture", serverId: "fixture", toolName: "phrase", label: "Phrase", bytes: midiBytes, signal: new AbortController().signal });
   const job = await createAudioJob(storage, state.activeSessionId, { provider: "elevenlabs", serviceId: "fixture", connectionFingerprint: "a".repeat(64), operation: "generate_music", stems: [] });
   const audioBytes = waveBytes();
@@ -46,7 +46,7 @@ test("native drag reads exact saved MIDI and audio and retains handed-off files 
 test("native drag checks project ownership and Set identity and keeps copy failures path-free", async t => {
   const { storage, runtime, state, song } = await fixture(t);
   const midi = await saveMidiArtifact(storage, state.activeSessionId, { pluginId: "fixture", serverId: "fixture", toolName: "phrase", label: "Phrase",
-    bytes: writeStandardMidi({ durationBeats: 4, tracks: [{ name: "Lead", channel: 1, notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 80 }] }] }), signal: new AbortController().signal });
+    bytes: writeStandardMidi({ midiFile: { version: 1, ticksPerQuarterNote: 960, globalEvents: [] }, durationBeats: 4, tracks: [{ name: "Lead", channel: 1, notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 80 }] }] }), signal: new AbortController().signal });
   const foreign = await createSession(storage, { projectKey: "other-set", title: "Other", scope: { kind: "object", identity: "other", label: "Other" } });
   const input: NativeDragInput = { sessionId: state.activeSessionId, artifact: { kind: "midi", id: midi.id } };
   await assert.rejects(runtime.prepareArtifactExport({ ...input, sessionId: foreign.id }, new AbortController().signal));
@@ -62,7 +62,7 @@ test("native drag checks project ownership and Set identity and keeps copy failu
 test("tool source refs cannot enter native file export even when an artifact ID belongs to MIDI", async t => {
   const { storage, runtime, state } = await fixture(t);
   const midi = await saveMidiArtifact(storage, state.activeSessionId, { pluginId: "fixture", serverId: "fixture", toolName: "phrase", label: "Phrase",
-    bytes: writeStandardMidi({ durationBeats: 4, tracks: [{ name: "Lead", channel: 1, notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 80 }] }] }), signal: new AbortController().signal });
+    bytes: writeStandardMidi({ midiFile: { version: 1, ticksPerQuarterNote: 960, globalEvents: [] }, durationBeats: 4, tracks: [{ name: "Lead", channel: 1, notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 80 }] }] }), signal: new AbortController().signal });
   await assert.rejects(runtime.prepareArtifactExport({ sessionId: state.activeSessionId, artifact: { kind: "tool", id: midi.id } }, new AbortController().signal), /unavailable/);
   await assert.rejects(fs.stat(path.join(storage, "live-smith-exports")));
 });
@@ -89,7 +89,7 @@ test("Set drift after materialization keeps its domain error and discards the un
   const { existsSync, readdirSync } = await import("node:fs");
   const { storage, runtime, state, song } = await fixture(t);
   const midi = await saveMidiArtifact(storage, state.activeSessionId, { pluginId: "fixture", serverId: "fixture", toolName: "phrase", label: "Phrase",
-    bytes: writeStandardMidi({ durationBeats: 1, tracks: [{ name: "Lead", channel: 1, notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 80 }] }] }), signal: new AbortController().signal });
+    bytes: writeStandardMidi({ midiFile: { version: 1, ticksPerQuarterNote: 960, globalEvents: [] }, durationBeats: 1, tracks: [{ name: "Lead", channel: 1, notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 80 }] }] }), signal: new AbortController().signal });
   const exports = path.join(storage, "live-smith-exports");
   let changed = false;
   Object.defineProperty(song.handle, "id", { get() {

@@ -3,11 +3,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { importScoreDocument, indexScoreView } from '../../src/score/document.js';
 import { createScoreOwnerEditor } from '../../src/score/editor.js';
-import { writeScoreField } from '../../src/score/layout-xml.js';
 import { projectScoreNotes } from '../../src/score/note-performance.js';
 import { appendScoreSource, exportScoreOwnerXml, type ScoreProjectV3, importPortableScoreWithView, scoreLayoutPitchView, scoreOwnerView, scoreOwnerStructure, snapshotScoreOwner } from '../../src/score/project.js';
 import { projectNotation } from '../../src/score/project-notation.js';
-import { parseMusicXml, SCORE_PROJECT_FIELD, serializeMusicXml } from '../../src/score/xml.js';
+import { parseMusicXml, serializeMusicXml } from '../../src/score/xml.js';
 
 function instrument(concert: boolean, octave: number) {
   const interval = '<diatonic>' + (concert ? '1' : '-1') + '</diatonic><chromatic>' + (concert ? '2' : '-2') + '</chromatic>';
@@ -32,24 +31,20 @@ test('a written range limit selects the concert default for read, write, portabl
   assert.deepEqual((await projectScoreNotes(result)).notes.map(n => n.pitch).sort((a, b) => a - b), [12, 61]);
 });
 
-test('when both uniform views exceed the octave range, the historical owner, layouts, source access and notes remain available', async () => {
+test('when both uniform views exceed the octave range, project layouts, source access and notes remain available', async () => {
   const owner = appendScoreSource(instrument(false, 0), instrument(true, 0));
-  const historical = projectNotation(owner, 'stable', 'native-pitch');
-  const part = historical.displayId(owner.occurrences[0]!.id, 'P')!;
+  const native = projectNotation(owner, 'native-pitch');
+  const part = native.displayId(owner.occurrences[0]!.id, 'P')!;
   owner.layouts = [{ id: 'wind', name: 'Wind', partIds: [part] }];
   assert.deepEqual(snapshotScoreOwner(owner), owner);
   const structure = scoreOwnerStructure(owner);
-  assert.equal(structure.noteCount, 2); assert.deepEqual(structure.parts.map(p => p.id), owner.occurrences.map(o => historical.displayId(o.id, 'P')));
-  const body = parseMusicXml(historical.view.xml, true);
-  writeScoreField(body.documentElement!, SCORE_PROJECT_FIELD, JSON.stringify(owner));
-  const restored = importPortableScoreWithView(importScoreDocument(serializeMusicXml(body)));
-  assert.equal(restored.document.version, 3); assert.deepEqual(restored.document, owner);
-  const editor = await createScoreOwnerEditor(restored.document);
+  assert.equal(structure.noteCount, 2); assert.deepEqual(structure.parts.map(p => p.id), owner.occurrences.map(o => native.displayId(o.id, 'P')));
+  const editor = await createScoreOwnerEditor(owner);
   assert.deepEqual(editor.projectSources?.map(s => s.id), owner.sources.map(s => s.id));
   assert.throws(() => editor.documentView(), /Written: Note .*head.*Concert: Note .*head/);
   for (const mode of ['concert', 'written'] as const) assert.throws(() => editor.documentView(undefined, mode), /head/);
   for (const s of owner.sources) assert.equal(editor.documentView(s.id).xml, s.document.xml);
-  const sounding = await projectScoreNotes(restored.document);
+  const sounding = await projectScoreNotes(owner);
   assert.deepEqual(sounding.notes.map(n => n.pitch).sort((a, b) => a - b), [10, 12]);
   await editor.apply([{ type: 'set-pitch', noteId: 'head', pitch: { step: 'D', octave: 4 } }], 0, { sourceId: owner.sources[1]!.id });
   assert.equal(editor.documentView().pitchView, 'written');
@@ -93,10 +88,12 @@ test('a retained source with no remaining occurrence does not participate in ful
   assert.equal(restored.version, 3); assert.deepEqual(restored.sources, owner.sources); assert.deepEqual(restored.occurrences, owner.occurrences);
 });
 
-test('the historical cropped MusicXML file restores sources, their omitted note and the written occurrence clock', async () => {
-  const { readFileSync } = await import('node:fs');
-  const old = readFileSync(new URL('./fixtures/cropped-transposing-project-v3.musicxml', import.meta.url), 'utf8');
-  const opened = importPortableScoreWithView(importScoreDocument(old));
+test('a cropped MusicXML file restores the hidden note, source graph and written occurrence clock', async () => {
+  const concert = instrument(true,0);
+  const input = appendScoreSource(instrument(false,0), importScoreDocument(concert.xml.replace('id="head"','id="concert-limit"')
+    .replace('</measure>', '<note id="in-crop"><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration></note></measure>')));
+  Object.assign(input.occurrences[1]!, {sourceStart:'1',sourceEnd:'2'});
+  const xml = exportScoreOwnerXml(input), opened = importPortableScoreWithView(importScoreDocument(xml));
   assert.equal(opened.document.version, 3);
   const owner = opened.document;
   assert.deepEqual([owner.sources.length, owner.occurrences.length, owner.occurrences[1]!.sourceStart, owner.occurrences[1]!.sourceEnd], [2, 2, '1', '2']);
@@ -111,9 +108,11 @@ test('the historical cropped MusicXML file restores sources, their omitted note 
   assert.deepEqual(after.map(n => [n.id, n.midiPitch]), [['concert-limit', 12], ['in-crop', 64]]);
   assert.deepEqual((await projectScoreNotes(editor.snapshot())).notes.map(n => n.pitch).sort((a, b) => a - b), [10, 64]);
   const restored = await editor.undo(1); assert.equal(restored.version, 3); assert.deepEqual(restored.sources, owner.sources);
-  const edited = old.replace(/(<divisions>1<\/divisions>)(<\/attributes><attributes><divisions>)/, '$1<for-part><part-transpose><chromatic>7</chromatic></part-transpose></for-part>$2');
-  assert.notEqual(edited, old);
-  assert.equal(importPortableScoreWithView(importScoreDocument(edited)).document.version, 1);
+  const edited = parseMusicXml(xml);
+  edited.getElementsByTagName('part-name')[1]!.textContent = 'External part';
+  const external = importPortableScoreWithView(importScoreDocument(serializeMusicXml(edited))).document;
+  assert.ok(external.version === 2);
+  assert.equal(indexScoreView(external).view.parts[1]?.name,'External part');
 });
 
 test('named parts resolve, export and edit their own written values when another part blocks the full score mode', async () => {
@@ -128,7 +127,7 @@ test('named parts resolve, export and edit their own written values when another
   assert.equal(named.xml, scoreLayoutView(owner, 'solo0', 'written').xml);
   assert.deepEqual(notes.map(n => [n.partId, n.pitch, n.midiPitch]), [[parts[0]!.id, { step: 'C', octave: 4 }, 58]]);
   const portable = importPortableScoreWithView(importScoreDocument(exportScoreOwnerXml(owner, 'solo0')));
-  assert.equal(portable.openingPitchView, 'written'); assert.equal(portable.document.version, 1);
+  assert.equal(portable.openingPitchView, 'written'); assert.equal(portable.document.version, 2);
   assert.equal(indexScoreView(portable.document, true).notes.size, 1);
   await editor.apply([{ type: 'set-pitch', noteId: notes[0]!.id, pitch: { step: 'D', octave: 4 } }], 0, { pitchView: 'written', requireFullView: true });
   assert.equal(indexScoreView(editor.documentView(), true).notes.get(notes[0]!.id)!.view.midiPitch, 60);
@@ -137,9 +136,8 @@ test('named parts resolve, export and edit their own written values when another
 
 test('a cropped continuation keeps its backing sound across an instrument change and edits the complete source sustain', async () => {
   const { importClipScore } = await import('../../src/score/clip-source.js');
-  const { scorePerformanceView } = await import('../../src/score/performance-groups.js');
   const { projectFromLeaf } = await import('../../src/score/project.js');
-  const backing = scorePerformanceView((await importClipScore([{ pitch: 60, startTime: 0, duration: 2, velocity: 91, releaseVelocity: 57 }], { title: 'Held note', sourceEndBeat: 2 })).document);
+  const backing = (await importClipScore([{ pitch: 60, startTime: 0, duration: 2, velocity: 91, releaseVelocity: 57 }], { title: 'Held note', sourceEndBeat: 2 })).document;
   const noteId = backing.bindings[0]!.noteId, partId = backing.defaults[0]!.partId;
   const transpose = (d: number, c: number) => '<attributes><transpose><diatonic>' + d + '</diatonic><chromatic>' + c + '</chromatic></transpose></attributes>';
   backing.xml = importScoreDocument('<score-partwise><part-list><score-part id="' + partId + '"><part-name>Winds</part-name></score-part><score-part id="Flute"><part-name>Flute</part-name></score-part></part-list>' +

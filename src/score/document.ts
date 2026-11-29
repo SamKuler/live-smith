@@ -3,26 +3,26 @@ import { resolveScorePartTemplate, appendScorePartDeclaration, appendScorePartSe
 import { DOMImplementation, type Element } from '@xmldom/xmldom';
 import { appendElement, MAX_SCORE_XML_ELEMENTS, isDeclarationElement, parseMusicXml, serializeMusicXml } from './xml.js';
 import { indexMusicXml, indexScoreView } from './index.js';
-import { ScoreError, type ScoreDocument, type ScoreDocumentV1, type ScoreDocumentView, type ScoreIndex, type ScoreMeter } from './types.js';
+import { ScoreError, type ScoreDocument, type ScoreDocumentView, type ScoreIndex, type ScoreMeter } from './types.js';
 export type { ScoreDocument, ScoreIndex, ScoreEdit, ScoreNote, WrittenPitch } from './types.js';
 
-export function importScoreDocument(xml: string): ScoreDocumentV1 {
+export function importScoreDocument(xml: string): ScoreDocument {
   const document = parseMusicXml(xml,'project-body'); indexMusicXml(document);
-  return { format: 'musicxml', version: 1, revision: 0, xml: serializeMusicXml(document) };
+  return { format: 'musicxml', version: 2, groups: [], bindings: [], defaults: [], revision: 0, xml: serializeMusicXml(document) };
 }
 export { indexScoreView } from './index.js';
 export function inspectScoreDocument(score: Pick<ScoreDocumentView, 'xml' | 'rangeStatusOverrides' | 'generatedSymbolIds'>): ScoreIndex {
   return indexScoreView(score).view;
 }
 export function exportScoreDocument(score: ScoreDocument): string { return score.xml; }
-export function scoreDocumentView(score: ScoreDocument): ScoreDocumentView {
+export function scoreDocumentView(score: Pick<ScoreDocument, 'format' | 'revision' | 'xml'>): ScoreDocumentView {
   return { format: score.format, version: 1, revision: score.revision, xml: score.xml };
 }
 
 export function createScoreDocument(options: {
   title: string; parts: ScorePartTemplateInput[];
   measures: number; meter: ScoreMeter; definitions?: InstrumentDefinitions;
-}): ScoreDocumentV1 {
+}): ScoreDocument {
   const parts = options.parts.map(input => resolveScorePartTemplate(input,options.definitions));
   return buildEmptyScoreDocument(options, parts.map(part => ({
     id: part.id, staffCount: part.clefs.length,
@@ -42,7 +42,7 @@ interface EmptyScorePart {
 export function buildEmptyScoreDocument(options: {title: string; measures: number; meter: ScoreMeter}, parts: readonly EmptyScorePart[], engraving?: {
   defaults(root: Element): void;
   nextId(): string;
-}): ScoreDocumentV1 {
+}): ScoreDocument {
   if (!parts.length || !Number.isSafeInteger(options.measures) || options.measures < 1 ||
       !Number.isSafeInteger(options.meter.beats) || options.meter.beats < 1 || !Number.isSafeInteger(options.meter.beatType) || options.meter.beatType < 1) {
     throw new ScoreError('invalid-edit', 'Choose parts, a positive measure count and a valid meter.');

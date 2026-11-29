@@ -1,10 +1,6 @@
-import { Buffer } from 'node:buffer';
 import { importScoreDocument } from '../../../../src/score/document.js';
-import { writeScoreField } from '../../../../src/score/layout-xml.js';
 import { appendScoreSource, scoreOwnerStructure, type ScoreProjectV3 } from '../../../../src/score/project.js';
-import { projectNotation } from '../../../../src/score/project-notation.js';
 import type { ScorePitchView } from '../../../../src/score/types.js';
-import { parseMusicXml, SCORE_PROJECT_FIELD, serializeMusicXml } from '../../../../src/score/xml.js';
 
 export const clarinetScore = `<score-partwise version="4.0">
   <part-list><score-part id="P1"><part-name>B-flat Clarinet</part-name></score-part></part-list>
@@ -38,9 +34,11 @@ export function clarinetLayoutProject(): ScoreProjectV3 {
   return { ...owner, layouts: [{ id: 'solo', name: 'Clarinet', partIds: [clarinet.id] }] };
 }
 
-export function historicalProjectFile(owner: ScoreProjectV3) {
-  const historical = projectNotation(owner, 'stable', 'historical-pitch');
-  const document = parseMusicXml(historical.view.xml, true);
-  writeScoreField(document.documentElement!, SCORE_PROJECT_FIELD, JSON.stringify(owner));
-  return Buffer.from(serializeMusicXml(document));
+export function transposingProject(scenario: 'unplaced' | 'cropped'): ScoreProjectV3 {
+  const concert = boundaryScore('concert');
+  const extra = '<note id="in-crop"><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>';
+  const owner = appendScoreSource(boundaryScore('written'), importScoreDocument(concert.xml.replace('</measure>', extra + '</measure>')));
+  if (scenario === 'unplaced') owner.occurrences.pop();
+  else Object.assign(owner.occurrences[1]!, { sourceStart: '1', sourceEnd: '2' });
+  return owner;
 }

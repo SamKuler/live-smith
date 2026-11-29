@@ -6,7 +6,6 @@ import { importMidiScore } from '../../../src/score/midi.js';
 import { createScoreEditor, createScoreOwnerEditor } from '../../../src/score/editor.js';
 import { inspectScoreDocument, importScoreDocument } from '../../../src/score/document.js';
 import { exportScoreMidi } from '../../../src/score/midi-export.js';
-import { scorePerformanceView } from '../../../src/score/performance-groups.js';
 import { performanceNotes } from '../../../src/score/midi-performance.js';
 import { appendScoreSource, exportScoreOwnerXml, importPortableScore } from '../../../src/score/project.js';
 import { parseMusicXml, child } from '../../../src/score/xml.js';
@@ -44,13 +43,13 @@ async function fixtures() {
 test('ties join exact source endpoints, splitting creates an inherited attack while other sources and originals survive', async () => {
   for (const initial of await fixtures()) {
     const editor = await createScoreEditor(initial),
-      original = scorePerformanceView(initial);
+      original = structuredClone(initial);
     const [a, b] = inspectScoreDocument(initial).notes.filter((n) => n.midiPitch === 60);
     const joined = await editor.apply(
       [{ type: 'insert-annotation', annotation: { kind: 'tie', startNoteId: a!.id, endNoteId: b!.id } }],
       0
     );
-    const merged = scorePerformanceView(joined.document),
+    const merged = structuredClone(joined.document),
       group = merged.groups[0]!;
     const raw = original.groups[0]!;
     const firstId = original.bindings.find((binding) => binding.noteId === a!.id)!.source.sourceId;
@@ -76,14 +75,14 @@ test('ties join exact source endpoints, splitting creates an inherited attack wh
       [{ type: 'delete-annotation', annotationId: joined.annotationSelection! }],
       joined.document.revision
     );
-    const separated = scorePerformanceView(split.document);
+    const separated = structuredClone(split.document);
     assert.equal(new Set(separated.bindings.map((b) => b.source.sourceId)).size, 3);
     const events = parseMidi(await exportScoreMidi(split.document))
       .tracks.flat()
       .filter((e) => e.type === 'noteOn' && e.noteNumber === 60);
     assert.equal(events.length, 2);
     assert.deepEqual((await editor.undo(split.document.revision)).xml, joined.document.xml);
-    assert.deepEqual(scorePerformanceView(await editor.undo(editor.snapshot().revision)).groups, original.groups);
+    assert.deepEqual(structuredClone(await editor.undo(editor.snapshot().revision)).groups, original.groups);
   }
 });
 test('graphic marks retain off-grid source records and exact MIDI output', async () => {
@@ -100,7 +99,7 @@ test('graphic marks retain off-grid source records and exact MIDI output', async
       ],
       0
     );
-    assert.deepEqual(scorePerformanceView(result.document).groups, scorePerformanceView(doc).groups);
+    assert.deepEqual(result.document.groups, doc.groups);
     assert.deepEqual(await exportScoreMidi(result.document), await exportScoreMidi(doc));
   }
 });
@@ -212,7 +211,7 @@ test('a grace note plays alongside the bound principal without changing the capt
       ],
       0
     );
-    assert.deepEqual(scorePerformanceView(result.document).groups, scorePerformanceView(initial).groups);
+    assert.deepEqual(result.document.groups, initial.groups);
     const midi = parseMidi(await exportScoreMidi(result.document));
     const played = midi.tracks.flatMap((track) => {
       let at = 0;

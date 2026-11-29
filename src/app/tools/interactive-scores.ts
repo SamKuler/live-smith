@@ -123,7 +123,7 @@ export function createInteractiveScores(options: {
                 bytes = input.bytes; title = input.artifact.label;
               } else {
                 if (state.result?.resultId !== selected.resultId) throw invalid();
-                bytes = validateInteractiveMidi(state.result.output, false, state.result.midiFile).bytes; title = state.tool.name;
+                bytes = validateInteractiveMidi(state.result.output, state.result.midiFile).bytes; title = state.tool.name;
               }
               const document = (await importMidiScore(bytes, { title, signal: preparation.signal })).document;
               assertCapture();

@@ -9,7 +9,6 @@ import { importClipScore } from '../../src/score/clip-source.js';
 import { importMidiScore } from '../../src/score/midi.js';
 import { clipPlaybackNotes } from '../../src/score/clip-midi-export.js';
 import { writeMidi } from 'midi-file';
-import { scorePerformanceView } from '../../src/score/performance-groups.js';
 import { exportScoreMidi } from '../../src/score/midi-export.js';
 import { importScoreFile } from '../../src/score/files.js';
 import { compressMusicXml } from '../../src/score/mxl-export.js';
@@ -18,7 +17,7 @@ import type { HarmonyFrame } from '../../src/score/harmony-frame.js';
 
 const diagram = (strings: number): HarmonyFrame => ({ strings, frets: 4, firstFret: { value: 5, text: 'V', location: 'left' },
   unplayed: '', notes: [{ string: strings, fret: 5, barre: 'start' }, { string: 2, fret: 5, barre: 'stop' }, { string: strings, fret: 7, fingering: '3' }, { string: 1, fret: 0 }] });
-const base = createScoreDocument({ title: 'Frame', parts: [{ id: 'P', name: 'Guitar', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+const base = createScoreDocument({ title: 'Frame', parts: [{ id: 'P', name: 'Guitar', presetId: 'treble-staff' }], measures: 1, meter: { beats: 4, beatType: 4 } });
 const groupXml = '<harmony id="h"><root><root-step>C</root-step></root><kind>major</kind><function>V</function><kind>minor</kind><offset>0</offset><staff>1</staff></harmony>';
 const source = importScoreDocument(base.xml.replace('<note ', groupXml + '<note '));
 const position = { partId: 'P', measureIndex: 0, offset: '0', staff: 1 };
@@ -105,11 +104,11 @@ test('diagram authoring preserves imported SMF events and captured Clip note exp
     await editor.apply(parseScoreEdits([{type:'insert-annotation',annotation:{kind:'harmony',position:{...position,partId},placement:'above',symbol:'G',frame:diagram(6)}}]),0);
     const saved = editor.snapshot();
     assert.deepEqual(await exportScoreMidi(saved),before);
-    const {xml:_priorXml,revision:_priorRevision,...prior} = scorePerformanceView(source);
-    const {xml:_newXml,revision:_newRevision,...next} = scorePerformanceView(saved);
+    const {xml:_priorXml,revision:_priorRevision,...prior} = structuredClone(source);
+    const {xml:_newXml,revision:_newRevision,...next} = structuredClone(saved);
     assert.deepEqual(next,prior);
     const capture = next.groups.find(group=>group.kind==='clip');
-    if (capture && source.clipSource) assert.deepEqual(clipPlaybackNotes(capture),clipPlaybackNotes(source.clipSource));
+    if (capture) assert.deepEqual(clipPlaybackNotes(capture),clipPlaybackNotes(source.groups.find(g=>g.kind==='clip')!));
   }
 });
 

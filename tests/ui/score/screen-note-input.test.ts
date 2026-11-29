@@ -12,7 +12,7 @@ import { scoreWorkspaceHarness } from './support/workspace.js';
 
 type Harness = Awaited<ReturnType<typeof scoreWorkspaceHarness>>;
 const blank = () => createScoreDocument({
-  title: 'Screen entry', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }],
+  title: 'Screen entry', parts: [{ id: 'P1', name: 'Piano', presetId: 'treble-staff' }],
   measures: 2, meter: { beats: 4, beatType: 4 },
 });
 const notes = (h: Harness) => inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.kind === 'pitched');

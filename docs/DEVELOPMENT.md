@@ -101,7 +101,8 @@ arm64/x86_64 通用二进制并执行 ad-hoc 签名。其他平台构建时使�
 
 `src/tools/author-contract.ts` 是模型作者提示与窗口 SDK 类型的共同入口。
 `generate({ input, parameters, seed, timing })` 同步返回音符和拍点组成的 JSON 快照。
-`timing.ticksPerQuarterNote` 提供源 PPQN，生成器使用 960。算法源码与
+`timing` 是必填的算法请求字段。`timing.ticksPerQuarterNote` 在变换时使用源 PPQN，
+无输入的生成器使用 960。算法源码与
 作者 HTML 分别执行，作者页面通过 `window.LiveSmithTool` 读取状态和发起操作。
 `savePreset(name)` 新建预设，`savePreset(name, id)` 更新当前修订的既有预设。
 作者页面预先加载 `src/ui/styles/tool-author.css`，复用 Live Smith 的字体、颜色、
@@ -132,7 +133,8 @@ arm64/x86_64 通用二进制并执行 ad-hoc 签名。其他平台构建时使�
 谱面精度可选自动、1/16、1/32 或三连音，用于预览与导出的量化，原 MIDI 保留精确时值。
 谱面跟随来源拍号变更，缺省 4/4；支持分母 1、2、4、8、16、32。当前精度无法表示
 拍号边界时显示错误并允许切换精度。源 PPQN 与拍号经 `MidiNotationTiming` 传入，
-工具输入与结果通过 `midiFile` 提供对应元数据。
+工具 SDK 的输入对象和结果对象均提供 `midiFile`，包含 `version: 1`、`ticksPerQuarterNote` 与
+`globalEvents`。窗口未选择输入时，状态的 `input` 为 `null`。
 `src/score/projection/{score,rhythm,voices,musicxml,guitar}.ts` 负责有界的记谱适配，`midi-notation-view.ts`
 通过 OpenSheetMusicDisplay 处理 MusicXML 排版。
 两种记谱视图共用 PDF、SVG、MusicXML、MXL 导出菜单；导出从当前输入或结果的所选来源
@@ -220,9 +222,9 @@ await editor.saveVersion(state.workspace.document.revision);
 `create-tuplet` 使用 `position`、`actual`、`normal` 与 `unit`（`WrittenDuration`）建立完整的一组休止占位，回执给出 `tupletSelection` 和第一个输入游标。用相同单位的普通 `insert-event` 填充，按回执游标前进。`edit-tuplet` 使用组 ID `tupletId` 与 `change`。可设 `{kind:"ratio",actual,normal}`、`{kind:"bracket",visible}` 或 `{kind:"dissolve"}`。前者重排完整等分组，后者恢复各单位的普通时值。通过 `inspect_score_artifact` 的 `tuplets` 段读取组 ID 和音符成员。
 `transform-events.target` 使用 `{partId, measureIndex, offset}` 或 `{partId, sharedAt}`，两种时间地址互斥。粘贴目标复用该地址并携带 `voice` 与 `staff`；普通输入游标仍为原小节位置。
 提交 `pitchView` 时，`transform-events.pitch.basis: "written"` 按该表示的记谱音程解释；`sounding` 与保持实音的移动继续按发声处理。各持续音根据自身和目标谱表的有效上下文换算，预览与提交使用同一规则。
-`add-part` 接受唯一的 `partId`、`name`、`clef` 和 `referencePartId`，按参考分部的小节和拍号建立可编辑分部；多谱表有效拍号不一致时拒绝。新增分部不自动绑定来源，回执提供首个输入位置。名称和顺序操作不产生反馈，混合批次返回最后一个有意义的选择或游标。
+`add-part` 要求唯一的 `partId`、`referencePartId` 和一基 `referenceStaff`，并指定内建 `presetId`。`name` 可选。可信工作区及本地模型还可用私有乐器的 `instrumentId` 与 `instrumentRevision` 代替 `presetId`。新分部沿用参考分部的小节和拍号，参照谱表确定初始调号。多谱表有效拍号不一致时拒绝。新增分部不自动绑定来源，回执提供首个输入位置。名称和顺序操作不产生反馈，混合批次返回最后一个有意义的选择或游标。
 `insert-event.placement` 可取 `empty` 或 `overwrite`；缺省 `empty`，界面输入使用 `overwrite`。覆盖限于目标谱表和声部的输入时段，延续片段与未覆盖来源保持可追踪。
-`set-clef` 可携带小节、精确 offset、八度标记及声明 ID；`set-key-signature` 指定升降号数、调式和谱表作用域；`set-time-signature` 指定分组拍号与分部或来源全谱范围。`move-declaration`、`delete-declaration` 使用 `inspect_score_artifact` 的 `declarations` 段返回的稳定 ID。
+`set-clef` 要求 `partId`、一基 `staff`、零基 `measureIndex`、精确四分音符偏移 `offset` 和 `clef`，可选 `octaveChange` 和 `declarationId`。编辑初始谱号时显式提交目标分部的首小节与 `offset: "0"`。`set-key-signature` 指定升降号数、调式和谱表作用域。`set-time-signature` 指定分组拍号与分部或来源全谱范围。`move-declaration`、`delete-declaration` 使用 `inspect_score_artifact` 的 `declarations` 段返回的稳定 ID。
 音符标记、泛音、倚音、延音及演奏线条、小节线、反复与跳转共用 `insert-annotation`、`update-annotation`、`delete-annotation`。具体判别联合由 `src/score/symbol-types.ts` 定义，字段接纳由共享 Schema 提供。修改 imported 对象时先读取 `editableFields` 和诊断，再提交对应字段。
 `set-project-meter` 使用 `at`、`groups`、可选 `eventId` 与 `symbol`；零拍的 `pickup` 和后续位置的 `firstBarLength` 表示首个短小节长度，传 `null` 清除。`set-project-tempo` 使用 `at`、`bpm` 及可选 `ramp: {endAt,endBpm}`；省略 ramp 即普通速度点。`remove-project-timing` 使用 `eventId`。这些工程命令单独成批，在完整工程视图提交，可将独立文档升级为工程。模型以 `inspect_score_artifact` 的 `timing` 分页读取相同事件，组件从 `state.workspace.timing` 取得状态。
 
@@ -233,7 +235,7 @@ await editor.saveVersion(state.workspace.document.revision);
 `export(format, expectedRevision, { signal, layoutId, pitchView }?)` 支持 `midi`、`musicxml`、`mxl`、`pdf`、`svg`，
 MusicXML、MXL、PDF、SVG 的 `layoutId` 选择已保存分谱，省略时导出总谱；`pitchView` 显式选择实音或书写表示，省略时使用该目标的默认表示。MIDI 使用完整演奏，只接受取消信号。方法返回 `saved`、`downloaded` 或 `cancelled`。导出在发起时固定草稿、修订、布局和模式；文件交给系统保存对话框后，以系统实际结果为准。
 
-模型和 MCP 的 `inspect_score_artifact` 可用 `sourceId`、`pitchView` 读取对应的 XML、音符及标注；响应报告实际模式。`save_score_artifact` 的修订请求使用同一 `sourceId`、`pitchView` 解释音高，省略时采用相同的基础默认。布局选择沿用便携 XML 出口的范围，实际写入仍由规范来源与既有事务授权。完整 MusicXML 与 MXL 导出的记谱、演奏和工程来源按文件的正文投影代际核对。旧版独立乐谱也可恢复原生音高与演奏绑定。
+模型和 MCP 的 `inspect_score_artifact` 可用 `sourceId`、`pitchView` 读取对应的 XML、音符及标注；响应报告实际模式。`save_score_artifact` 的修订请求使用同一 `sourceId`、`pitchView` 解释音高，省略时采用相同的基础默认。布局选择沿用便携 XML 出口的范围，实际写入仍由规范来源与既有事务授权。完整 MusicXML 与 MXL 重开时按文件的音高表示和当前投影核对正文及内嵌来源。
 `{ method, params }` 的 UTF-8 编码上限为 1 MiB，超限整批拒绝。
 
 `element` 是承载可信编辑界面的 iframe。调用方使用公开 handle 读取状态和提交操作，
@@ -248,7 +250,7 @@ MusicXML、MXL、PDF、SVG 的 `layoutId` 选择已保存分谱，省略时导�
 ### 乐谱编辑器验证
 
 `tests/score/` 覆盖 MusicXML 与 MIDI 的原始数据保留、精确时值索引、原子编辑和撤销。
-来源模型用例保留显式 v1 输入，核对无变化操作、实际编辑升级及跨版本 Undo/Redo。
+来源模型用例核对演奏组与记谱绑定的保存、无变化操作、原子提交和 Undo/Redo。
 异步小节用例使用实际 MusicXML，核对控制组共享起点、重新汇合、重复路径、跨界长音、
 目标间隙和只读来源保留。小节插入用例核对全谱与分部局部时钟、原始 MIDI/Clip 端点、持久残差、控制事件次序、
 首端初始化与尾部空白区间；后续时值编辑和批次撤销同时验证 XML、来源与拍号基线。
@@ -286,7 +288,7 @@ JSDOM 事件派发只验证路由。系统浏览器入口分别使用 Chromium�
 标注验收需点击实际绘制区域，检查文字合并后的候选选择、跨行连奏线高亮、歌词连续输入、
 未提交端点的取消，以及独立窗口与嵌入组件在中英文和窄窗口中的字段布局。分别检查
 深色界面的选区颜色与白底导出文件的符号、歌词和线条。
-备用谱表验收同时核对保留的两套原生记谱、实际声音事件及原 Clip 的 muted 候选。反复与裁切需比较完整工程 MIDI、便携重开及独立标准正文，检查局部控制、真实偏移、全局速度、角色重入和结束时点。保留旧投影代际的真实归档，验证原件与来源恢复；图形缺失演奏上下文的独立正文边界分别记录。
+备用谱表验收同时核对保留的两套原生记谱、实际声音事件及原 Clip 的 muted 候选。反复与裁切需比较完整工程 MIDI、便携重开及独立标准正文，检查局部控制、真实偏移、全局速度、角色重入和结束时点。使用实际导出文件验证原件与来源的恢复，并核对独立正文在缺少演奏上下文时的输出。
 速度图验证比较工程、带载荷重开及独立标准正文的有效 SMF tempo 事件与 EOT，覆盖未放置来源、原始微秒周期、显式工程渐变、裁切、反复、插时和真实演奏尾。不可演奏来源的本地编辑与保存能力需另行保留；无法精确表示的速度点核对其位置诊断和完整工程演奏。
 
 版本与素材库验收包含保存 v1、收藏、继续编辑后保存 v2，以及打开旧版本时保留已修改草稿。

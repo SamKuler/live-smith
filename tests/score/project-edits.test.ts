@@ -1,4 +1,3 @@
-import { unversionedProjectEnvelope } from './support/portable-project.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { importScoreDocument, inspectScoreDocument } from '../../src/score/document.js';
@@ -62,7 +61,7 @@ test('a full-score gesture preserves source performance endpoints and rolls back
     if (group.kind !== 'clip') assert.fail('Expected a Clip source');
     const original = project.sources[i]!.document.groups[0]!;
     assert.deepEqual(group.endpointResiduals, original.endpointResiduals);
-    assert.deepEqual(group.sources[0], { ...clip.clipSource.sources[0], pitch: 62 });
+    assert.deepEqual(group.sources[0], { ...clip.group.sources[0], pitch: 62 });
   }
   assert.deepEqual(result.selection, [first!.id, second!.id]);
   assert.deepEqual(await editor.undo(1), { ...project, revision: 2 });
@@ -89,14 +88,14 @@ test('inserted notes, cursor and markings return to their initiating occurrence'
   assert.deepEqual(editor.snapshot(), mark.document);
 });
 
-test('occurrence namespace is stable under later additions and older portable IDs reopen the backing', async () => {
+test('occurrence namespace stays stable after adding a similarly named occurrence and reopening the export', async () => {
   const clip = await importClipScore([{ startTime: 0.13, duration: 1.06, pitch: 60 }], { title: 'Voice' });
   const project = appendScoreSource(clip.document, clip.document);
   project.occurrences[0]!.id = 'scene-one'; project.occurrences[1]!.id = 'other';
   const old = inspectScoreDocument(scoreOwnerView(project));
   project.occurrences.push({ ...project.occurrences[0]!, id: 'scene-one-more' });
   assert.deepEqual(inspectScoreDocument(scoreOwnerView(project)).notes.slice(0, old.notes.length), old.notes);
-  const portable = unversionedProjectEnvelope(exportScoreOwnerXml(project)).replaceAll('scene.one.more-', 'scene-one-more-').replaceAll('scene.one-', 'scene-one-');
+  const portable = exportScoreOwnerXml(project);
   const roundtrip = importPortableScore(importScoreDocument(portable));
   assert.deepEqual(roundtrip, project);
 });

@@ -339,7 +339,7 @@ function inspectPage(artifact: ScoreArtifact, owner: ScoreOwnerDocument, args: R
       tuning: { ...tuning, strings: entries }, ...(nextOffset !== undefined ? { nextOffset } : {}) };
   }
   const layout = layoutId === undefined ? undefined : scoreLayoutContext(owner, layoutId, pitchView);
-  const projection = layout?.project ?? (section === 'notes' && owner.version === 3 && !sourceId && !layout ? projectNotation(owner, 'stable', false, pitchView) : undefined);
+  const projection = layout?.project ?? (section === 'notes' && owner.version === 3 && !sourceId && !layout ? projectNotation(owner, pitchView) : undefined);
   const document = layout?.view ?? projection?.view ?? scoreOwnerView(owner, sourceId, pitchView);
   const scope = { pitchView: document.pitchView, ...(sourceId ? { sourceId } : {}), ...(layoutId ? { layoutId } : {}) };
   const indexed = indexScoreView(document, true), index = indexed.view;

@@ -207,9 +207,8 @@ test('tempo conditions owned by different repeat scopes conflict when they actua
 });
 
 test('a single Fine-truncated XML tie retains complete ownership and its linked candidate', async () => {
-  const { scorePerformanceView } = await import('../../src/score/performance-groups.js');
   const { projectLinkedClip } = await import('../../src/score/linked-clip-projection.js');
-  const document = scorePerformanceView(score([note(1, 1, '', '<tie type="start"/>') + sound('fine="yes"'), note(1, 1, 'pizzicato="yes"', '<tie type="stop"/>').replace('id="n1"', 'id="tail"')]));
+  const document = structuredClone(score([note(1, 1, '', '<tie type="start"/>') + sound('fine="yes"'), note(1, 1, 'pizzicato="yes"', '<tie type="stop"/>').replace('id="n1"', 'id="tail"')]));
   document.groups.push({ id: 'target', kind: 'clip', sources: [], sourceOrigin: '0', endpointResiduals: [] }); document.defaults = [{ partId: 'P', groupId: 'target' }];
   const before = JSON.stringify(document), played = await projectXmlPlayback(document, 'P', new Set());
   assert.equal(played.length, 1); assert.deepEqual([...played[0]!.sourceNoteIds].sort(), ['n1', 'tail']); assert.equal(played[0]!.sourceComplete, true);

@@ -1,3 +1,4 @@
+import { midiGroup } from './support/performance.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { writeMidi } from 'midi-file';
@@ -20,7 +21,7 @@ function playedPorts(bytes: Uint8Array, pitch: number) {
   return result;
 }
 
-const destination = () => createScoreDocument({ title: 'Destination', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], measures: 2, meter: { beats: 3, beatType: 4 } });
+const destination = () => createScoreDocument({ title: 'Destination', parts: [{ id: 'P1', name: 'Piano', presetId: 'treble-staff' }], measures: 2, meter: { beats: 3, beatType: 4 } });
 const target = { partId: 'P1', measureIndex: 0, offset: '1', voice: '1', staff: 1 };
 
 test('MIDI and Clip fragments paste atomically, survive undo and redo and can be copied again', async () => {
@@ -34,7 +35,6 @@ test('MIDI and Clip fragments paste atomically, survive undo and redo and can be
   const text = source.prepareClipboard([sourceId], sourceId, 0).text;
   const original = destination(), editor = await createScoreEditor(original);
   const pasted = await editor.pasteClipboard(text, target, undefined, 0);
-  assert.equal(pasted.document.version, 2); if (pasted.document.version !== 2) return;
   const group = pasted.document.groups[0]!; assert.equal(group.kind, 'midi'); if (group.kind !== 'midi') return;
   assert.deepEqual(performanceNotes(group.performance).map(note => [note.startTick, note.endTick, note.velocity]), [[101, 200, 90]]);
   assert.deepEqual(pasted.document.defaults, []);
@@ -46,17 +46,13 @@ test('MIDI and Clip fragments paste atomically, survive undo and redo and can be
   const clip = (await importClipScore([{ pitch: 64, startTime: 0, duration: 1, velocity: 72.5, probability: 0.2, selected: true }], { title: 'Clip' })).document;
   const clipEditor = await createScoreEditor(clip), clipId = inspectScoreDocument(clip).notes.find(note => note.kind === 'pitched')!.id;
   const next = (await editor.pasteClipboard(clipEditor.prepareClipboard([clipId], clipId, 0).text, { ...target, offset: '2' }, undefined, 3)).document;
-  assert.equal(next.version, 2); if (next.version !== 2) return;
   const pastedClip = next.groups.find(value => value.kind === 'clip')!; assert.equal(pastedClip.kind, 'clip'); if (pastedClip.kind !== 'clip') return;
   assert.deepEqual(pastedClip.sources.map(note => [note.startTime, note.velocity, note.probability, note.selected]), [[2, 72.5, 0.2, undefined]]);
   const replaced = await editor.pasteClipboard(text, { ...target, offset: '2' }, undefined, 4);
   assert.equal(inspectScoreDocument(replaced.document).notes.find(note => note.id === replaced.selection[0])!.midiPitch, 60);
-  assert.equal(replaced.document.version, 2);
-  if (replaced.document.version === 2) {
-    const retired = replaced.document.groups.find(group => group.id === pastedClip.id)!;
-    assert.ok(retired.kind === 'clip' && retired.sources.length === 0);
-    assert.equal(replaced.document.bindings.filter(binding => binding.noteId === replaced.selection[0]).length, 1);
-  }
+  const retired = replaced.document.groups.find(group => group.id === pastedClip.id)!;
+  assert.ok(retired.kind === 'clip' && retired.sources.length === 0);
+  assert.equal(replaced.document.bindings.filter(binding => binding.noteId === replaced.selection[0]).length, 1);
   assert.equal((await editor.undo(5)).xml, next.xml);
 });
 
@@ -195,7 +191,6 @@ test('Clip paste preserves a negative performance start from the source residual
   const note = inspectScoreDocument(source).notes.find(value => value.kind === 'pitched')!;
   const text = (await createScoreEditor(source)).prepareClipboard([note.id], note.id, 0).text;
   const result = (await (await createScoreEditor(destination())).pasteClipboard(text, { ...target, offset: '0' }, undefined, 0)).document;
-  assert.equal(result.version, 2); if (result.version !== 2) return;
   const group = result.groups[0]!; assert.equal(group.kind, 'clip'); if (group.kind !== 'clip') return;
   assert.equal(group.sources[0]!.startTime, -0.01);
   assert.equal(group.sources[0]!.duration, 0.5);
@@ -210,7 +205,6 @@ test('PPQ 100 triplet paste matches Copy to native tick rounding', async () => {
   const source = await createScoreEditor(original), text = source.prepareClipboard([id], id, 0).text;
   const same = (await source.apply([{ type: 'transform-events', mode: 'copy', noteIds: [id], anchorNoteId: id, target: { partId, measureIndex: 0, offset: '1' } }], 0)).document;
   const pasted = (await (await createScoreEditor(destination())).pasteClipboard(text, { ...target, offset: '1' }, undefined, 0)).document;
-  assert.equal(same.version, 2); assert.equal(pasted.version, 2); if (same.version !== 2 || pasted.version !== 2) return;
   const sameGroup = same.groups[0]!, pastedGroup = pasted.groups[0]!;
   assert.equal(sameGroup.kind, 'midi'); assert.equal(pastedGroup.kind, 'midi'); if (sameGroup.kind !== 'midi' || pastedGroup.kind !== 'midi') return;
   const copied = performanceNotes(sameGroup.performance).find(note => note.startTick === 100)!;
@@ -306,7 +300,7 @@ test('mixed PPQ fragment groups retain their native endpoints and share destinat
   const output = parseMidiPerformance(await exportScoreMidi(doc));
   const actual = performanceNotes(output).map(note => [note.pitch, note.startTick / output.ticksPerQuarterNote, note.endTick / output.ticksPerQuarterNote, note.channel]).sort((a, b) => a[0]! - b[0]!);
   assert.deepEqual(actual, [[60, 0, 1, 4], [64, 1, 1.33, 4], [67, 2, 2.5, 4]]);
-  assert.equal(doc.version, 2); if (doc.version === 2) assert.deepEqual(doc.groups.filter(group => group.kind === 'midi').map(group => group.kind === 'midi' ? group.performance.ticksPerQuarterNote : 0), [480, 100, 480]);
+  assert.deepEqual(doc.groups.filter(group => group.kind === 'midi').map(group => group.kind === 'midi' ? group.performance.ticksPerQuarterNote : 0), [480, 100, 480]);
 });
 
 test('clipboard paste assigns a playable TAB string and preserves sounding pitch', async () => {
@@ -412,8 +406,7 @@ test('pasted notes follow ports changed before another channel, SysEx, or a trai
       ...ending, { type: 'endOfTrack', deltaTime: 960 },
     ]] }));
     const dest = (await importMidiScore(bytes, { title: 'Target' })).document;
-    if (!dest.midi) throw new Error('Expected MIDI source.');
-    const partId = dest.midi.parts.find(part => part.channel === 1)!.partId;
+    const partId = midiGroup(dest).parts.find(part => part.channel === 1)!.partId;
     const editor = await createScoreEditor(dest), result = (await editor.pasteClipboard(text, { partId, measureIndex: 0, offset: '2', voice: '1', staff: 1 }, undefined, 0)).document;
     assert.deepEqual(playedPorts(await exportScoreMidi(result), 64), [4]);
   }

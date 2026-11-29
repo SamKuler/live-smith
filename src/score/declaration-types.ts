@@ -28,7 +28,7 @@ export interface ScoreTimeEdit {
 
 export type ScoreDeclarationEdit =
   | ScoreTimeEdit
-  | ({ type: 'set-clef'; partId: string; staff: number; measureIndex?: number; offset?: string; declarationId?: string } & ScoreClefSetting)
+  | ({ type: 'set-clef'; partId: string; staff: number; measureIndex: number; offset: string; declarationId?: string } & ScoreClefSetting)
   | ({ type: 'set-key-signature'; fifths: number; mode: 'major' | 'minor'; declarationId?: string } & ScoreDeclarationPosition)
   | { type: 'delete-declaration'; declarationId: string }
   | { type: 'move-declaration'; declarationId: string; position: ScoreDeclarationPosition };

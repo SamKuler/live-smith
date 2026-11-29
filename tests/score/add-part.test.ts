@@ -2,19 +2,20 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../src/score/document.js';
 import { createScoreEditor } from '../../src/score/editor.js';
+import type { ScoreInstrumentPresetId } from '../../src/score/instrument-presets.js';
 import { child, childElements, childText, localReferenceId, parseMusicXml, xmlAddressOwners } from '../../src/score/xml.js';
 
 import { decodedProgramNotes, enterPresetNote } from './support/preset-notes.js';
 
-const add = (partId: string, clef: 'treble'|'bass'|'tab'|'grand' = 'treble') => ({ type: 'add-part' as const, partId, name: partId, clef, referencePartId: 'P' });
-const base = () => createScoreDocument({ title: 'Test', parts: [{ id: 'P', name: 'P', clef: 'treble' }], measures: 2, meter: { beats: 4, beatType: 4 } });
-for (const clef of ['treble', 'bass', 'tab', 'grand'] as const) test(`${clef} part supports writing and atomic history`, async () => {
+const add = (partId: string, presetId: ScoreInstrumentPresetId = 'treble-staff') => ({ type: 'add-part' as const, partId, name: partId, presetId, referencePartId: 'P', referenceStaff: 1 });
+const base = () => createScoreDocument({ title: 'Test', parts: [{ id: 'P', name: 'P', presetId: 'treble-staff' }], measures: 2, meter: { beats: 4, beatType: 4 } });
+for (const preset of ['treble-staff', 'bass-staff', 'guitar-tab', 'piano'] as const) test(`${preset} part supports writing and atomic history`, async () => {
   const initial = base(), editor = await createScoreEditor(initial);
-  const position = { partId: 'N', measureIndex: 0, offset: '0', voice: clef === 'grand' ? '2' : '1', staff: clef === 'grand' ? 2 : 1 };
-  const content = clef === 'tab' ? { kind: 'chord' as const, notes: [{ kind: 'tab' as const, string: 1, fret: 3 }] } : { kind: 'chord' as const, notes: [{ kind: 'pitched' as const, pitch: { step: 'C' as const, octave: 4 } }] };
-  const result = await editor.apply([add('N', clef), { type: 'insert-event', position, duration: { value: 'quarter', dots: 0 }, content }, { type: 'reorder-parts', partIds: ['N', 'P'] }], 0);
+  const position = { partId: 'N', measureIndex: 0, offset: '0', voice: preset === 'piano' ? '2' : '1', staff: preset === 'piano' ? 2 : 1 };
+  const content = preset === 'guitar-tab' ? { kind: 'chord' as const, notes: [{ kind: 'tab' as const, string: 1, fret: 3 }] } : { kind: 'chord' as const, notes: [{ kind: 'pitched' as const, pitch: { step: 'C' as const, octave: 4 } }] };
+  const result = await editor.apply([add('N', preset), { type: 'insert-event', position, duration: { value: 'quarter', dots: 0 }, content }, { type: 'reorder-parts', partIds: ['N', 'P'] }], 0);
   const written = inspectScoreDocument(result.document).notes.find(note => note.partId === 'N' && note.kind === 'pitched')!;
-  assert.equal(written.staff, position.staff); if (clef === 'tab') assert.deepEqual(written.tab, { string: 1, fret: 3 });
+  assert.equal(written.staff, position.staff); if (preset === 'guitar-tab') assert.deepEqual(written.tab, { string: 1, fret: 3 });
   assert.ok(result.selection?.includes(written.id)); assert.equal((await editor.undo(1)).xml, initial.xml); assert.equal((await editor.redo(2)).xml, result.document.xml);
 });
 
@@ -72,7 +73,6 @@ test('adding after closed groups preserves all members and rejects unclosed boun
 test('new part keeps MIDI source identity and backing while remaining unrouted', async () => {
   const { writeMidi } = await import('midi-file');
   const { importMidiScore } = await import('../../src/score/midi.js');
-  const { scorePerformanceView } = await import('../../src/score/performance-groups.js');
   const bytes = Uint8Array.from(writeMidi({ header: { format: 0, numTracks: 1, ticksPerBeat: 480 }, tracks: [[
     { type: 'programChange', deltaTime: 0, channel: 1, programNumber: 5 },
     { type: 'noteOn', deltaTime: 0, channel: 1, noteNumber: 60, velocity: 77 },
@@ -80,9 +80,9 @@ test('new part keeps MIDI source identity and backing while remaining unrouted',
     { type: 'endOfTrack', deltaTime: 0 },
   ]] }));
   const original = (await importMidiScore(bytes, { title: 'source' })).document;
-  const originalView = scorePerformanceView(original), referencePartId = inspectScoreDocument(original).parts[0]!.id;
+  const originalView = original, referencePartId = inspectScoreDocument(original).parts[0]!.id;
   const result = await (await createScoreEditor(original)).apply([{ ...add('N'), referencePartId }], 0);
-  const view = scorePerformanceView(result.document);
+  const view = result.document;
   assert.deepEqual(view.groups, originalView.groups); assert.deepEqual(view.bindings, originalView.bindings); assert.deepEqual(view.defaults, originalView.defaults);
 });
 

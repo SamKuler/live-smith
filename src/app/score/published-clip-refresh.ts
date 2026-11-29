@@ -23,17 +23,15 @@ function sameRows(left: readonly LiveScoreSource[], right: readonly LiveScoreSou
   });
 }
 
-export async function preparePublishedClipRefresh(owner: ScoreOwnerDocument, ledger: ProjectClipLedger, target: ProjectClipTarget,
+export async function preparePublishedClipRefresh(owner: ScoreOwnerDocument, ledger: ProjectClipLedger, target: Extract<ProjectClipTarget, { projection: 'notes' }>,
   observed: ScoreClipSnapshot, reviews?:ReturnType<typeof nativeReviewChanges>) {
   const before = target.baseline.sources, notes = observed.notes;
   if (notes.length!==before.length) fail('Live added or removed notes. Capture the Clip as a new score to keep those changes.');
-  const sources:LiveScoreSource[] = sourcesFromScoreClipReadback(matchedSources(before,notes),observed);
-  for (const [i,row] of sources.entries()) {
-    const {originHash,pressureKeys} = before[i]!;
-    if (pressureKeys) row.pressureKeys = [...pressureKeys];
-    if (originHash !== undefined) row.originHash = originHash;
-    else if (target.baseline.documentRevision !== owner.revision) row.originHash = null;
-  }
+  const matched = matchedSources(before,notes).map((row,index) => {
+    const {originHash,pressureKeys} = before[index]!;
+    return {...row, ...(originHash === undefined ? {} : {originHash}), ...(pressureKeys ? {pressureKeys} : {})};
+  });
+  const sources = sourcesFromScoreClipReadback(matched,observed);
   const changed = sources.flatMap((row,i)=>{
     const old=before[i]!;
     if (clipMusicFields.some(key=>key!=='pitch' && clipMusicValue(row,key)!==clipMusicValue(old,key)))
@@ -41,23 +39,14 @@ export async function preparePublishedClipRefresh(owner: ScoreOwnerDocument, led
     return old.pitch!==row.pitch ? [{old,row}] : [];
   });
   const noEdit = {sources,document:undefined,sourceId:undefined,verify:undefined};
-  const rebuild = target.baseline.documentRevision===owner.revision && before.some(row=>row.originHash===undefined);
-  if (!changed.length && !rebuild) return noEdit;
+  if (!changed.length) return noEdit;
   const active=activeProjectClipTargets(owner,ledger);
   async function project(document:ScoreOwnerDocument,t:ProjectClipTarget,origins?:Map<string,PerformanceOrigin>) {
     return (await projectTargetLanes(document,t,ledger.leafSourceId,undefined,origins)).lanes;
   }
   const origins = new Map<string,PerformanceOrigin>();
-  const local = await project(owner,target,origins), laneIndex = target.laneIndex ?? 0;
+  const local = await project(owner,target,origins), laneIndex = target.laneIndex;
   const expected = new Map((local[laneIndex] ?? []).map(row=>[row.id,{...row}]));
-  if (rebuild) for (const [i,row] of sources.entries()) {
-    const old = before[i]!;
-    if (old.originHash!==undefined) continue;
-    const current = expected.get(row.id), provable = current && clipMusicKey(current)===clipMusicKey(old);
-    row.originHash = provable ? current.originHash ?? null : null;
-    if (provable && current.pressureKeys) row.pressureKeys = [...current.pressureKeys];
-  }
-  if (!changed.length) return noEdit;
   const first = origins.get(changed[0]!.row.id) ?? changedOwner();
   const sourceId=owner.version===3 ? target.sourceId ?? first.sourceId : undefined;
   const leaf=owner.version===3 ? projectSource(owner,sourceId ?? changedOwner()).document : owner;
@@ -93,7 +82,7 @@ export async function preparePublishedClipRefresh(owner: ScoreOwnerDocument, led
       const samePart = peer.sourceId === undefined ? projectParts.has(peer.partId)
         : peer.sourceId === (target.sourceId ?? sourceId) && peer.partId === first.partId;
       if (!samePart) continue;
-      const peerLane = peer.laneIndex ?? 0;
+      const peerLane = peer.projection === 'notes' ? peer.laneIndex : 0;
       if (!sameRows((await project(owner,peer))[peerLane] ?? [],(await project(candidate,peer))[peerLane] ?? []))
         fail('This pitch would also change another linked Clip. Capture this Clip as a new score.');
     }
