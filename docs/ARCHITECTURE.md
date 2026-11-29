@@ -94,6 +94,8 @@ DOM 变更由宿主的 `annotation-xml.ts`、`annotations.ts` 和 `annotation-sp
 
 `score/harmony-engraving.ts` 在 OSMD 图形构造前安装原生和弦容器和完整标签，使标签宽度、拍位、上下间距与选择身份参与同一刻谱流程。stack-degrees 控制单个和弦内各音级的纵向位置。多组和弦的 arrangement 决定原生标签各行的宽高、偏移和分隔线，省略时使用垂直排列。`harmony-anchors.ts` 收集最终排版 XML 中的和弦拍位；`spacing-anchors.ts` 在缺少带时值起音的位置加入隐藏休止与游标恢复，使 VexFlow 按精确拍位分配文字宽度。辅助节点只存在于交给刻谱引擎的临时 XML；规范文档、来源索引和保存文件保持原节点与时值。画布、保存版预览及 PDF/SVG 共用该流程。
 
+现代功能和弦与绝对根音共用 `insert-annotation` / `update-annotation`。新建时 `numeral`、`root`、`symbol` 三选一；更新时 `chordIndex` 指定原生组，`numeral` 的各项可单独修改。数值音级与转位分别使用 `numeral-root` 和 `inversion`，显示拼写保存在各自的 `text` 属性。作者入口从实际来源的谱表与拍位查找带调式的传统调号，或使用组内的 `numeral-key`。书写／实音转换映射显式局部调与绝对低音，相对级数和转位沿用原值。重复出现项对同一来源和弦组共用明示的级数与转位拼写，转位文字要求相应原生节点存在。最终候选按组比较初始与最终音乐值，接受无调性旧谱的纯显示修改。旧式 `function` 保留在所属组。模型、MCP 与手工作者经同一 schema 和 XML writer 生成可编辑对象。
+
 MusicXML 的 `frame` 与 `print-frame` 由整项 harmony 持有。多个 chord group、分谱和重复出现项共用原件的图字段；书写／实音转换只改和弦拼写。模型、MCP 和属性编辑使用同一命令，省略 `frame` 时保留图，`null` 移除图。刻谱器将 SVGuitar 的标准矢量图纳入 OSMD 标签边界、谱表天际线与同一个可选图组，按原生弦号和首品显示物理指位。
 
 `cue-edit.ts` 通过记谱持续关系或演奏绑定身份切换完整提示音符。`note-ties.ts` 统一视觉延音与普通声音延音的结构；端点改动沿用路由等价检查。`playback-bindings.ts` 在输出时解析绑定来源的提示状态，保留原始 backing。提示倚音不参与播放借时与 make-time。MIDI 和新建 Live 音符投影省略提示音符的起止事件；关联 Clip 的派生候选保留音符身份和表达属性，使用 muted 静音。独立控制器事件继续走其实际路由。

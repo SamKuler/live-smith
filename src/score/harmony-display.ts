@@ -1,4 +1,5 @@
 import type { HarmonyChordView, PitchClass } from './annotation-types.js';
+import { romanInversion, romanRoot } from './harmony-numeral.js';
 import { harmonyDegreeAlteration } from './harmony-kinds.js';
 
 const suffixes: Record<string, string> = {
@@ -12,7 +13,7 @@ export function harmonyAccidental(alter: number, plusMinus = false): string {
   return Number.isInteger(alter) && Math.abs(alter) <= 3 ? (alter > 0 ? plusMinus ? '+' : '#' : plusMinus ? '-' : 'b').repeat(Math.abs(alter)) : alter ? `(${alter > 0 ? '+' : ''}${alter})` : '';
 }
 export const harmonyPitchText = (pitch: PitchClass) => pitch.step + harmonyAccidental(pitch.alter);
-type Chord = Pick<HarmonyChordView, 'root' | 'kind' | 'text' | 'bass' | 'degrees' | 'numeral' | 'function'>;
+type Chord = Pick<HarmonyChordView, 'root' | 'kind' | 'text' | 'bass' | 'degrees' | 'numeral' | 'numeralText' | 'function'> & { inversion?: number | null };
 const qualitySymbols: Record<string, string> = { major: '△', minor: '−', augmented: '+', diminished: '°', 'half-diminished': 'ø' };
 export const harmonyQualitySymbol = (quality: string) => qualitySymbols[quality] ?? '';
 export interface HarmonyDisplay {
@@ -30,7 +31,17 @@ export function harmonyDisplay(chord: Chord, display: HarmonyDisplay = {}): Pick
   const root = chord.kind === 'none' ? '' : display.root ?? (chord.root ? harmonyPitchText(chord.root) : chord.numeral ?? chord.function ?? '');
   const quality = chord.kind === 'major-minor' ? 'minor' : chord.kind.replace(/-seventh$/, '');
   const symbol = display.kindSymbol ? harmonyQualitySymbol(quality) : '';
-  const suffix = symbol ? symbol + (chord.text ?? (chord.kind.includes('seventh') ? '7' : '')) : chord.text ?? suffixes[chord.kind] ?? chord.kind;
+  const normalSuffix = suffixes[chord.kind] ?? chord.kind;
+  let suffix = normalSuffix;
+  const numeralText = chord.numeral === null ? '' : chord.numeralText ?? romanRoot(Number(chord.numeral), chord.kind);
+  if (/^[iv]+$/iu.test(numeralText)) {
+    if (/^[iv]+$/u.test(numeralText)) suffix = suffix.replace(/^m(?!aj)/u, '');
+    if (chord.kind.startsWith('diminished')) suffix = suffix.replace('dim', '°');
+    if (chord.kind === 'half-diminished') suffix = 'ø7';
+    if (chord.inversion && display.inversion && display.inversion === romanInversion(chord.inversion, chord.kind))
+      suffix = suffix.replace(/7$/u, '');
+  }
+  suffix = symbol ? symbol + (chord.text ?? (chord.kind.includes('seventh') ? '7' : '')) : chord.text ?? suffix;
   const degrees = display.degrees ?? chord.degrees.filter(value => value.printObject !== false).map(value => {
     if (value.type === 'subtract') return `no${value.value}`;
     return (value.type === 'add' ? 'add' : '') + harmonyAccidental(harmonyDegreeAlteration(chord.kind, value)) + value.value;

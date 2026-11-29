@@ -2,7 +2,7 @@ import type { BarPosition, NoteMark, SpanKind, SymbolInsert, SymbolChange } from
 import type { UiMessageDescriptor } from '../i18n/ui-message.js';
 import type { WrittenDuration, WrittenPitch } from './types.js';
 import type { HarmonyFrame, HarmonyFrameFields, ImportedFrameIssue } from './harmony-frame.js';
-import type { HarmonyStructure } from './harmony-symbol.js';
+import type { HarmonyStructure, NumeralHarmonyStructure } from './harmony-symbol.js';
 export type Placement = 'above' | 'below';
 export type Syllabic = 'single' | 'begin' | 'middle' | 'end';
 export interface DirectionPosition {
@@ -31,10 +31,24 @@ export interface HarmonyDegree {
   type: 'add' | 'alter' | 'subtract';
   printObject?: boolean;
 }
+export const NUMERAL_MODES = ['major', 'minor', 'natural minor', 'harmonic minor', 'melodic minor'] as const;
+export type NumeralKey = { fifths: number; mode: typeof NUMERAL_MODES[number] };
+export interface HarmonyNumeral {
+  value: number;
+  alter?: number | null;
+  text?: string | null;
+  key?: NumeralKey | null;
+}
+export interface HarmonyInversion {
+  inversion?: number | null;
+  inversionText?: string | null;
+}
 export interface HarmonyChordView {
   index: number;
   root: PitchClass | null;
   numeral: string | null;
+  numeralText?: string;
+  inversionText?: string;
   numeralAlter?: number;
   numeralKey?: { fifths: number; mode: string };
   function: string | null;
@@ -194,7 +208,7 @@ export type AnnotationInsert = SymbolInsert | TextMark & {
   kind: 'harmony';
   position: HarmonyPosition;
   placement: Placement;
-} & HarmonyFrameFields & (HarmonyStructure | { symbol: string }) | {
+} & HarmonyFrameFields & (HarmonyStructure | NumeralHarmonyStructure | { symbol: string; root?: never; numeral?: never } & HarmonyInversion) | {
   kind: 'slur';
   startNoteId: string;
   endNoteId: string;
@@ -221,13 +235,14 @@ export type AnnotationChange = SymbolChange | TextMark & {
   chordIndex: number;
   frame?: HarmonyFrame | null;
   printFrame?: boolean;
+  numeral?: Partial<HarmonyNumeral>;
   root?: PitchClass;
   kindValue?: HarmonyKind;
   bass?: PitchClass | null;
   degrees?: HarmonyDegree[];
   kindText?: string | null;
   symbol?: string;
-} | {
+} & HarmonyInversion | {
   kind: 'slur';
   startNoteId?: string;
   endNoteId?: string;

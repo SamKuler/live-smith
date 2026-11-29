@@ -1,3 +1,4 @@
+import { romanRoot } from './harmony-numeral.js';
 import { readNoteMark, gracePrincipal, barPosition, readNavigation } from './symbol-read.js';
 import { endpointGroup, spanKind, spanProperties, spanStart, spanStop } from './symbol-span-index.js';
 import Fraction from 'fraction.js';
@@ -61,6 +62,8 @@ export function readHarmony(element: Element): HarmonyChordView[] {
     const get = (name: string) => entries.find(entry => entry.localName === name);
     const numeral = get('numeral'), numeralRoot = numeral && child(numeral, 'numeral-root'), numeralKey = numeral && child(numeral, 'numeral-key');
     const chord = { index, root: pitchClass(get('root'), 'root'), numeral: numeralRoot ? annotationText(numeralRoot) : null,
+      ...(numeralRoot?.hasAttribute('text') ? { numeralText: numeralRoot.getAttribute('text')! } : {}),
+      ...(get('inversion')?.hasAttribute('text') ? { inversionText: get('inversion')!.getAttribute('text')! } : {}),
       ...(numeral && child(numeral, 'numeral-alter') ? { numeralAlter: Number(childText(numeral, 'numeral-alter')) } : {}),
       ...(numeralKey ? { numeralKey: { fifths: Number(childText(numeralKey, 'numeral-fifths')), mode: childText(numeralKey, 'numeral-mode') ?? '' } } : {}),
       function: get('function') ? annotationText(get('function')!) : null,
@@ -70,7 +73,7 @@ export function readHarmony(element: Element): HarmonyChordView[] {
     function pitchText(name: string) {
       const node = get(name), step = node && child(node, name === 'numeral' ? 'numeral-root' : name + '-step'), alter = node && child(node, name + '-alter');
       if (!step) return undefined;
-      const text = step.getAttribute('text') ?? annotationText(step), accidental = alter?.getAttribute('print-object') === 'no' ? '' : harmonyAccidental(Number(alter ? annotationText(alter) : 0));
+      const text = step.getAttribute('text') ?? (name === 'numeral' ? romanRoot(Number(annotationText(step)), chord.kind) : annotationText(step)), accidental = alter?.getAttribute('print-object') === 'no' ? '' : harmonyAccidental(Number(alter ? annotationText(alter) : 0));
       return (alter?.getAttribute('location') ?? (name === 'numeral' ? 'left' : 'right')) === 'left' ? accidental + text : text + accidental;
     }
     return { ...chord, ...harmonyDisplay(chord, {
@@ -176,11 +179,14 @@ export function indexAnnotations(document: Document, measures: IndexedScoreMeasu
     }
     else if (name === 'harmony') {
       const chords = readHarmony(element);
-      view = { ...common, kind: 'harmony', chords, ...readHarmonyFrame(element), editableFields: chords.some(chord => chord.root) ? ['symbol', 'root', 'kindValue', 'kindText', 'bass', 'degrees', 'position', 'frame', 'printFrame'] : ['position', 'frame', 'printFrame'] };
+      view = { ...common, kind: 'harmony', chords, ...readHarmonyFrame(element), editableFields: [
+        ...(chords.some(c => c.root) ? ['symbol', 'root'] : []), ...(chords.some(c => c.numeral !== null) ? ['numeral'] : []),
+        ...(chords.some(c => c.root || c.numeral !== null) ? ['kindValue','kindText','inversion','inversionText','bass','degrees'] : []),
+        'position','frame','printFrame'] };
       if (element.getAttribute('print-object') === 'no') view.visible = false;
       const arrangement = element.getAttribute('arrangement');
       if (arrangement === 'horizontal' || arrangement === 'vertical' || arrangement === 'diagonal') view.arrangement = arrangement;
-      if (chords.some(chord => !chord.root))
+      if (chords.some(chord => chord.function !== null))
         view.diagnostics.push(diagnostic('functional-harmony', 'Functional harmony groups retain their original notation.'));
     }
     else if (name === 'lyric') {

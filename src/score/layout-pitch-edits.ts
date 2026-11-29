@@ -4,7 +4,7 @@ import Fraction from 'fraction.js';
 import type { Document } from '@xmldom/xmldom';
 import { contextAt, indexMusicXml } from './index.js';
 import { croppedPitchContext, fragmentViewInterval, mapViewFifths, mapViewPitch, nativePitchView, contextViewInterval, viewInterval, type PitchViewInterval } from './layout-pitch-interval.js';
-import type { PitchClass } from './annotation-types.js';
+import type { PitchClass, HarmonyNumeral } from './annotation-types.js';
 import { ScoreError, type ScoreEdit, type ScoreNoteInput, type ScorePitchView } from './types.js';
 
 export function pitchPosition(index: ReturnType<typeof indexMusicXml>, p: { partId: string; measureIndex: number; offset: string; staff: number | null }, nextAtEnd = false) {
@@ -47,6 +47,13 @@ export function nativePitchEdit(document: Document, routed: RoutedPitchEdit, tar
   function pitchClass(p: PitchClass, value: PitchViewInterval): PitchClass {
     const pitch = mapViewPitch({ ...p, octave: 4 }, value, true); return { step: pitch.step, alter: pitch.alter ?? 0 };
   }
+  function mapNumeral<T extends Partial<HarmonyNumeral>>(numeral: T, v: PitchViewInterval): T {
+    if (!numeral.key) return numeral;
+    const fifths = mapViewFifths(numeral.key.fifths, v, true);
+    if (!Number.isInteger(v.chromatic) || !Number.isSafeInteger(fifths))
+      throw new ScoreError('invalid-edit', 'This local key requires a whole-semitone transposition.');
+    return { ...numeral, key: { ...numeral.key, fifths } };
+  }
   switch (edit.type) {
     case 'set-pitch': return { ...edit, pitch: mapViewPitch(edit.pitch, note(edit.noteId), true) };
     case 'add-chord-note': return { ...edit, input: input(edit.input, () => note(edit.noteId)) };
@@ -75,9 +82,10 @@ export function nativePitchEdit(document: Document, routed: RoutedPitchEdit, tar
       if (a.kind === 'grace') return { ...edit, annotation: { ...a, pitch: mapViewPitch(a.pitch, note(a.noteId), true) } };
       if (a.kind === 'harmony') {
         const structure = resolveHarmonyWrite(a);
-        if (structure.kindValue === 'none') return { ...edit, annotation: structure };
+        if (structure.kindValue === 'none' && !structure.numeral) return { ...edit, annotation: structure };
         const v = position(a.position);
-        return { ...edit, annotation: { ...structure, root: pitchClass(structure.root, v), bass: structure.bass ? pitchClass(structure.bass, v) : null } };
+        const bass = structure.bass ? pitchClass(structure.bass, v) : null;
+        return { ...edit, annotation: structure.numeral ? { ...structure, numeral: mapNumeral(structure.numeral, v), bass } : { ...structure, root: pitchClass(structure.root, v), bass } };
       }
       return edit;
     }
@@ -86,9 +94,9 @@ export function nativePitchEdit(document: Document, routed: RoutedPitchEdit, tar
       if (a.kind === 'grace' && a.pitch && existing?.kind === 'grace') return { ...edit, change: { ...a, pitch: mapViewPitch(a.pitch, note(a.noteId ?? existing.graceNoteId), true) } };
       if (a.kind === 'harmony' && existing?.kind === 'harmony') {
         const structure = resolveHarmonyWrite(a);
-        if ((structure.kindValue ?? existing.chords[a.chordIndex]?.kind) === 'none') return { ...edit, change: structure };
+        if ((structure.kindValue ?? existing.chords[a.chordIndex]?.kind) === 'none' && existing.chords[a.chordIndex]?.numeral == null) return { ...edit, change: structure };
         const v = position(existing.position);
-        return { ...edit, change: { ...structure, ...(structure.root ? { root: pitchClass(structure.root, v) } : {}), ...(structure.bass ? { bass: pitchClass(structure.bass, v) } : {}) } };
+        return { ...edit, change: { ...structure, ...(structure.numeral ? { numeral: mapNumeral(structure.numeral, v) } : {}), ...(structure.root ? { root: pitchClass(structure.root, v) } : {}), ...(structure.bass ? { bass: pitchClass(structure.bass, v) } : {}) } };
       }
       return edit;
     }

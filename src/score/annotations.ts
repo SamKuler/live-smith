@@ -1,6 +1,6 @@
+import { requireNumeralKey } from './harmony-numeral.js';
 import { uiMessage } from '../i18n/ui-message.js';
-import { resolveHarmonyWrite } from './harmony-symbol.js';
-import { writeHarmony } from './harmony-write.js';
+import { initializeHarmony, writeHarmony, type AuthoredNumeral } from './harmony-write.js';
 import { planLyricFlow, lyricLocation } from './lyric-flow.js';
 import { annotationIds } from './annotation-xml.js';
 import { transferInterval } from './layout-pitch-interval.js';
@@ -16,7 +16,7 @@ import { appendOrderedNoteChild } from './operations.js';
 import { readLyric, readTempo } from './annotation-index.js';
 import { createDirection, failAnnotation, identify, moveTimedElement, orderedChild, removeAnnotationElement, replaceText, setPlacement } from './annotation-xml.js';
 import { assignSpanNumber, deleteSpan, insertSpan, uniqueAnnotation, updateSpan } from './annotation-spans.js';
-import { DYNAMIC_SYMBOLS, type AnnotationChange, type AnnotationEndpoint, type AnnotationInsert, type DynamicMark, type SpanAnnotation } from './annotation-types.js';
+import { DYNAMIC_SYMBOLS, type AnnotationChange, type AnnotationEndpoint, type AnnotationInsert, type HarmonyPosition, type DynamicMark, type SpanAnnotation } from './annotation-types.js';
 import { ScoreError, type ScoreAnnotationEdit, type ScoreEdit, type ScoreEditFeedback } from './types.js';
 import { notationChildren } from './notations.js';
 export function isAnnotationEdit(edit: ScoreEdit): edit is ScoreAnnotationEdit { return ['flow-lyrics', 'set-lyric', 'set-articulation', 'insert-annotation', 'update-annotation', 'delete-annotation', 'update-direction', 'move-harmony', 'delete-direction', 'resolve-annotation-span', 'delete-annotation-endpoint'].includes(edit.type); }
@@ -132,7 +132,10 @@ function lyric(element: Element, change: Extract<AnnotationChange, {
     }
   }
 }
-function insert(document: Document, value: AnnotationInsert): string {
+function atHarmonyPosition(document: Document, position: HarmonyPosition): AuthoredNumeral {
+  return (_harmony, _index, numeral) => requireNumeralKey(numeral, pitchPosition(indexMusicXml(document), position).key);
+}
+function insert(document: Document, value: AnnotationInsert, authored?: AuthoredNumeral): string {
   if (value.kind === 'slur' || value.kind === 'wedge')
     return insertSpan(document, value);
   if ('startNoteId' in value || 'start' in value) return insertPaired(document,value);
@@ -142,11 +145,8 @@ function insert(document: Document, value: AnnotationInsert): string {
   if (value.kind==='navigation') return insertNavigation(document,value);
   let element: Element;
   if (value.kind === 'harmony') {
-    const structure = resolveHarmonyWrite(value);
     element = identify(document.createElement('harmony'));
-    appendElement(element, 'root');
-    appendElement(element, 'kind');
-    writeHarmony(element, { ...structure, chordIndex: 0 });
+    initializeHarmony(element, value, authored ?? atHarmonyPosition(document, value.position));
     setPlacement(element, value.placement);
     moveTimedElement(document, element, { ...value.position, voice: null });
   }
@@ -193,7 +193,7 @@ function createLyric(note: Element, verse: string, ids?: Set<string>) {
   lyric.setAttribute('number', verse);
   return lyric;
 }
-export function applyAnnotationEdit(document: Document, edit: ScoreAnnotationEdit): ScoreEditFeedback {
+export function applyAnnotationEdit(document: Document, edit: ScoreAnnotationEdit, authored?: AuthoredNumeral): ScoreEditFeedback {
   const selected = (id?: string): ScoreEditFeedback => ({ selection: [], ...(id ? { annotationSelection: id } : {}) });
   if (edit.type === 'flow-lyrics') {
     const index = indexMusicXml(document), plan = planLyricFlow(index, edit);
@@ -257,7 +257,7 @@ export function applyAnnotationEdit(document: Document, edit: ScoreAnnotationEdi
     return { selection: [edit.noteId] };
   }
   if (edit.type === 'insert-annotation')
-    return selected(insert(document, edit.annotation));
+    return selected(insert(document, edit.annotation, authored));
   if (edit.type === 'resolve-annotation-span') {
     const ids = new Set([edit.startEndpointId, ...edit.continueEndpointIds, edit.endEndpointId]);
     for (const id of ids) {
@@ -338,7 +338,7 @@ export function applyAnnotationEdit(document: Document, edit: ScoreAnnotationEdi
       tempo(entry.element, change);
       break;
     case 'harmony':
-      writeHarmony(entry.element, change);
+      writeHarmony(entry.element, change, authored ?? atHarmonyPosition(document, view.position));
       break;
     case 'lyric':
       lyric(entry.element, change);

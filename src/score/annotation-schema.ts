@@ -1,6 +1,6 @@
 import { BAR_STYLES, BREATH_SHAPES, CAESURA_SHAPES, FERMATA_SHAPES, NAVIGATION_SYMBOLS, NOTE_SPANS, ORNAMENT_SYMBOLS, TECHNICAL_SYMBOLS } from './symbol-types.js';
 import type { Schema } from '@cfworker/json-schema';
-import { DYNAMIC_SYMBOLS, HARMONY_KINDS } from './annotation-types.js';
+import { DYNAMIC_SYMBOLS, HARMONY_KINDS, NUMERAL_MODES } from './annotation-types.js';
 import { NOTE_VALUES, WRITTEN_PITCH_STEPS } from './types.js';
 const id: Schema = { type: 'string', minLength: 1 };
 const integer: Schema = { type: 'integer', minimum: 0 };
@@ -49,24 +49,54 @@ const symbolFields: Record<string, Record<string, Schema>> = {
   ending: {start:bar,end:bar,numbers:{type:'array',minItems:1,uniqueItems:true,items:{type:'integer',minimum:1,maximum:100000}},endType:{enum:['stop','discontinue']}},
   navigation: {position,placement,symbol:{enum:[...NAVIGATION_SYMBOLS]},target:id},
 };
+const printText: Schema = { type: ['string', 'null'], maxLength: 256 };
+const numeralFields = {
+  value: { type: 'integer', minimum: 1, maximum: 7 },
+  alter: { type: ['number', 'null'] },
+  text: printText,
+  key: { anyOf: [object({ fifths: { type: 'integer', minimum: Number.MIN_SAFE_INTEGER, maximum: Number.MAX_SAFE_INTEGER }, mode: { enum: [...NUMERAL_MODES] } }), { type: 'null' }] },
+} satisfies Record<string, Schema>;
+const inversionFields = {
+  inversion: { anyOf: [{ ...integer, maximum: Number.MAX_SAFE_INTEGER }, { type: 'null' }] }, inversionText: printText,
+} satisfies Record<string, Schema>;
+const harmonyFields = {
+  ...frameFields, kindValue: { enum: [...HARMONY_KINDS] }, kindText: printText,
+  bass: { anyOf: [pitch, { type: 'null' }] }, degrees, ...inversionFields,
+} satisfies Record<string, Schema>;
 const insertFields: Record<string, Record<string, Schema>> = {
   ...symbolFields,
   words: textDirection, rehearsal: textDirection, dynamics: { position, placement, marks }, tempo: { position, placement, beat, perMinute: rate },
-  harmony: { ...frameFields, position: harmonyPosition, placement, root: pitch, kindValue: { enum: [...HARMONY_KINDS] }, bass: { anyOf: [pitch, { type: 'null' }] }, degrees, kindText: { type: ['string', 'null'], maxLength: 256 } },
   slur: { startNoteId: id, endNoteId: id, placement: nullablePlacement }, wedge: { start: position, end: position, shape: { enum: ['crescendo', 'diminuendo'] }, placement, niente: { type: 'boolean' } },
 };
 const patches: Record<string, Record<string, Schema>> = {
   ...symbolFields,
   words: { text }, rehearsal: { text }, dynamics: { marks }, tempo: { beat, perMinute: rate },
-  harmony: { ...frameFields, root: pitch, kindValue: { enum: [...HARMONY_KINDS] }, bass: { anyOf: [pitch, { type: 'null' }] }, degrees, kindText: { type: ['string', 'null'], maxLength: 256 } },
   slur: { startNoteId: id, endNoteId: id, placement: nullablePlacement }, wedge: { start: position, end: position, shape: { enum: ['crescendo', 'diminuendo'] }, placement, niente: { type: 'boolean' } },
   lyric: { verse: id, runs: { type: 'array', minItems: 1, items: object({ index: integer, text: { type: 'string' } }) }, syllabics: { type: 'array', minItems: 1, items: object({ syllableIndex: integer, value: { enum: ['single', 'begin', 'middle', 'end', null] } }) }, extend: { enum: ['untyped', 'start', 'continue', 'stop', null] } },
 };
 const patch = (properties: Record<string, Schema>, required: Record<string, Schema>): Schema => ({ ...object({ ...required, ...properties }, Object.keys(required)), anyOf: Object.keys(properties).map(name => ({ required: [name] })) });
 const symbol: Schema = { type: 'string', minLength: 1, maxLength: 256, description: 'Chord symbol in the selected pitch view, e.g. Cm7, F#7(b9)/A#, Cadd9, C/E, N.C. Use either symbol or structural fields.' };
+const harmonyType = { kind: { const: 'harmony' } } satisfies Record<string, Schema>;
+const insertHarmony = { ...harmonyType, position: harmonyPosition, placement };
+const changeHarmony = { ...harmonyType, chordIndex: integer };
+const harmonyInsertSchemas = Object.entries({ root: pitch, numeral: object(numeralFields, ['value']) })
+  .map(([field, schema]) => object({ ...insertHarmony, ...harmonyFields, [field]: schema },
+    ['kind', 'position', 'placement', field, 'kindValue', 'bass', 'degrees']));
+const harmonyChangeSchema: Schema = {
+  ...patch({ ...harmonyFields, root: pitch, numeral: { ...object(numeralFields, []), minProperties: 1 } }, changeHarmony),
+  not: { required: ['root', 'numeral'] },
+};
 export const ANNOTATION_EDIT_SCHEMAS: Schema[] = [
-  object({ type: { const: 'insert-annotation' }, annotation: { oneOf: [...Object.entries(insertFields).map(([kind, fields]) => object({ kind: { const: kind }, ...fields }, ['kind', ...Object.keys(fields).filter(key => !['kindText', 'frame', 'printFrame'].includes(key))])), object({ kind: { const: 'harmony' }, position: harmonyPosition, placement, symbol, ...frameFields }, ['kind', 'position', 'placement', 'symbol'])] } }),
-  object({ type: { const: 'update-annotation' }, annotationId: id, change: { oneOf: [...Object.entries(patches).map(([kind, fields]) => patch(fields, { kind: { const: kind }, ...(kind === 'harmony' ? { chordIndex: integer } : {}) })), object({ kind: { const: 'harmony' }, chordIndex: integer, symbol, ...frameFields }, ['kind', 'chordIndex', 'symbol'])] } }),
+  object({ type: { const: 'insert-annotation' }, annotation: { oneOf: [
+    ...Object.entries(insertFields).map(([kind, fields]) => object({ kind: { const: kind }, ...fields })),
+    ...harmonyInsertSchemas,
+    object({ ...insertHarmony, symbol, ...frameFields, ...inversionFields }, [...Object.keys(insertHarmony), 'symbol']),
+  ] } }),
+  object({ type: { const: 'update-annotation' }, annotationId: id, change: { oneOf: [
+    ...Object.entries(patches).map(([kind, fields]) => patch(fields, { kind: { const: kind } })),
+    harmonyChangeSchema,
+    object({ ...changeHarmony, symbol, ...frameFields, ...inversionFields }, [...Object.keys(changeHarmony), 'symbol']),
+  ] } }),
   object({ type: { const: 'delete-annotation' }, annotationId: id }),
   patch({ position, placement: nullablePlacement }, { type: { const: 'update-direction' }, directionId: id }),
   object({ type: { const: 'move-harmony' }, harmonyId: id, position: harmonyPosition }),

@@ -43,7 +43,7 @@ export function replaceText(element: Element, value: string): void {
     return;
   if (text.length) {
     if (text[0]!.nodeType === 4)
-      element.replaceChild(element.ownerDocument!.createTextNode(value), text[0]!);
+      element.replaceChild(value.includes(']]>') ? element.ownerDocument!.createTextNode(value) : element.ownerDocument!.createCDATASection(value), text[0]!);
     else text[0]!.nodeValue = value;
     for (const node of text.slice(1))
       element.removeChild(node);

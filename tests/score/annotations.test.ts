@@ -145,7 +145,7 @@ test('harmony group patches preserve adjacent root and numeral groups, formattin
   await apply(editor,[{type:'update-annotation',annotationId:'h',change:{kind:'harmony',chordIndex:0,root:{step:'D',alter:1},kindValue:'minor',bass:{step:'A',alter:0},degrees:[{value:7,alter:-1,type:'add'}]}}]);
   const harmony=inspectScoreDocument(editor.snapshot()).annotations.find(value=>value.id==='h')!;assert.equal(harmony.kind,'harmony');if(harmony.kind==='harmony'){assert.equal(harmony.chords.length,3);assert.equal(harmony.chords[1]!.numeral,'5');assert.deepEqual(harmony.chords[2]!.root,{step:'G',alter:0});assert.equal(harmony.chords[0]!.text,null);}
   const xml=parseMusicXml(editor.snapshot().xml),h=xml.getElementById('h')!;assert.equal(child(child(h,'root')!,'root-step')!.getAttribute('text'),'D');assert.ok(child(h,'frame'));assert.ok(editor.snapshot().xml.includes('<!--group-->'));
-  const before=editor.snapshot();await assert.rejects(async ()=>await apply(editor,[{type:'update-annotation',annotationId:'h',change:{kind:'harmony',chordIndex:1,kindValue:'minor'}}]),/root-based/);assert.deepEqual(editor.snapshot(),before);
+  const before=editor.snapshot();await assert.rejects(async ()=>await apply(editor,[{type:'update-annotation',annotationId:'h',change:{kind:'harmony',chordIndex:1,kindValue:'minor'}}]),/local key/);assert.deepEqual(editor.snapshot(),before);
 });
 
 test('complex tempo relationships preserve original data and reject simple numeric patches atomically', async () => {

@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
+import { createScoreOwnerEditor } from '../../../src/score/editor.js';
+import { importMidiScore } from '../../../src/score/midi.js';
+import { projectFromLeaf } from '../../../src/score/project.js';
+import { scoreWorkspaceState } from '../../../src/score/workspace-state.js';
+import type { ScoreOwnerEdit } from '../../../src/score/types.js';
+import { midiBytes, noteTrack } from '../../attachments/support/midi-test-helpers.js';
 import { scoreWorkspaceHarness } from './support/workspace.js';
 
 test('chord text shares structure, commits once on Enter, cancels, and keeps invalid or IME drafts local', async t => {
@@ -89,7 +95,7 @@ test('text replaces imported accidental placement once while preserving the nati
   }
 });
 
-test('native harmony drafts preserve untouched spelling and read-only functional roots through save', async t => {
+test('native harmony drafts preserve untouched spelling and keep absolute text input scoped to absolute roots', async t => {
   const doc = importScoreDocument('<score-partwise><part-list><score-part id="P"><part-name>Study</part-name></score-part></part-list><part id="P"><measure number="1"><attributes><divisions>1</divisions></attributes><harmony id="native"><root><root-step text="Do">C</root-step></root><kind text="">major</kind><bass><bass-separator> over </bass-separator><bass-step text="Mi">E</bass-step></bass></harmony><harmony id="functional"><numeral><numeral-root text="V">5</numeral-root></numeral><kind text="">major</kind><inversion text="6">1</inversion></harmony><note id="n"><rest measure="yes"/><duration>4</duration><voice>1</voice></note></measure></part></score-partwise>');
   const h = await scoreWorkspaceHarness(t, doc); await h.view.whenIdle();
   async function selectMark(id: string) {
@@ -158,3 +164,100 @@ test('moving a harmony refreshes the selected physical finger reference at each 
   const moved=inspectScoreDocument(h.editor.snapshot()).annotations.find(mark=>mark.kind==='harmony')!;
   assert.equal(moved.position.partId,'Q');assert.equal(moved.position.measureIndex,1);assert.deepEqual(moved.frame?.notes,[{string:1,fret:1,fingering:'2'}]);
 });
+
+test('Roman chord details use the draft position, preview, keyboard submission and cancel', async t => {
+  const doc = importScoreDocument('<score-partwise><part-list><score-part id="P"><part-name>Study</part-name></score-part></part-list><part id="P"><measure number="1"><attributes><divisions>1</divisions></attributes><note id="n"><rest/><duration>4</duration><voice>1</voice><type>whole</type></note></measure></part></score-partwise>');
+  const h = await scoreWorkspaceHarness(t, doc); await h.view.whenIdle();
+  const field = (name: string) => h.view.element.querySelector<HTMLInputElement | HTMLSelectElement>('[name=annotation-'+name+']')!;
+  const set = (name: string, value: string) => { const node = field(name); node.value=value; node.dispatchEvent(new h.dom.window.Event(node.tagName === 'SELECT' ? 'change' : 'input', {bubbles:true})); };
+  await h.clickNote('n'); h.control('Add annotation…').click(); set('type','harmony'); set('notation','numeral'); set('numeral','5'); set('inversion','1');
+  assert.match(h.view.element.querySelector('.score-harmony-status')!.textContent!,/local key/i);
+  set('key-source','local'); set('key-fifths','-1'); set('key-mode','harmonic minor');
+  assert.equal(h.view.element.querySelector('.score-harmony-status')!.textContent,'V6');
+  field('key-fifths').dispatchEvent(new h.dom.window.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true})); await h.view.whenIdle();
+  assert.equal(h.calls.length,1); const saved=h.editor.snapshot(), chord=inspectScoreDocument(saved).annotations.find(a=>a.kind==='harmony')!.chords[0]!;
+  assert.deepEqual([chord.numeral,chord.inversion,chord.numeralKey,chord.symbol],['5',1,{fifths:-1,mode:'harmonic minor'},'V6']);
+  set('numeral-text','Five'); h.control('Cancel annotation').click(); await h.view.whenIdle(); assert.deepEqual(h.editor.snapshot(),saved);
+  h.control('Undo').click(); await h.view.whenIdle(); assert.equal(h.editor.snapshot().xml,doc.xml);
+  h.control('Redo').click(); await h.view.whenIdle(); assert.equal(h.editor.snapshot().xml,saved.xml);
+});
+
+test('switching harmony groups discards a Roman draft and edits only the selected native group', async t => {
+  const stack='<harmony id="stack" arrangement="horizontal"><function>IV</function><kind text="">major</kind><numeral><numeral-root text="V">5</numeral-root></numeral><kind text="">major</kind><inversion text="6">1</inversion><numeral><numeral-root text="ii">2</numeral-root></numeral><kind text="">minor</kind><frame><frame-strings>4</frame-strings><frame-frets>4</frame-frets><frame-note><string>4</string><fret>2</fret></frame-note></frame></harmony>';
+  const doc=importScoreDocument('<score-partwise><part-list><score-part id="P"><part-name>Study</part-name></score-part></part-list><part id="P"><measure number="1"><attributes><divisions>1</divisions><key><fifths>0</fifths><mode>major</mode></key></attributes>'+stack+'<note id="n"><rest/><duration>4</duration><voice>1</voice><type>whole</type></note></measure></part></score-partwise>');
+  const h=await scoreWorkspaceHarness(t,doc); await h.view.whenIdle(); h.control('Select annotation…').click();await h.view.whenIdle();
+  const field=(name:string)=>h.view.element.querySelector<HTMLInputElement|HTMLSelectElement>('[name=annotation-'+name+']')!;
+  function set(name:string,value:string){const node=field(name);node.value=value;node.dispatchEvent(new h.dom.window.Event(node.tagName==='SELECT'?'change':'input',{bubbles:true}));}
+  const v=inspectScoreDocument(doc);set('selection',String([...v.declarations,...v.annotations,...v.directions].findIndex(x=>x.id==='stack')));await h.view.whenIdle();
+  assert(field('symbol').disabled);set('chord','1');set('numeral-text','draft');set('chord','2');
+  assert.equal(field('numeral-text').value,'ii');assert(h.control('Apply annotation').disabled);
+  set('numeral','3');h.control('Apply annotation').click();await h.view.whenIdle();
+  assert.equal(h.calls.length,1); assert.equal(h.editor.snapshot().xml,doc.xml.replace('text="ii">2</numeral-root>','text="iii">3</numeral-root>'));
+});
+
+test('editing only the quality text loads a legally padded numeral by value and preserves its XML spelling', async t=>{
+  const xml='<score-partwise version="4.0"><part-list><score-part id="P"><part-name>Study</part-name></score-part></part-list><part id="P"><measure number="1"><attributes><divisions>1</divisions></attributes><harmony id="h"><numeral><numeral-root text="V">+05</numeral-root></numeral><kind text="">major</kind><inversion text="6">1</inversion></harmony><note id="n"><rest/><duration>4</duration><voice>1</voice><type>whole</type></note></measure></part></score-partwise>';
+  const doc=importScoreDocument(xml),h=await scoreWorkspaceHarness(t,doc);
+  await h.view.whenIdle();await h.clickAnnotation('h');
+  const field=(name:string)=>h.view.element.querySelector<HTMLInputElement|HTMLSelectElement>('[name=annotation-'+name+']')!;
+  assert.equal(field('numeral').value,'5');assert.equal(h.view.element.querySelector('.score-harmony-status')!.textContent,'V6');
+  field('kind-text').value='abc';field('kind-text').dispatchEvent(new h.dom.window.Event('input',{bubbles:true}));
+  h.control('Apply annotation').click();await h.view.whenIdle();
+  assert.deepEqual(JSON.parse(JSON.stringify(h.calls[0]!.edits)),[{type:'update-annotation',annotationId:'h',change:{kind:'harmony',chordIndex:0,kindText:'abc'}}]);
+  assert.equal(h.editor.snapshot().xml,doc.xml.replace('<kind text="">','<kind text="abc">'));
+});
+
+for (const scope of ['recorded source', 'project occurrence'] as const) {
+  test(scope + ' harmony fields follow automatic spelling until the current draft explicitly edits it', async t => {
+    const { document: leaf } = await importMidiScore(midiBytes({ tracks: [noteTrack()] }), { title: 'Study' });
+    const group = '<numeral><numeral-root text="V">5</numeral-root><numeral-key><numeral-fifths>0</numeral-fifths><numeral-mode>major</numeral-mode></numeral-key></numeral><kind>major</kind><inversion text="6">1</inversion>';
+    leaf.xml = leaf.xml.replace('<note ', '<harmony id="h">' + group + group + '</harmony><note ');
+    const owner = await createScoreOwnerEditor(scope === 'recorded source' ? leaf : projectFromLeaf(leaf));
+    const calls: (readonly ScoreOwnerEdit[])[] = [];
+    const state = () => scoreWorkspaceState(owner);
+    const h = await scoreWorkspaceHarness(t, leaf, undefined, { workspace: state(), actions: {
+      async edit(edits, revision) { const wire = JSON.parse(JSON.stringify(edits)); calls.push(wire); await owner.apply(wire, revision); return state(); },
+      async history(direction, revision) { await owner[direction](revision); return state(); },
+    } });
+    await h.view.whenIdle();
+    const doc = () => { const value = owner.snapshot(); return value.version === 3 ? value.sources[0]!.document : value; };
+    const id = inspectScoreDocument(owner.documentView()).annotations.find(a => a.kind === 'harmony')!.id;
+    const field = (name: string) => h.view.element.querySelector<HTMLInputElement | HTMLSelectElement>('[name=annotation-' + name + ']')!;
+    const set = (name: string, value: string) => { const node = field(name); node.value = value; node.dispatchEvent(new h.dom.window.Event(node.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true })); };
+    const status = () => h.view.element.querySelector('.score-harmony-status')!.textContent;
+    const spelling = () => [field('numeral-text').value, field('inversion-text').value];
+    const apply = () => h.control('Apply annotation');
+    await h.clickAnnotation(id);
+    set('numeral-text', ''); set('numeral-text', 'V');
+    set('inversion-text', ''); set('inversion-text', '6');
+    const baseline = owner.snapshot();
+    assert.ok(apply().disabled); apply().click(); await h.view.whenIdle(); assert.deepEqual(owner.snapshot(), baseline);
+
+    set('kind', 'minor'); set('inversion', '2');
+    assert.deepEqual(spelling(), ['V', '6']); assert.equal(status(), 'Vm6');
+    set('chord', '1'); set('chord', '0'); set('kind', 'minor'); set('inversion', '2');
+    assert.deepEqual(spelling(), ['v', '64']); assert.equal(status(), 'v64');
+    set('inversion-text', '6'); set('numeral-text', 'V');
+    h.control('Cancel annotation').click(); await h.view.whenIdle(); assert.deepEqual(owner.snapshot(), baseline);
+    await h.clickAnnotation(id);
+    set('kind', 'minor'); set('inversion', '2');
+    assert.deepEqual(spelling(), ['v', '64']); assert.equal(status(), 'v64');
+    set('numeral-text', ''); set('numeral-text', 'V'); set('inversion-text', ''); set('inversion-text', '6');
+    assert.equal(status(), 'Vm6');
+    apply().click(); await h.view.whenIdle();
+    assert.deepEqual(calls, [[{ type: 'update-annotation', annotationId: id, change: {
+      kind: 'harmony', chordIndex: 0, kindValue: 'minor', inversion: 2, numeral: { text: 'V' }, inversionText: '6',
+    } }]]);
+    const mark = inspectScoreDocument(doc()).annotations.find(a => a.kind === 'harmony')!;
+    assert.deepEqual(mark.chords.map(c => [c.kind,c.numeralText,c.inversion,c.inversionText,c.symbol]), [
+      ['minor','V',2,'6','Vm6'], ['major','V',1,'6','V6'],
+    ]);
+    set('numeral-text', 'draft'); set('inversion-text', 'draft');
+    await owner.undo(owner.snapshot().revision); h.view.update(state()); await h.view.whenIdle();
+    assert.ok(apply().disabled); assert.deepEqual(spelling(), ['draft', 'draft']);
+    h.control('Reload annotation fields').click(); set('kind', 'minor'); set('inversion', '2');
+    assert.deepEqual(spelling(), ['v', '64']); apply().click(); await h.view.whenIdle();
+    assert.deepEqual(calls[1], [{ type: 'update-annotation', annotationId: id, change: {kind:'harmony', chordIndex:0, kindValue:'minor', inversion:2} }]);
+    assert.equal(inspectScoreDocument(doc()).annotations.find(a=>a.kind==='harmony')!.chords[0]!.symbol, 'v64');
+  });
+}

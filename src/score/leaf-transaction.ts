@@ -1,10 +1,13 @@
+import { harmonyGroups } from './annotation-index.js';
+import { numeralMeaning, requireNumeralKey } from './harmony-numeral.js';
+import type { AuthoredNumeral } from './harmony-write.js';
 import { exchangeVoices } from './voice-exchange.js';
 import { nativeReviewChanges, type NativeReviewChange } from './review-comments.js';
 import type { InstrumentDefinitions } from './instrument-definition.js';
 import { editBeaming } from './manual-beaming.js';
 import { writeStaffTuning } from './staff-tuning-write.js';
 import { refingerStaff } from './staff-tuning-fingering.js';
-import { nativePitchEdit, staffKeyEdits } from './layout-pitch-edits.js';
+import { nativePitchEdit, pitchPosition, staffKeyEdits } from './layout-pitch-edits.js';
 import type { ScorePitchView } from './types.js';
 import { layoutWordLookup } from './layout-words.js';
 import { layoutPartMeasures, pruneLayouts } from './layouts.js';
@@ -58,6 +61,12 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
   let annotationSelection: string | undefined, declarationSelection: string | undefined;
   const removedNoteIds = new Set<string>();
   const retainedSelection = new Set<string>();
+  const authoredNumerals = new Map<string, Map<number, string | null>>();
+  const recordNumeral: AuthoredNumeral = (harmony, group, _numeral, original) => {
+    const id = harmony.getAttribute('id')!, groups = authoredNumerals.get(id) ?? new Map<number, string | null>();
+    if (!groups.has(group)) groups.set(group, original);
+    authoredNumerals.set(id, groups);
+  };
   let effect: RhythmEffect = { removedNoteIds: [], sustains: [], selection: [] };
   let indexed: ReturnType<typeof indexMusicXml> | undefined;
   function readNotation() {
@@ -179,7 +188,7 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
     if (isAnnotationEdit(edit)) {
       retainedSelection.clear();
       const touched = tieEditNotes(next,edit);
-      const marking = touched.length ? sourceTransaction.ties(next,touched,()=>applyAnnotationEdit(next,edit)) : applyAnnotationEdit(next,edit); annotationSelection = marking.annotationSelection;
+      const marking = touched.length ? sourceTransaction.ties(next,touched,()=>applyAnnotationEdit(next,edit,recordNumeral)) : applyAnnotationEdit(next,edit,recordNumeral); annotationSelection = marking.annotationSelection;
       if(touched.length && marking.annotationSelection) validateTiePlaybackRoute(next,marking.annotationSelection,working.groups);
       feedback?.(marking);
       effect = { removedNoteIds: [], sustains: [], selection: marking.selection }; return;
@@ -215,6 +224,12 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
   }
   function finish() {
     const finalIndex = indexMusicXml(next);
+    if (authoredNumerals.size) for (const {view,element} of finalIndex.annotations.annotations) {
+      const indices = authoredNumerals.get(view.id);
+      if (!indices || view.kind !== 'harmony') continue;
+      const groups = harmonyGroups(element), inherited = pitchPosition(finalIndex, view.position).key;
+      for (const [i, original] of indices) if (original !== numeralMeaning(view.chords[i]!)) requireNumeralKey(groups[i]![0]!, inherited);
+    }
     if (ownReview) working.reviewComments=ownReview.comments;
     const results = sourceTransaction.finish();
     const {groups,bindings}=transactionPerformance(working.groups,results);

@@ -1,3 +1,4 @@
+import { romanInversion, romanRoot } from './harmony-numeral.js';
 import { noteViewPosition, printedBeat } from './position-label.js';
 import { claimField, conflictingProjectEdits as conflict, type FieldClaims } from './project-field-claims.js';
 import type { ProjectEditSource } from './project-edit-source.js';
@@ -124,12 +125,36 @@ function localEdit(edit: ProjectedEdit, local: (id: string, occurrence?: string,
 /** Group new harmonies by their admitted source position, musical structure and print settings. */
 function harmonyInsertKey(edit: ScoreEdit): string | undefined {
   if (edit.type !== 'insert-annotation' || edit.annotation.kind !== 'harmony') return;
-  const { position, placement, root, kindValue, kindText, bass, degrees } = resolveHarmonyWrite(edit.annotation);
+  const { position, placement, root, numeral, kindValue, kindText, inversion, inversionText, bass, degrees } = resolveHarmonyWrite(edit.annotation);
+  const printedInversion = numeral && inversion != null && inversionText === undefined ? romanInversion(inversion, kindValue) || null : inversionText ?? null;
   return JSON.stringify([
     position.partId, position.measureIndex, rational(position.offset).toFraction(), position.staff, placement,
-    [root.step, root.alter], kindValue, kindText ?? null, bass && [bass.step, bass.alter],
+    root ? ['root',root.step,root.alter] : ['numeral',numeral.value,numeral.alter ?? null,numeral.text === undefined ? romanRoot(numeral.value, kindValue) : numeral.text,numeral.key && [numeral.key.fifths,numeral.key.mode]],
+    kindValue, kindText ?? null, inversion ?? null, printedInversion, bass && [bass.step, bass.alter],
     degrees.map(degree => [degree.value, degree.alter, degree.type, degree.printObject ?? true]),
   ]);
+}
+
+type HarmonyChange = Extract<Extract<ScoreEdit, {type:'update-annotation'}>['change'], {kind:'harmony'}>;
+type HarmonySpelling = Pick<HarmonyChange,'kindText'|'inversion'|'inversionText'> & { 'numeral:text'?: string | null };
+const harmonySpellingFields = new Set(['kindText','inversion','inversionText','numeral:text','inversion:present']);
+
+/** Printed values and the existence of their carrier are fixed at the admitted source group.
+ * Absolute pitches are claimed after conversion at the current native position. */
+function harmonyFields(change: HarmonyChange, spelling: boolean): [string,unknown][] {
+  const fields: [string,unknown][] = [];
+  function add(name: string, value: unknown) {
+    if (spelling === harmonySpellingFields.has(name))
+      fields.push([name === 'frame' || name === 'printFrame' ? name : change.chordIndex + ':' + name, value]);
+  }
+  for (const [field,value] of Object.entries(change)) {
+    if (field === 'kind' || field === 'chordIndex') continue;
+    if (field === 'numeral') for (const [key,v] of Object.entries(change.numeral!)) add('numeral:' + key,v);
+    else add(field,value);
+  }
+  if (change.inversion !== undefined || change.inversionText != null)
+    add('inversion:present', change.inversion !== null);
+  return fields;
 }
 
 /** Values keyed by the source property they set. Destination IDs are values, not target identity. */
@@ -149,6 +174,7 @@ function assignedFields(command: ScoreEdit, note: IndexedScoreNote|undefined): [
     case 'move-harmony': return [['position', command.position]];
     case 'update-annotation': {
       const patch = command.change;
+      if (patch.kind === 'harmony') return harmonyFields(patch,false);
       const fields: [string, unknown][] = [];
       for (const [field, value] of Object.entries(patch)) {
         if (field === 'kind' || field === 'chordIndex') continue;
@@ -156,7 +182,7 @@ function assignedFields(command: ScoreEdit, note: IndexedScoreNote|undefined): [
           for (const run of patch.runs!) fields.push(['run:' + run.index, run.text]);
         } else if (patch.kind === 'lyric' && field === 'syllabics') {
           for (const syllable of patch.syllabics!) fields.push(['syllabic:' + syllable.syllableIndex, syllable.value]);
-        } else fields.push([patch.kind === 'harmony' && field !== 'frame' && field !== 'printFrame' ? patch.chordIndex + ':' + field : field, value]);
+        } else fields.push([field, value]);
       }
       return fields;
     }
@@ -372,6 +398,43 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly P
   const properties: FieldClaims = new Map();
   function assign(node: ProjectNode, target: string, fields: [string, unknown][], visit = visitKey(node)) {
     for (const [field,value] of fields) claimField(properties,JSON.stringify([node.sourceId,target,field]),value,visit);
+  }
+  for (const {routed,refs} of addresses) {
+    if (routed.type === 'update-annotation' && routed.change.kind === 'harmony')
+      assign(refs[0]!,routed.annotationId,harmonyFields(resolveHarmonyWrite(routed.change),true));
+  }
+  function withHarmonySpelling(command: ScoreEdit, node: ProjectNode, visit: string): ScoreEdit {
+    if (command.type !== 'update-annotation' || command.change.kind !== 'harmony') return command;
+    const {annotationId} = command, initial = resolveHarmonyWrite(command.change);
+    let coordinated = initial;
+    function claim(name: keyof HarmonySpelling) {
+      return properties.get(JSON.stringify([node.sourceId,annotationId,initial.chordIndex + ':' + name]));
+    }
+    function otherVisit(field: ReturnType<typeof claim>): boolean {
+      return !!field && (field.visits.size > 1 || !field.visits.has(visit));
+    }
+    function shared<K extends keyof HarmonySpelling>(name: K, related?: keyof HarmonySpelling): HarmonySpelling[K] | undefined {
+      const field = claim(name);
+      return field && (otherVisit(field) || related && otherVisit(claim(related))) ? field.value as HarmonySpelling[K] : undefined;
+    }
+    if (coordinated.numeral?.text === undefined && (coordinated.numeral?.value !== undefined || coordinated.kindValue !== undefined)) {
+      const text = shared('numeral:text');
+      if (text !== undefined) coordinated = {...coordinated,numeral:{...coordinated.numeral,text}};
+    }
+    if (coordinated.inversionText === undefined && (coordinated.inversion !== undefined || coordinated.kindValue !== undefined)) {
+      const text = shared('inversionText');
+      if (text !== undefined) coordinated = {...coordinated,inversionText:text};
+    }
+    // An explicit figure requires its numeric carrier, whichever visit supplied the pair.
+    if (coordinated.inversion === undefined && coordinated.inversionText != null) {
+      const value = shared('inversion','inversionText');
+      if (value !== undefined) coordinated = {...coordinated,inversion:value};
+    }
+    if (coordinated.kindText === undefined && (coordinated.kindValue !== undefined || coordinated.degrees !== undefined)) {
+      const text = shared('kindText');
+      if (text !== undefined) coordinated = {...coordinated,kindText:text};
+    }
+    return coordinated === initial ? command : {...command,change:coordinated};
   }
   function meterPosition<T extends {partId:string;measureIndex:number;offset:string}>(sourceId:string,position:T):T {
     const clock=projection.sourceClock(sourceId), bar=clock.measureMap.get(measureKey(position.partId,position.measureIndex))!;
@@ -615,7 +678,7 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly P
       return;
     }
     const string = hints.get(order);
-    const operation = { edit: string !== undefined ? {...command,requestedTabString:string} : command, views: [view] };
+    const operation = { edit: string !== undefined ? {...command,requestedTabString:string} : withHarmonySpelling(command,primary,visit), views: [view] };
     aliases.set(key, { visits: new Set([visit]), value, operation, ...(chordSpelling ? { chordSpelling } : {}) });
     operations.push(operation);
     batch.after(command,refs.map(ref => ref.sustainId ?? ref.localId));

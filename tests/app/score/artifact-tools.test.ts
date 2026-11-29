@@ -1010,3 +1010,21 @@ test('model and MCP share harmony frame fields, printed state and exact revision
   const view = JSON.parse((await h.inspect(saved.artifacts![0]!.id,'annotations')).content).annotations.find((a:{id:string})=>a.id===mark.id);
   assert.deepEqual(view.frame, frame); assert.equal(view.printFrame, false);
 });
+
+test('the model creates a Roman numeral and MCP reads and edits the same numeric degree and spelling', async t => {
+  const h = await setup(t), original = (await h.save()).artifacts![0]!.id;
+  const inserted = await h.save({revisionOf:original,expectedRevision:0,edits:[{type:'insert-annotation',annotation:{
+    kind:'harmony',placement:'above',position:{partId:'P1',measureIndex:0,offset:'1',staff:1},
+    numeral:{value:5,key:{fifths:0,mode:'major'}},kindValue:'major',inversion:1,bass:null,degrees:[]
+  }}]});
+  assert.equal(inserted.failed,undefined,inserted.content);
+  const ref=inserted.artifacts![0]!.id, page=JSON.parse((await h.inspect(ref,'annotations')).content);
+  const mark=page.annotations.find((item:{kind:string;chords?:{numeral:string}[]})=>item.chords?.[0]?.numeral==='5');
+  assert.equal(mark.chords[0].symbol,'V6');assert.equal(mark.chords[0].inversion,1);
+  const mcp=createScoreArtifactToolset({...h.input,actor:{kind:'mcp',clientId:'analysis',clientName:'Harmony'}});
+  const response=await mcp.callTool({id:'write',name:'save_score_artifact',arguments:JSON.stringify({revisionOf:ref,expectedRevision:page.documentRevision,
+    edits:[{type:'update-annotation',annotationId:mark.id,change:{kind:'harmony',chordIndex:0,numeral:{text:'5'},inversionText:'⁶'}}]})});
+  assert.equal(response.failed,undefined,response.content);
+  const view=JSON.parse((await h.inspect(response.artifacts![0]!.id,'annotations')).content).annotations.find((item:{id:string})=>item.id===mark.id);
+  assert.deepEqual([view.chords[0].numeral,view.chords[0].numeralText,view.chords[0].inversionText,view.chords[0].symbol],['5','5','⁶','5⁶']);
+});

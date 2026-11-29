@@ -1,11 +1,12 @@
 import { chordParserFactory, type Chord } from 'chord-symbol';
 import { allVariants } from 'chord-symbol/src/dictionaries/modifiers.js';
-import type { AnnotationChange, AnnotationInsert, HarmonyDegree, HarmonyKind, PitchClass } from './annotation-types.js';
+import type { AnnotationChange, AnnotationInsert, HarmonyDegree, HarmonyKind, HarmonyNumeral, HarmonyInversion, PitchClass } from './annotation-types.js';
 import { ScoreError } from './types.js';
 import { HARMONY_INTERVALS } from './harmony-kinds.js';
 
-export interface HarmonyStructure {
-  root: PitchClass;
+export type HarmonyStructure = HarmonyFields & { root: PitchClass; numeral?: never };
+export type NumeralHarmonyStructure = HarmonyFields & { numeral: HarmonyNumeral; root?: never };
+interface HarmonyFields extends HarmonyInversion {
   kindValue: HarmonyKind;
   bass: PitchClass | null;
   degrees: HarmonyDegree[];
@@ -14,7 +15,7 @@ export interface HarmonyStructure {
 
 type HarmonyInsert = Extract<AnnotationInsert, { kind: 'harmony' }>;
 type HarmonyChange = Extract<AnnotationChange, { kind: 'harmony' }>;
-type ResolvedHarmonyInsert = Omit<HarmonyInsert, 'symbol'> & HarmonyStructure & { replaceSpelling?: true };
+type ResolvedHarmonyInsert = Omit<HarmonyInsert, 'symbol'> & (HarmonyStructure | NumeralHarmonyStructure) & { replaceSpelling?: true };
 type ResolvedHarmonyChange = Omit<HarmonyChange, 'symbol'> & { replaceSpelling?: true };
 
 /** Internal write intent survives pitch projection and source-field claims; public admission retains symbol. */

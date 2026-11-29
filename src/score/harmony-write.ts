@@ -1,7 +1,8 @@
+import { numeralMeaning, requireNumeralKey, romanInversion, setDisplayText, writeNumeral } from './harmony-numeral.js';
 import type { Element } from '@xmldom/xmldom';
 import { writeHarmonyFrame } from './harmony-frame.js';
 import { harmonyGroups, readHarmony } from './annotation-index.js';
-import type { AnnotationChange, HarmonyDegree, PitchClass } from './annotation-types.js';
+import type { AnnotationInsert, AnnotationChange, HarmonyDegree, PitchClass } from './annotation-types.js';
 import { harmonyDegreeAlteration } from './harmony-kinds.js';
 import { resolveHarmonyWrite } from './harmony-symbol.js';
 import { numberText } from './rhythm-time.js';
@@ -27,18 +28,20 @@ function degree(element: Element, value: HarmonyDegree): void {
   }
   if (value.printObject !== undefined) element.setAttribute('print-object', value.printObject ? 'yes' : 'no');
 }
+export type AuthoredNumeral = (harmony: Element, chordIndex: number, numeral: Element, previousMeaning: string | null) => void;
 export function writeHarmony(element: Element, input: Extract<AnnotationChange, {
   kind: 'harmony';
-}>): void {
+}>, authored: AuthoredNumeral): void {
   const change = resolveHarmonyWrite(input);
   const groups = harmonyGroups(element), group = groups[change.chordIndex];
   if (!group) throw new ScoreError('invalid-edit', 'Choose an existing harmony group.');
   writeHarmonyFrame(element, change);
   if (Object.keys(change).every(field => ['kind', 'chordIndex', 'frame', 'printFrame'].includes(field))) return;
-  if (group[0]!.localName !== 'root')
-    throw new ScoreError('invalid-edit', 'Choose a root-based harmony group to edit.');
+  const numeral = group[0]!.localName === 'numeral' ? group[0] : undefined;
+  if (group[0]!.localName === 'function' || change.numeral && !numeral || change.root && numeral)
+    throw new ScoreError('invalid-edit', 'Choose a harmony group with the matching root type.');
   const before = readHarmony(element)[change.chordIndex]!;
-  const after = groups[change.chordIndex + 1]?.[0] ?? childElements(element).find(value => ['frame', 'offset', 'footnote', 'level', 'staff'].includes(value.localName!)) ?? null;
+  const after = groups[change.chordIndex + 1]?.[0] ?? childElements(element).find(value => value.namespaceURI === element.namespaceURI && ['frame', 'offset', 'footnote', 'level', 'staff'].includes(value.localName!)) ?? null;
   const get = (name: string) => group.find(value => value.localName === name);
   const ensure = (name: string) => {
     const old = get(name);
@@ -48,26 +51,48 @@ export function writeHarmony(element: Element, input: Extract<AnnotationChange, 
     const before = group.find(value => order.indexOf(value.localName!) > order.indexOf(name)) ?? after;
     const added = appendElement(element, name);
     element.insertBefore(added, before);
+    const index = before ? group.indexOf(before) : -1;
+    group.splice(index < 0 ? group.length : index, 0, added);
     return added;
   };
   if (change.root)
     pitchClass(get('root')!, 'root', change.root);
+  const kindValue = change.kindValue ?? before.kind;
+  if (numeral) {
+    writeNumeral(numeral, change.numeral ?? {}, kindValue, before.kind);
+  }
+  const inversion = get('inversion');
+  if (change.inversion === null) {
+    if (inversion) element.removeChild(inversion);
+  } else if (change.inversion !== undefined && before.inversion !== change.inversion) {
+    replaceText(ensure('inversion'), String(change.inversion));
+  }
+  if (change.inversionText !== undefined && change.inversionText !== null && (change.inversion === null || (change.inversion === undefined && !inversion)))
+    throw new ScoreError('invalid-edit', 'Choose an inversion for its display text.');
+  const inversionValue = change.inversion === undefined ? before.inversion : change.inversion;
+  if (inversionValue !== null) {
+    const node = ensure('inversion');
+    if (change.inversionText !== undefined) setDisplayText(node, change.inversionText);
+    else if (numeral && (before.inversion !== inversionValue || kindValue !== before.kind) &&
+      (before.inversionText === undefined || before.inversion !== null && before.inversionText === romanInversion(before.inversion, before.kind)))
+      setDisplayText(node, romanInversion(inversionValue, kindValue) || null);
+  }
   const changesSuffix = change.kindValue !== undefined || change.degrees !== undefined;
-  if (changesSuffix && change.kindText === undefined || change.kindText === null) {
+  if (!numeral && (changesSuffix && change.kindText === undefined || change.kindText === null)) {
     const kind = ensure('kind');
     for (const name of ['text', 'use-symbols']) kind.removeAttribute(name);
     for (const entry of group.filter(value => value.localName === 'degree')) entry.removeAttribute('print-object');
   }
   if (change.kindValue !== undefined) {
     replaceText(ensure('kind'), change.kindValue);
-    const step = child(get('root')!, 'root-step');
+    const root = get('root'), step = root && child(root, 'root-step');
     if (change.kindValue === 'none') step?.setAttribute('text', '');
     else if (step?.getAttribute('text') === '') step.removeAttribute('text');
   }
   if (change.kindText !== undefined) {
     const kind = ensure('kind');
     if (change.kindText === null) kind.removeAttribute('text');
-    else { kind.setAttribute('text', change.kindText); kind.setAttribute('use-symbols', 'no'); }
+    else { kind.setAttribute('text', change.kindText); if (!numeral) kind.setAttribute('use-symbols', 'no'); }
   }
   if (change.replaceSpelling) {
     if (change.root) {
@@ -111,9 +136,21 @@ export function writeHarmony(element: Element, input: Extract<AnnotationChange, 
     }
     for (const [i, target] of previous.entries()) if (!used.has(i)) element.removeChild(target);
   }
+  if (numeral) {
+    const previous = before.numeral === null ? null : numeralMeaning(before);
+    if (previous !== numeralMeaning(readHarmony(element)[change.chordIndex]!))
+      authored(element, change.chordIndex, numeral, previous);
+  }
 }
-export function previewHarmonyChange(element: Element, change: Extract<AnnotationChange, { kind: 'harmony' }>): string {
+export function initializeHarmony(element: Element, input: Extract<AnnotationInsert, {kind:'harmony'}>, authored: AuthoredNumeral): Element {
+  const structure = resolveHarmonyWrite(input);
+  appendElement(element, structure.numeral ? 'numeral' : 'root');
+  appendElement(element, 'kind');
+  writeHarmony(element, { ...structure, chordIndex: 0 }, authored);
+  return element;
+}
+export function previewHarmonyChange(element: Element, change: Extract<AnnotationChange, { kind: 'harmony' }>, inheritedKey?: Element) {
   const draft = element.cloneNode(true) as Element;
-  writeHarmony(draft, change);
-  return readHarmony(draft)[change.chordIndex]!.symbol;
+  writeHarmony(draft, change, (_harmony, _index, numeral) => requireNumeralKey(numeral, inheritedKey));
+  return readHarmony(draft)[change.chordIndex]!;
 }

@@ -41,7 +41,7 @@ function pitchClassField(field: Element, prefix: string, value: PitchViewInterva
 export function transposeHarmony(harmony: Element, value: PitchViewInterval): void {
   for (const group of harmonyGroups(harmony)) {
     const kind = group.find(node => node.localName === 'kind');
-    if (kind && directText(kind) === 'none') continue;
+    if (kind && directText(kind) === 'none' && group[0]?.localName !== 'numeral') continue;
     for (const numeral of group.filter(node => node.localName === 'numeral')) {
     const key = child(numeral, 'numeral-key'), fifths = key && child(key, 'numeral-fifths');
     if (!fifths) continue;
