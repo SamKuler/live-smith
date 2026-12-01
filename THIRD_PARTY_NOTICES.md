@@ -578,7 +578,7 @@ The MCP transport dependencies are:
 - `jose` 6.2.12 — Copyright (c) 2018 Filip Skokan
 - `pkce-challenge` 5.0.1 — Copyright (c) 2019
 - `zod` 4.6.7 — Copyright (c) 2025 Colin McDonnell
-- `cross-spawn` 7.0.6 — Copyright (c) 2018 Made With MOXY Lda
+- `cross-spawn` 7.1.2 — Copyright (c) 2018 Made With MOXY Lda
 - `path-key` 3.1.1 and `shebang-regex` 3.0.0 — Copyright (c) Sindre Sorhus
 - `shebang-command` 2.0.0 — Copyright (c) Kevin Mårtensson
 
