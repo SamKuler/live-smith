@@ -6,6 +6,33 @@ import { refreshClipNotation } from '../../src/score/clip-refresh.js';
 import { projectLinkedClip } from '../../src/score/linked-clip-projection.js';
 import { parseMusicXml } from '../../src/score/xml.js';
 
+test('captured same-pitch notes with swapped beats and intact expression retain their original bindings', async () => {
+  const capture = await importClipScore([
+    {pitch:60,startTime:0,duration:1,velocity:48},
+    {pitch:60,startTime:1,duration:1,velocity:96},
+  ], {title:'Voices',sourceEndBeat:2});
+  const before = await projectLinkedClip(capture.document, 'clip', 'P1');
+  const observed = before.map((note, i) => ({...note, startTime:before[1-i]!.startTime, muted:false, releaseVelocity:64}));
+  await assert.rejects(refreshClipNotation(capture.document, 'clip', 'P1', before, observed), /cannot be matched/);
+  observed[0]!.releaseVelocity = 23;
+  await assert.rejects(refreshClipNotation(capture.document, 'clip', 'P1', before, observed), /cannot be matched/);
+  assert.deepEqual(await projectLinkedClip(capture.document, 'clip', 'P1'), before);
+});
+
+test('independent note groups can lose and gain the same velocity at their own fixed positions', async () => {
+  const capture = await importClipScore([
+    {pitch:60,startTime:0,duration:1,velocity:48}, {pitch:60,startTime:1,duration:1,velocity:96},
+    {pitch:67,startTime:2,duration:.5,velocity:81}, {pitch:67,startTime:3,duration:.5,velocity:99},
+  ], {title:'Two phrases',sourceEndBeat:4});
+  const before = await projectLinkedClip(capture.document, 'clip', 'P1');
+  const observed = before.map(note => ({...note}));
+  observed.find(note => note.startTime === 0)!.velocity = 70;
+  observed.find(note => note.startTime === 2)!.velocity = 48;
+  const result = await refreshClipNotation(capture.document, 'clip', 'P1', before, [...observed].reverse());
+  assert.deepEqual(await projectLinkedClip(result.document, 'clip', 'P1'), observed);
+  assert.deepEqual(result.sources, observed);
+});
+
 test('refresh clears adopted attacks on final bound fragments after pitch, start and duration changes', async () => {
   const original = [
     {pitch:60,startTime:0,duration:1,velocity:76,probability:.8},

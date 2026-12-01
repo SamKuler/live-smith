@@ -1,6 +1,6 @@
 import { cloneJsonValue } from '../model/json-clone.js';
 import { isDeepStrictEqual } from 'node:util';
-import { clipMusicFields, clipMusicKey, clipMusicValue } from './clip-note-values.js';
+import { clipExpressionFields, clipMusicFields, clipMusicKey, clipMusicValue } from './clip-note-values.js';
 import { captureClipNote } from './clip-validation.js';
 import { clipNumberFraction, clipRational } from './clip-time.js';
 import { indexMusicXml, midiToPitch } from './index.js';
@@ -13,30 +13,31 @@ import { NOTE_VALUES, ScoreError, type ClipScoreSource, type ClipSourceNote, typ
 import { parseMusicXml, serializeMusicXml } from './xml.js';
 
 const fail = (): never => { throw new ScoreError('invalid-edit', 'The Live notes cannot be matched to this score safely. Keep this draft or capture the Clip as a new score.'); };
-const coordinates = [['pitch', 'startTime'], ['pitch', 'duration'], ['startTime', 'duration']] as const;
+const position = ['pitch', 'startTime', 'duration'] as const;
+const coordinatePairs = [['pitch', 'startTime'], ['pitch', 'duration'], ['startTime', 'duration']] as const;
 type Side = 'before' | 'after';
 type Bucket = Record<Side, Set<number>>;
+type Rows = Record<Side, readonly ClipSourceNote[]>;
+type Matches = Record<Side, Map<number, number>>;
 
-/** A change must be forced by the complete two-coordinate correspondence on both snapshots. */
-export function matchedSources(before: ClipScoreSource[], notes: readonly ClipSourceNote[]) {
-  if (before.length !== notes.length) return fail();
-  const after = notes.map(captureClipNote);
-  const buckets = new Map<string, Bucket>();
-  function index(values: ClipSourceNote[], side: Side) {
-    return values.map((note, i) => coordinates.map(([a, b], pair) => {
-      const key = JSON.stringify([pair, note[a], note[b]]);
-      let bucket = buckets.get(key);
-      if (!bucket) {
-        bucket = { before: new Set(), after: new Set() };
-        buckets.set(key, bucket);
-      }
-      bucket[side].add(i);
-      return bucket;
-    }));
+function indexRow(index: Map<string, Bucket>, key: string, side: Side, i: number) {
+  let bucket = index.get(key);
+  if (!bucket) {
+    bucket = { before: new Set(), after: new Set() };
+    index.set(key, bucket);
   }
-  const groups = { before: index(before, 'before'), after: index(after, 'after') };
+  bucket[side].add(i);
+  return bucket;
+}
+
+function matchCoordinates(rows: Rows, matches: Matches) {
+  const buckets = new Map<string, Bucket>();
+  function index(side: Side) {
+    return rows[side].map((note, i) => coordinatePairs.map(([a,b], pair) =>
+      indexRow(buckets, JSON.stringify([pair, note[a], note[b]]), side, i)));
+  }
+  const groups = { before: index('before'), after: index('after') };
   const pending: { side: Side; i: number }[] = [];
-  const matches = { before: new Map<number, number>(), after: new Map<number, number>() };
   for (const side of ['before', 'after'] as const) {
     for (const i of groups[side].keys()) pending.push({ side, i });
   }
@@ -63,6 +64,48 @@ export function matchedSources(before: ClipScoreSource[], notes: readonly ClipSo
     recordMatch(side, i, j);
     recordMatch(other, j, i);
   }
+  return groups.before;
+}
+
+function matchFixedPositions(rows: Rows, matches: Matches, coordinates: readonly Bucket[][]) {
+  const positions = new Map<string, Bucket>();
+  for (const side of ['before', 'after'] as const) for (const [i, note] of rows[side].entries()) {
+    if (!matches[side].has(i)) indexRow(positions, JSON.stringify(position.map(field => note[field])), side, i);
+  }
+  // A value lost at one position and gained at another compatible position can belong to a moved note.
+  // Track each expression independently within the same unresolved two-coordinate candidates.
+  const transfers = new Map<Bucket, { gained: Set<string>; lost: Set<string> }>();
+  for (const {before, after} of positions.values()) {
+    if (before.size !== after.size) fail();
+    if (before.size !== 1) continue;
+    const i = before.values().next().value!, j = after.values().next().value!;
+    for (const field of clipExpressionFields) {
+      const from = clipMusicValue(rows.before[i]!, field), to = clipMusicValue(rows.after[j]!, field);
+      if (from === to) continue;
+      const lost = JSON.stringify([field, from]), gained = JSON.stringify([field, to]);
+      for (const peers of coordinates[i]!) {
+        if (peers.before.size < 2) continue;
+        let values = transfers.get(peers);
+        if (!values) {
+          values = { gained: new Set(), lost: new Set() };
+          transfers.set(peers, values);
+        }
+        if (values.gained.has(lost) || values.lost.has(gained)) fail();
+        values.lost.add(lost);
+        values.gained.add(gained);
+      }
+    }
+    matches.before.set(i, j);
+    matches.after.set(j, i);
+  }
+}
+
+export function matchedSources(before: ClipScoreSource[], notes: readonly ClipSourceNote[]) {
+  if (before.length !== notes.length) return fail();
+  const after = notes.map(captureClipNote), rows = {before, after};
+  const matches = { before: new Map<number, number>(), after: new Map<number, number>() };
+  const coordinates = matchCoordinates(rows, matches);
+  if (matches.before.size < before.length) matchFixedPositions(rows, matches, coordinates);
 
   // Ambiguous sources may retain their own values only if the remaining musical multisets agree.
   const remaining = new Map<string, number>();

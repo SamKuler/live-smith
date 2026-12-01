@@ -5,6 +5,7 @@ export const clipExpressionFields = Object.keys(expressionDefaults) as (keyof ty
 export const clipMusicFields = ['pitch', 'startTime', 'duration', ...clipExpressionFields] as const;
 
 /** Resolve omitted expression for musical comparisons while preserving the recorded note. */
+export function clipMusicValue<K extends typeof clipMusicFields[number]>(note: ClipSourceNote, field: K): NonNullable<ClipSourceNote[K]>;
 export function clipMusicValue(note: ClipSourceNote, field: typeof clipMusicFields[number]): number | boolean {
   if (field === 'pitch' || field === 'startTime' || field === 'duration') return note[field];
   return note[field] ?? expressionDefaults[field];

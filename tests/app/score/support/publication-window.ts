@@ -28,3 +28,9 @@ export async function publicationWindow(t:TestContext, input: string | Uint8Arra
   const ledger=()=>readProjectClipLedger(dir,session.id,params().draftId,{projectKey:'score'});
   return {...host,window,options,dir,session,queue,params,call,prepare,confirm,ledger,};
 }
+
+export async function publishForReadback(h: Awaited<ReturnType<typeof publicationWindow>>, partId: string, sourceId?: string) {
+  await h.call('live_publish_prepare', {partIds: [partId], startBeat: 16, syncTempo: false, ...(sourceId ? {sourceId} : {})});
+  await h.confirm();
+  return (await h.ledger())!.targets.at(-1)!;
+}

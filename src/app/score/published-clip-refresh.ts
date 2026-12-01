@@ -3,7 +3,7 @@ import { sourcesFromScoreClipReadback } from '../../live/score-edit.js';
 import type { ScoreClipSnapshot } from '../../live/score-binding.js';
 import { clipMusicFields, clipMusicKey, clipMusicValue } from '../../score/clip-note-values.js';
 import { matchedSources } from '../../score/clip-refresh.js';
-import { applyPublishedPitches, sharedPublishedNote, type PublishedPitchChange } from '../../score/published-pitch.js';
+import { applyPublishedNoteEdits, sharedPublishedNote, type PublishedNoteChange } from '../../score/published-note-edits.js';
 import { projectScoreNotes, type PerformanceOrigin } from '../../score/note-performance.js';
 import { projectSource, type ScoreOwnerDocument } from '../../score/project.js';
 import { laneDisplayPrefix } from '../../score/project-notation.js';
@@ -34,9 +34,10 @@ export async function preparePublishedClipRefresh(owner: ScoreOwnerDocument, led
   const sources = sourcesFromScoreClipReadback(matched,observed);
   const changed = sources.flatMap((row,i)=>{
     const old=before[i]!;
-    if (clipMusicFields.some(key=>key!=='pitch' && clipMusicValue(row,key)!==clipMusicValue(old,key)))
-      fail('This Clip also changed timing or note expression. Capture the Clip as a new score to keep all changes.');
-    return old.pitch!==row.pitch ? [{old,row}] : [];
+    const fields=clipMusicFields.filter(key=>clipMusicValue(row,key)!==clipMusicValue(old,key));
+    if (!fields.every(key=>key==='pitch' || key==='velocity' || key==='releaseVelocity'))
+      fail('This Clip changed note timing, mute, probability or velocity deviation. Capture the Clip as a new score to keep these changes.');
+    return fields.length ? [{old,row,fields}] : [];
   });
   const noEdit = {sources,document:undefined,sourceId:undefined,verify:undefined};
   if (!changed.length) return noEdit;
@@ -50,16 +51,17 @@ export async function preparePublishedClipRefresh(owner: ScoreOwnerDocument, led
   const first = origins.get(changed[0]!.row.id) ?? changedOwner();
   const sourceId=owner.version===3 ? target.sourceId ?? first.sourceId : undefined;
   const leaf=owner.version===3 ? projectSource(owner,sourceId ?? changedOwner()).document : owner;
-  const changes: PublishedPitchChange[] = [];
-  for (const {old,row} of changed) {
+  const changes: PublishedNoteChange[] = [];
+  for (const {old,row,fields} of changed) {
     const origin=origins.get(row.id), current=expected.get(row.id);
     if (!current || !origin || origin.sourceId!==first.sourceId || origin.partId!==first.partId ||
         row.originHash!==current.originHash) changedOwner();
-    changes.push({origin, ...(row.pressureKeys ? {baselinePressureKeys:row.pressureKeys} : {}), baselinePitch:old.pitch, localPitch:current.pitch, observedPitch:row.pitch});
-    current.pitch=row.pitch;
-    if (current.originHash) row.originHash=current.originHash;
+    changes.push({origin,baseline:old,local:current,observed:row,fields});
+    const merged={...current};
+    for (const field of fields) merged[field]=clipMusicValue(row,field);
+    expected.set(row.id,merged);
   }
-  const {document,touched} = applyPublishedPitches(leaf,changes,reviews?.forSource(sourceId));
+  const {document,touched} = applyPublishedNoteEdits(leaf,changes,reviews?.forSource(sourceId));
   const projectParts=new Set(owner.version===3 ? owner.occurrences.filter(o=>o.sourceId===sourceId)
     .map(o=>laneDisplayPrefix(o.laneId??o.id)+first.partId) : []);
   // A project can place the same native sound in another lane outside the selected publication.
@@ -75,7 +77,7 @@ export async function preparePublishedClipRefresh(owner: ScoreOwnerDocument, led
   async function verify(candidate:ScoreOwnerDocument) {
     const merged = await project(candidate,target);
     if (local.length!==merged.length || merged.some((lane,i)=>!sameRows(lane,i===laneIndex ? [...expected.values()] : local[i]!)))
-      fail('The new pitch changes a Clip lane or another performed note. Capture the Clip as a new score.');
+      fail('This edit changes a Clip lane or another performed note. Capture the Clip as a new score.');
     if (leaf===document) return;
     for (const peer of active) {
       if (peer.targetId===target.targetId) continue;
@@ -84,7 +86,7 @@ export async function preparePublishedClipRefresh(owner: ScoreOwnerDocument, led
       if (!samePart) continue;
       const peerLane = peer.projection === 'notes' ? peer.laneIndex : 0;
       if (!sameRows((await project(owner,peer))[peerLane] ?? [],(await project(candidate,peer))[peerLane] ?? []))
-        fail('This pitch would also change another linked Clip. Capture this Clip as a new score.');
+        fail('This edit would also change another linked Clip. Capture this Clip as a new score.');
     }
   }
   return {document,sourceId,sources,verify};

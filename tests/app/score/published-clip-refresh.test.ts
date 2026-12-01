@@ -15,7 +15,7 @@ import { readScoreDraft, readScoreOriginal } from '../../../src/storage/score-dr
 import { withProjectClipLedger } from '../../../src/storage/score-live-project.js';
 import { score, playedNote } from '../../live/support/score-publication-host.js';
 import { interceptStoredWrites } from '../../storage/support/sqlite-fault-test-helpers.js';
-import { publicationWindow as fixture, publicationScore as xml } from './support/publication-window.js';
+import { publicationWindow as fixture, publicationScore as xml, publishForReadback } from './support/publication-window.js';
 import { indexScoreView, soundingPitchInView } from '../../../src/score/index.js';
 
 for(const project of [false,true]) test('published readback rejects exact local pitch divergence hidden by MIDI rounding in '+(project?'project':'leaf'),async t=>{
@@ -44,12 +44,6 @@ for(const project of [false,true]) test('published readback rejects exact local 
 const readbackScore = score(playedNote('attack',4).replace('</note>','<lyric><text>Home</text></lyric></note>') +
   playedNote('second',5)).replace('<part id="P2"><measure><attributes><divisions>1</divisions>',
     '<part id="P2"><measure><attributes><divisions>1</divisions><transpose><diatonic>-1</diatonic><chromatic>-2</chromatic></transpose>');
-
-async function publishForReadback(h:Awaited<ReturnType<typeof fixture>>,partId:string,sourceId?:string) {
-  await h.call('live_publish_prepare',{partIds:[partId],startBeat:16,syncTempo:false,...(sourceId ? {sourceId} : {})});
-  await h.confirm();
-  return (await h.ledger())!.targets.at(-1)!;
-}
 
 for (const scope of ['leaf', 'project', 'source'] as const)
 test('published pitch readback retains attack, voice and resolved review history in '+scope, async t=>{
@@ -195,7 +189,7 @@ test('published pitch readback preserves the draft and host on '+reason,async t=
   const target=await publishForReadback(h,part), clip=h.created.at(-1)!;
   if(reason==='conflict')await h.call('edit',{edits:[{type:'set-pitch',noteId:'attack',pitch:{step:'F',octave:4}}]});
   clip.notes[0]!.pitch=62;
-  if(reason==='expression')clip.notes[1]!.velocity=53;
+  if(reason==='expression')clip.notes[1]!.probability=.5;
   if(reason==='geometry')Object.defineProperty(clip.clip,'loopEnd',{value:12});
   if(reason==='count')clip.notes.pop();
   const params=h.params(),prior=await readScoreDraft(h.dir,h.session.id,params.draftId);
