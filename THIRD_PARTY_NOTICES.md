@@ -11,10 +11,10 @@ and their license notices.
 - `adm-zip` 0.6.1 — Copyright (c) 2012 Another-D-Mention Software and other contributors
 - `midi-file` 1.2.4 — Copyright © 2016 Carter Thaxton
 - `fflate` 0.8.3 — Copyright (c) 2026 Arjun Barrett
-- `fast-xml-parser` 5.12.0 — Copyright (c) 2017 Amit Kumar Gupta
+- `fast-xml-parser` 5.12.1 — Copyright (c) 2017 Amit Kumar Gupta
 - `@nodable/entities` 3.1.0 — authored by Amit Gupta
 - `anynum` 1.0.1 — Copyright (c) 2026 Natural Intelligence
-- `fast-xml-builder` 1.3.1 — Copyright (c) 2026 Natural Intelligence
+- `fast-xml-builder` 1.3.2 — Copyright (c) 2026 Natural Intelligence
 - `is-unsafe` 2.0.3 — Copyright (c) 2026 Natural Intelligence
 - `path-expression-matcher` 1.6.2 — Copyright (c) 2024
 - `strnum` 2.5.1 — Copyright (c) 2021 Natural Intelligence
@@ -603,7 +603,7 @@ PERFORMANCE OF THIS SOFTWARE.
 
 ### WebSocket and proxy routing
 
-- `ws` 8.21.3 — Copyright (c) 2011 Einar Otto Stangvik; Copyright (c)
+- `ws` 8.23.1 — Copyright (c) 2011 Einar Otto Stangvik; Copyright (c)
   2013 Arnout Kazemier and contributors; Copyright (c) 2016 Luigi Pinca and
   contributors
 - `https-proxy-agent` 9.1.0 — Copyright (c) 2013 Nathan Rajlich
