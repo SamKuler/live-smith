@@ -23,6 +23,8 @@ export interface ClipScoreSource extends ClipSourceNote { id: string }
 /** The local evidence attached to a confirmed published row never enters the Live SDK. */
 export interface LiveScoreSource extends ClipScoreSource {
   originHash?: string | null;
+  /** Native note IDs that formed this sounding row at the last confirmation. */
+  originMembers?: string[];
   /** Recorded keys with polyphonic pressure inside the confirmed note's lifetime. */
   pressureKeys?: number[];
 }

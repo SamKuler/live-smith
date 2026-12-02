@@ -99,7 +99,7 @@ export function migrateAttack(source: Element, destination: Element, ambiguous: 
         continue;
     } else {
       if (
-        !['cue', 'accidental', 'stem', 'notehead', 'notehead-text', 'play', 'listen', 'footnote', 'level'].includes(
+        !scoreEditorialElement(mark,source) && !['cue', 'accidental', 'stem', 'notehead', 'notehead-text', 'play', 'listen'].includes(
           name
         )
       )
@@ -119,21 +119,21 @@ export function migrateAttack(source: Element, destination: Element, ambiguous: 
     destination.replaceChild(mark, appendOrderedNoteChild(destination, name));
   }
 }
-function tupletEditorial(element: Element, layer: Element) {
+export function scoreEditorialElement(element: Element, layer: Element) {
   return element.namespaceURI === layer.namespaceURI && ['footnote','level'].includes(element.localName!);
 }
 
 /** A sole tuplet endpoint carries the entire layer, including its editorial data and address. */
 export function tupletOwnsLayer(mark: Element) {
   const layer = mark.parentElement!;
-  return childElements(layer).every(el => el === mark || tupletEditorial(el, layer));
+  return childElements(layer).every(el => el === mark || scoreEditorialElement(el, layer));
 }
 
 /** Keep a tuplet in its own MusicXML editorial layer when its carrier changes. */
 export function placeCopiedTupletBoundary(mark: Element, destination: Element) {
   const layer = mark.parentNode as Element;
   if (layer.parentNode === destination) return;
-  const editorial = (el: Element) => tupletEditorial(el, layer);
+  const editorial = (el: Element) => scoreEditorialElement(el, layer);
   const entries = childElements(layer);
   let placed = layer;
   if (!tupletOwnsLayer(mark)) {

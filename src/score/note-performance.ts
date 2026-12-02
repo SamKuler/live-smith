@@ -27,6 +27,16 @@ export interface ScorePerformanceNote {
 }
 export interface ScoreNotePerformance { notes: ScorePerformanceNote[]; end: Fraction; initialTempo?: number }
 
+const performanceIdPrefix = 'ls-score-performance-v1:';
+
+export function scorePerformanceIdentity(id: string): {groupId:string; noteId:string} | undefined {
+  if (!id.startsWith(performanceIdPrefix)) return;
+  try {
+    const [groupId,noteId] = JSON.parse(Buffer.from(id.slice(performanceIdPrefix.length),'base64url').toString('utf8'));
+    if (typeof groupId === 'string' && typeof noteId === 'string') return {groupId,noteId};
+  } catch { return; }
+}
+
 /** Projects selected part IDs (visible IDs in V3) on the whole score's clock. */
 export async function projectScoreNotes(document: ScoreOwnerDocument, options: Pick<ScorePlaybackOptions, 'signal' | 'parts'> & { origins?: Map<string, PerformanceOrigin> } = {}): Promise<ScoreNotePerformance> {
   throwIfAborted(options.signal);
@@ -41,7 +51,7 @@ export async function projectScoreNotes(document: ScoreOwnerDocument, options: P
     const visit=lanes?.get(note.placement!);
     const lane=visit && laneDisplayPrefix(visit.laneId??visit.id);
     if(lanes && lane===undefined) throw new ScoreError('unsupported-musicxml','A played note has no visible score part.');
-    const id='ls-score-performance-v1:'+Buffer.from(JSON.stringify([note.groupId,note.sourceId,note.occurrence??0]),'utf8').toString('base64url');
+    const id=performanceIdPrefix+Buffer.from(JSON.stringify([note.groupId,note.sourceId,note.occurrence??0]),'utf8').toString('base64url');
     if (options.origins && note.origin) options.origins.set(id, {
       ...note.origin, performed:{start:note.on.at,end:note.off.at,traversal:note.on.traversal}, partId:note.partId, complete:note.origin.complete && !note.clipped,
       ...(visit ? {sourceId:visit.sourceId,visitId:visit.id} : {}),

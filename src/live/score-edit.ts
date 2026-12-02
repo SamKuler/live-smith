@@ -3,7 +3,7 @@ import { parseAgentAction, validateScoreNoteExpression, type AgentAction, type S
 import { throwIfAborted } from '../runtime/host.js';
 import { UiMessageError, uiMessage } from '../i18n/ui-message.js';
 import { midiClipGeometryKey } from "./midi-clip-timing.js";
-import { clipMusicFields, clipMusicKey, clipMusicKeys, clipMusicMatches, clipMusicValue } from '../score/clip-note-values.js';
+import { clipMusicFields, clipMusicKey, clipMusicKeys, clipMusicMatches, clipMusicValue, snapshotLiveScoreEvidence } from '../score/clip-note-values.js';
 import { captureClipNote } from '../score/clip-validation.js';
 import type { ClipScoreSource, LiveScoreSource } from '../score/types.js';
 import { readBoundScoreClip, type ScoreClipBinding, type ScoreClipSnapshot } from './score-binding.js';
@@ -216,13 +216,12 @@ function matchSources(sources: readonly ClipScoreSource[], notes: readonly NoteD
   return result;
 }
 export function publishedClipNotes(sources: readonly LiveScoreSource[]): NoteDescription[] {
-  return sources.map(({id: _id, originHash: _origin, pressureKeys: _pressure, selected: _selected, ...note}) => note);
+  return sources.map(({id: _id, originHash: _origin, originMembers: _members, pressureKeys: _pressure, selected: _selected, ...note}) => note);
 }
 
 export function sourcesFromScoreClipReadback(sources: readonly LiveScoreSource[], observed: ScoreClipSnapshot): LiveScoreSource[] {
   const occurrences = matchSources(sources, observed.notes, new Set(), observed);
-  return sources.map(source => ({ ...observed.notes[occurrences.get(source.id)!]!, id: source.id, ...(source.originHash !== undefined ? {originHash:source.originHash} : {}),
-    ...(source.pressureKeys ? {pressureKeys:[...source.pressureKeys]} : {}) }));
+  return sources.map(source => ({ ...observed.notes[occurrences.get(source.id)!]!, id: source.id, ...snapshotLiveScoreEvidence(source) }));
 }
 function tryRead(context: Api, binding: ScoreClipBinding): ScoreClipSnapshot | undefined {
   try { return readBoundScoreClip(context, binding); } catch { return undefined; }

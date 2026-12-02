@@ -165,7 +165,7 @@ test('publication intents and confirmed targets validate explicit origin evidenc
   const h=await fixture(t), key=`live-smith-score-drafts/${h.session.id}/live-project/${h.draftId}.json`;
   const valid='af09'.repeat(16);
   for(const originHash of [undefined,null,valid,{},false,valid.toUpperCase(),valid+'\n']) {
-    const sources=h.part.sources.map(({originHash:_old,...row})=>({...row,...(originHash===undefined?{}:{originHash})}));
+    const sources=h.part.sources.map(({originHash:_old,...row})=>({...row,...(originHash===undefined?{}:{originHash}),...(originHash===valid?{originMembers:['native-head','native-tail']}: {})}));
     const part={...h.part,sources}, publication={...h.intent,parts:[part]};
     // Construct the matching digest for the exact JSON under test, including malformed source fields.
     const digest=scorePublicationDigest(publication as typeof h.intent);
@@ -184,7 +184,7 @@ test('publication intents and confirmed targets validate explicit origin evidenc
 test('confirmed pressure keys round-trip MIDI keys and reject malformed persisted evidence',async t=>{
   const h=await fixture(t);
   for (const keys of [[0,60,127],[-1],[128],[60.5],[62,62],[62,60],'60']) {
-    const sources=h.part.sources.map(note=>({...note,originHash:'a'.repeat(64),pressureKeys:keys}));
+    const sources=h.part.sources.map(note=>({...note,originHash:'a'.repeat(64),originMembers:['native-head'],pressureKeys:keys}));
     const intent={...h.intent,parts:[{...h.part,sources}]};
     await h.write({...intent,digest:scorePublicationDigest(intent as unknown as typeof h.intent)});
     if (Array.isArray(keys) && keys.length===3) assert.deepEqual((await h.read())!.publication!.parts[0]!.sources[0]!.pressureKeys,keys);

@@ -15,6 +15,7 @@ import { parseMusicXml, serializeMusicXml } from './xml.js';
 const fail = (): never => { throw new ScoreError('invalid-edit', 'The Live notes cannot be matched to this score safely. Keep this draft or capture the Clip as a new score.'); };
 const position = ['pitch', 'startTime', 'duration'] as const;
 const coordinatePairs = [['pitch', 'startTime'], ['pitch', 'duration'], ['startTime', 'duration']] as const;
+const publishedCoordinates = [['pitch'], ['startTime','duration']] as const;
 type Side = 'before' | 'after';
 type Bucket = Record<Side, Set<number>>;
 type Rows = Record<Side, readonly ClipSourceNote[]>;
@@ -30,17 +31,19 @@ function indexRow(index: Map<string, Bucket>, key: string, side: Side, i: number
   return bucket;
 }
 
+function coordinateGroups(rows:Rows, keys:readonly (readonly (typeof position[number])[])[]) {
+  const buckets = new Map<string,Bucket>();
+  function index(side:Side) {
+    return rows[side].map((note,i)=>keys.map((fields,group)=>
+      indexRow(buckets,JSON.stringify([group,...fields.map(field=>note[field])]),side,i)));
+  }
+  return {before:index('before'),after:index('after')};
+}
+
 function matchCoordinates(rows: Rows, matches: Matches, allowTimeMoves: boolean) {
-  const buckets = new Map<string, Bucket>();
   // In a published Clip either both times can move at a fixed pitch or pitch can
   // change at fixed endpoints. Every same-pitch alternative belongs in the graph.
-  const keys: readonly (readonly (typeof position[number])[])[] = allowTimeMoves
-    ? [['pitch'], ['startTime','duration']] : coordinatePairs;
-  function index(side: Side) {
-    return rows[side].map((note, i) => keys.map((fields, group) =>
-      indexRow(buckets, JSON.stringify([group,...fields.map(field=>note[field])]), side, i)));
-  }
-  const groups = { before: index('before'), after: index('after') };
+  const groups = coordinateGroups(rows,allowTimeMoves ? publishedCoordinates : coordinatePairs);
   const pending: { side: Side; i: number }[] = [];
   for (const side of ['before', 'after'] as const) {
     for (const i of groups[side].keys()) pending.push({ side, i });
@@ -130,6 +133,56 @@ export function matchedSources(before: ClipScoreSource[], notes: readonly ClipSo
     }
     return { ...source };
   });
+}
+
+/** A structural delta needs exact anchors in an imbalanced component. Keep all
+ * pitch and timing alternatives together when any survivor may have moved. */
+export function matchPublishedClipNotes(before: readonly ClipScoreSource[], notes: readonly ClipSourceNote[]) {
+  const added: ClipSourceNote[] = [], deleted: ClipScoreSource[] = [];
+  if (before.length === notes.length) return {matched:matchedSources([...before],notes,true),added,deleted};
+  const after = notes.map(captureClipNote), neighbors=coordinateGroups({before,after},publishedCoordinates);
+  const sides = ['before','after'] as const;
+  const seen = {before:new Set<number>(),after:new Set<number>()}, visitedBuckets = new Set<Bucket>();
+  const retained = new Map<string,ClipScoreSource>();
+  for (const side of sides) for (const i of neighbors[side].keys()) {
+    if (seen[side].has(i)) continue;
+    const indices = {before:[] as number[],after:[] as number[]};
+    const queue = [{side,i}];
+    seen[side].add(i);
+    for (const row of queue) {
+      indices[row.side].push(row.i);
+      for (const bucket of neighbors[row.side][row.i]!) {
+        if (!bucket.before.size || !bucket.after.size || visitedBuckets.has(bucket)) continue;
+        visitedBuckets.add(bucket);
+        for (const peer of sides) for (const j of bucket[peer]) {
+          if (seen[peer].has(j)) continue;
+          seen[peer].add(j); queue.push({side:peer,i:j});
+        }
+      }
+    }
+    const old = indices.before.map(j=>before[j]!), current = indices.after.map(j=>after[j]!);
+    if (old.length === current.length) {
+      for (const row of matchedSources(old,current,true)) retained.set(row.id,row);
+      continue;
+    }
+    const oldValues = new Map(old.map(row=>[clipMusicKey(row),row]));
+    const liveValues = new Map(current.map(row=>[clipMusicKey(row),row]));
+    if (oldValues.size!==old.length || liveValues.size!==current.length) fail();
+    // Only a complete unchanged subset resolves which identities survived an
+    // imbalanced component. A partial anchor can otherwise hide a move or exchange.
+    for (const [key,row] of oldValues) {
+      if (liveValues.has(key)) retained.set(row.id,row);
+      else if (old.length>current.length) deleted.push(row);
+      else fail();
+    }
+    for (const [key,row] of liveValues) {
+      if (oldValues.has(key)) continue;
+      if (current.length>old.length) added.push(row);
+      else fail();
+    }
+  }
+  if (added.length && deleted.length) fail();
+  return {matched:before.flatMap(row=>retained.has(row.id)?[retained.get(row.id)!]:[]),added,deleted};
 }
 
 export async function refreshClipNotation(document: ScoreDocument, groupId: string, partId: string, before: ClipScoreSource[], notes: readonly ClipSourceNote[],review?:import('./review-comments.js').NativeReviewChange) {

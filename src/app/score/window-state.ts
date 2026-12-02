@@ -884,15 +884,15 @@ export async function createScoreWindowState(options: {
             const sourceId = result.sourceId;
             const check = () => {
               authority(); selected(input);
-              if (!scoreClipSnapshotMatches(readBoundScoreClip(context,target.binding),observed,result.sources)) throw new UiMessageError(uiMessage('The Clip changed during readback. Read it again.'));
+              if (!scoreClipSnapshotMatches(readBoundScoreClip(context,target.binding),observed,observed.notes)) throw new UiMessageError(uiMessage('The Clip changed during readback. Read it again.'));
             };
             check();
             const changed = result.document && !isDeepStrictEqual(editor.leaf(sourceId),result.document);
             if (changed || !isDeepStrictEqual(target.baseline.snapshot,observed) || !isDeepStrictEqual(target.baseline.sources,result.sources)) {
               const persist = async (document:ScoreOwnerDocument) => {
-                if ('verify' in result) await result.verify?.(document);
+                const sources='verify' in result && result.verify ? await result.verify(document) : result.sources;
                 check();
-                const next = {...target.baseline,snapshot:observed,sources:result.sources,sourceRevision:target.baseline.sourceRevision+1,documentRevision:document.revision};
+                const next = {...target.baseline,snapshot:observed,sources,sourceRevision:target.baseline.sourceRevision+1,documentRevision:document.revision};
                 try {
                   const prepare = (tx:StorageTransactionContext) => 'ledger' in target
                     ? prepareProjectClipRefresh(tx,storageDirectory,sessionId,summary.id,target.targetId,target.baseline,next,target.ledger.targets)

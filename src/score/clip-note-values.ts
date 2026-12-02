@@ -1,4 +1,4 @@
-import type { ClipSourceNote } from './types.js';
+import type { ClipSourceNote, LiveScoreSource } from './types.js';
 
 const expressionDefaults = { velocity: 100, muted: false, probability: 1, velocityDeviation: 0, releaseVelocity: 64 } as const;
 export const clipExpressionFields = Object.keys(expressionDefaults) as (keyof typeof expressionDefaults)[];
@@ -23,4 +23,11 @@ export function clipMusicMatches(left: readonly ClipSourceNote[], right: readonl
   if (left.length !== right.length) return false;
   const expected = clipMusicKeys(right);
   return clipMusicKeys(left).every((key, index) => key === expected[index]);
+}
+
+/** Copy the local ownership evidence independently of raw SDK values. */
+export function snapshotLiveScoreEvidence({originHash,originMembers,pressureKeys}:LiveScoreSource) {
+  return {...(originHash===undefined ? {} : {originHash}),
+    ...(originMembers===undefined ? {} : {originMembers:[...originMembers]}),
+    ...(pressureKeys===undefined ? {} : {pressureKeys:[...pressureKeys]})};
 }

@@ -36,6 +36,9 @@ import { assignedTupletStartId, markedTuplets, reflectedTupletMarks, retainRefle
 import { NOTE_VALUES, ScoreError, type ScoreEdit, type ScoreEditFeedback, type ScoreEventLane, type ScoreEventLaneMapping, type ScoreEventTransform, type ScorePosition, type WrittenDuration } from './types.js';
 
 export type RhythmEdit = Extract<ScoreEdit, { type: 'edit-tuplet' | 'create-tuplet' | 'set-duration' | 'insert-event' | 'split-event' | 'transform-events' | 'scale-rhythm' | 'retrograde-events' }>;
+/** Native insertion can supply an exact score duration for the rhythm speller. */
+export type RoutedInsert = Extract<RhythmEdit,{type:'insert-event'}> & { exactBeats?: Fraction };
+
 export function isRhythmEdit(edit: ScoreEdit): edit is RhythmEdit {
   return edit.type === 'create-tuplet' || edit.type === 'edit-tuplet' || edit.type === 'set-duration' ||
     edit.type === 'insert-event' || edit.type === 'split-event' || edit.type === 'transform-events' || edit.type === 'scale-rhythm' || edit.type === 'retrograde-events';
@@ -299,7 +302,7 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, targetPeer
         partId:position.partId,voice:position.voice,staff:position.staff,kind:'rest',ratio,tuplet });
     }
   } else if (edit.type === 'insert-event') {
-    const position = edit.position;
+    const position = edit.position, exactBeats = (edit as RoutedInsert).exactBeats;
     const offsetInput = rational(position.offset);
     if (!position.voice.trim() || !Number.isSafeInteger(position.staff) || position.staff < 1) throw new ScoreError('invalid-edit', 'Choose an existing measure, voice and staff.');
     let measure = index.measures.find(value => value.partId === position.partId && value.measureIndex === position.measureIndex), offset = offsetInput;
@@ -307,7 +310,7 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, targetPeer
     if (last && ((!measure && position.measureIndex === partMeasures.length && offset.equals(0)) || measure === last && offset.equals(last.span))) {
       requireStaff(last, last.span, position.staff);
       const clock=measureTimeline(index),start=clock.start(last).add(last.span);
-      sourceSegments.push(...extendScore(document,position.partId,position.staff,start.add(durationBeats(edit.duration))));
+      sourceSegments.push(...extendScore(document,position.partId,position.staff,start.add(exactBeats ?? durationBeats(edit.duration))));
       index = indexMusicXml(document); notes = [...index.notes.values()];
       const location=measureTimeline(index).locate(position.partId,start);
       measure=location.kind==='measure'?location.measure:undefined;offset=location.kind==='measure'?location.offset:new Fraction(0);
@@ -315,9 +318,9 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, targetPeer
       measure = index.measures.find(value => value.partId === position.partId && value.measureIndex === position.measureIndex + 1); offset = new Fraction(0);
     }
     if (!measure || offset.compare(0) < 0 || offset.compare(measure.span) >= 0) throw new ScoreError('invalid-edit', 'Choose a beat inside the measure.');
-    const start = measure.start.add(offset), { tuplet, ratio, end } = entryRhythm(notes, position.partId, position.voice, start, edit.duration,position.staff);
+    const start = measure.start.add(offset), { tuplet, ratio, end } = entryRhythm(notes, position.partId, position.voice, start, edit.duration,position.staff,exactBeats);
     if (edit.content.kind === 'chord' && (!edit.content.notes.length || edit.content.notes.length > 128)) throw new ScoreError('invalid-edit', 'Choose one or more chord pitches.');
-    changes.push({ originals: [], source: 'create', after: { start, end }, written: edit.duration, partId: position.partId, voice: position.voice, staff: position.staff, kind: edit.content.kind === 'rest' ? 'rest' : edit.content.notes[0]?.kind === 'unpitched' ? 'unpitched' : 'pitched', input: edit.content, ratio, ...(tuplet ? { tuplet } : {}) });
+    changes.push({ originals: [], source: 'create', after: { start, end }, ...(!exactBeats ? {written:edit.duration} : {}), partId: position.partId, voice: position.voice, staff: position.staff, kind: edit.content.kind === 'rest' ? 'rest' : edit.content.notes[0]?.kind === 'unpitched' ? 'unpitched' : 'pitched', input: edit.content, ratio, ...(tuplet ? { tuplet } : {}) });
   } else if (edit.type === 'set-duration' || edit.type === 'split-event') for (const id of edit.type === 'set-duration' ? edit.noteIds : [edit.noteId]) {
     if (selected.has(id)) continue;
     const source = lookup(id);

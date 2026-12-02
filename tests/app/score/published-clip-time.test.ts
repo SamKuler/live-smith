@@ -6,6 +6,8 @@ import { performanceNotes } from '../../../src/score/midi-performance.js';
 import { importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
 import { projectScoreNotes } from '../../../src/score/note-performance.js';
 import { projectFromLeaf } from '../../../src/score/project.js';
+import { bookmarkTarget } from '../../../src/score/xml-bookmarks.js';
+import { parseMusicXml } from '../../../src/score/xml.js';
 import { readScoreDraft } from '../../../src/storage/score-drafts.js';
 import { interceptStoredWrites } from '../../storage/support/sqlite-fault-test-helpers.js';
 import { playedNote, score } from '../../live/support/score-publication-host.js';
@@ -234,4 +236,47 @@ test('a '+scope+' score moves both ways across a shared grace insertion at exact
   row.duration=3;
   await h.call('live_reload',{targetId:target.targetId});
   assert.deepEqual(await read(),{...prior,end:String(offset+3)});
+});
+
+
+const referenceLink=(id:string)=>`<link xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#${id}"/>`;
+
+for (const kind of ['xlink','bookmark'] as const) {
+  test('a Live time move preserves the ledger when it would retire the '+kind+' target',async t=>{
+    const marker=kind==='xlink'?referenceLink('space'):'<bookmark id="target-mark"/>';
+    const space='<note id="space"><rest/><duration>2</duration><type>half</type></note>';
+    const h=await publicationWindow(t,score(playedNote('move',4)+marker+space)),target=await publishForReadback(h,'P2');
+    const read=()=>readScoreDraft(h.dir,h.session.id,h.params().draftId);
+    const prior=await read(),ledger=await h.ledger(),writes={...h.writes};
+    assert.ok(prior.document.version!==3);
+    const before=parseMusicXml(prior.document.xml);
+    if (kind==='bookmark') assert.equal(bookmarkTarget(before.getElementById('target-mark')!)?.getAttribute('id'),'space');
+    else assert.ok(before.getElementById('space'));
+    h.created[0]!.notes[0]!.startTime=1;
+    await assert.rejects(h.call('live_reload',{targetId:target.targetId}),
+      kind==='xlink'?/MusicXML reference to a surviving note/u:/remove score text or another marking/u);
+    assert.deepEqual(await read(),prior);
+    assert.deepEqual(await h.ledger(),ledger);
+    assert.deepEqual(h.writes,writes);
+  });
+}
+
+test('a Live time move across measures retains the attack, lyric, link and positional bookmark',async t=>{
+  const marked=referenceLink('moving')+'<bookmark id="move-mark"/>'+
+    playedNote('moving',4).replace('</note>','<lyric><text>Carry this</text></lyric></note>');
+  const firstRest='<note><rest/><duration>3</duration><type>half</type><dot/></note>';
+  const second='<measure number="2"><note><rest/><duration>4</duration><type>whole</type></note></measure>';
+  const h=await publicationWindow(t,score(marked+firstRest).replace('</measure></part></score-partwise>','</measure>'+second+'</part></score-partwise>'));
+  const target=await publishForReadback(h,'P2'),writes={...h.writes};
+  h.created[0]!.notes[0]!.startTime=4.5;
+  await h.call('live_reload',{targetId:target.targetId});
+  const {document}=await readScoreDraft(h.dir,h.session.id,h.params().draftId);
+  assert.ok(document.version!==3);
+  const xml=parseMusicXml(document.xml), note=xml.getElementById('moving')!;
+  assert.equal(note.getElementsByTagName('lyric')[0]!.textContent,'Carry this');
+  assert.equal(bookmarkTarget(xml.getElementById('move-mark')!)?.getAttribute('id'),'moving');
+  assert.equal(xml.getElementsByTagName('link')[0]!.getAttributeNS('http://www.w3.org/1999/xlink','href'),'#moving');
+  assert.deepEqual((await projectScoreNotes(document,{parts:new Set(['P2'])})).notes.map(n=>[n.start.toFraction(),n.end.toFraction()]),[['9/2','11/2']]);
+  assert.equal((await h.ledger())!.targets[0]!.baseline.sources[0]!.startTime,4.5);
+  assert.deepEqual(h.writes,writes);
 });

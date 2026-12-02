@@ -63,7 +63,7 @@ const requiredNote = ['pitch', 'startTime', 'duration'];
 const sourcesSchema: Schema = { type: 'array', items: {
   type: 'object', additionalProperties: false, required: ['id', ...requiredNote],
   properties: { ...noteProperties, id: { type: 'string', minLength: 1 },
-    originHash: {}, pressureKeys: {} },
+    originHash: {}, originMembers: {}, pressureKeys: {} },
 } };
 const snapshotSchema: Schema = { type: 'object', additionalProperties: false,
   required: ['clipName', 'trackName', 'location', 'notes', 'startTime', 'endTime', 'duration', 'startMarker', 'endMarker', 'loopStart', 'loopEnd', 'looping'],
@@ -108,11 +108,14 @@ function validateScoreLiveRecord(value: unknown): ScoreLiveRecord {
   return record;
 }
 export function validateLiveScoreSources(sources: LiveScoreSource[]) {
-  for (const {originHash, pressureKeys} of sources) {
+  for (const {originHash, originMembers, pressureKeys} of sources) {
     if (originHash !== undefined && originHash !== null &&
         (typeof originHash !== 'string' || originHash.length !== 64 || /[^0-9a-f]/u.test(originHash))) {
       throw new Error('Saved Live score origin evidence is invalid.');
     }
+    if (typeof originHash==='string'
+      ? !Array.isArray(originMembers) || originMembers.some((id,i)=>typeof id!=='string' || !id.length || i>0 && id<=originMembers[i-1]!)
+      : originMembers!==undefined) throw new Error('Saved Live score origin members are invalid.');
     if (pressureKeys !== undefined && (typeof originHash !== 'string' || !Array.isArray(pressureKeys) ||
         pressureKeys.length > 128 || pressureKeys.some((key,i) => !Number.isInteger(key) || key < 0 || key > 127 ||
           i > 0 && key <= pressureKeys[i-1]!))) throw new Error('Saved Live score pressure keys are invalid.');

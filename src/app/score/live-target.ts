@@ -18,10 +18,10 @@ export function liveTargetAvailable(owner:ScoreOwnerDocument,target:ProjectClipT
       : document.version!==3 && linkedClipTargetAvailable(document,target.groupId,target.partId);
   } catch {return false;}
 }
-export function sourceEvidence(origin: PerformanceOrigin | undefined): Pick<LiveScoreSource,'originHash'|'pressureKeys'> {
+export function sourceEvidence(origin: PerformanceOrigin | undefined): Pick<LiveScoreSource,'originHash'|'originMembers'|'pressureKeys'> {
   if (!origin) return {originHash:null};
   const {pressureKeys, performed: _performed, clock: _clock, ...ownership} = origin;
-  return {originHash:createHash('sha256').update(JSON.stringify(ownership)).digest('hex'), ...(pressureKeys?.length ? {pressureKeys:[...pressureKeys]} : {})};
+  return {originHash:createHash('sha256').update(JSON.stringify(ownership)).digest('hex'), originMembers:[...origin.members], ...(pressureKeys?.length ? {pressureKeys:[...pressureKeys]} : {})};
 }
 
 export function projectedPartLanes(notes: readonly ScorePerformanceNote[], origins?: ReadonlyMap<string, PerformanceOrigin>) {

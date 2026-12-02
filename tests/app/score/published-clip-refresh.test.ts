@@ -175,7 +175,7 @@ test('a full-project target with no source filter edits its native tied group un
   assert.deepEqual(h.writes,writes);
 });
 
-for (const reason of ['expression','conflict','repeat','geometry','count','other target','visit','authority','read drift','revision'] as const)
+for (const reason of ['expression','conflict','repeat','geometry','ambiguous count','other target','visit','authority','read drift','revision'] as const)
 test('published pitch readback preserves the draft and host on '+reason,async t=>{
   const h=await fixture(t,reason==='repeat'?xml:readbackScore);
   let part='P2';
@@ -191,7 +191,10 @@ test('published pitch readback preserves the draft and host on '+reason,async t=
   clip.notes[0]!.pitch=62;
   if(reason==='expression')clip.notes[1]!.probability=.5;
   if(reason==='geometry')Object.defineProperty(clip.clip,'loopEnd',{value:12});
-  if(reason==='count')clip.notes.pop();
+  if (reason==='ambiguous count') {
+    clip.notes[0]!.pitch=clip.notes[1]!.pitch;
+    clip.notes.pop();
+  }
   const params=h.params(),prior=await readScoreDraft(h.dir,h.session.id,params.draftId);
   const ledger=await h.ledger(), writes={...h.writes},external=clip.notes.map(n=>({...n}));
   const call={...params,targetId:target.targetId,...(reason==='revision'?{expectedRevision:params.expectedRevision+1}:{})};

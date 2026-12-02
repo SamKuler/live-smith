@@ -128,9 +128,9 @@ export function ratioFor(tuplet: RhythmTuplet | undefined): Fraction {
   return timeModificationRatio(tuplet?.template);
 }
 
-export function entryRhythm(notes: IndexedScoreNote[], partId: string, voice: string, start: Fraction, duration: WrittenDuration, staff:number) {
+export function entryRhythm(notes: IndexedScoreNote[], partId: string, voice: string, start: Fraction, duration: WrittenDuration, staff:number, exactBeats?: Fraction) {
   const tuplet = tupletAt(notes, partId, voice, start,staff), ratio = ratioFor(tuplet);
-  return { tuplet, ratio, end: start.add(durationBeats(duration).mul(ratio)) };
+  return { tuplet, ratio, end: start.add(exactBeats ?? durationBeats(duration).mul(ratio)) };
 }
 
 /** Store each bracket's local written units when the note carries a cumulative ratio. */

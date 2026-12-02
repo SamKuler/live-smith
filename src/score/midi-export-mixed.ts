@@ -490,7 +490,7 @@ function* scorePerformanceSteps(document: ScoreDocument, options: ScorePlaybackO
   if (output==='midi') validateRoutes(result);
   const declaredPorts = new Set(Array.from(xml.index.measures[0]!.element.ownerDocument!.getElementsByTagName('midi-device'))
     .filter(item => item.hasAttribute('port')).map(item => Number(item.getAttribute('port')) - 1));
-  return { tracks: result, xmlNotes: resolvedNotes, linkedReleases:output==='linked' ? recordedReleaseReader(xml, projectNote) : undefined, end, score, itinerary: xml.itinerary, fixedRoutes, declaredPorts, boundGraceTiming:xml.boundGraceTiming };
+  return { tracks: result, xmlNotes: resolvedNotes, linkedReleases:output==='linked' ? recordedReleaseReader(xml, projectNote) : undefined, end, score, noteClock: {mapTime:xml.mapTime,runs:xml.runs,terminal:xml.cursor}, itinerary: xml.itinerary, fixedRoutes, declaredPorts, boundGraceTiming:xml.boundGraceTiming };
 }
 export function projectScorePerformance(...args:Parameters<typeof scorePerformanceSteps>) {
   return yieldPlayback(scorePerformanceSteps(...args),args[1]?.signal);

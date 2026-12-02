@@ -25,7 +25,7 @@ export function bookmarkTarget(bookmark: Element): Element | undefined {
 /** Capture resolved element identities and their ordered prefix of MusicXML reference markers. */
 export function captureBookmarkTargets(root: Element) {
   const targets = new Map<Element, Element>();
-  const groups = new Map<Element, { first: Element; marks: Element[] }>();
+  const groups = new Map<Element, { prefix: Element[]; marks: Element[] }>();
   for (const bookmark of Array.from(root.getElementsByTagNameNS(root.namespaceURI, 'bookmark'))) {
     const owner = bookmarkOwner(bookmark);
     const target = owner && targetWithin(bookmark, owner);
@@ -33,30 +33,25 @@ export function captureBookmarkTargets(root: Element) {
     targets.set(bookmark, target);
     let group = groups.get(owner);
     if (!group) {
-      let first = bookmark;
-      for (let node = bookmark.previousSibling; node; node = node.previousSibling) {
+      const prefix:Element[] = [];
+      for (let node = owner.previousSibling; node; node = node.previousSibling) {
         if (node.nodeType !== 1) continue;
         if (!referenceMarker(node, root.namespaceURI)) break;
-        first = node as Element;
+        prefix.push(node as Element);
       }
-      group = { first, marks: [] };
+      group = { prefix:prefix.reverse(), marks: [] };
       groups.set(owner, group);
     }
     group.marks.push(bookmark);
   }
   return {
     targets,
-    /** Keep inserted siblings ahead of the original markers and update only shifted ordinal positions. */
+    /** Keep the original marker prefix with its owner and update shifted ordinal positions. */
     restore() {
-      for (const [owner, { first, marks }] of groups) {
+      for (const [owner, { prefix, marks }] of groups) {
         if (!root.contains(owner)) continue;
-        if (bookmarkOwner(first) !== owner) {
-          let node = first.nextSibling;
-          while (node && node !== owner) {
-            const next = node.nextSibling;
-            if (node.nodeType === 1 && !referenceMarker(node, root.namespaceURI)) owner.parentNode!.insertBefore(node, first);
-            node = next;
-          }
+        if (prefix.some(marker=>bookmarkOwner(marker)!==owner)) {
+          for (const marker of prefix) if (root.contains(marker)) owner.parentNode!.insertBefore(marker,owner);
         }
         for (const bookmark of marks) {
           const target = targets.get(bookmark)!;
