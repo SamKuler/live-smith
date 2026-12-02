@@ -104,7 +104,7 @@ function* scorePerformanceSteps(document: ScoreDocument, options: ScorePlaybackO
       for (const track of raw) {
         const notes = track.notes.filter(note => options.parts!.has(note.partId));
         if (!notes.length) continue;
-        const take = yield* sourceTrackSteps({id:track.id,events:[],notes},xml,options.signal,true,projectNote);
+        const take = yield* sourceTrackSteps({id:track.id,events:[],notes},xml,options.signal,true,projectNote,options.readbackOrigins);
         selection.retainNotes(take); recordedNotes.set(track.id,take);
       }
       for (const note of xml.notes) if (defaultGroups.get(note.part) === group.id) {
@@ -465,7 +465,9 @@ function* scorePerformanceSteps(document: ScoreDocument, options: ScorePlaybackO
     for (const track of result) for (const note of track.notes) {
       const key = playbackBindingKey(note.groupId, note.sourceId);
       const members = note.xml ? [...note.xml.sourceNoteIds] : bindings.get(key)?.notes.map(n => n.view.id) ?? [];
+      const run = xml.runs[note.on.traversal]!;
       const origin = {
+        clock: {mapTime:xml.mapTime,runOffset:run.cursor.sub(run.start),...(note.recordedSpan ? {recorded:note.recordedSpan} : {})},
         groupId: note.groupId, members: members.sort(), repeated: false,
         ...(note.percussion ? {percussion:true as const} : {}),
         ...(note.pressureKeys ? {pressureKeys:note.pressureKeys} : {}),

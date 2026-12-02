@@ -30,11 +30,15 @@ function indexRow(index: Map<string, Bucket>, key: string, side: Side, i: number
   return bucket;
 }
 
-function matchCoordinates(rows: Rows, matches: Matches) {
+function matchCoordinates(rows: Rows, matches: Matches, allowTimeMoves: boolean) {
   const buckets = new Map<string, Bucket>();
+  // In a published Clip either both times can move at a fixed pitch or pitch can
+  // change at fixed endpoints. Every same-pitch alternative belongs in the graph.
+  const keys: readonly (readonly (typeof position[number])[])[] = allowTimeMoves
+    ? [['pitch'], ['startTime','duration']] : coordinatePairs;
   function index(side: Side) {
-    return rows[side].map((note, i) => coordinatePairs.map(([a,b], pair) =>
-      indexRow(buckets, JSON.stringify([pair, note[a], note[b]]), side, i)));
+    return rows[side].map((note, i) => keys.map((fields, group) =>
+      indexRow(buckets, JSON.stringify([group,...fields.map(field=>note[field])]), side, i)));
   }
   const groups = { before: index('before'), after: index('after') };
   const pending: { side: Side; i: number }[] = [];
@@ -73,7 +77,7 @@ function matchFixedPositions(rows: Rows, matches: Matches, coordinates: readonly
     if (!matches[side].has(i)) indexRow(positions, JSON.stringify(position.map(field => note[field])), side, i);
   }
   // A value lost at one position and gained at another compatible position can belong to a moved note.
-  // Track each expression independently within the same unresolved two-coordinate candidates.
+  // Track each expression independently within the same unresolved candidate groups.
   const transfers = new Map<Bucket, { gained: Set<string>; lost: Set<string> }>();
   for (const {before, after} of positions.values()) {
     if (before.size !== after.size) fail();
@@ -100,11 +104,11 @@ function matchFixedPositions(rows: Rows, matches: Matches, coordinates: readonly
   }
 }
 
-export function matchedSources(before: ClipScoreSource[], notes: readonly ClipSourceNote[]) {
+export function matchedSources(before: ClipScoreSource[], notes: readonly ClipSourceNote[], allowTimeMoves = false) {
   if (before.length !== notes.length) return fail();
   const after = notes.map(captureClipNote), rows = {before, after};
   const matches = { before: new Map<number, number>(), after: new Map<number, number>() };
-  const coordinates = matchCoordinates(rows, matches);
+  const coordinates = matchCoordinates(rows, matches, allowTimeMoves);
   if (matches.before.size < before.length) matchFixedPositions(rows, matches, coordinates);
 
   // Ambiguous sources may retain their own values only if the remaining musical multisets agree.

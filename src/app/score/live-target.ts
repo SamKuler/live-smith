@@ -18,9 +18,9 @@ export function liveTargetAvailable(owner:ScoreOwnerDocument,target:ProjectClipT
       : document.version!==3 && linkedClipTargetAvailable(document,target.groupId,target.partId);
   } catch {return false;}
 }
-function sourceEvidence(origin: PerformanceOrigin | undefined): Pick<LiveScoreSource,'originHash'|'pressureKeys'> {
+export function sourceEvidence(origin: PerformanceOrigin | undefined): Pick<LiveScoreSource,'originHash'|'pressureKeys'> {
   if (!origin) return {originHash:null};
-  const {pressureKeys, ...ownership} = origin;
+  const {pressureKeys, performed: _performed, clock: _clock, ...ownership} = origin;
   return {originHash:createHash('sha256').update(JSON.stringify(ownership)).digest('hex'), ...(pressureKeys?.length ? {pressureKeys:[...pressureKeys]} : {})};
 }
 

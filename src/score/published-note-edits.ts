@@ -1,7 +1,12 @@
+import type Fraction from 'fraction.js';
 import { isDeepStrictEqual } from 'node:util';
+import { clipNumberFraction } from './clip-time.js';
+import type { RoutedTransform, SharedNoteSpan } from './event-transform-plan.js';
+import { measureTimeline } from './measure-timeline.js';
+import { writtenNoteBeat } from './section-note-beats.js';
 import { clipMusicValue } from './clip-note-values.js';
 import { respellScorePitch } from './event-transform-pitch.js';
-import type { indexMusicXml } from './index.js';
+import type { indexMusicXml, IndexedScoreNote } from './index.js';
 import { beginLeafScoreEdits } from './leaf-transaction.js';
 import type { PerformanceOrigin } from './note-performance.js';
 import { pitchFraction, soundingPitchFraction } from './pitch-arithmetic.js';
@@ -10,7 +15,7 @@ import { rational } from './rhythm-time.js';
 import { assertCompleteSourceTies, scoreSustainKeys } from './ties.js';
 import { ScoreError, type LiveScoreSource, type ScoreDocument, type ScoreEdit, type ScoreVelocityEdit } from './types.js';
 
-type PublishedField = 'pitch' | 'velocity' | 'releaseVelocity';
+type PublishedField = 'pitch' | 'startTime' | 'duration' | 'velocity' | 'releaseVelocity';
 export interface PublishedNoteChange {
   origin: PerformanceOrigin;
   baseline: LiveScoreSource;
@@ -20,6 +25,8 @@ export interface PublishedNoteChange {
 }
 
 const conflicts: Record<PublishedField, string> = {
+  startTime: 'Live and the score changed the start of the same note. Capture the Clip as a new score.',
+  duration: 'Live and the score changed the duration of the same note. Capture the Clip as a new score.',
   pitch: 'Live and the score changed the pitch of the same note. Capture the Clip as a new score.',
   velocity: 'Live and the score changed the attack velocity of the same note. Capture the Clip as a new score.',
   releaseVelocity: 'Live and the score changed the release velocity of the same note. Capture the Clip as a new score.',
@@ -33,7 +40,7 @@ function incomplete(): never {
   throw new ScoreError('invalid-edit', 'This Clip contains only part of the original sounding note. Capture the Clip as a new score.');
 }
 
-function publishedPitchEdit(index: ReturnType<typeof indexMusicXml>, bindings: ScoreDocument['bindings']) {
+function nativeSustain(index: ReturnType<typeof indexMusicXml>, bindings: ScoreDocument['bindings']) {
   const keys = scoreSustainKeys(index.notes, bindings);
   const sustains = new Map<string, string[]>();
   for (const [id, key] of keys) {
@@ -41,33 +48,70 @@ function publishedPitchEdit(index: ReturnType<typeof indexMusicXml>, bindings: S
     members.push(id);
     sustains.set(key, members);
   }
-  return ({ origin, baseline, local, observed }: PublishedNoteChange): ScoreEdit | undefined => {
-    if (origin.percussion) throw new ScoreError('invalid-edit',
-      'This MIDI key selects a percussion instrument. Capture the Clip as a new score.');
-    const protectsPitch = (key:number) => key === baseline.pitch || key === observed.pitch;
-    if (baseline.pressureKeys?.some(protectsPitch) || origin.pressureKeys?.some(protectsPitch)) throw new ScoreError('invalid-edit',
-      'The original or new key carries recorded polyphonic pressure during this note. Capture the Clip as a new score.');
-    if (!origin.ordinary) throw new ScoreError('invalid-edit',
-      'This note needs its original percussion, tablature or grace-note notation. Capture the Clip as a new score.');
+  return (origin: PerformanceOrigin) => {
     const members = origin.members.map(id => index.notes.get(id) ?? incomplete())
       .sort((a, b) => rational(a.view.at).compare(b.view.at));
     const head = members[0]!;
     const peers = sustains.get(keys.get(head.view.id)!);
     if (!peers || !isDeepStrictEqual([...peers].sort(), origin.members)) incomplete();
     assertCompleteSourceTies(members);
-    if (members.some(note => !soundingPitchFraction(note.view.pitch!, note.transpose).equals(local.pitch)))
-      throw new ScoreError('invalid-edit', conflicts.pitch);
-    if (local.pitch !== observed.pitch) {
-      const written = pitchFraction(observed.pitch).sub(pitchFraction(head.transpose));
-      return { type: 'set-pitch', noteId: head.view.id, pitch: respellScorePitch(written, head.view.pitch!) };
-    }
+    return members;
   };
+}
+
+function publishedPitchEdit({ origin, baseline, local, observed }: PublishedNoteChange, sustain: ReturnType<typeof nativeSustain>): ScoreEdit | undefined {
+  if (origin.percussion) throw new ScoreError('invalid-edit',
+    'This MIDI key selects a percussion instrument. Capture the Clip as a new score.');
+  const protectsPitch = (key:number) => key === baseline.pitch || key === observed.pitch;
+  if (baseline.pressureKeys?.some(protectsPitch) || origin.pressureKeys?.some(protectsPitch)) throw new ScoreError('invalid-edit',
+    'The original or new key carries recorded polyphonic pressure during this note. Capture the Clip as a new score.');
+  if (!origin.ordinary) throw new ScoreError('invalid-edit',
+    'This note needs its original percussion, tablature or grace-note notation. Capture the Clip as a new score.');
+  const members = sustain(origin), head = members[0]!;
+  if (members.some(note => !soundingPitchFraction(note.view.pitch!, note.transpose).equals(local.pitch)))
+    throw new ScoreError('invalid-edit', conflicts.pitch);
+  if (local.pitch !== observed.pitch) {
+    const written = pitchFraction(observed.pitch).sub(pitchFraction(head.transpose));
+    return { type: 'set-pitch', noteId: head.view.id, pitch: respellScorePitch(written, head.view.pitch!) };
+  }
+}
+
+function mergedPerformedSpan({origin:{performed}, local, observed, fields}: PublishedNoteChange): SharedNoteSpan {
+  const start = fields.includes('startTime') && local.startTime !== observed.startTime
+    ? clipNumberFraction(observed.startTime) : performed.start;
+  const duration = fields.includes('duration') && local.duration !== observed.duration
+    ? clipNumberFraction(observed.duration) : performed.end.sub(performed.start);
+  return {start,end:start.add(duration)};
+}
+
+/** Move on the performed clock, invert the actual visit, then retain the recording's
+ * offset from its native engraving. Start and release use opposite insertion edges. */
+function publishedSpan(origin: PerformanceOrigin, target: SharedNoteSpan, members: readonly IndexedScoreNote[], timeline: ReturnType<typeof measureTimeline>) {
+  const {clock,performed} = origin;
+  function nativeEndpoint(written: Fraction, key: 'start'|'end') {
+    const source = (clock.recorded?.[key] ?? written).add(clock.runOffset);
+    const endpoint = key === 'end';
+    const wanted = clock.mapTime(source,endpoint).add(target[key].sub(performed[key]));
+    const beat = clock.mapTime.inverse(wanted);
+    if (!clock.mapTime(beat,endpoint).equals(wanted)) throw new ScoreError('invalid-edit',
+      'The performed timing cannot be written exactly at this score position. Capture the Clip as a new score.');
+    return written.add(beat.sub(source));
+  }
+  const head = members[0]!, tail = members.at(-1)!;
+  const start = nativeEndpoint(writtenNoteBeat(timeline,head),'start');
+  const end = nativeEndpoint(writtenNoteBeat(timeline,tail).add(tail.view.duration),'end');
+  if (end.compare(start) <= 0) throw new ScoreError('invalid-edit', 'The performed duration cannot retain the original note timing. Capture the Clip as a new score.');
+  return {start,end};
 }
 
 /** Resolve all edits against the native endpoints heard in the published performance. */
 export function applyPublishedNoteEdits(leaf: ScoreDocument, changes: readonly PublishedNoteChange[], review?: NativeReviewChange) {
   const transaction = beginLeafScoreEdits(leaf, undefined, undefined, undefined, review);
-  let pitchEdit: ReturnType<typeof publishedPitchEdit> | undefined;
+  let sustain: ReturnType<typeof nativeSustain> | undefined, clock: ReturnType<typeof measureTimeline> | undefined;
+  const originalSustain = (origin:PerformanceOrigin) => (sustain ??= nativeSustain(transaction.readNotation().index,leaf.bindings))(origin);
+  const spans = new Map<string, SharedNoteSpan>();
+  const rows = new Map<string,{id:string;target:SharedNoteSpan}>();
+  const timing = new Map<string,{target:SharedNoteSpan; members:readonly string[]}>();
   const pitches: ScoreEdit[] = [], attacks: ScoreVelocityEdit[] = [], releases: ScoreVelocityEdit[] = [];
   const touched = new Set<string>();
   for (const change of changes) {
@@ -83,11 +127,11 @@ export function applyPublishedNoteEdits(leaf: ScoreDocument, changes: readonly P
       if (current !== value && current !== clipMusicValue(baseline, field))
         throw new ScoreError('invalid-edit', conflicts[field]);
       if (field === 'pitch') {
-        pitchEdit ??= publishedPitchEdit(transaction.readNotation().index, leaf.bindings);
-        const edit = pitchEdit(change);
+        const edit = publishedPitchEdit(change,originalSustain);
         if (edit) pitches.push(edit);
         continue;
       }
+      if (field === 'startTime' || field === 'duration') continue;
       if (!Number.isInteger(value) || value < (field === 'velocity' ? 1 : 0) || value > 127)
         throw new ScoreError('invalid-edit', 'Score readback needs whole-number attack velocities from 1 to 127 and release velocities from 0 to 127. Capture the Clip as a new score to keep these values.');
       const noteId = origin.members[0]!;
@@ -101,9 +145,27 @@ export function applyPublishedNoteEdits(leaf: ScoreDocument, changes: readonly P
         if (current !== value) releases.push({ type: 'set-note-release-velocity', noteId, releaseVelocity: value });
       }
     }
+    if (change.fields.some(field => (field === 'startTime' || field === 'duration') && local[field] !== observed[field])) {
+      const members = originalSustain(origin), head = members[0]!.view.id;
+      clock ??= measureTimeline(transaction.readNotation().index);
+      const target=mergedPerformedSpan(change);
+      spans.set(head,publishedSpan(origin,target,members,clock));
+      rows.set(head,{id:local.id,target});
+    }
   }
   // Resolve release endpoints on the original ties before changing attacks or pitches.
   const edits = [...releases, ...attacks, ...pitches];
   for (const edit of edits) transaction.applyOne(edit);
-  return { touched, document: edits.length ? transaction.finish().document : leaf };
+  if (spans.size) {
+    const [anchor,span] = spans.entries().next().value!;
+    const move: RoutedTransform = {type:'transform-events',mode:'move',noteIds:[...spans.keys()],anchorNoteId:anchor,
+      target:{partId:changes[0]!.origin.partId,sharedAt:span.start.toFraction()},sharedSpans:spans};
+    transaction.applyOne(move,feedback=>{
+      for (const [head,row] of rows) {
+        const members=feedback.byOriginalNote?.get(head)?.selection ?? incomplete();
+        timing.set(row.id,{target:row.target,members:[...members].sort()});
+      }
+    });
+  }
+  return { touched, timing, document: edits.length || spans.size ? transaction.finish().document : leaf };
 }

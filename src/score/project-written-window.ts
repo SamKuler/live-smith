@@ -80,22 +80,12 @@ export function writtenPlaybackClock(index: WrittenIndex, clock: Clock) {
   const played = hasGrace ? playbackNoteOccurrences(index, clock, itinerary) : [];
   const eligible = (notes: typeof played) => notes.filter(note => !note.source.alternate);
   const insertions = makeTimeInsertions(eligible(played)), mapTime = makeTimeClock(insertions);
-  function inverse(time: Fraction) {
-    let shift = new Fraction(0);
-    for (const insertion of insertions) {
-      const at = insertion.at.add(shift), end = at.add(insertion.duration);
-      if (time.compare(at) <= 0) break;
-      if (time.compare(end) < 0) return insertion.at;
-      shift = shift.add(insertion.duration);
-    }
-    return time.sub(shift);
-  }
   function writtenControlBeat(time: Fraction) {
-    const written = inverse(time);
+    const written = mapTime.inverse(time);
     return mapTime(written,true).equals(time) ? written : undefined;
   }
   function writtenBeat(time: Fraction) {
-    const beat = inverse(time), shift = fine?.shift;
+    const beat = mapTime.inverse(time), shift = fine?.shift;
     if (!fine || !shift || beat.compare(shift.onset)<0) return beat;
     if (beat.compare(fine.terminal)>=0) return shift.nativeEnd.add(beat.sub(fine.terminal));
     return shift.onset.add(beat.sub(shift.onset).mul(shift.nativeEnd.sub(shift.onset)).div(fine.terminal.sub(shift.onset)));

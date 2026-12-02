@@ -10,6 +10,8 @@ import { comparePlaybackEvents, type PlaybackNoteOrigin } from './source-playbac
 import { ScoreError } from './types.js';
 
 export interface PerformanceOrigin extends PlaybackNoteOrigin {
+  /** Final endpoints after traversal, expression, recording residuals and project placement. */
+  performed: { start: Fraction; end: Fraction; traversal: number };
   sourceId?: string;
   visitId?: string;
   partId: string;
@@ -41,7 +43,7 @@ export async function projectScoreNotes(document: ScoreOwnerDocument, options: P
     if(lanes && lane===undefined) throw new ScoreError('unsupported-musicxml','A played note has no visible score part.');
     const id='ls-score-performance-v1:'+Buffer.from(JSON.stringify([note.groupId,note.sourceId,note.occurrence??0]),'utf8').toString('base64url');
     if (options.origins && note.origin) options.origins.set(id, {
-      ...note.origin, partId:note.partId, complete:note.origin.complete && !note.clipped,
+      ...note.origin, performed:{start:note.on.at,end:note.off.at,traversal:note.on.traversal}, partId:note.partId, complete:note.origin.complete && !note.clipped,
       ...(visit ? {sourceId:visit.sourceId,visitId:visit.id} : {}),
     });
     notes.push({ id,

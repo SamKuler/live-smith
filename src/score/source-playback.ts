@@ -33,6 +33,8 @@ interface PitchDependencies {
   pressureKeys?: number[];
 }
 export interface PlaybackNoteOrigin extends PitchDependencies {
+  /** The source run before any project placement. Recorded attacks can precede or follow their engraving. */
+  clock: { mapTime: XmlPlayback['mapTime']; runOffset: Fraction; recorded?: {start:Fraction; end:Fraction} };
   groupId: string;
   members: readonly string[];
   ordinary: boolean;
@@ -55,6 +57,7 @@ export interface PlaybackNote extends PitchDependencies {
   /** Native ownership before an arrangement visit prefixes the playback group. */
   origin?: PlaybackNoteOrigin;
   clipped?: true;
+  recordedSpan?: {start:Fraction; end:Fraction};
 }
 export interface PlaybackTrack { id: string; events: PlaybackEvent[]; notes: PlaybackNote[] }
 const fail = (message: string): never => { throw new ScoreError('unsupported-musicxml', message); };
@@ -140,11 +143,11 @@ export function recordedReleaseReader(xml: SourcePlaybackContext, projectNote = 
 }
 
 /** Complete source notes and raw controls follow the same continuous runs as XML. */
-export function* sourceTrackSteps(track: PlaybackTrack, xml: SourcePlaybackContext, signal?: AbortSignal, notesOnly = false, projectNote = sourceNoteProjector(xml), retainPressure = false): Generator<void,PlaybackTrack> {
+export function* sourceTrackSteps(track: PlaybackTrack, xml: SourcePlaybackContext, signal?: AbortSignal, notesOnly = false, projectNote = sourceNoteProjector(xml), readbackOrigins = false): Generator<void,PlaybackTrack> {
   throwIfAborted(signal);
   const result: PlaybackTrack = { id: track.id, events: [], notes: [] };
   const paired = new Set(track.notes.flatMap(note => [note.on, note.off]));
-  const controls = track.events.filter(value => !paired.has(value) && (!notesOnly || retainPressure && isMidiKeyPressure(value.event) || isEnd(value.event) || value.event.kind==='meta' && value.event.metaType===0x51));
+  const controls = track.events.filter(value => !paired.has(value) && (!notesOnly || readbackOrigins && isMidiKeyPressure(value.event) || isEnd(value.event) || value.event.kind==='meta' && value.event.metaType===0x51));
   const chronological = controls.filter(value => !isEnd(value.event)).sort(comparePlaybackEvents);
   const state = new Map<string, PlaybackEvent>();
   let count = 0;
@@ -193,7 +196,7 @@ export function* sourceTrackSteps(track: PlaybackTrack, xml: SourcePlaybackConte
       if (on.event.kind === 'channel' && velocity !== undefined) on.event = { ...on.event, data: [on.event.data[0]!, velocity] };
       if (off.event.kind === 'channel' && release !== undefined) off.event = { ...off.event, status: 0x80 | (off.event.status & 15), data: [off.event.data[0]!, release] };
       if (on.event.kind === 'channel' && on.event.data[1] === 0) continue;
-      result.events.push(on, off); result.notes.push({ ...note, on, off, ...(visit.complete ? {} : {clipped:true as const}), releaseVelocity:release ?? note.releaseVelocity });
+      result.events.push(on, off); result.notes.push({ ...note, on, off, ...(readbackOrigins ? {recordedSpan:{start:note.on.at,end:note.off.at}} : {}), ...(visit.complete ? {} : {clipped:true as const}), releaseVelocity:release ?? note.releaseVelocity });
     }
     for (const value of controls) {
       if (checkpoint()) yield;

@@ -10,7 +10,12 @@ import { uiMessage } from '../i18n/ui-message.js';
 import { ScoreError, type ScoreEventLane, type ScoreEventTransform, type ScoreTransformTarget } from './types.js';
 import type { Change } from './rhythm-edit.js';
 
-export type RoutedTransform=ScoreEventTransform & {visibleSustainOffsets?: {noteId:string;offset:string}[]};
+export interface SharedNoteSpan { start: Fraction; end: Fraction }
+export type RoutedTransform = ScoreEventTransform & {
+  visibleSustainOffsets?: {noteId:string;offset:string}[];
+  /** Native sustain destinations resolved on the shared score clock. */
+  sharedSpans?: ReadonlyMap<string, SharedNoteSpan>;
+};
 
 const laneKey = (lane: ScoreEventLane) => JSON.stringify([lane.partId, lane.voice, lane.staff]);
 const endOf = (note: IndexedScoreNote) => new Fraction(note.view.at).add(note.view.duration);
@@ -112,7 +117,7 @@ export function planEventTransform(sourceIndex: ReturnType<typeof indexMusicXml>
   if (mappings.get(laneKey(anchor.view))!.partId !== edit.target.partId) transformError('The anchor destination must match the target part.');
   return events.map(originals => {
     const root = originals[0]!, before = { start: new Fraction(root.view.at), end: endOf(originals.at(-1)!) };
-    const shared={start:sharedAt(root).add(delta),end:sharedAt(originals.at(-1)!).add(originals.at(-1)!.view.duration).add(delta)};
+    const shared=edit.sharedSpans?.get(root.view.id) ?? {start:sharedAt(root).add(delta),end:sharedAt(originals.at(-1)!).add(originals.at(-1)!.view.duration).add(delta)};
     if (shared.start.compare(0) < 0) transformError('The selected events would move before the score begins.');
     const lanes = new Map(originals.map(note => [note.view.id, mappings.get(laneKey(note.view))!]));
     const destination = lanes.get(root.view.id)!;

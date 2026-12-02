@@ -241,5 +241,18 @@ export function makeTimeClock(insertions: readonly Insertion[]) {
     }
     return shifts[low]!;
   };
-  return (at: Fraction, endpoint = false): Fraction => at.add(shiftAt(at, endpoint));
+  function mapTime(at: Fraction, endpoint = false): Fraction { return at.add(shiftAt(at, endpoint)); }
+  // A performed point inside inserted time belongs to the insertion's single written beat.
+  mapTime.inverse = (time: Fraction): Fraction => {
+    let low = 0, high = insertions.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (insertions[middle]!.at.add(shifts[middle + 1]!).compare(time) <= 0) low = middle + 1;
+      else high = middle;
+    }
+    const beat = time.sub(shifts[low]!);
+    const next = insertions[low];
+    return next && beat.compare(next.at) > 0 ? next.at : beat;
+  };
+  return mapTime;
 }
