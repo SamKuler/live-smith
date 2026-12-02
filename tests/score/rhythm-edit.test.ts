@@ -9,6 +9,7 @@ import { writeMidi, type MidiEvent } from 'midi-file';
 import { createScoreEditor } from '../../src/score/editor.js';
 import { importScoreDocument, inspectScoreDocument } from '../../src/score/document.js';
 import { importMidiScore } from '../../src/score/midi.js';
+import { projectScoreNotes } from '../../src/score/note-performance.js';
 import { snapshotScoreDocument } from '../../src/score/snapshot.js';
 import { parseMusicXml, serializeMusicXml, childElements, child, childText } from '../../src/score/xml.js';
 import { performanceNotes, writeMidiPerformance } from '../../src/score/midi-performance.js';
@@ -54,6 +55,32 @@ test('inserting inside a whole rest retains both silent sides, other voices, dir
   assert.equal(result.selection.length, 1); assert.equal(timeline(result.document).notes.find(note => note.id === result.selection[0])!.at, 1);
   assert.deepEqual(result.cursor, { partId: 'P1', measureIndex: 0, offset: '2', voice: '1', staff: 1 });
   assert.equal((await editor.undo(1)).xml, initial.xml); assert.equal((await editor.redo(2)).xml, result.document.xml);
+});
+
+test('deleting a voiced continuation leaves silent rhythm that accepts the same note again',async ()=>{
+  const initial=score([attributes(2)+rest('first','8','3'),rest('second','8','3')]);
+  const editor=await createScoreEditor(initial);
+  const insert={type:'insert-event',position:{partId:'P1',measureIndex:0,offset:'7/2',staff:1,voice:'3'},
+    duration:duration('quarter',1),content:{kind:'chord',notes:[{kind:'pitched',pitch:{step:'C',octave:5}}]}} as const;
+  async function add() {
+    const {selection} = await editor.apply([{...insert,content:{...insert.content,notes:[...insert.content.notes]}}],editor.snapshot().revision);
+    assert.equal(selection.length,2);
+    const noteId=selection[0]!;
+    await editor.apply([{type:'set-note-velocity',noteId,velocity:96},{type:'set-note-release-velocity',noteId,releaseVelocity:23}],editor.snapshot().revision);
+    return noteId;
+  }
+  const sound = async () => (await projectScoreNotes(editor.snapshot())).notes
+    .map(note=>[note.pitch,note.start.toFraction(),note.end.toFraction(),note.velocity,note.releaseVelocity]);
+  const firstId=await add(), expected=[[72,'7/2','5',96,23]];
+  assert.deepEqual(await sound(),expected);
+  await editor.apply([{type:'delete-note',noteId:firstId}],editor.snapshot().revision);
+  assert.deepEqual(await sound(),[]);
+  await editor.undo(editor.snapshot().revision);
+  assert.deepEqual(await sound(),expected);
+  await editor.redo(editor.snapshot().revision);
+  assert.deepEqual(await sound(),[]);
+  await add();
+  assert.deepEqual(await sound(),expected);
 });
 
 test('shortening fills released silence, lengthening consumes it and collisions roll back the complete batch', async () => {

@@ -7,6 +7,7 @@ import { soundingPitchFraction, type IndexedScoreNote } from './index.js';
 import { requireUniqueDrum, writePercussionInput } from './percussion.js';
 import type { ScorePercussionInput } from './types.js';
 import { writeNotationPitch } from './pitch-notation.js';
+import { clearNotePlaybackAttributes } from './score-xml-structure.js';
 import { appendElement, child, childElements } from './xml.js';
 import { ScoreError, type ScoreNote, type WrittenPitch } from './types.js';
 
@@ -111,6 +112,7 @@ export function addChordNote(source: IndexedScoreNote, pitch: WrittenPitch | Sco
 
 function replaceWithRest(note: Element): void {
   setBeamFlag(note,false);
+  clearNotePlaybackAttributes(note);
   const pitch = child(note, 'pitch') ?? child(note, 'unpitched')!;
   const rest = appendElement(note, 'rest');
   note.insertBefore(rest, pitch); note.removeChild(pitch);

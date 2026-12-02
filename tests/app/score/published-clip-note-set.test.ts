@@ -17,7 +17,7 @@ const rest = '<note id="space"><rest/><duration>4</duration><voice>3</voice><typ
 const words = '<direction><direction-type><words>Keep this</words></direction-type></direction>';
 const read = (h: Awaited<ReturnType<typeof publicationWindow>>) => readScoreDraft(h.dir,h.session.id,h.params().draftId);
 
-test('an empty published part accepts a first note and its next Live change, then deletes all',async t=>{
+test('an empty published part can add, delete and re-add a split Live note',async t=>{
   const h=await publicationWindow(t,score(words+rest)),target=await publishForReadback(h,'P2');
   const clip=h.created[0]!,reload=()=>h.call('live_reload',{targetId:target.targetId});
   const original=await read(h),writes={...h.writes};
@@ -48,8 +48,28 @@ test('an empty published part accepts a first note and its next Live change, the
   const silent=await read(h);
   assert.deepEqual((await projectScoreNotes(silent.document,{parts:new Set(['P2'])})).notes,[]);
   assert.deepEqual((await h.ledger())!.targets[0]!.baseline.sources,[]);
+  const played = async () => (await projectScoreNotes((await read(h)).document,{parts:new Set(['P2'])})).notes
+    .map(note=>[note.pitch,note.start.toFraction(),note.end.toFraction(),note.velocity,note.releaseVelocity]);
+  const sounding=[[67,'1','9/4',103,23]];
+  await h.call('history',{direction:'undo'});
+  assert.deepEqual(await played(),sounding);
+  const undone=await read(h);
   await reload();
-  assert.deepEqual(await read(h),silent);
+  assert.deepEqual(await read(h),undone);
+  assert.ok(h.window.snapshot().workspace.canRedo);
+  await h.call('history',{direction:'redo'});
+  assert.deepEqual(await played(),[]);
+  const redone=(await read(h)).document;
+  assert.ok(redone.version!==3 && silent.document.version!==3);
+  assert.equal(redone.xml,silent.document.xml);
+  clip.notes.push({pitch:67,startTime:1,duration:1.25,velocity:103,releaseVelocity:23});
+  await reload();
+  assert.deepEqual(await played(),sounding);
+  assert.deepEqual((await h.ledger())!.targets[0]!.baseline.sources.map(n=>[n.pitch,n.startTime,n.duration,n.velocity,n.releaseVelocity]),[[67,1,1.25,103,23]]);
+  await h.call('history',{direction:'undo'});
+  assert.deepEqual(await played(),[]);
+  await h.call('history',{direction:'redo'});
+  assert.deepEqual(await played(),sounding);
   assert.deepEqual(h.writes,writes);
 });
 

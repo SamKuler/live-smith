@@ -4,6 +4,13 @@ import { ScoreError } from './types.js';
 import { appendElement, child, childElements, localReferenceId } from './xml.js';
 
 const noteOrder = ['grace', 'cue', 'chord', 'pitch', 'unpitched', 'rest', 'duration', 'tie', 'instrument', 'footnote', 'level', 'voice', 'type', 'dot', 'accidental', 'time-modification', 'stem', 'notehead', 'notehead-text', 'staff', 'beam', 'notations', 'lyric', 'play', 'listen'];
+const noteAttackPlaybackAttributes = ['attack', 'dynamics', 'time-only', 'pizzicato'] as const;
+const noteReleasePlaybackAttributes = ['release', 'end-dynamics'] as const;
+
+export function clearNotePlaybackAttributes(note: Element): void {
+  for (const name of noteAttackPlaybackAttributes) note.removeAttribute(name);
+  for (const name of noteReleasePlaybackAttributes) note.removeAttribute(name);
+}
 
 /** MusicXML note appearance shared by all pieces of the same written segment. */
 export const notePrintAttributes: ReadonlySet<string> = new Set([
@@ -56,7 +63,7 @@ export function continuation(source: Element, newId: () => string, printSource =
 }
 /** Move the authored attack as XML so lyrics, notation IDs and attached engraving survive together. */
 export function migrateAttack(source: Element, destination: Element, ambiguous: () => never): void {
-  for (const name of ['attack', 'dynamics', 'time-only', 'pizzicato']) {
+  for (const name of noteAttackPlaybackAttributes) {
     if (!source.hasAttribute(name)) continue;
     const value = source.getAttribute(name)!;
     if (destination.hasAttribute(name) && destination.getAttribute(name) !== value) ambiguous();
@@ -157,7 +164,7 @@ export function placeTupletBoundary(mark: Element, destination: Element) {
 
 export function migrateRelease(source: Element, destination: Element): void {
   if (source === destination) return;
-  for (const key of ['release','end-dynamics']) if (source.hasAttribute(key)) {
+  for (const key of noteReleasePlaybackAttributes) if (source.hasAttribute(key)) {
     destination.setAttribute(key, source.getAttribute(key)!);
     source.removeAttribute(key);
   }
