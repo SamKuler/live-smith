@@ -42,6 +42,7 @@ const noteIds: Schema = { type:'array', minItems:1, maxItems:MAX_SCORE_EDIT_COMM
 const declarationPosition = { partId: noteId, measureIndex: { type: 'integer', minimum: 0 }, offset: rational, staff: { type: ['integer', 'null'], minimum: 1 } } satisfies Record<string, Schema>;
 export const SCORE_STAFF_TUNING_POSITION_SCHEMA: Schema = {type:'object', additionalProperties:false,
   required:['partId','measureIndex','offset','staff'], properties:{...declarationPosition,staff:string}};
+export const SCORE_STAFF_ROLE_POSITION_SCHEMA = SCORE_STAFF_TUNING_POSITION_SCHEMA;
 const reviewText: Schema = {type:'string',minLength:1,maxLength:2048};
 const reviewTarget: Schema = {type:'array',minItems:1,maxItems:4096,items:{oneOf:[
   {type:'object',additionalProperties:false,required:['kind','noteId'],properties:{kind:{const:'note'},noteId}},
@@ -59,6 +60,10 @@ const actual: Schema={type:'integer',minimum:2,maximum:32}, normal: Schema={type
 const meterGroups: Schema = {type:'array',minItems:1,maxItems:128,items:{type:'object',additionalProperties:false,required:['beats','beatType'],properties:{beats:{type:'integer',minimum:1,maximum:255},beatType:{enum:[1,2,4,8,16,32,64,128]}}}};
 const bpm: Schema = { type:'number',exclusiveMinimum:0 };
 const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type'] | 'set-staff-tuning' | 'add-part'>, Record<string, Schema>> = {
+  'set-staff-role': {
+    position: SCORE_STAFF_ROLE_POSITION_SCHEMA,
+    role: { enum: ['regular', 'alternate', null], description: 'Use alternate for parallel notation on a staff after the first staff of its part. Use null to clear the local declaration. In a project, use sourceId.' },
+  },
   'add-review-comment': {text:reviewText,target:reviewTarget},
   'delete-review-comment': {commentId:noteId},
   'update-review-comment': {commentId:noteId,text:reviewText,target:reviewTarget,resolution:{enum:[...REVIEW_RESOLUTIONS]}},

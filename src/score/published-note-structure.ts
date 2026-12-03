@@ -6,7 +6,7 @@ import { spellPitchInKey } from './key-notation.js';
 import { pitchFraction, soundingPitchFraction } from './pitch-arithmetic.js';
 import { preserveOverwriteReferences } from './overwrite-entry.js';
 import { scoreEditorialElement } from './score-xml-structure.js';
-import { bookmarkTarget, captureBookmarkTargets } from './xml-bookmarks.js';
+import { bookmarkTarget, captureReferenceTargets } from './xml-bookmarks.js';
 import { ScoreError, type ClipSourceNote, type ScoreEdit } from './types.js';
 import type { beginLeafScoreEdits } from './leaf-transaction.js';
 import type { RoutedInsert } from './rhythm-edit.js';
@@ -27,7 +27,7 @@ function lostMarking(): never {
 /** Preserve independent notation through structural editing, including consumed rests. */
 export function preservePublishedStructure<T>(transaction:Transaction, mutate:()=>T, removedMembers:ReadonlySet<string>) {
   const {document,index}=transaction.readNotation(), root=document.documentElement!;
-  const bookmarks=captureBookmarkTargets(root);
+  const anchors=captureReferenceTargets(root);
   const verifyReferences=preserveOverwriteReferences(document);
   const {annotations,directions,endpoints}=index.annotations;
   const preserved=[...directions,...[...annotations,...endpoints].filter(entry=>{
@@ -51,12 +51,11 @@ export function preservePublishedStructure<T>(transaction:Transaction, mutate:()
     }
   }
   const result=mutate();
-  for (const [bookmark,target] of bookmarks.targets) {
-    if (!root.contains(bookmark) || !root.contains(target)) lostMarking();
-  }
-  bookmarks.restore();
-  for (const [bookmark,target] of bookmarks.targets) if (bookmarkTarget(bookmark)!==target) lostMarking();
+  anchors.restore();
   verifyReferences();
+  for (const [marker,target] of anchors.targets) {
+    if (!root.contains(marker) || bookmarkTarget(marker)!==target) lostMarking();
+  }
   const after=transaction.readNotation().index.annotations;
   const attached=new Map([...after.annotations,...after.directions,...after.endpoints].map(entry=>[entry.element,entry.view]));
   for (const {element,view} of preserved) {

@@ -24,7 +24,7 @@ export function alternateControlStaff(clock: MeasureTimeline, origin: IndexedSco
   }
   const position = clock.locate(origin.partId, at, 'start', phase);
   if (position.kind === 'measure') return contextAt(position.measure, position.offset, Number(staff)).alternate;
-  return position.before?.contexts.at(-1)?.staffSetups.get(Number(staff))?.alternate ?? false;
+  return position.before?.contexts.at(-1)?.staffSetups.get(Number(staff))?.role === 'alternate';
 }
 
 export function pedalMidiValue(value: number | string): number {

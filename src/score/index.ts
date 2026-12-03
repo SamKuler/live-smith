@@ -9,6 +9,7 @@ import { child, childElements, childText, directText, parseMusicXml } from './xm
 import { ScoreError, SCORE_ARTICULATIONS, type ScoreDocumentView, type ScoreIndex, type ScoreMeter, type ScoreNote, type WrittenPitch } from './types.js';
 import { notationChildren } from './notations.js';
 import { uiMessage } from '../i18n/ui-message.js';
+import { SCORE_STAFF_ROLES, type ScoreStaffRole } from './staff-role-types.js';
 import { readStaffCapo, resetsStaffTuning } from './staff-tuning.js';
 import { pitchToMidi, shiftedPitch, soundingPitchFraction } from './pitch-arithmetic.js';
 
@@ -68,7 +69,7 @@ export interface PartTransposition { element:Element; interval: InstrumentTransp
 type OpenStrings = readonly (number | undefined)[];
 
 export interface StaffSetup {
-  readonly alternate: boolean;
+  readonly role: ScoreStaffRole | null;
   readonly raw: OpenStrings;
   readonly pitches?: readonly (WrittenPitch | undefined)[];
   readonly capoDeclared?: boolean;
@@ -85,7 +86,7 @@ export interface IndexedScoreMeasure {
 export function contextAt(measure: IndexedScoreMeasure, offset: Fraction, staff: number) {
   const context = measure.contexts.filter(value => value.at.compare(offset) <= 0).at(-1)!;
   const transpose = context.transpositions.get(staff) ?? context.transpositions.get(0);
-  return { alternate:context.staffSetups.get(staff)?.alternate ?? false, doubling:transpose?.doubling, key: context.keys.get(staff) ?? context.keys.get(0), partTranspose: context.partTranspositions.get(staff) ?? context.partTranspositions.get(0), staffCount: context.staffCount, tuning: context.staffSetups.get(staff)?.effective, transpose: transpose?.chromatic ?? 0, transposeDiatonic: transpose?.diatonic ?? (!transpose || transpose.chromatic === 0 ? 0 : undefined), clefElement:context.clefs.get(staff), clef: context.clefs.has(staff)?childText(context.clefs.get(staff)!,'sign'):undefined };
+  return { alternate:context.staffSetups.get(staff)?.role === 'alternate', doubling:transpose?.doubling, key: context.keys.get(staff) ?? context.keys.get(0), partTranspose: context.partTranspositions.get(staff) ?? context.partTranspositions.get(0), staffCount: context.staffCount, tuning: context.staffSetups.get(staff)?.effective, transpose: transpose?.chromatic ?? 0, transposeDiatonic: transpose?.diatonic ?? (!transpose || transpose.chromatic === 0 ? 0 : undefined), clefElement:context.clefs.get(staff), clef: context.clefs.has(staff)?childText(context.clefs.get(staff)!,'sign'):undefined };
 }
 
 function decimal(value: string | undefined, label: string): Fraction {
@@ -125,10 +126,11 @@ export function readTransposition(element: Element): InstrumentTransposition {
 }
 export function staffSetupAfter(details: Element, prior?: StaffSetup, snapshot?: OpenStrings): StaffSetup {
   const lines = integer(childText(details, 'staff-lines'), prior?.raw.length ?? 5, 'staff lines');
-  const roles = childElements(details, 'staff-type');
-  const alternate = roles.length ? roles.every(role => directText(role).replace(/^[ \t\r\n]+|[ \t\r\n]+$/gu, '') === 'alternate') : prior?.alternate ?? false;
+  const roles = childElements(details, 'staff-type').map(role => directText(role).replace(/^[ \t\r\n]+|[ \t\r\n]+$/gu, ''));
+  const role = roles.length ? SCORE_STAFF_ROLES.find(value => roles.every(declared => declared === value)) ?? null
+    : prior ? prior.role : 'regular';
   if (snapshot) {
-    return { alternate, raw: snapshot, capo: 0, effective: snapshot };
+    return { role, raw: snapshot, capo: 0, effective: snapshot };
   }
   const inherit = prior?.raw.length === lines && !resetsStaffTuning(details);
   const raw: (number | undefined)[] = inherit ? [...prior.raw] : Array.from({length:lines});
@@ -147,7 +149,7 @@ export function staffSetupAfter(details: Element, prior?: StaffSetup, snapshot?:
   const effective = Object.freeze(capo === 0 ? raw : raw.map(open =>
     open === undefined || capo === null ? undefined : shiftedPitch(open, capo),
   ));
-  return { alternate, raw, pitches, capoDeclared: declaredCapo !== undefined || !!prior?.capoDeclared, capo, effective };
+  return { role, raw, pitches, capoDeclared: declaredCapo !== undefined || !!prior?.capoDeclared, capo, effective };
 }
 
 function applyStaffAttributes(
@@ -319,7 +321,7 @@ export function indexMusicXml(document: Document, tuningSnapshots?: ReadonlyMap<
           note.transpose = transpose?.chromatic ?? 0;
           if (transpose?.diatonic !== undefined) note.transposeDiatonic = transpose.diatonic;
           else if (!transpose || transpose.chromatic === 0) note.transposeDiatonic = 0;
-          note.alternate = staffSetups.get(note.view.staff)?.alternate ?? false;
+          note.alternate = staffSetups.get(note.view.staff)?.role === 'alternate';
           note.tuning = staffSetups.get(note.view.staff)?.effective;
           const clef=clefs.get(note.view.staff);
           note.clef=clef && childText(clef,'sign');

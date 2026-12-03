@@ -5,7 +5,7 @@ import { FULL_SCORE_LAYOUT_ID, namedScoreLayout } from '../../score/layouts.js';
 import { projectNotation } from '../../score/project-notation.js';
 import { activeProjectClipTargets, sourcePartAddress, checkScorePartCreation, preparePartTrackCleanup, readProjectClipLedgerInTransaction } from '../../storage/score-live-project.js';
 import { Validator } from '@cfworker/json-schema';
-import { parseScoreInsertion, SCORE_STAFF_TUNING_POSITION_SCHEMA } from '../../score/commands.js';
+import { parseScoreInsertion, SCORE_STAFF_ROLE_POSITION_SCHEMA } from '../../score/commands.js';
 import { capturedOccurrencePlayback } from '../../score/occurrence-playback.js';
 import { createHash } from 'node:crypto';
 import { isStorageCommitOutcomeUnknownError, withStorageTransaction, type StorageTransactionContext } from '../../storage/persistence.js';
@@ -33,7 +33,7 @@ import { parsePasteCue } from '../../score/clipboard-cue.js';
 import type { ClipboardLaneMapping } from '../../score/clipboard-paste.js';
 import { exportScoreOwnerXml, importPortableScoreWithView, scoreLayoutPitchView, scoreOwnerStructure, type ScoreProjectV3, type ScoreOwnerDocument } from '../../score/project.js';
 import type { ScoreEditFeedback, ScorePasteTarget } from '../../score/types.js';
-import type { ScoreStaffTuningPosition } from '../../score/staff-tuning-types.js';
+import type { ScoreStaffRolePosition } from '../../score/staff-role-types.js';
 import { createScoreOwnerEditor, type ScoreEditorWork } from '../../score/editor.js';
 import { importScoreFile, MAX_SCORE_FILE_BYTES } from '../../score/files.js';
 import { importMidiScore } from '../../score/midi.js';
@@ -61,7 +61,7 @@ import { parseScoreTemplateOperation, readScoreTemplateLibrary } from './templat
 import { createWindowScoreDocument, parseNewScoreOptions, resolveNewScoreDocument } from './new-score.js';
 
 const invalid = () => new UiMessageError(uiMessage('Choose a valid score operation.'));
-const staffTuningPositionValidator = new Validator(SCORE_STAFF_TUNING_POSITION_SCHEMA);
+const staffPositionValidator = new Validator(SCORE_STAFF_ROLE_POSITION_SCHEMA);
 function record(value: unknown, keys: string[], optional: string[] = []): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid();
   const allowed = [...keys, ...optional.filter(key => Object.hasOwn(value, key))];
@@ -437,25 +437,26 @@ export async function createScoreWindowState(options: {
           return { ...snapshot(), clipboard: editor.inspectClipboard(text, input.target as ScorePasteTarget, input.lanes as ClipboardLaneMapping[] | undefined, Number(input.expectedRevision), pasteScope(input), parsePasteCue(input.cue)) };
         })();
       }
-      if (method === 'source_view' || method === 'staff_tuning') {
+      if (method === 'source_view' || method === 'staff_tuning' || method === 'staff_role') {
         return (async () => {
-          const tuning = method === 'staff_tuning';
-          const input = record(cloneJsonValue(value), ['draftId', 'expectedRevision', ...(tuning ? ['position'] : [])], ['sourceId', 'pitchView', 'layoutId']);
+          const hasPosition = method !== 'source_view';
+          const input = record(cloneJsonValue(value), ['draftId', 'expectedRevision', ...(hasPosition ? ['position'] : [])], ['sourceId', 'pitchView', 'layoutId']);
           const { sourceId, pitchView, layoutId, position } = input;
           if (Object.hasOwn(input, 'sourceId') && !isSafeStorageId(sourceId) ||
               Object.hasOwn(input, 'pitchView') && !isScorePitchView(pitchView) ||
               Object.hasOwn(input, 'layoutId') && !isSafeStorageId(layoutId) ||
               sourceId !== undefined && layoutId !== undefined ||
-              tuning && !staffTuningPositionValidator.validate(position).valid) throw invalid();
+              hasPosition && !staffPositionValidator.validate(position).valid) throw invalid();
           await tail; await ensureOwner(); assertConnection?.();
           if (closing) throw new UiMessageError(uiMessage('This score window has closed. Reopen it to continue.'));
           selected(input);
           if (sourceId !== undefined && !editor.isProject) throw invalid();
-          if (!tuning) return snapshot(sourceId as string | undefined, pitchView as ScorePitchView | undefined, layoutId as string | undefined);
+          if (!hasPosition) return snapshot(sourceId as string | undefined, pitchView as ScorePitchView | undefined, layoutId as string | undefined);
           const scope = { ...(typeof sourceId === 'string' ? { sourceId } : {}), ...(typeof layoutId === 'string' ? { layoutId } : {}),
             ...(isScorePitchView(pitchView) ? { pitchView } : {}) };
-          const staffTuning = editor.staffTuningAt(position as ScoreStaffTuningPosition, scope);
-          return { ...snapshot(), staffTuning };
+          const at = position as ScoreStaffRolePosition;
+          if (method === 'staff_role') return { ...snapshot(), staffRole: editor.staffRoleAt(at, scope) };
+          return { ...snapshot(), staffTuning: editor.staffTuningAt(at, scope) };
         })();
       }
       let params: unknown;

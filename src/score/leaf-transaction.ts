@@ -5,6 +5,7 @@ import { exchangeVoices } from './voice-exchange.js';
 import { nativeReviewChanges, type NativeReviewChange } from './review-comments.js';
 import type { InstrumentDefinitions } from './instrument-definition.js';
 import { editBeaming } from './manual-beaming.js';
+import { writeStaffRole } from './staff-role.js';
 import { writeStaffTuning } from './staff-tuning-write.js';
 import { refingerStaff } from './staff-tuning-fingering.js';
 import { nativePitchEdit, pitchPosition, staffKeyEdits } from './layout-pitch-edits.js';
@@ -96,6 +97,10 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
     indexed = undefined;
     if (isStructureEdit(edit)) {
       retainedSelection.clear();
+      if (edit.type === 'set-staff-role') {
+        writeStaffRole(beforeEdit ?? indexMusicXml(next), edit);
+        return;
+      }
       if (edit.type === 'set-staff-tuning') {
         const before = beforeEdit ?? indexMusicXml(next);
         if (writeStaffTuning(before,edit)) refingerStaff(before,indexMusicXml(next),edit.position,sourceTransaction.sustainKeys);

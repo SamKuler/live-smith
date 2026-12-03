@@ -13,6 +13,7 @@ export function workspaceWire(window: JSDOM['window'], create: typeof createScor
       edit: reply(actions.edit), history: reply(actions.history),
       ...(actions.sourceView ? { sourceView: reply(actions.sourceView) } : {}),
       ...(actions.inspectStaffTuning ? { inspectStaffTuning: reply(actions.inspectStaffTuning) } : {}),
+      ...(actions.inspectStaffRole ? { inspectStaffRole: reply(actions.inspectStaffRole) } : {}),
       ...(actions.clipboard ? { clipboard: {
         write: reply(actions.clipboard.write), cut: reply(actions.clipboard.cut), read: reply(actions.clipboard.read),
         inspect: reply(actions.clipboard.inspect), paste: reply(actions.clipboard.paste),

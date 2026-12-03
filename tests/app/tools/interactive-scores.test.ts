@@ -26,6 +26,8 @@ import { writeStandardMidi } from '../../../src/attachments/midi-writer.js';
 import type { InteractiveAlgorithmRunner } from '../../../src/app/tools/interactive-runner.js';
 import { clarinetLayoutProject, clarinetScore } from '../score/support/transposing-score.js';
 import { fragmentTuningProject } from '../../score/support/fragment-tuning.js';
+import { staffRolePosition, staffRoleProject } from '../score/support/staff-role.js';
+import type { ScoreStaffRoleInspection } from '../../../src/score/staff-role-types.js';
 import type { ScoreStaffTuningInspection } from '../../../src/score/staff-tuning-types.js';
 import { indexScoreView } from '../../../src/score/index.js';
 import { parseMusicXml } from '../../../src/score/xml.js';
@@ -113,6 +115,23 @@ test('component tuning reads stay bound to the admitted frame and draft after sw
   await h.call('scoreDetach', { editorId: before.editorId });
   await assert.rejects(read());
   assert.equal(h.changes.length, 0);
+});
+
+test('embedded staff roles read the admitted source and apply through the shared revision command', async t => {
+  const h = await setup(t), { owner, sourceId } = staffRoleProject();
+  const draft = await createScoreDraft(h.directory, h.session.id, { id: 'embedded-role', document: owner });
+  const before = await h.call('scoreOpen', { source: { kind: 'score-draft', draftId: draft.id } }) as ToolScoreState;
+  const read = (state: ToolScoreState) => h.call('scoreStaffRole', { ...selected(state), position: staffRolePosition, sourceId }) as Promise<ScoreStaffRoleInspection>;
+  const original = await read(before);
+  assert.equal(original.role, 'cue');
+  assert.deepEqual(original.source, { sourceId, position: staffRolePosition });
+  assert.equal(h.changes.length, 0);
+  const changed = await h.call('scoreEdit', {
+    ...selected(before), sourceId, pitchView: original.pitchView,
+    edits: [{ type: 'set-staff-role', role: 'alternate', position: original.source.position }],
+  }) as ToolScoreState;
+  await assert.rejects(read(before), ToolScoreOperationError);
+  assert.equal((await read(changed)).role, 'alternate');
 });
 
 test('the bound editor reads an excerpt only from its visible layout and current revision',async t=>{

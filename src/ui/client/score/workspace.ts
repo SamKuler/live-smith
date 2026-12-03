@@ -63,6 +63,8 @@ import type { ScoreWorkspaceState } from '../../../score/workspace-state.js';
 import { indexScoreTies } from '../../../score/ties.js';
 import { createClefProperties } from './clef-properties.js';
 import { createTuningProperties } from './tuning-properties.js';
+import { createStaffRoleProperties } from './staff-role-properties.js';
+import type { ScoreStaffRoleInspection, ScoreStaffRolePosition, ScoreStaffRoleScope } from '../../../score/staff-role-types.js';
 import type { ScoreStaffTuningInspection, ScoreStaffTuningPosition, ScoreStaffTuningScope } from '../../../score/staff-tuning-types.js';
 import { readClefNotation } from '../../../score/clefs.js';
 import { initialClef } from '../../../score/measure-declarations.js';
@@ -143,6 +145,7 @@ export interface ScoreWorkspaceActions {
     list(query: string, offset: number, revision: number, selectedId?: string): Promise<Awaited<ReturnType<typeof import('../../../app/score/passage-library.js').listPassages>>>;
   };
   sourceView?(id: string | undefined, revision: number, pitchView?: ScorePitchView, layoutId?: string): Promise<ScoreWorkspaceState>;
+  inspectStaffRole?(position: ScoreStaffRolePosition, revision: number, scope: ScoreStaffRoleScope): Promise<ScoreStaffRoleInspection>;
   inspectStaffTuning?(position: ScoreStaffTuningPosition, revision: number, scope: ScoreStaffTuningScope): Promise<ScoreStaffTuningInspection>;
   edit(edits: readonly ScoreOwnerEdit[], revision: number, pitchView?: ScorePitchView, layoutId?:string): Promise<ScoreWorkspaceUpdate>;
   history(direction: 'undo' | 'redo', revision: number): Promise<ScoreWorkspaceState>;
@@ -267,6 +270,8 @@ export function createScoreWorkspace(options: {
   const projectMeter = button('Project time signature…'), projectTempo = button('Project tempo…');
   const tuningButton = menuIconButton('Tuning and capo…', 'M5 4v16M12 4v16M19 4v16M3 8h4M10 15h4M17 10h4');
   tuningButton.addEventListener('click', () => openTuning(tuningPosition()));
+  const staffRoleButton = menuIconButton('Staff playback…', 'M3 6h18M3 10h18M3 14h18M3 18h18M9 16V7m6 11V9');
+  staffRoleButton.addEventListener('click', () => openStaffRole(staffPosition(focusedStaffPosition() ?? inputPosition())));
   projectMeter.addEventListener('click', () => { openSymbol('project-meter'); symbolForm?.focus(); });
   projectTempo.addEventListener('click', () => { openSymbol('project-tempo'); symbolForm?.focus(); });
   const menuUndo = commandButton('undo', () => history('undo')), menuRedo = commandButton('redo', () => history('redo'));
@@ -342,7 +347,7 @@ export function createScoreWorkspace(options: {
     reviewPanel.open();render();
   });
   showReview.addEventListener('click',()=>{showComments=!showComments;render();});
-  const scoreMenu = createScoreActionMenu('Score', [documentInfoButton,addReview,listReview,showReview, 'separator', newLayout, layoutSettings, pageViewButton, expandRests, rangeWarnings, 'separator', ...pitchItems, 'separator', partsButton, addPartButton, deletePartButton, insertMeasuresButton, tuningButton, 'separator', createTuplet, editTuplet, addAnnotation, chooseAnnotation, 'separator', projectMeter, projectTempo, arrange]);
+  const scoreMenu = createScoreActionMenu('Score', [documentInfoButton,addReview,listReview,showReview, 'separator', newLayout, layoutSettings, pageViewButton, expandRests, rangeWarnings, 'separator', ...pitchItems, 'separator', partsButton, addPartButton, deletePartButton, insertMeasuresButton, tuningButton, staffRoleButton, 'separator', createTuplet, editTuplet, addAnnotation, chooseAnnotation, 'separator', projectMeter, projectTempo, arrange]);
   const menuInput = commandButton('noteInput', () => toggleEntry()), endInput = commandButton('endInput', () => toggleEntry(false));
   const menuEnter = commandButton('enterNote', () => submitInput()), menuRest = button('Rest input');
   addChord.setAttribute('role', 'menuitemcheckbox');
@@ -610,8 +615,11 @@ export function createScoreWorkspace(options: {
   let pendingSymbol: ScoreSymbolCatalogChoice | undefined;
   let pendingSymbolPreview: HTMLElement | undefined;
   let clefDraft: ReturnType<typeof createClefProperties> | undefined;
-  let tuningDraft: { form: ReturnType<typeof createTuningProperties>; revision: number; stale: boolean; inspection?: ScoreStaffTuningInspection } | undefined;
-  let tuningTask: { done: Promise<void>; finish(): void } | undefined;
+  type StaffInspection = ScoreStaffTuningInspection | ScoreStaffRoleInspection;
+  type StaffPropertiesForm = Omit<ReturnType<typeof createTuningProperties>, 'show' | 'command'> & { command(): ScoreOwnerEdit | undefined };
+  let staffProperties: { form: StaffPropertiesForm; revision: number; stale: boolean; inspection?: StaffInspection;
+    reopen(position: ScoreStaffRolePosition, focusForm?: boolean): void } | undefined;
+  let staffPropertiesTask: { done: Promise<void>; finish(): void } | undefined;
   let inputDraftGeneration = 0, durationDraftGeneration = 0;
   let propertiesBeforeEntry: { selection: ViewSelection; revision: number; pitch: string | undefined; rhythm: string | undefined } | undefined;
   let draining: Promise<void> | undefined, inserting = false;
@@ -1015,7 +1023,7 @@ export function createScoreWorkspace(options: {
   }
   function hasContextDraft() {
     return !!documentInfoForm || !!layoutForm || !!clefDraft || !!partForm || !!addPartForm || !!deletePartForm || !!insertForm
-      || !!selectionForm || !!tupletDraft || !!symbolForm || !symbolPicker.hidden || !!transformDraft || !!clipboardForm || !!tuningDraft;
+      || !!selectionForm || !!tupletDraft || !!symbolForm || !symbolPicker.hidden || !!transformDraft || !!clipboardForm || !!staffProperties;
   }
   function showPitchFields(value: WrittenPitch) {
     const alter = String(value.alter ?? 0);
@@ -1167,6 +1175,8 @@ export function createScoreWorkspace(options: {
     partsButton.disabled = addPartButton.disabled = busy || readOnly || !!historyPending || !index.parts.length;
     tuningButton.hidden = !options.actions.inspectStaffTuning;
     tuningButton.disabled = busy || readOnly || !!historyPending || !inputPosition() && !tuningPosition();
+    staffRoleButton.hidden = !options.actions.inspectStaffRole;
+    staffRoleButton.disabled = busy || readOnly || !!historyPending || !inputPosition();
     velocityButton.hidden = entering || selection.kind !== 'notes' || !selection.ids.size;
     const velocityNotes = velocitySelection();
     velocityButton.disabled = unavailable || (['attack','release'] as const).every(field => velocityNotes.some(note => note[field] === 'unavailable'));
@@ -1199,7 +1209,7 @@ export function createScoreWorkspace(options: {
     addPartForm?.setBusy(busy || readOnly || !!historyPending);
     deletePartForm?.setBusy(busy || readOnly || !!historyPending);
     insertForm?.setBusy(busy || readOnly || !!historyPending);
-    tuningDraft?.form.setBusy(busy || readOnly || !!historyPending);
+    staffProperties?.form.setBusy(busy || readOnly || !!historyPending);
     clefDraft?.setBusy(busy || readOnly || !!historyPending);
     refreshNoteFind();
     if (symbolFind) {
@@ -1748,10 +1758,13 @@ export function createScoreWorkspace(options: {
   function closeDeletePart() { deletePartForm?.dispose(); deletePartForm = undefined; deletePartStale = false; }
   function closeSelectionForm() { selectionForm?.element.remove(); selectionForm = undefined; }
   function closeTuplet() { tupletDraft?.element.remove(); tupletDraft = undefined; }
-  function closeContextDrafts() { cancelNoteNavigation(); closeDocumentInfo(); closeLayout(); pendingSymbol = undefined; pendingSymbolPreview = undefined; sidebar.setPending(undefined); closeClef(); closeTuning(); closeSelectionForm(); closeTuplet(); arrangement.hidden = true; contextIntent++; cancelInteractions(); closeClipboard(); closeTransform(); closeSymbol(); closeParts(); closeAddPart(); closeDeletePart(); closeInsert(); }
-  function tuningPosition(): ScoreStaffTuningPosition | undefined {
+  function closeContextDrafts() { cancelNoteNavigation(); closeDocumentInfo(); closeLayout(); pendingSymbol = undefined; pendingSymbolPreview = undefined; sidebar.setPending(undefined); closeClef(); closeStaffProperties(); closeSelectionForm(); closeTuplet(); arrangement.hidden = true; contextIntent++; cancelInteractions(); closeClipboard(); closeTransform(); closeSymbol(); closeParts(); closeAddPart(); closeDeletePart(); closeInsert(); }
+  function focusedStaffPosition() {
     const anchor = selectedAnchor(), note = anchor ? indexed.notes.get(anchor)?.view : selectedNotes()[0];
-    const current = cursor ?? (note && notePosition(indexed, note));
+    return cursor ?? (note && notePosition(indexed, note));
+  }
+  function tuningPosition(): ScoreStaffTuningPosition | undefined {
+    const current = focusedStaffPosition();
     if (!current) for (const measure of indexed.measures) {
       for (const [i, context] of measure.contexts.entries()) {
         if (measure.contexts[i + 1]?.at.equals(context.at)) continue;
@@ -1760,70 +1773,83 @@ export function createScoreWorkspace(options: {
         }
       }
     }
-    const position = current ?? inputPosition();
-    if (position) {
-      const { partId, measureIndex, staff, offset } = position;
-      return { partId, measureIndex, staff, offset };
-    }
+    return staffPosition(current ?? inputPosition());
   }
-  function finishTuningTask() { tuningTask?.finish(); tuningTask = undefined; }
-  function closeTuning() { finishTuningTask(); tuningDraft?.form.dispose(); tuningDraft = undefined; }
-  function cancelTuning() { closeContextDrafts(); render(); canvas.element.focus({ preventScroll: true }); }
-  function trackTuningTask(action: (focusHeld: () => boolean) => Promise<void>, onError: (reason: unknown) => void) {
-    finishTuningTask();
+  function staffPosition(position: ScorePosition | undefined): ScoreStaffRolePosition | undefined {
+    if (!position) return;
+    const { partId, measureIndex, staff, offset } = position;
+    return { partId, measureIndex, staff, offset };
+  }
+  function finishStaffPropertiesTask() { staffPropertiesTask?.finish(); staffPropertiesTask = undefined; }
+  function closeStaffProperties() { finishStaffPropertiesTask(); staffProperties?.form.dispose(); staffProperties = undefined; }
+  function cancelStaffProperties() { closeContextDrafts(); render(); canvas.element.focus({ preventScroll: true }); }
+  function trackStaffPropertiesTask(action: (focusHeld: () => boolean) => Promise<void>, onError: (reason: unknown) => void) {
+    finishStaffPropertiesTask();
     let finish!: () => void;
     const done = new Promise<void>(resolve => { finish = resolve; });
     const focus = watchScoreFocus();
     const request = { done, finish() { focus.dispose(); finish(); } };
-    const current = () => tuningTask === request;
-    tuningTask = request;
-    void action(focus.isHeld).catch(reason => { if (current()) onError(reason); }).finally(() => { if (current()) finishTuningTask(); });
+    const current = () => staffPropertiesTask === request;
+    staffPropertiesTask = request;
+    void action(focus.isHeld).catch(reason => { if (current()) onError(reason); }).finally(() => { if (current()) finishStaffPropertiesTask(); });
   }
-  function openTuning(position: ScoreStaffTuningPosition | undefined, focusForm = true) {
-    const inspect = options.actions.inspectStaffTuning;
+  function openTuning(position: ScoreStaffTuningPosition | undefined) {
+    openStaffProperties(position, options.actions.inspectStaffTuning, createTuningProperties);
+  }
+  function openStaffRole(position: ScoreStaffRolePosition | undefined) {
+    openStaffProperties(position, options.actions.inspectStaffRole, createStaffRoleProperties);
+  }
+  function openStaffProperties<Inspection extends StaffInspection>(
+    position: ScoreStaffRolePosition | undefined,
+    inspect: ((position: ScoreStaffRolePosition, revision: number, scope: ScoreStaffRoleScope) => Promise<Inspection>) | undefined,
+    createForm: (options: Parameters<typeof createTuningProperties>[0]) =>
+      StaffPropertiesForm & { show(inspection: Inspection, sourceAvailable: boolean, projectView: boolean): void },
+    focusForm = true,
+  ) {
     if (!position || !inspect || busy || readOnly || historyPending || disposed) return;
     closeContextDrafts(); stopEntry(); clearError();
     const revision = state.document.revision, sourceId = selectedSource, pitchView = activeMode();
-    const sourceScope: ScoreStaffTuningScope = sourceId ? { sourceId, pitchView }
+    const sourceScope: ScoreStaffRoleScope = sourceId ? { sourceId, pitchView }
       : { ...(layoutId !== FULL_SCORE_LAYOUT_ID ? { layoutId } : {}), pitchView };
-    const form = createTuningProperties({ index: indexed, position, t, onSubmit: submitTuning, onCancel: cancelTuning,
-      onReload: () => openTuning(position), onOpenSource: openTuningSource });
-    const draft: NonNullable<typeof tuningDraft> = { form, revision, stale: false };
-    tuningDraft = draft; properties.append(form.element); render();
+    const reopen = (at: ScoreStaffRolePosition, focus?: boolean) => openStaffProperties(at, inspect, createForm, focus);
+    const form = createForm({ index: indexed, position, t, onSubmit: submitStaffProperties, onCancel: cancelStaffProperties,
+      onReload: () => reopen(position), onOpenSource: openStaffSource });
+    const draft: NonNullable<typeof staffProperties> = { form, revision, stale: false, reopen };
+    staffProperties = draft; properties.append(form.element); render();
     if (focusForm) form.focus();
-    trackTuningTask(async focused => {
+    trackStaffPropertiesTask(async focused => {
       const result = await inspect(position, revision, sourceScope);
-      if (tuningDraft !== draft || !tuningCurrent(draft)) return;
+      if (staffProperties !== draft || !staffPropertiesCurrent(draft)) return;
       if (result.documentRevision !== revision || result.pitchView !== pitchView || !fullProject() && result.source.sourceId !== sourceId) {
         throw new Error('The score revision changed. Reload before editing.');
       }
       draft.inspection = result;
-      form.show(result, canOpenTuningSource(result));
+      form.show(result, canOpenStaffSource(result), fullProject());
       if (focusForm && focused()) form.focus();
       refreshControls();
     }, reason => {
-      if (tuningDraft !== draft || !tuningCurrent(draft)) return;
+      if (staffProperties !== draft || !staffPropertiesCurrent(draft)) return;
       const restoreFocus = form.element.contains(document.activeElement);
-      closeTuning(); showError(reason); render();
+      closeStaffProperties(); showError(reason); render();
       if (restoreFocus) canvas.element.focus({ preventScroll: true });
     });
   }
-  function tuningCurrent(draft: NonNullable<typeof tuningDraft>) {
+  function staffPropertiesCurrent(draft: NonNullable<typeof staffProperties>) {
     return !draft.stale && draft.revision === state.document.revision && draft.revision >= owner.document.revision;
   }
-  function canOpenTuningSource(inspection: ScoreStaffTuningInspection) {
+  function canOpenStaffSource(inspection: StaffInspection) {
     return fullProject() && Boolean(options.actions.sourceView && owner.sources?.some(source => source.id === inspection.source.sourceId));
   }
-  function openTuningSource() {
-    const draft = tuningDraft, inspection = draft?.inspection;
-    if (!draft || !inspection || !tuningCurrent(draft) || !canOpenTuningSource(inspection)) return;
+  function openStaffSource() {
+    const draft = staffProperties, inspection = draft?.inspection;
+    if (!draft || !inspection || !staffPropertiesCurrent(draft) || !canOpenStaffSource(inspection)) return;
     const { sourceId, position } = inspection.source, revision = draft.revision;
     if (draft.form.element.contains(document.activeElement)) canvas.element.focus({ preventScroll: true });
     setEditingView(owner, sourceId, FULL_SCORE_LAYOUT_ID);
     const generation = viewGeneration, intent = contextIntent;
     const current = () => !disposed && !hostReadOnly && contextIntent === intent && generation === viewGeneration
       && selectedSource === sourceId && state.sourceId === sourceId && state.document.revision === revision && owner.document.revision === revision;
-    trackTuningTask(async focused => {
+    trackStaffPropertiesTask(async focused => {
       await update(owner); await work;
       if (!current()) return;
       const target = { ...position, voice: inputVoice(index, position) };
@@ -1832,20 +1858,20 @@ export function createScoreWorkspace(options: {
       if (!current()) return;
       cursor = target; positionDirty = false;
       canvas.revealPosition?.(target);
-      openTuning(position, focused());
+      draft.reopen(position, focused());
     }, reason => { if (current()) showError(reason); });
   }
-  function submitTuning() {
-    const draft = tuningDraft;
-    if (!draft || !tuningCurrent(draft) || busy || readOnly || historyPending) return;
+  function submitStaffProperties() {
+    const draft = staffProperties;
+    if (!draft || !staffPropertiesCurrent(draft) || busy || readOnly || historyPending) return;
     try {
       const command = draft.form.command(); if (!command) return;
       const hadFocus = draft.form.element.contains(document.activeElement);
       void run(async () => {
         const { edit: _selection, ...receipt } = await submitEdits([command], draft.revision);
-        if (tuningDraft === draft && !hostReadOnly && !activeOperation?.invalidated) {
+        if (staffProperties === draft && !hostReadOnly && !activeOperation?.invalidated) {
           const restore = hadFocus && (draft.form.element.contains(document.activeElement) || document.activeElement === document.body);
-          closeTuning();
+          closeStaffProperties();
           if (restore) canvas.element.focus({ preventScroll: true });
         }
         return receipt;
@@ -2379,11 +2405,11 @@ export function createScoreWorkspace(options: {
     if (!activeOperation || viewChanged) historyRevision = state.document.revision;
     if ((advanced || replaced) && !symbolPicker.hidden) { symbolPicker.hidden = true; symbolPicker.replaceChildren(); translatePicker = undefined; symbolPrior = undefined; }
     if ((advanced || replaced) && insertForm) { insertStale = true; insertForm.invalidate(); }
-    if ((advanced || replaced) && tuningDraft) {
-      const restoreFocus = !busy && tuningDraft.form.element.contains(document.activeElement);
-      finishTuningTask(); tuningDraft.stale = true; tuningDraft.form.invalidate();
-      if (restoreFocus) tuningDraft.form.focus();
-    } else if (next.edit && tuningDraft) closeTuning();
+    if ((advanced || replaced) && staffProperties) {
+      const restoreFocus = !busy && staffProperties.form.element.contains(document.activeElement);
+      finishStaffPropertiesTask(); staffProperties.stale = true; staffProperties.form.invalidate();
+      if (restoreFocus) staffProperties.form.focus();
+    } else if (next.edit && staffProperties) closeStaffProperties();
     if ((advanced || replaced) && deletePartForm) { deletePartStale = true; deletePartForm.invalidate(); }
     if ((advanced || replaced) && addPartForm) { addPartStale = true; addPartForm.invalidate(); }
     if ((advanced || replaced) && partForm) { partStale = true; partForm.invalidate(); }
@@ -2765,11 +2791,11 @@ export function createScoreWorkspace(options: {
     canvas.element.focus({ preventScroll: true });
   }
   async function whenIdle() {
-    let pending, action, entry, traversal, navigation, view, paste, tuning;
+    let pending, action, entry, traversal, navigation, view, paste, staffTask;
     do {
-      view = pendingView; paste = readingPaste; pending = work; action = mutation; entry = draining; traversal = historyPending; navigation = noteNavigation; tuning = tuningTask;
-      await view?.task; await paste?.done; await traversal; await entry; await action; await pending; await navigation?.task; await tuning?.done;
-    } while (view !== pendingView || paste !== readingPaste || pending !== work || action !== mutation || entry !== draining || traversal !== historyPending || navigation !== noteNavigation || tuning !== tuningTask);
+      view = pendingView; paste = readingPaste; pending = work; action = mutation; entry = draining; traversal = historyPending; navigation = noteNavigation; staffTask = staffPropertiesTask;
+      await view?.task; await paste?.done; await traversal; await entry; await action; await pending; await navigation?.task; await staffTask?.done;
+    } while (view !== pendingView || paste !== readingPaste || pending !== work || action !== mutation || entry !== draining || traversal !== historyPending || navigation !== noteNavigation || staffTask !== staffPropertiesTask);
   }
   function pasteFocus(origin: HTMLElement | undefined) {
     const focused = document.activeElement;
@@ -3371,7 +3397,7 @@ export function createScoreWorkspace(options: {
     refreshControls();
   });
   function submitInput(group: 'pitch' | 'duration' | 'properties' = 'properties') {
-    if (tuningDraft) { submitTuning(); return; }
+    if (staffProperties) { submitStaffProperties(); return; }
     if (insertForm) { submitInsert(); return; }
     if (deletePartForm) { submitDeletePart(); return; }
     if (addPartForm) { submitAddPart(); return; }
@@ -3454,9 +3480,9 @@ export function createScoreWorkspace(options: {
       render();
       return;
     }
-    if (tuningDraft && event.key === 'Escape' && !event.defaultPrevented && !isImeKeyboardEvent(event) && event.target instanceof Node
-      && (tuningDraft.form.element.contains(event.target) || canvas.element.contains(event.target))) {
-      event.preventDefault(); event.stopPropagation(); cancelTuning(); return;
+    if (staffProperties && event.key === 'Escape' && !event.defaultPrevented && !isImeKeyboardEvent(event) && event.target instanceof Node
+      && (staffProperties.form.element.contains(event.target) || canvas.element.contains(event.target))) {
+      event.preventDefault(); event.stopPropagation(); cancelStaffProperties(); return;
     }
     if (!entering || isImeKeyboardEvent(event) || event.defaultPrevented) return;
     if (event.key === 'Escape' && event.target instanceof Node && !screenInput.element.hidden && screenInput.element.contains(event.target)) {
@@ -3581,7 +3607,7 @@ export function createScoreWorkspace(options: {
       noteFind?.translate(); symbolFind?.translate();
       shortcutSettings.translate();
       documentInfoForm?.translate(); layoutForm?.translate();
-      clefDraft?.translate(); transformDraft?.form.translate(); symbolForm?.translate(); partForm?.translate(); addPartForm?.translate(); deletePartForm?.translate(); insertForm?.translate(); tuningDraft?.form.translate(); translatePicker?.(); translateClipboard?.();
+      clefDraft?.translate(); transformDraft?.form.translate(); symbolForm?.translate(); partForm?.translate(); addPartForm?.translate(); deletePartForm?.translate(); insertForm?.translate(); staffProperties?.form.translate(); translatePicker?.(); translateClipboard?.();
       for (const node of element.querySelectorAll<HTMLElement>('[data-icon-label]')) { node.setAttribute('aria-label', t(node.dataset.iconLabel!)); node.dataset.tooltip = t(node.dataset.iconLabel!); }
       for (const node of element.querySelectorAll<HTMLElement>('[data-title]')) node.title = t(node.dataset.title!);
       render();

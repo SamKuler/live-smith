@@ -12,7 +12,7 @@ import { ScoreError, type ScoreEdit, type ScoreStructureEdit, type ScorePosition
 const fail = (message: string): never => { throw new ScoreError('invalid-edit', message); };
 const order = ['part-name', 'part-name-display', 'part-abbreviation', 'part-abbreviation-display', 'group', 'score-instrument', 'player', 'midi-device', 'midi-instrument'];
 export function isStructureEdit(edit: ScoreEdit): edit is ScoreStructureEdit {
-  return edit.type === 'set-staff-tuning' || edit.type === 'insert-measures' || edit.type === 'delete-part' || edit.type === 'add-part' || edit.type === 'set-part-range' || edit.type === 'set-part-name' || edit.type === 'set-part-abbreviation' || isDeclarationEdit(edit) || edit.type === 'reorder-parts';
+  return edit.type === 'set-staff-role' || edit.type === 'set-staff-tuning' || edit.type === 'insert-measures' || edit.type === 'delete-part' || edit.type === 'add-part' || edit.type === 'set-part-range' || edit.type === 'set-part-name' || edit.type === 'set-part-abbreviation' || isDeclarationEdit(edit) || edit.type === 'reorder-parts';
 }
 
 function replaceSlots(parent: Element, old: Element[], replacement: Element[]): void {
@@ -59,7 +59,7 @@ function reorder(document: Document, ids: string[]): void {
   replaceSlots(root, bodies, ids.map(id => bodyMap.get(id)!));
 }
 
-export function applyStructureEdit(document: Document, edit: Exclude<ScoreStructureEdit, ScoreDeclarationEdit | {type:'set-staff-tuning'}>, definitions?: InstrumentDefinitions): ScorePosition | void {
+export function applyStructureEdit(document: Document, edit: Exclude<ScoreStructureEdit, ScoreDeclarationEdit | {type:'set-staff-role' | 'set-staff-tuning'}>, definitions?: InstrumentDefinitions): ScorePosition | void {
   if (edit.type === 'insert-measures') throw new Error('Insert measures must be coordinated with score sources.');
   if (edit.type === 'delete-part') throw new Error('Delete part must be coordinated with score sources.');
   if (edit.type === 'add-part') { groups(child(document.documentElement!, 'part-list')!); return addScorePart(document, edit, definitions); }

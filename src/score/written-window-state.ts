@@ -101,7 +101,7 @@ export function prepareWrittenWindowControls(controls: WindowControl[], start: F
       for (const [staff,state] of dynamics) if (staff) {
         let before = anchor ?? null;
         const context = bar.contexts.find((entry,i) => !bar.contexts[i+1]?.at.equals(entry.at) &&
-          (entry.at.equals(0) || entry.at.compare(span) < 0) && !entry.staffSetups.get(Number(staff))?.alternate);
+          (entry.at.equals(0) || entry.at.compare(span) < 0) && entry.staffSetups.get(Number(staff))?.role !== 'alternate');
         if (!context) continue;
         const at = barStart.add(context.at);
         dynamics.delete(staff);

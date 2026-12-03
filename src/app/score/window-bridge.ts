@@ -165,7 +165,7 @@ export async function startScoreWindowBridge(options: {
             if (request.method === 'state' && socket === client && client.readyState === 1) { admitted = true; clearTimeout(deadline); resolveReady(); }
           } catch (error) {
             const form = request.method === 'live_publish_tracks' || request.method === 'live_publish_binding' || request.method === 'live_publish_lanes';
-            const local = request.method === 'passage_list' || request.method === 'passage_preview' || request.method === 'staff_tuning' || request.method === 'instrument_library' || request.method === 'score_templates' ||
+            const local = request.method === 'passage_list' || request.method === 'passage_preview' || request.method === 'staff_tuning' || request.method === 'staff_role' || request.method === 'instrument_library' || request.method === 'score_templates' ||
               form && !(error instanceof ScoreError && error.code === 'revision-conflict');
             if (client.readyState === 1) client.send(JSON.stringify({ id, error: scoreWindowError(error),
               ...(error instanceof ScoreTrackRetryError ? { trackRetry:error.retry } : {}),

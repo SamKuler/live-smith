@@ -2,6 +2,7 @@ import type { ArtifactVersion } from '../agent/artifact-contracts.js';
 import type { ScoreOwnerEdit, ScoreEditFeedback, ScorePitchView } from '../score/types.js';
 import type { InstrumentReference } from '../score/instrument-definition.js';
 import type { ScoreWorkspaceState } from '../score/workspace-state.js';
+import type { ScoreStaffRoleInspection, ScoreStaffRolePosition, ScoreStaffRoleScope } from '../score/staff-role-types.js';
 import type { ScoreStaffTuningInspection, ScoreStaffTuningPosition, ScoreStaffTuningScope } from '../score/staff-tuning-types.js';
 
 export type ToolMidiScoreSource = { kind: 'midi-input'; artifactRef: string } | { kind: 'midi-result'; resultId: string };
@@ -25,6 +26,7 @@ export interface ToolScoreEditor {
   onStateChange(listener: (state: ToolScoreState) => void): () => void;
   getView(expectedRevision: number, options?: { sourceId?: string; layoutId?: string; pitchView?: ScorePitchView }): Promise<ScoreWorkspaceState['document']>;
   getSourceView(sourceId: string, expectedRevision: number): Promise<ScoreWorkspaceState['document']>;
+  getStaffRole(position: ScoreStaffRolePosition, expectedRevision: number, scope?: ScoreStaffRoleScope): Promise<ScoreStaffRoleInspection>;
   getStaffTuning(position: ScoreStaffTuningPosition, expectedRevision: number, scope?: ScoreStaffTuningScope): Promise<ScoreStaffTuningInspection>;
   edit(edits: readonly Exclude<ScoreOwnerEdit, InstrumentReference>[], expectedRevision: number, sourceId?: string, pitchView?: ScorePitchView,layoutId?:string): Promise<ToolScoreUpdate>;
   history(direction: 'undo' | 'redo', expectedRevision: number): Promise<ToolScoreState>;
@@ -39,4 +41,7 @@ export const TOOL_RPC_BYTES = 1024 * 1024;
 export const TOOL_RPC_ENVELOPE_BYTES = 4096;
 /** All three admission points count this same operation, excluding routing metadata. */
 export function toolOperationJson(method: string, params: unknown): string { return JSON.stringify({ method, params }); }
-export const toolScoreMethods = ['scoreDrafts', 'scoreOpen', 'scoreState', 'scoreSourceView', 'scoreStaffTuning', 'scoreEdit', 'scoreHistory', 'scoreSave', 'scoreReload', 'scoreSaveVersion', 'scoreDetach'] as const;
+export const toolScoreMethods = ['scoreDrafts', 'scoreOpen', 'scoreState', 'scoreSourceView', 'scoreStaffTuning', 'scoreStaffRole', 'scoreEdit', 'scoreHistory', 'scoreSave', 'scoreReload', 'scoreSaveVersion', 'scoreDetach'] as const;
+export function isToolScoreViewMethod(method: string) {
+  return method === 'scoreSourceView' || method === 'scoreStaffTuning' || method === 'scoreStaffRole';
+}

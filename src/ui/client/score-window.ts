@@ -329,6 +329,10 @@ function apply(next: ScoreWindowSnapshot) {
           const result = await request('source_view', { sourceId, expectedRevision, pitchView, layoutId, draftId: next.draft.id });
           return result.workspace;
         },
+        async inspectStaffRole(position, expectedRevision, scope) {
+          const result = await request('staff_role', { ...scope, draftId: next.draft.id, expectedRevision, position });
+          return result.staffRole!;
+        },
         async inspectStaffTuning(position, expectedRevision, scope) {
           const result = await request('staff_tuning', { ...scope, draftId: next.draft.id, expectedRevision, position });
           return result.staffTuning!;
@@ -860,7 +864,7 @@ socket.addEventListener('message', event => {
     const waiter = reply.id ? pending.get(reply.id) : undefined;
     if (reply.passagesChanged === true) workspace?.invalidatePassages();
     if (reply.state) apply(reply.state);
-    if (reply.result && typeof reply.result === 'object' && 'workspace' in reply.result && waiter && !reply.result.workspace.sourceId && waiter.method !== 'source_view' && waiter.method !== 'staff_tuning' && waiter.method !== 'live_publish_slots' &&
+    if (reply.result && typeof reply.result === 'object' && 'workspace' in reply.result && waiter && !reply.result.workspace.sourceId && waiter.method !== 'source_view' && waiter.method !== 'staff_tuning' && waiter.method !== 'staff_role' && waiter.method !== 'live_publish_slots' &&
       waiter.method !== 'clipboard_prepare' && waiter.method !== 'clipboard_inspect') apply(reply.result);
     if (waiter) {
       pending.delete(reply.id!);

@@ -109,6 +109,7 @@ function mountScoreEditor(target: HTMLElement, options: ToolScoreMountOptions): 
     onStateChange(fn) { subscribers.add(fn); return () => { subscribers.delete(fn); }; },
     getView,
     getSourceView: (sourceId, expectedRevision) => getView(expectedRevision, { sourceId }),
+    getStaffRole: (position, expectedRevision, scope) => callBound('scoreStaffRole', { ...scope, position, expectedRevision }) as ReturnType<ToolScoreEditor['getStaffRole']>,
     getStaffTuning: (position, expectedRevision, scope) => callBound('scoreStaffTuning', { ...scope, position, expectedRevision }) as ReturnType<ToolScoreEditor['getStaffTuning']>,
     edit: (edits, expectedRevision, sourceId, pitchView, layoutId) => command('scoreEdit', { edits, expectedRevision, ...(sourceId !== undefined ? { sourceId } : {}), ...(pitchView !== undefined ? { pitchView } : {}), ...(layoutId !== undefined ? { layoutId } : {}) }),
     history: (direction, expectedRevision) => command('scoreHistory', { direction, expectedRevision }),

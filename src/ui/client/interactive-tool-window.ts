@@ -1,7 +1,7 @@
 import type { ScoreShortcutPreferences } from '../../score/shortcuts.js';
 import { isWireRecord, isWireUiMessage } from './wire-contracts/primitives.js';
 import { readScoreClipboard, writeScoreClipboard } from './score/clipboard-adapter.js';
-import { TOOL_RPC_BYTES, TOOL_RPC_ENVELOPE_BYTES, toolOperationJson, toolScoreMethods, type ToolScoreState } from '../../tools/score-contract.js';
+import { TOOL_RPC_BYTES, TOOL_RPC_ENVELOPE_BYTES, toolOperationJson, toolScoreMethods, isToolScoreViewMethod, type ToolScoreState } from '../../tools/score-contract.js';
 import { exportToolEditor, isToolEditorExportRequest } from './tool-editor-export.js';
 import { autoUpdate, computePosition, flip, offset, shift, size } from '@floating-ui/dom';
 import type { ToolDocumentConfiguration } from '../interactive-tool-document.js';
@@ -66,7 +66,7 @@ window.addEventListener('message', event => {
     if (view.closed || view.generation !== frameGeneration || !message || !Number.isSafeInteger(message.id) || typeof message.method !== 'string') return;
     const reply = (result?: unknown, reason?: unknown) => { if (!view.closed || view.exports.get(message.id)?.handedOff) port.postMessage(reason ? { id: message.id, error: reason instanceof Error ? reason.message : 'The score operation could not finish.' } : { id: message.id, result }); };
     const scope = scoreScope(), generation = view.generation;
-    const readView = message.method === 'scoreSourceView' || message.method === 'scoreStaffTuning';
+    const readView = isToolScoreViewMethod(message.method);
     const params = { ...message.params, editorId: view.editorId };
     const operation = (method: string, input: unknown) => {
       const envelope = { scope, method, params: input };
@@ -353,7 +353,7 @@ window.addEventListener('message', event => {
     return;
   }
   if ((toolScoreMethods as readonly string[]).includes(method)) {
-    const scope = scoreScope(), readView = method === 'scoreSourceView' || method === 'scoreStaffTuning';
+    const scope = scoreScope(), readView = isToolScoreViewMethod(method);
     void frameReady.then(() => { if (generation !== frameGeneration) throw new Error('The score editor has disconnected. Reopen it to continue.'); return call('score', { scope, method, params: message.params }); }).then(result => {
       if (generation !== frameGeneration) return;
       if (method === 'scoreDetach') scoreBindings.delete(message.params.editorId);

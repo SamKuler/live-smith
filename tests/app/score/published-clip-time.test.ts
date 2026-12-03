@@ -187,6 +187,25 @@ test('shortening an existing tie retires its tail and the next read updates the 
 });
 
 
+test('shortening a published sustain preserves its linked native tie when the head survives',async t=>{
+  const marker='<link xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="https://example.com/annotation" element="tie"/>';
+  const tied=score(marker+playedNote('head',4).replace('<type>', '<tie type="start"/><type>')+
+    playedNote('tail',4).replace('<type>', '<tie type="stop"/><type>'));
+  const h=await publicationWindow(t,tied),target=await publishForReadback(h,'P2');
+  const read=()=>readScoreDraft(h.dir,h.session.id,h.params().draftId);
+  const prior=await read(),ledger=await h.ledger(),writes={...h.writes};
+  assert.ok(prior.document.version!==3);
+  const xml=parseMusicXml(prior.document.xml),head=xml.getElementById('head')!;
+  const tie=head.getElementsByTagName('tie')[0];
+  assert.ok(tie);
+  assert.equal(bookmarkTarget(xml.getElementsByTagName('link')[0]!),tie);
+  h.created[0]!.notes[0]!.duration=.5;
+  await assert.rejects(h.call('live_reload',{targetId:target.targetId}),{code:'invalid-edit'});
+  assert.deepEqual(await read(),prior);
+  assert.deepEqual(await h.ledger(),ledger);
+  assert.deepEqual(h.writes,writes);
+});
+
 test('a repeated pitch keeps the time-exchange alternative to a pitch swap',async t=>{
   const a=playedNote('a',4).replace('</note>','<lyric><text>A</text></lyric></note>');
   const b=playedNote('b',5).replace('<duration>1','<duration>2').replace('quarter','half');

@@ -3,6 +3,8 @@ import { isReviewCommentEdit } from './types.js';
 import type { InstrumentDefinitions } from './instrument-definition.js';
 import { applyNativeScoreDocumentInfo, normalizeScoreDocumentInfoChanges, scoreDocumentInfoFields } from './document-info.js';
 import { snapshotScoreDocument } from './snapshot.js';
+import { inspectScoreStaffRole } from './staff-role.js';
+import type { ScoreStaffRolePosition, ScoreStaffRoleScope, ScoreStaffRoleInspection } from './staff-role-types.js';
 import { inspectScoreStaffTuning } from './staff-tuning-inspect.js';
 import type { ScoreStaffTuningPosition, ScoreStaffTuningScope, ScoreStaffTuningInspection } from './staff-tuning-types.js';
 import type { ScorePitchView } from './types.js';
@@ -61,6 +63,7 @@ function comparable(document: ScoreDocument) {
 
 interface Editor<D extends ScoreOwnerDocument> {
   snapshot(): D;
+  staffRoleAt(position:ScoreStaffRolePosition, scope?:ScoreStaffRoleScope):ScoreStaffRoleInspection;
   staffTuningAt(position:ScoreStaffTuningPosition, scope?:ScoreStaffTuningScope):ScoreStaffTuningInspection;
   documentView(sourceId?: string,pitchView?:ScorePitchView,layoutId?:string): ScoreDocumentView;
   readonly canUndo: boolean;
@@ -399,6 +402,7 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
   }
   return {
     snapshot, apply, leaf,
+    staffRoleAt:(position:ScoreStaffRolePosition,scope?:ScoreStaffRoleScope)=>inspectScoreStaffRole(score,position,scope),
     staffTuningAt:(position:ScoreStaffTuningPosition,scope?:ScoreStaffTuningScope)=>inspectScoreStaffTuning(score,position,scope),
     get layouts() { return score.layouts ? cloneJsonValue(score.layouts) : undefined; },
     get projectSources() {

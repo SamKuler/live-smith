@@ -201,6 +201,7 @@ export type AddScorePartEdit = { type: 'add-part'; partId: string; referencePart
   | (InstrumentReference & { name?: string; presetId?: never })
 );
 export type ScoreStructureEdit =
+  | import('./staff-role-types.js').ScoreStaffRoleEdit
   | import('./staff-tuning-types.js').ScoreStaffTuningEdit
   | { type: 'insert-measures'; partId: string; staff: number; voice?: string; beforeMeasureIndex?: number; count?: number; durationBeats?: string }
   | { type: 'delete-part'; partId: string }

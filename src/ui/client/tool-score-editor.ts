@@ -8,6 +8,7 @@ import { createScoreCanvas } from './score/canvas.js';
 import { createScoreExportMenu, editorExportChoices, editorExportLabel, editorExportTarget, type EditorExportChoice } from './notation/export-menu.js';
 import type { ToolScoreEditor, ToolScoreMountOptions, ToolScoreSaveResult, ToolScoreState, ToolScoreUpdate } from '../../tools/score-contract.js';
 import type { ScoreClipboardInspection } from '../../score/clipboard-inspect.js';
+import type { ScoreStaffRoleInspection, ScoreStaffRolePosition, ScoreStaffRoleScope } from '../../score/staff-role-types.js';
 import type { ScoreStaffTuningInspection } from '../../score/staff-tuning-types.js';
 import { waitForPromiseWithSignal } from '../../runtime/cancellation.js';
 
@@ -47,9 +48,10 @@ export function createToolScoreEditor(options: {
   const fileControl = document.createElement('div'); fileControl.className = 'score-file-control';
   fileControl.append(fileMenu.element, menu.element); controls.append(cancel, status); element.append(error);
   function sourceParams() { return workspace?.sourceId ? { sourceId: workspace.sourceId } : {}; }
-  function staffTuningFor({ editorId, draftId }: ToolScoreState): ToolScoreEditor['getStaffTuning'] {
-    return async (position, expectedRevision, scope) =>
-      await options.call('scoreStaffTuning', { ...scope, editorId, draftId, expectedRevision, position }) as ScoreStaffTuningInspection;
+  type StaffReadMethod = 'scoreStaffTuning' | 'scoreStaffRole';
+  function staffReader<Result>(method: StaffReadMethod, { editorId, draftId }: ToolScoreState) {
+    return async (position: ScoreStaffRolePosition, expectedRevision: number, scope?: ScoreStaffRoleScope) =>
+      await options.call(method, { ...scope, editorId, draftId, expectedRevision, position }) as Result;
   }
   function translate() {
     for (const node of controls.querySelectorAll<HTMLElement>('[data-label]')) node.textContent = t(node.dataset.label!);
@@ -83,7 +85,8 @@ export function createToolScoreEditor(options: {
             }) as ToolScoreState;
             return result.workspace;
           },
-          inspectStaffTuning: staffTuningFor(state),
+          inspectStaffTuning: staffReader<ScoreStaffTuningInspection>('scoreStaffTuning', state),
+          inspectStaffRole: staffReader<ScoreStaffRoleInspection>('scoreStaffRole', state),
           async edit(edits, revision, pitchView, layoutId) {
             const next = await command('scoreEdit', { ...sourceParams(), edits, expectedRevision: revision, ...(pitchView !== undefined ? { pitchView } : {}), ...(layoutId !== undefined ? { layoutId } : {}) });
             const current = state!, receipt = next.workspace, latest = current.workspace;
@@ -159,19 +162,23 @@ export function createToolScoreEditor(options: {
       expectedRevision, ...(sourceId !== undefined ? { sourceId } : {}), ...(pitchView !== undefined ? { pitchView } : {}),
       ...(layoutId !== undefined ? { layoutId } : {}),
     })).workspace.document;
+  function getStaff<Result>(method: StaffReadMethod) {
+    return async (position: ScoreStaffRolePosition, expectedRevision: number, scope?: ScoreStaffRoleScope) => {
+      const requested = state;
+      await ready;
+      if (disposed) throw new Error('The score editor has been disposed.');
+      if (disconnected) throw new Error('The score editor has disconnected. Reopen it to continue.');
+      return staffReader<Result>(method, requested ?? state!)(position, expectedRevision, scope);
+    };
+  }
   const handle: ToolScoreEditor = {
     element, ready: () => ready.then(clone),
     getState() { if (!state) throw new Error('Await the score editor ready() first.'); return clone(state); },
     onStateChange(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     getView,
     getSourceView(sourceId, expectedRevision) { return getView(expectedRevision, { sourceId }); },
-    async getStaffTuning(position, expectedRevision, scope) {
-      const requested = state;
-      await ready;
-      if (disposed) throw new Error('The score editor has been disposed.');
-      if (disconnected) throw new Error('The score editor has disconnected. Reopen it to continue.');
-      return staffTuningFor(requested ?? state!)(position, expectedRevision, scope);
-    },
+    getStaffTuning: getStaff<ScoreStaffTuningInspection>('scoreStaffTuning'),
+    getStaffRole: getStaff<ScoreStaffRoleInspection>('scoreStaffRole'),
     async edit(edits, expectedRevision, sourceId, pitchView, layoutId) { const next = await command('scoreEdit', { edits, expectedRevision, ...(sourceId !== undefined ? { sourceId } : {}), ...(pitchView !== undefined ? { pitchView } : {}), ...(layoutId !== undefined ? { layoutId } : {}) });
       if (!disposed && workspace?.sourceId === sourceId && state?.workspace.document.revision === next.workspace.document.revision && next.edit) workspace?.update({ ...next.workspace, edit: next.edit }); return next; },
     history: (direction, expectedRevision) => command('scoreHistory', { direction, expectedRevision }),

@@ -5,6 +5,7 @@ import type { InstrumentChoice, InstrumentPage, InstrumentDefinition, Instrument
 import type { ScoreWorkspaceState } from '../score/workspace-state.js';
 import type { ScoreDraftSummary } from '../storage/score-drafts.js';
 import type { ScoreEditFeedback } from '../score/types.js';
+import type { ScoreStaffRoleInspection } from '../score/staff-role-types.js';
 import type { ScoreStaffTuningInspection } from '../score/staff-tuning-types.js';
 import type { ScoreTemplateDetails, ScoreTemplatePage, ScoreTemplateReference } from '../score/ensemble-template-contract.js';
 import type { ArtifactVersion } from '../agent/artifact-contracts.js';
@@ -38,6 +39,7 @@ export interface ScorePassagePreviewReply {
 export interface ScoreWindowCommandResult extends ScoreWindowSnapshot {
   edit?: ScoreEditFeedback;
   staffTuning?: ScoreStaffTuningInspection;
+  staffRole?: ScoreStaffRoleInspection;
   clipboard?: { text: string } | import('../score/clipboard-inspect.js').ScoreClipboardInspection;
   instrumentPage?: InstrumentPage;
   instrumentDefinition?: InstrumentDefinition;

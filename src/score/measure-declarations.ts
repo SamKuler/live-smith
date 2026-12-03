@@ -2,8 +2,11 @@ import { isStaffTuningReset, resetsStaffTuning, writeStaffTuningReset } from './
 import { readMeterGroups } from './declaration-index.js';
 import type { Element } from '@xmldom/xmldom';
 import Fraction from 'fraction.js';
-import { staffSetupAfter, type StaffSetup, type IndexedScoreMeasure } from './index.js';
+import { staffSetupAfter, type StaffSetup, type IndexedScoreMeasure, type indexMusicXml } from './index.js';
 import { appendElement, child, childElements, childText, clearXmlIdentity, orderedChild, XML_NAMESPACE, xmlAddressOwners, xmlReferenceTokens } from './xml.js';
+
+import { rational } from './rhythm-time.js';
+import { ScoreError, type ScorePosition } from './types.js';
 
 const attributesOrder = ['footnote','level','divisions','key','time','staves','part-symbol','instruments','clef','staff-details','transpose','for-part','directive','measure-style'];
 const contextOrder = ['key','time','staves','clef','staff-details','transpose','for-part'];
@@ -75,10 +78,10 @@ export function measureDeclarations(measures: readonly IndexedScoreMeasure[], bo
   return { staves, values, time: (staff: number) => values.get(`time:${staff}`) ?? values.get('time:0') };
 }
 
-const detailOrder = ['staff-type','staff-lines','line-detail','staff-tuning','capo','staff-size'];
+export const STAFF_DETAILS_ORDER = ['staff-type','staff-lines','line-detail','staff-tuning','capo','staff-size'];
 function detailKey(node: Element, parent: Element): string | undefined {
   const name = node.localName!;
-  if (node.namespaceURI !== parent.namespaceURI || !detailOrder.includes(name)) return;
+  if (node.namespaceURI !== parent.namespaceURI || !STAFF_DETAILS_ORDER.includes(name)) return;
   if (name !== 'line-detail' && name !== 'staff-tuning') return name;
   const literal = node.getAttribute('line') ?? (name === 'staff-tuning' ? '1' : '');
   const line = Number(literal);
@@ -99,9 +102,9 @@ function mergeStaffDetails(prior: Element, patch: Element): Element {
   if (reset) for (const node of Array.from(result.childNodes)) if (isStaffTuningReset(node)) result.removeChild(node);
   for (const attr of Array.from(patch.attributes)) result.setAttributeNS(attr.namespaceURI, attr.name, attr.value);
   for (const node of Array.from(patch.childNodes)) {
-    const rank = node.nodeType === 1 && detailKey(node as Element, patch) ? detailOrder.indexOf(node.localName!) : -1;
+    const rank = node.nodeType === 1 && detailKey(node as Element, patch) ? STAFF_DETAILS_ORDER.indexOf(node.localName!) : -1;
     const after = rank < 0 ? undefined : childElements(result).find(old =>
-      old.namespaceURI === result.namespaceURI && detailOrder.indexOf(old.localName!) > rank);
+      old.namespaceURI === result.namespaceURI && STAFF_DETAILS_ORDER.indexOf(old.localName!) > rank);
     result.insertBefore(node.cloneNode(true), after ?? null);
   }
   return result;
@@ -169,6 +172,22 @@ export function bindInheritedSetup(copies: Element[], measures: Element[], docum
   return aliases;
 }
 
+/** Return every matching declaration block at one native score-time position in XML order. */
+export function staffDetailsSlot(index: ReturnType<typeof indexMusicXml>, position: Omit<ScorePosition, 'voice'>) {
+  const { partId, measureIndex, staff } = position, offset = rational(position.offset);
+  const measure = index.measures.find(value => value.partId === partId && value.measureIndex === measureIndex);
+  if (!measure) throw new ScoreError('invalid-edit', 'Choose an existing score measure.');
+  if (offset.compare(0) < 0 || offset.compare(measure.span) > 0)
+    throw new ScoreError('invalid-edit', 'Choose a declaration position within the measure.');
+  const context = measure.contexts.findLast(value => value.at.compare(offset) <= 0)!;
+  if (!Number.isSafeInteger(staff) || staff < 1 || staff > context.staffCount)
+    throw new ScoreError('invalid-edit', 'Choose an existing score staff.');
+  const details = measure.entries.filter(({ node, before }) => before.equals(offset) && node.nodeType === 1 &&
+    node.namespaceURI === measure.element.namespaceURI && node.localName === 'attributes')
+    .flatMap(({ node }) => childElements(node, 'staff-details').filter(value => Number(value.getAttribute('number') ?? 1) === staff));
+  return { measure, offset, context, details };
+}
+
 /** Retained attributes keep their score-time position, including declarations after a backup. */
 export function writtenStaffDetails(measure: IndexedScoreMeasure, initial = false): Element[] {
   const offsets = new Map(measure.entries.map(entry => [entry.node, entry.before]));
@@ -209,7 +228,7 @@ export function restoreStaffEntry(setup: Element, previous: ReadonlyMap<number, 
       reset = !defaultLines;
     }
     const clearCapo = prior.capo !== 0 && patches.every(patch => !child(patch, 'capo'));
-    const clearRole = prior.alternate && patches.every(patch => !child(patch, 'staff-type'));
+    const clearRole = prior.role !== 'regular' && patches.every(patch => !child(patch, 'staff-type'));
     if (!defaultLines && !reset && !clearCapo && !clearRole) continue;
     let details = childElements(setup, 'staff-details').find(value => Number(value.getAttribute('number') ?? 1) === staff);
     if (!details) {
@@ -217,10 +236,10 @@ export function restoreStaffEntry(setup: Element, previous: ReadonlyMap<number, 
       if (staff !== 1) details.setAttribute('number', String(staff));
       placeDeclaration(setup, details);
     }
-    if (clearRole) orderedChild(details, 'staff-type', detailOrder).textContent = 'regular';
-    if (defaultLines) orderedChild(details, 'staff-lines', detailOrder).textContent = '5';
+    if (clearRole) orderedChild(details, 'staff-type', STAFF_DETAILS_ORDER).textContent = 'regular';
+    if (defaultLines) orderedChild(details, 'staff-lines', STAFF_DETAILS_ORDER).textContent = '5';
     if (reset) writeStaffTuningReset(details);
-    if (clearCapo) orderedChild(details, 'capo', detailOrder).textContent = '0';
+    if (clearCapo) orderedChild(details, 'capo', STAFF_DETAILS_ORDER).textContent = '0';
   }
 }
 

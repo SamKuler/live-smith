@@ -205,12 +205,16 @@ await editor.saveVersion(state.workspace.document.revision);
 
 在工程总谱或命名分谱中就地编辑时，以查询返回的 `position` 构造命令，并调用 `editor.edit(edits, tuning.documentRevision, undefined, tuning.pitchView)`。直接编辑来源时，使用 `tuning.source.position`，并传入 `tuning.source.sourceId`。`layoutId` 仅筛选读取视图。聊天及 MCP 使用 `inspect_score_artifact` 的 `staff-tuning` 分页读取同一信息，并按相同的坐标规则调用 `save_score_artifact` 保存新版本。
 
+`editor.getStaffRole(position, expectedRevision, { sourceId, layoutId, pitchView })` 使用同一谱表坐标读取有效 MusicXML 角色，返回 `documentRevision`、`pitchView`、显示 `position` 和原生 `source`。读取得到的 `role` 可为 `regular`、`alternate`、`cue`、`editorial` 或 `ossia`。未知或冲突的导入值为 `null`，没有角色声明时沿用 `regular`。布尔字段 `declaredHere` 标识原生拍位是否含局部声明。读取可用 `sourceId` 或 `layoutId` 指定视图。
+
+用 `set-staff-role` 提交 `position: inspection.source.position` 与 `role`。可写入 `regular` 或 `alternate`，传 `null` 清除本拍局部声明并恢复继承。`alternate` 用于同一分部内有前一谱表的并列记谱。以 `editor.edit(edits, inspection.documentRevision, inspection.source.sourceId, inspection.pitchView)` 提交。工程写入使用查询返回的原生来源 ID，作用于该来源的各个出现项。
+
 工程视图可带 `sourceFingerings`，以显示音符 ID 为键，值为 `{ sourceId, localNoteId, measureIndex, staff }`。它标识无法在裁切位置表示、因而显示为括号来源指法的续音；`measureIndex` 是来源小节的零基序号，`staff` 是一基谱表号。该映射用于显示参考和定位原音符，弦品编辑仍提交当前可见 ID，由宿主按片段上下文映射。读取来源后，可用其 `localNoteId` 和 `sourceId` 编辑原起音。普通音符和来源视图省略该映射。
 
 `state.workspace.occurrences` 列出各出现项的 `id`、`sourceId`、`at` 和可选 `laneId`、`sourceStart`、`sourceEnd`。在整谱调用 `editor.edit([{ type: "move-occurrence", occurrenceId, at: "5/2" }], revision)` 可设置起拍。以 `place-occurrence` 提交 `sourceId` 和 `at` 放置一次，加入 `laneId: original.laneId ?? original.id` 可沿用原谱表。以 `set-occurrence-window` 提交 `occurrenceId` 和一对精确的来源演奏端点，可设置半开区间 `[sourceStart, sourceEnd)`。两个端点都传 `null` 时恢复完整来源。`place-occurrence` 也接受一对来源端点。以 `remove-occurrence` 提交 `occurrenceId` 可移除片段。编排命令单独成批提交。聊天工具用 `inspect_score_artifact` 的 `occurrences` 分页获取同一组标识。
 
 调用方在挂载前检查来源是否可用。返回 handle 提供 `ready`、`getState`、`onStateChange`、
-`getView`、`getSourceView`、`getStaffTuning`、`edit`、`history`、`save`、`reload`、`saveVersion`、`export` 和幂等 `dispose`。
+`getView`、`getSourceView`、`getStaffTuning`、`getStaffRole`、`edit`、`history`、`save`、`reload`、`saveVersion`、`export` 和幂等 `dispose`。
 编辑采用 `ScoreOwnerEdit[]` 与 `expectedRevision`，整批原子提交；`history` 接受 `undo` 或
 `redo`。状态中的文档提供可编辑的 MusicXML 视图，宿主持有完整演奏来源。
 `set-cue` 使用 `noteId` 与 `enabled` 修改完整逻辑持续音；多选作为同一批命令提交。`ScoreNote.cue` 从规范 XML 派生，播放投影保留独立控制事件，来源 backing 和原件保持完整。

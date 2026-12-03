@@ -16,6 +16,8 @@ import { saveScoreArtifact } from '../../../src/storage/score-artifacts.js';
 import { readScoreDraft as readOwnerDraft, readScoreOriginal } from '../../../src/storage/score-drafts.js';
 import { readProjectClipLedger } from '../../../src/storage/score-live-project.js';
 import { clarinetLayoutProject } from '../../app/score/support/transposing-score.js';
+import { staffRolePosition, staffRoleXml } from '../../app/score/support/staff-role.js';
+import { inspectScoreStaffRole } from '../../../src/score/staff-role.js';
 import { child, childElements, childText, parseMusicXml } from '../../../src/score/xml.js';
 import { documentInfoScore } from '../../score/support/document-info.js';
 import { annotatedScore } from '../../score/support/musicxml.js';
@@ -371,6 +373,31 @@ test('standalone tuning reads preserve the current score and selection', async t
   assert.equal(field<HTMLInputElement>('tuning-capo').value, '0');
   assert.equal(note()?.getAttribute('aria-pressed'), 'true');
   assert.deepEqual(h.state.snapshot(), before);
+});
+
+test('the rendered score window reads and saves staff playback at the selected notation position', async t => {
+  const { h, doc, dom, field } = await renderedScoreWindow(t);
+  const before = await h.state.importFile('Guitar.musicxml', Buffer.from(staffRoleXml));
+  const note = () => doc.querySelector('[data-note-id="lower"]');
+  await waitForScore(() => Boolean(note()));
+  note()!.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+  await waitForScore(() => note()?.getAttribute('aria-pressed') === 'true');
+  const scoreMenu = doc.querySelector('[role=menu][aria-label="Score"]')!;
+  (scoreMenu.previousElementSibling as HTMLButtonElement).click();
+  scoreMenu.querySelector<HTMLButtonElement>('button:has([data-label="Staff playback…"])')!.click();
+  const role = () => field<HTMLSelectElement>('staff-role-role');
+  await waitForScore(() => role()?.value === 'cue' && !role().disabled);
+  assert.deepEqual(h.state.snapshot(), before);
+  assert.equal(note()?.getAttribute('aria-pressed'), 'true');
+
+  role().value = 'alternate';
+  role().dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+  doc.querySelector<HTMLButtonElement>('.score-staff-role-properties button[data-label="Apply"]')!.click();
+  await waitForScore(() => !role() && h.state.snapshot().saveState === 'saved');
+  const { document } = await readOwnerDraft(h.directory, h.session.id, before.draft.id);
+  assert.equal(document.revision, before.draft.revision + 1);
+  assert.equal(inspectScoreStaffRole(document, staffRolePosition).role, 'alternate');
+  await waitForScore(() => note()?.getAttribute('aria-pressed') === 'true');
 });
 
 test('rendered score page imports a real file and saves selected pitch, undo and reopen through HTTP and WebSocket', async t => {
