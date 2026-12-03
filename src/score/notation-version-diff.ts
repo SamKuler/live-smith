@@ -1,3 +1,4 @@
+import type { UiMessage } from '../i18n/ui-message.js';
 import Fraction from 'fraction.js';
 import { throwIfAborted, yieldToHost } from '../runtime/host.js';
 import { hasAnnotationContent, type DirectionPosition, type Placement, type PointAnnotation } from './annotation-types.js';
@@ -33,6 +34,7 @@ export interface ScoreNotationDiffAnnotation extends ScoreNotationDiffNativeAddr
 export type ScoreNotationDiffAnnotationField = 'content' | 'position' | 'attachment' | 'placement';
 export type ScoreLayoutDiffPart = { partId: string; partIndex: number; partName: string };
 export type ScoreLayoutDiffMeasure = ScoreLayoutDiffPart & { measureIndex: number; measureNumber: string; repeatedMeasureNumber: boolean };
+export type ScoreLayoutDiffPosition = { measure: ScoreLayoutDiffMeasure } | { positionLabel: UiMessage };
 export interface ScoreLayoutDiffValue {
   layout: null;
   name: string;
@@ -48,9 +50,9 @@ export interface ScoreLayoutDiffValue {
   staffSize: number | null;
   systemDistance: number | null;
   'break-mode': 'inherited' | 'custom';
-  break: { measure: ScoreLayoutDiffMeasure; kind: ScoreLayoutBreak['kind'] | null };
+  break: ScoreLayoutDiffPosition & { kind: ScoreLayoutBreak['kind'] | null };
   'multi-measure-rests': boolean;
-  'rest-split': { measure: ScoreLayoutDiffMeasure; split: boolean };
+  'rest-split': ScoreLayoutDiffPosition & { split: boolean };
   'hidden-word': { address: ScoreNotationDiffNativeAddress; text: string; hidden: boolean } | null;
 }
 

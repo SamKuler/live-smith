@@ -45,7 +45,7 @@ test('materializes independent readable engraving, initial setup and playback fr
   const original = editor.snapshot();
   original.layouts = [{id:'tab-layout',name:'TAB only',partIds:['tab'],
     page:{paper:'a3',orientation:'landscape',margins:{top:10,right:12,bottom:13,left:14},staffSize:7,systemDistance:14},
-    breaks:[{partId:'tab',measureIndex:1,kind:'page'}],multiMeasureRests:{splitBefore:[{partId:'tab',measureIndex:1}]}},
+    breaks:[{target:{kind:'native',partId:'tab',at:'4'},kind:'page'}],multiMeasureRests:{splitBefore:[{target:{kind:'native',partId:'tab',at:'4'}}]}},
     {id:FULL_SCORE_LAYOUT_ID,name:'Full score',hiddenWords:[{annotationId:'old-word'}]}];
 
   const template = captureScoreEnsemble(original);

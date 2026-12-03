@@ -24,7 +24,7 @@ const fail = (message: string): never => { throw new ScoreError('invalid-edit', 
 const fresh = (kind: string) => `ls-${kind}-${randomUUID()}`;
 
 /** Apply the entire fragment to a private document and working source snapshot. */
-export function pasteScoreFragment(document: Document, working: ScoreDocument, text: string, target: ScorePasteTarget, lanes?: readonly ClipboardLaneMapping[], cue?: ScorePasteCue, review?:import('./review-comments.js').NativeReviewChange) {
+export function pasteScoreFragment(document: Document, working: ScoreDocument, text: string, target: ScorePasteTarget, lanes?: readonly ClipboardLaneMapping[], cue?: ScorePasteCue, review?:import('./review-comments.js').NativeReviewChange,layoutTime?:import('./layout-time.js').LayoutTimeChange) {
   const fragment = parseScoreClipboard(text), source = clipboardSourceDocument(fragment);
   const sourceLanes = new Map(fragment.lanes.map(lane => [lane.id, lane]));
   let mappings: ClipboardLaneMapping[];
@@ -46,7 +46,7 @@ export function pasteScoreFragment(document: Document, working: ScoreDocument, t
     const bindings=localGroupBindings(working.bindings,group.id);
     return group.kind==='midi'?createMidiScoreTransaction(group,bindings,document):createClipScoreTransaction(group,bindings);
   });
-  const transaction=createSourceScoreTransaction(backends,new Map(),working.meterProjections,undefined,working.groups,review);
+  const transaction=createSourceScoreTransaction(backends,new Map(),working.meterProjections,undefined,working.groups,review,layoutTime);
   let clearEnvelope: ClipboardClearEnvelope | undefined;
   const insertion=target.insertion;
   if(insertion!==undefined) {

@@ -14,7 +14,7 @@ import { childElements, parseMusicXml } from '../../src/score/xml.js';
 import type { ScoreLayout } from '../../src/score/types.js';
 import { prepareScoreEngraving } from '../../src/ui/client/score/binding.js';
 
-const auto: ScoreLayout = {id:'full-score',name:'Score',multiMeasureRests:{splitBefore:[]}};
+const auto: ScoreLayout<never> = {id:'full-score',name:'Score',multiMeasureRests:{splitBefore:[]}};
 const duo = () => createScoreDocument({title:'Duo',parts:[{id:'A',name:'Cello',presetId: 'bass-staff'},{id:'B',name:'Viola',presetId: 'treble-staff'}],measures:7,meter:{beats:4,beatType:4}});
 function counts(xml:string) {
   return childElements(parseMusicXml(xml,true).documentElement!,'part').map(part => childElements(part,'measure').flatMap((measure,i) =>
@@ -43,7 +43,7 @@ test('layout rests use aligned silence after part filtering and preserve the can
     assert.deepEqual(inspectScoreDocument(opened).notes,expected);
   }
   assert.deepEqual((await editor.undo(1)).layouts,undefined);
-  assert.deepEqual((await editor.redo(2)).layouts,[auto,part]);
+  assert.deepEqual((await editor.redo(2)).layouts,score.layouts);
 });
 
 test('an external multiple-rest cannot hide another visible player or a direction inside its range', () => {
@@ -82,7 +82,7 @@ test('complete silence uses exact voice coverage, spans, cue/grace events, picku
 test('full and standalone parts restore native styles and generated attributes, keeping independent page settings after external rest edits',()=>{
   const xml=quiet([rest,rest,rest,rest,rest,rest]).replace('</time>','</time><measure-style number="1"><multiple-rest use-symbols="yes">2</multiple-rest></measure-style>');
   for (const full of [true,false]) {
-    const layout={...auto,...(full?{}:{id:'solo',partIds:['P']}),page:DEFAULT_SCORE_PAGE,multiMeasureRests:{splitBefore:[{partId:'P',measureIndex:3}]}};
+    const layout={...auto,...(full?{}:{id:'solo',partIds:['P']}),page:DEFAULT_SCORE_PAGE,multiMeasureRests:{splitBefore:[{target:{kind:'native' as const,partId:'P',at:'12'}}]}};
     const source=importScoreDocument(xml), exported=exportScoreOwnerXml({...source,layouts:[layout]},layout.id);
     assert.deepEqual(counts(exported),[[[0,3],[3,3]]]);
     const reopened=importPortableScore(importScoreDocument(exported));assert.ok(reopened.version!==3);
@@ -99,9 +99,9 @@ test('full and standalone parts restore native styles and generated attributes, 
 test('V2 performance and V3 occurrence sources survive folded MusicXML and MXL round trips',async()=>{
   const clip=await importClipScore([{pitch:60,startTime:0,duration:1,velocity:87},{pitch:67,startTime:24,duration:1,velocity:91}],{title:'Flute',sourceEndBeat:28});
   const leaf=structuredClone(clip.document), partId=inspectScoreDocument(leaf).parts[0]!.id;
-  leaf.layouts=[{...auto,multiMeasureRests:{splitBefore:[{partId,measureIndex:3}]}}];
+  leaf.layouts=[{...auto,multiMeasureRests:{splitBefore:[{target:{kind:'native',partId,at:'12'}}]}}];
   const project=projectFromLeaf(leaf);
-  assert.notEqual(project.layouts![0]!.multiMeasureRests!.splitBefore[0]!.partId,partId);
+  assert.deepEqual(project.layouts![0]!.multiMeasureRests!.splitBefore[0]!.target,{kind:'occurrence',occurrenceId:project.occurrences[0]!.id,partId,at:'12'});
   for (const owner of [leaf,project]) {
     const xml=exportScoreOwnerXml(owner);
     assert.ok(counts(xml)[0]!.length>0);
@@ -121,9 +121,9 @@ test('coincident split references share a column, survive insertion at their coo
   await editor.apply([{type:'set-layout',layout}],0);
   assert.deepEqual(counts(scoreLayoutView(editor.snapshot()).xml),[[[0,3],[3,4]],[[0,3],[3,4]]]);
   await editor.apply([{type:'insert-measures',partId:'A',staff:1,beforeMeasureIndex:1,count:1}],1);
-  assert.deepEqual(editor.snapshot().layouts![0]!.multiMeasureRests,layout.multiMeasureRests);
+  assert.deepEqual(editor.snapshot().layouts![0]!.multiMeasureRests,{splitBefore:['A','B'].map(partId=>({target:{kind:'native',partId,at:'16'}}))});
   await editor.apply([{type:'delete-part',partId:'B'}],2);
-  assert.deepEqual(editor.snapshot().layouts![0]!.multiMeasureRests,{splitBefore:[aa]});
+  assert.deepEqual(editor.snapshot().layouts![0]!.multiMeasureRests,{splitBefore:[{target:{kind:'native',partId:'A',at:'16'}}]});
   await assert.rejects(editor.apply([{type:'set-layout',layout:{...layout,id:'one',partIds:['A']}}],3));
 });
 

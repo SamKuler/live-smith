@@ -1,10 +1,10 @@
 import Fraction from "fraction.js";
 import type { ScoreNotationDiffTarget } from "../../score/version-diff-target.js";
-import type { ScoreLayoutDiffMeasure, ScoreLayoutDiffPart, ScoreLayoutDiffSide, ScoreLayoutDiffValue, ScoreNotationDiffAnnotation,
+import type { ScoreLayoutDiffMeasure, ScoreLayoutDiffPart, ScoreLayoutDiffPosition, ScoreLayoutDiffSide, ScoreLayoutDiffValue, ScoreNotationDiffAnnotation,
   ScoreNotationDiffAnnotationField, ScoreNotationDiffAttachment, ScoreNotationDiffContent, ScoreNotationDiffNativeAddress,
   ScoreNotationDiffRow } from "../../score/notation-version-diff.js";
 import type { ProjectTempoEvent } from "../../score/types.js";
-import { noteValueLabel } from "./score/labels.js";
+import { formatScoreMessage, noteValueLabel } from "./score/labels.js";
 import type { ScorePreviewHeading } from "./score/preview.js";
 
 const annotationLabels = { words: "Text marking", rehearsal: "Rehearsal mark", dynamics: "Dynamics", lyric: "Lyrics", tempo: "Notated tempo" };
@@ -100,6 +100,9 @@ export function notationDiffLabels(t: Translate) {
   function layoutMeasure(address: ScoreLayoutDiffMeasure) {
     return part(address) + " · " + t("m. {measure}", { measure: measure(address) });
   }
+  function layoutPosition(value: ScoreLayoutDiffPosition) {
+    return "measure" in value ? layoutMeasure(value.measure) : formatScoreMessage(value.positionLabel);
+  }
   function layoutValue(row: Exclude<LayoutRow, { field: "layout" }>, side: "before" | "after"): string {
     switch (row.field) {
       case "name": return layoutName(row[side]);
@@ -119,10 +122,10 @@ export function notationDiffLabels(t: Translate) {
       case "break-mode": return t(row[side].value === "inherited" ? "Use document breaks" : "Set layout breaks");
       case "break": {
         const value = row[side].value;
-        return layoutMeasure(value.measure) + " · " + t(value.kind === null ? "No break" : value.kind === "system" ? "System break" : "Page break");
+        return layoutPosition(value) + " · " + t(value.kind === null ? "No break" : value.kind === "system" ? "System break" : "Page break");
       }
       case "multi-measure-rests": return t(row[side].value ? "On" : "Off");
-      case "rest-split": return layoutMeasure(row[side].value.measure) + " · " + t(row[side].value.split ? "Split" : "No split");
+      case "rest-split": return layoutPosition(row[side].value) + " · " + t(row[side].value.split ? "Split" : "No split");
       case "hidden-word": {
         const word = row[side].value;
         return word === null ? t("This version has no matching text.") :
@@ -178,8 +181,8 @@ export function notationDiffLabels(t: Translate) {
     const layout = row.kind === "added" ? row.after : row.kind === "removed" ? row.before : row[side];
     return { target: layout.target, label: () => ({
       title: layoutName(layout),
-      ...(layout.target.boundary && (row.field === "break" || row.field === "rest-split")
-        ? { context: layoutMeasure(row[side].value.measure) } : {}),
+      ...(row.field === "break" || row.field === "rest-split"
+        ? { context: layoutPosition(row[side].value) } : {}),
     }) };
   }
   return { heading, details, location };

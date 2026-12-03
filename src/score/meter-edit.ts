@@ -7,9 +7,9 @@ import { attributesAt, placeDeclaration } from './declaration-edit.js';
 import { indexMusicXml, type IndexedScoreMeasure } from './index.js';
 import { materializePartTime, splitMeasureAtCuts, type MeasureSegment } from './measure-structure.js';
 import { midiMeter } from './meter-projection.js';
-import { measureTimeline } from './measure-timeline.js';
+import { measureKey,measureTimeline } from './measure-timeline.js';
 import { rational } from './rhythm-time.js';
-import { measureDivisions, movement, normalizeMeasureDivisions, restoreInheritedDivisions } from './rhythm-xml.js';
+import { ensureInitialAttributes,measureDivisions, movement, normalizeMeasureDivisions, restoreInheritedDivisions } from './rhythm-xml.js';
 import { ScoreError, type ScoreMeter, type ProjectMeterEvent } from './types.js';
 import { appendElement, child, childElements, replaceText } from './xml.js';
 
@@ -84,6 +84,12 @@ function timed(index: Index, partId: string) {
     .map((d) => ({ ...d, at: bars[d.view.measureIndex]!.start.add(d.view.offset) }));
 }
 
+export interface ProjectMeasurePiece { element:Element; start:Fraction; offset:Fraction; length:Fraction }
+interface ProjectRebar {
+  meters:ReadonlyMap<string,ScoreMeter[]>;
+  origins:Map<Element,ProjectMeasurePiece[]>;
+}
+
 function rebar(
   document: Document,
   index: Index,
@@ -91,26 +97,29 @@ function rebar(
   start: Fraction,
   end: Fraction,
   shortBars: ReadonlyMap<string,Fraction>,
-  allocateId = newId
+  allocateId = newId,
+  project?:ProjectRebar
 ): MeasureSegment[] {
   const bars = index.measures.filter((m) => m.partId === partId);
-  const times = timed(index, partId);
-  const changes = new Map<string, ScoreMeter[]>();
-  const active = times.filter((d) => d.at.compare(start) <= 0);
-  const initial = active.findLast((d) => d.view.staff === null);
-  if (active.some((d) => d.view.staff !== null && (!initial || d.at.compare(initial.at) >= 0)))
-    fail('This staff-specific meter requires its original notation.');
-  if (initial && !initial.view.value) fail('This imported meter requires its original notation.');
-  changes.set(
-    start.toFraction(),
-    initial?.view.kind === 'time-signature' && initial.view.value
-      ? initial.view.value.groups
-      : [{ beats: 4, beatType: 4 }]
-  );
-  for (const d of times.filter((d) => d.at.compare(start) > 0 && d.at.compare(end) < 0)) {
-    if (d.view.staff !== null || d.view.kind !== 'time-signature' || !d.view.value)
-      return fail('This imported meter requires its original notation.');
-    changes.set(d.at.toFraction(), d.view.value.groups);
+  const changes = new Map(project?.meters);
+  if (!project) {
+    const times = timed(index, partId);
+    const active = times.filter((d) => d.at.compare(start) <= 0);
+    const initial = active.findLast((d) => d.view.staff === null);
+    if (active.some((d) => d.view.staff !== null && (!initial || d.at.compare(initial.at) >= 0)))
+      fail('This staff-specific meter requires its original notation.');
+    if (initial && !initial.view.value) fail('This imported meter requires its original notation.');
+    changes.set(
+      start.toFraction(),
+      initial?.view.kind === 'time-signature' && initial.view.value
+        ? initial.view.value.groups
+        : [{ beats: 4, beatType: 4 }]
+    );
+    for (const d of times.filter((d) => d.at.compare(start) > 0 && d.at.compare(end) < 0)) {
+      if (d.view.staff !== null || d.view.kind !== 'time-signature' || !d.view.value)
+        return fail('This imported meter requires its original notation.');
+      changes.set(d.at.toFraction(), d.view.value.groups);
+    }
   }
   // Bar-attached navigation, layout and opaque measure attributes retain their original boundary.
   const fixed = new Set<string>([...changes.keys(), end.toFraction()]);
@@ -161,10 +170,13 @@ function rebar(
     if (cuts.length) segments.push(...splitMeasureAtCuts(allocateId, document, m, cuts, notes, bars[i + 1], true, used));
     else closeStream(m, bars[i + 1]);
     let piece = m.element;
-    for (const offset of [zero, ...cuts]) {
+    const offsets = [zero, ...cuts];
+    for (const [index, offset] of offsets.entries()) {
       const following = piece.nextSibling as Element | null;
       const at = m.start.add(offset);
-      if (!target || keep.has(at.toFraction())) target = piece;
+      if (!target || keep.has(at.toFraction())) {
+        target = piece;
+      }
       else {
         // The second stream starts with the divisions its durations were written in.
         if (offset.equals(0) && !cuts.length) restoreInheritedDivisions(m);
@@ -172,6 +184,12 @@ function rebar(
           child(rest, 'rest')?.removeAttribute('measure');
         while (piece.firstChild) target.appendChild(piece.firstChild);
         piece.parentNode!.removeChild(piece);
+      }
+      if (project) {
+        const origin = {element:m.element, start:m.start, offset, length:(offsets[index+1] ?? m.span).sub(offset)};
+        const pieces = project.origins.get(target);
+        if (pieces) pieces.push(origin);
+        else project.origins.set(target,[origin]);
       }
       if (shortBars.has(at.toFraction())) target.setAttribute('implicit', 'yes');
       piece = following!;
@@ -327,6 +345,8 @@ export function projectMeterBars(document: Document, events: ProjectMeterEvent[]
       segments.push(...materializePartTime(allocate, document, p.id, end));
   }
   const index = indexMusicXml(document);
+  const geometry=measureTimeline(index);
+  const zeroBars=index.measures.filter(m=>m.span.equals(0));
   for (const p of index.view.parts) {
     const bars = index.measures.filter((m) => m.partId === p.id);
     for (const [i, m] of bars.entries()) if (m.entries.every((e) => e.after.equals(0))) closeStream(m, bars[i + 1]);
@@ -337,39 +357,42 @@ export function projectMeterBars(document: Document, events: ProjectMeterEvent[]
     const length=e.pickup??e.firstBarLength;
     return length ? [[e.at,rational(length)] as const] : [];
   }));
+  function projectTime(attrs:Element,bar:IndexedScoreMeasure,offset:Fraction,event:ProjectMeterEvent,id?:string) {
+    const time=appendElement(attrs,'time');placeDeclaration(attrs,time);
+    if (id) time.setAttribute('id',id);
+    if (id && event.id) glyphs[id]=event.id;
+    else time.setAttribute('print-object','no');
+    writeMeter(time,{type:'set-time-signature',scope:'score',partId:bar.partId,measureIndex:bar.measureIndex,offset:offset.toFraction(),
+      groups:event.groups,...(event.symbol && {symbol:event.symbol})});
+  }
+  const byPart=new Map(index.view.parts.map(p=>[p.id,index.measures.filter(m=>m.partId===p.id)]));
   for (const event of events) {
-    // Inserting an attribute can subdivide a written stream or increase its divisions.
-    const indexed = indexMusicXml(document),
-      clock = measureTimeline(indexed);
-    for (const [i, p] of indexed.view.parts.entries()) {
-      const point = clock.locate(p.id, rational(event.at));
-      if (point.kind !== 'measure') fail('Choose a meter position before the end of the score.');
-      const attrs = attributesAt(
-        point.measure,
-        point.offset,
-        clock.measureMap.get(JSON.stringify([p.id, point.measure.measureIndex + 1]))
-      );
-      const time = appendElement(attrs, 'time');
-      placeDeclaration(attrs, time);
-      const id = 'ls·project·meter·' + event.id + '·' + i;
-      time.setAttribute('id', id);
-      if (event.id) glyphs[id] = event.id;
-      else time.setAttribute('print-object', 'no');
-      writeMeter(time, {
-        type: 'set-time-signature',
-        scope: 'score',
-        partId: p.id,
-        measureIndex: point.measure.measureIndex,
-        offset: point.offset.toFraction(),
-        groups: event.groups,
-        ...(event.symbol ? { symbol: event.symbol } : {}),
-      });
+    const at=rational(event.at), current=new Map(indexMusicXml(document).measures.map(m=>[measureKey(m.partId,m.measureIndex),m]));
+    for (const [i,p] of index.view.parts.entries()) {
+      const point=geometry.locate(p.id,at);
+      if (point.kind!=='measure') fail('Choose a meter position before the end of the score.');
+      const bar=point.measure.span.equals(0) ? byPart.get(p.id)!.find(m=>geometry.start(m).equals(at) && !m.span.equals(0))??point.measure : point.measure;
+      const m=current.get(measureKey(p.id,bar.measureIndex))!, next=current.get(measureKey(p.id,bar.measureIndex+1));
+      const offset=at.sub(geometry.start(bar));
+      projectTime(attributesAt(m,offset,next),m,offset,event,'ls·project·meter·'+event.id+'·'+i);
     }
   }
+  // An empty metered measure inherits a full bar. End a zero-time stream in free time, then resume the project meter.
+  for (const bar of zeroBars) {
+    const attrs=appendElement(bar.element,'attributes'), time=appendElement(attrs,'time');
+    const right=childElements(bar.element,'barline').find(b=>(b.getAttribute('location')??'right')==='right');
+    if (right) bar.element.insertBefore(attrs,right);
+    time.setAttribute('print-object','no');appendElement(time,'senza-misura');
+    const next=byPart.get(bar.partId)![bar.measureIndex+1];
+    if (!next || next.span.equals(0)) continue;
+    const at=geometry.start(next), event=events.findLast(e=>rational(e.at).compare(at)<=0);
+    if (event && !at.equals(event.at)) projectTime(ensureInitialAttributes(next.element),next,zero,event);
+  }
   const current = indexMusicXml(document);
+  const project:ProjectRebar={meters:new Map(events.map(e=>[e.at,e.groups])),origins:new Map()};
   for (const p of current.view.parts) {
     try {
-      segments.push(...rebar(document, current, p.id, zero, end, shortBars, allocate));
+      segments.push(...rebar(document, current, p.id, zero, end, shortBars, allocate,project));
     } catch (error) {
       if (!(error instanceof ScoreError)) throw error;
       throw new ScoreError(
@@ -380,17 +403,17 @@ export function projectMeterBars(document: Document, events: ProjectMeterEvent[]
       );
     }
   }
-  const after = indexMusicXml(document),
-    starts = new Map(
-      after.view.parts.map((p) => [
-        p.id,
-        new Set(after.measures.filter((m) => m.partId === p.id).map((m) => m.start.toFraction())),
-      ])
-    );
+  const after=indexMusicXml(document), counts=new Map<string,Map<string,number>>();
   for (const m of after.measures) {
-    if ([...starts.values()].every((set) => set.has(m.start.toFraction())))
-      m.element.removeAttribute('non-controlling');
-    else m.element.setAttribute('non-controlling', 'yes');
+    const key=m.start.toFraction(), local=counts.get(key)??new Map<string,number>();
+    local.set(m.partId,(local.get(m.partId)??0)+1);counts.set(key,local);
+  }
+  const seen=new Map<string,number>();
+  for (const m of after.measures) {
+    const at=m.start.toFraction(), key=JSON.stringify([m.partId,at]), ordinal=seen.get(key)??0, local=counts.get(at)!;
+    seen.set(key,ordinal+1);
+    if (local.size===after.view.parts.length && [...local.values()].every(n=>n>ordinal)) m.element.removeAttribute('non-controlling');
+    else m.element.setAttribute('non-controlling','yes');
   }
   const aliases = new Map<string, { display: string; root: string }>();
   for (const piece of segments) {
@@ -406,5 +429,5 @@ export function projectMeterBars(document: Document, events: ProjectMeterEvent[]
     piece.originalId = ancestor?.display ?? root;
     piece.noteId = display;
   }
-  return { before: original, after: measureTimeline(after), notes: after.notes, segments };
+  return { before: original, origins:project.origins, after: measureTimeline(after), notes: after.notes, segments };
 }

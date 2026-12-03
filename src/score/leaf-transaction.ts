@@ -1,3 +1,4 @@
+import { leafLayoutTime, type LayoutTimeChange } from './layout-time.js';
 import { harmonyGroups } from './annotation-index.js';
 import { numeralMeaning, requireNumeralKey } from './harmony-numeral.js';
 import type { AuthoredNumeral } from './harmony-write.js';
@@ -45,7 +46,7 @@ import { noteVelocityValue, velocityToSoundDynamics } from './playback-note.js';
 import type { ScoreDocument, ScoreEdit, ScoreEditResult, ScoreEditResultWithFeedback, ScorePasteTarget, ScoreStructureEdit } from './types.js';
 
 /** Keep the notation and all performance backends in one unpublished transaction. */
-export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePitchView, changes?: { retained: RetainedNotesObserver; rebar(): void }, definitions?: InstrumentDefinitions, externalReview?:NativeReviewChange) {
+export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePitchView, changes?: { retained: RetainedNotesObserver; rebar(): void }, definitions?: InstrumentDefinitions, externalReview?:NativeReviewChange,layoutTime?:LayoutTimeChange) {
   const next = parseMusicXml(document.xml);
   const working = cloneJsonValue(document);
   const ownReview=nativeReviewChanges(working.reviewComments), review=externalReview??ownReview?.forSource();
@@ -57,7 +58,7 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
       : createClipScoreTransaction(group,bindings);
   });
   const defaults = new Map(working.defaults.map(value => [value.partId, value.groupId]));
-  const sourceTransaction = createSourceScoreTransaction(backends, defaults,working.meterProjections,pitchView,working.groups,review);
+  const sourceTransaction = createSourceScoreTransaction(backends, defaults,working.meterProjections,pitchView,working.groups,review,leafLayoutTime(working,layoutTime));
   let hasFeedback = false;
   let annotationSelection: string | undefined, declarationSelection: string | undefined;
   const removedNoteIds = new Set<string>();
@@ -295,19 +296,19 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
 }
 
 export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Exclude<ScoreEdit, ScoreStructureEdit>[]): ScoreEditResultWithFeedback;
-export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly ScoreEdit[], pitchView?: ScorePitchView, definitions?: InstrumentDefinitions, review?:NativeReviewChange): ScoreEditResult;
-export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly ScoreEdit[], pitchView?: ScorePitchView, definitions?: InstrumentDefinitions, review?:NativeReviewChange): ScoreEditResult {
+export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly ScoreEdit[], pitchView?: ScorePitchView, definitions?: InstrumentDefinitions, review?:NativeReviewChange,layoutTime?:LayoutTimeChange): ScoreEditResult;
+export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly ScoreEdit[], pitchView?: ScorePitchView, definitions?: InstrumentDefinitions, review?:NativeReviewChange,layoutTime?:LayoutTimeChange): ScoreEditResult {
   if (!edits.length) return { document: cloneJsonValue(document), selection: [] };
-  const transaction = beginLeafScoreEdits(document, pitchView, undefined, definitions,review);
+  const transaction = beginLeafScoreEdits(document, pitchView, undefined, definitions,review,layoutTime);
   for (const edit of edits) transaction.applyOne(edit);
   return transaction.finish();
 }
 
-export function pasteLeafScoreClipboard(document: ScoreDocument, text: string, target: ScorePasteTarget, lanes: readonly ClipboardLaneMapping[] | undefined, cue?: ScorePasteCue,externalReview?:NativeReviewChange): ScoreEditResultWithFeedback {
+export function pasteLeafScoreClipboard(document: ScoreDocument, text: string, target: ScorePasteTarget, lanes: readonly ClipboardLaneMapping[] | undefined, cue?: ScorePasteCue,externalReview?:NativeReviewChange,layoutTime?:LayoutTimeChange): ScoreEditResultWithFeedback {
   const next = parseMusicXml(document.xml), working = cloneJsonValue(document);
   const verifyReferences = preserveOverwriteReferences(next), inspectMarks = captureOverwriteMarks(indexMusicXml(next));
   const ownReview=nativeReviewChanges(working.reviewComments),review=externalReview??ownReview?.forSource();
-  const feedback = pasteScoreFragment(next, working, text, target, lanes, cue,review);
+  const feedback = pasteScoreFragment(next, working, text, target, lanes, cue,review,leafLayoutTime(working,layoutTime));
   verifyReferences();
   if (inspectMarks || working.layouts || review) {
     const finalIndex=indexMusicXml(next);
@@ -319,9 +320,9 @@ export function pasteLeafScoreClipboard(document: ScoreDocument, text: string, t
   return { document: snapshotScoreDocument({ ...working, xml: serializeMusicXml(next) }), ...feedback };
 }
 
-export function cutLeafScoreClipboard(document: ScoreDocument, noteIds: readonly string[], anchorNoteId: string, insertion?:import('./types.js').ScoreInsertion,review?:NativeReviewChange): ScoreEditResultWithFeedback {
+export function cutLeafScoreClipboard(document: ScoreDocument, noteIds: readonly string[], anchorNoteId: string, insertion?:import('./types.js').ScoreInsertion,review?:NativeReviewChange,layoutTime?:LayoutTimeChange): ScoreEditResultWithFeedback {
   const { selection } = selectScoreClipboard(document, noteIds, anchorNoteId);
   const selected=selection.events.filter(event=>event[0]!.view.kind!=='rest'||noteIds.includes(event[0]!.view.id)).map(event=>event[0]!.view.id);
   const edits:ScoreEdit[]=insertion?[{type:'delete-events',noteIds:selected,insertion}]:selected.map(noteId=>({type:'delete-note',noteId}));
-  return { ...applyLeafScoreEdits(document, edits,undefined,undefined,review), selection: [] };
+  return { ...applyLeafScoreEdits(document, edits,undefined,undefined,review,layoutTime), selection: [] };
 }

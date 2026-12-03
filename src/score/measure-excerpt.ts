@@ -1,15 +1,16 @@
+import { standaloneLayout } from './layout-interchange.js';
 import type { Element } from '@xmldom/xmldom';
 import { indexMusicXml, type IndexedScoreMeasure } from './index.js';
 import { measureKey, measureTimeline } from './measure-timeline.js';
 import { bindInheritedSetup, prependMeasureSetup } from './measure-declarations.js';
 import { materializePartTime } from './measure-structure.js';
 import { decimalText } from './rhythm-time.js';
-import { applyLayoutProjection, firstPrintPageFields, inheritFirstPrintSystemDistance, type LayoutPrintOrigin } from './layout-xml.js';
-import { planRestRanges, writeRestRanges } from './layout-rests.js';
+import { applyLayoutProjection, followLayoutMeasures, LAYOUT_FIELD, writeScoreField, firstPrintPageFields, inheritFirstPrintSystemDistance, type LayoutPrintOrigin } from './layout-xml.js';
+import { excerptRestSplits, planRestRanges, writeRestRanges } from './layout-rests.js';
 import { excerptReferences, excerptRelations, type MeasureExcerpt } from './excerpt-relations.js';
 import { excerptTempo, excerptPartControls } from './excerpt-controls.js';
 import { child, childElements, parseMusicXml, serializeMusicXml } from './xml.js';
-import { ScoreError } from './types.js';
+import { ScoreError, type ScoreLayout } from './types.js';
 export type { MeasureExcerpt } from './excerpt-relations.js';
 
 export function isMeasureExcerpt(raw: unknown): raw is MeasureExcerpt {
@@ -39,12 +40,13 @@ export function measureExcerptChoices(xml: string, writtenIds: readonly string[]
 }
 
 /** A standalone written excerpt retains whole measures and their XML contents. */
-export function measureExcerptXml(xml: string, range: MeasureExcerpt): string {
+export function measureExcerptXml(xml: string, range: MeasureExcerpt,layout?:ScoreLayout): string {
   const document=parseMusicXml(xml,true),root=document.documentElement!;
   let index=indexMusicXml(document),clock=measureTimeline(index);
   if (!isMeasureExcerpt(range) || range.last>=clock.groups.length || range.partIds.some(id=>!index.view.parts.some(p=>p.id===id)))
     throw new ScoreError('invalid-edit','Choose visible parts and a valid measure range.');
   const parts=childElements(root,'part'), chosen=new Set(range.partIds);
+  const splits=layout?.multiMeasureRests && followLayoutMeasures(root,excerptRestSplits(index,clock,layout.multiMeasureRests,chosen));
   const distance=firstPrintPageFields(parts).get('system-distance');
   const keep=(bar:IndexedScoreMeasure)=>clock.groupIndex(bar)>=range.first&&clock.groupIndex(bar)<=range.last;
   const zeroMeasures=new Set<Element>(), printOrigins=new Map<Element,LayoutPrintOrigin>();
@@ -94,6 +96,15 @@ export function measureExcerptXml(xml: string, range: MeasureExcerpt): string {
   const first=parts.flatMap(p=>childElements(p,'measure').slice(0,1))[0];
   if (first) excerptTempo(clock,range.first,range.last,first,entryRegion);
   applyLayoutProjection(document,{id:'excerpt',name:'Excerpt',partIds:range.partIds},{zeroMeasures,printOrigins});
+  if (layout && (layout.breaks || splits)) {
+    const local:ScoreLayout={id:'full-score',name:layout.name,...(layout.breaks && {breaks:[]}),
+      ...(splits && {multiMeasureRests:{splitBefore:splits()}})};
+    if (local.multiMeasureRests) {
+      const final=indexMusicXml(document);
+      writeRestRanges(final,planRestRanges(final,local.multiMeasureRests));
+    }
+    writeScoreField(root,LAYOUT_FIELD,JSON.stringify({layouts:[standaloneLayout(root,local)],standalone:local.id}));
+  }
   const standalone=serializeMusicXml(document);
   refs(parseMusicXml(standalone,true).documentElement!);
   return standalone;

@@ -17,6 +17,7 @@ import { appendElement, child, childElements, parseMusicXml, scoreProjectFields,
 const leaf = () => createScoreDocument({title:'Duo', parts:[{id:'A',name:'Violin',presetId: 'treble-staff'},{id:'B',name:'Cello',presetId: 'bass-staff'}], measures:3, meter:{beats:4,beatType:4}});
 const parts = (xml:string) => inspectScoreDocument({xml}).parts.map(part=>part.id);
 const violin:ScoreLayout = {id:'violin',name:'Violin',partIds:['A'],breaks:[{partId:'A',measureIndex:1,kind:'page'}]};
+const savedViolin={...violin,breaks:[{kind:'page',target:{kind:'native',partId:'A',at:'4'}}]};
 const full:ScoreLayout = {id:'full-score',name:'Conductor',page:{paper:'letter',orientation:'landscape',margins:{top:5,right:10,bottom:15,left:20},staffSize:8,systemDistance:13}};
 const set = (layout:ScoreLayout) => ({type:'set-layout' as const,layout});
 
@@ -32,7 +33,7 @@ test('part layouts share canonical music, follow reorder and prune deleted refer
   await editor.apply([{type:'delete-part',partId:'A'}],2);
   assert.deepEqual(editor.snapshot().layouts,[full,cello]);
   await editor.undo(3);
-  assert.deepEqual(editor.snapshot().layouts,[full,violin,cello]);
+  assert.deepEqual(editor.snapshot().layouts,[full,savedViolin,cello]);
   await editor.apply([{type:'remove-layout',layoutId:'full-score'}],4);
   assert.equal(scoreLayoutView(editor.snapshot()).layout.page,undefined);
   await assert.rejects(editor.apply([set({...violin,partIds:[]})],5));
@@ -50,8 +51,8 @@ test('portable part XML includes selected music and standard breaks; full export
   assert.equal(standard.getElementsByTagName('page-width')[0]!.textContent,'1703');
   assert.equal(standard.getElementsByTagName('print')[0]!.getAttribute('page-number'),'ii');
   assert.equal(standard.getElementsByTagName('print')[1]!.getAttribute('new-page'),'yes');
-  assert.deepEqual(importPortableScore(importScoreDocument(whole)).layouts,[violin]);
-  assert.deepEqual(importPortableScore(importScoreDocument(part)).layouts,[violin]);
+  assert.deepEqual(importPortableScore(importScoreDocument(whole)).layouts,[savedViolin]);
+  assert.deepEqual(importPortableScore(importScoreDocument(part)).layouts,[savedViolin]);
   const doc=parseMusicXml(whole);
   doc.getElementsByTagName('miscellaneous-field')[0]!.textContent='{broken';
   const recovered=importPortableScore(importScoreDocument(serializeMusicXml(doc)));
@@ -166,7 +167,7 @@ test('coincident breaks share one visible measure and restore the original local
   assert.equal(secondBar.getElementsByTagName('print')[0]!.getAttribute('new-page'),'yes');
   assert.equal(prints[0]!.getElementsByTagName('page-width')[0]!.textContent,document.getElementsByTagName('page-width')[0]!.textContent);
   const restored=importPortableScore(importScoreDocument(xml));
-  assert.deepEqual(restored.layouts,[saved]);
+  assert.deepEqual(restored.layouts,editor.snapshot().layouts);
   const baseline=parseMusicXml(scoreOwnerView(restored).xml);
   assert.equal(baseline.getElementsByTagName('print').length,1);
   assert.equal(baseline.getElementsByTagName('page-width')[0]!.textContent,'1150');
@@ -543,7 +544,7 @@ test('portable named layouts keep zero-length and sounding pages attached throug
     }
   }
   const opened=reopenPrintLayout(whole,'mxl');
-  assert.deepEqual(opened.layouts,[explicit,native]);
+  assert.deepEqual(opened.layouts,owner.layouts);
   assert.ok(parseMusicXml(scoreOwnerView(opened).xml,true).documentElement!.isEqualNode(parseMusicXml(ownerBody,true).documentElement!));
   assert.equal(ownerBody,source.xml);
   assert.deepEqual(await exportScoreMidi(editor.snapshot()),midi);
@@ -570,7 +571,7 @@ test('repeated project source pages and authored references survive portable lay
     let portable=part;
     for (let cycle=0;cycle<2;cycle++) {
       const reopened=reopenPrintLayout(portable,format);
-      assert.deepEqual(reopened.layouts,[layout]);
+      assert.deepEqual(scoreLayoutView(reopened,layout.id).layout,layout);
       assert.deepEqual(writtenPages(scoreLayoutView(reopened,layout.id).xml),pages);
       portable=exportScoreOwnerXml(reopened,layout.id);
       assert.deepEqual(writtenPages(portable),pages);
@@ -578,7 +579,7 @@ test('repeated project source pages and authored references survive portable lay
     }
     const restored=reopenPrintLayout(fullXml,format);
     assert.ok(restored.version===3);
-    assert.deepEqual(restored.layouts,[layout]);
+    assert.deepEqual(restored.layouts,owner.layouts);
     assert.equal(restored.sources[0]!.document.xml,source.xml);
     assert.deepEqual(await exportScoreMidi(restored),originalMidi);
   }

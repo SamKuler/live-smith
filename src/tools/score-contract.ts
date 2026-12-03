@@ -22,6 +22,7 @@ export interface ToolScoreDraftSummary {
 export interface ToolScoreEditor {
   readonly element: HTMLElement;
   ready(): Promise<ToolScoreState>;
+  /** Send an entry's workspace.layouts[i].layout in set-layout to preserve its saved targets. */
   getState(): ToolScoreState;
   onStateChange(listener: (state: ToolScoreState) => void): () => void;
   getView(expectedRevision: number, options?: { sourceId?: string; layoutId?: string; pitchView?: ScorePitchView }): Promise<ScoreWorkspaceState['document']>;

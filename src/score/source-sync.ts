@@ -1,3 +1,4 @@
+import type { LayoutTimeChange } from './layout-time.js';
 import { soundTieSourceReader } from './playback-bindings.js';
 import { noteVelocityTargets } from './note-velocity.js';
 import type { PlaybackRoute } from './mixed-part-route.js';
@@ -82,7 +83,7 @@ export function sourceBackend<Source>(groupId: string, initial: Map<string, Sour
 }
 
 /** Apply each notation edit once and distribute its effects to the owning sources. */
-export function createSourceScoreTransaction(backends: SourceBackend[], defaults: ReadonlyMap<string, string>, meterProjections?:ScoreDocument['meterProjections'],pitchView?:ScorePitchView, groups:readonly ScorePerformanceGroup[] = [], review?:import('./review-comments.js').NativeReviewChange) {
+export function createSourceScoreTransaction(backends: SourceBackend[], defaults: ReadonlyMap<string, string>, meterProjections?:ScoreDocument['meterProjections'],pitchView?:ScorePitchView, groups:readonly ScorePerformanceGroup[] = [], review?:import('./review-comments.js').NativeReviewChange,layoutTime?:LayoutTimeChange) {
   const byGroup = new Map(backends.map(backend => [backend.groupId, backend]));
   const bindings = new Map(backends.flatMap(backend => [...backend.bindings]));
   const active = new Set(bindings.values());
@@ -256,6 +257,7 @@ export function createSourceScoreTransaction(backends: SourceBackend[], defaults
     },
     insertMeasures(document: Document, edit: InsertMeasures): InsertMeasuresEffect {
       const beforeIndex=indexMusicXml(document), timeline=measureTimeline(beforeIndex), drumTies=captureStructuralDrumTies(beforeIndex);
+      const layoutChanged=layoutTime?.(beforeIndex,timeline);
       const ids=new Map([...active].map((source,i)=>[source,String(i)]));
       const sourceBindings=()=>[...bindings].map(([noteId,source])=>({noteId,sourceId:ids.get(source)!}));
       const before=sourceSpans(sourceBindings(),beforeIndex);
@@ -268,7 +270,9 @@ export function createSourceScoreTransaction(backends: SourceBackend[], defaults
       const effect=insertScoreMeasures(document,edit,new Map([...bindings].map(([noteId,source])=>[noteId,ids.get(source)!]))), boundary=new Fraction(effect.boundaryBeat);
       for(const segment of effect.sourceSegments) { const source=bindings.get(segment.originalId);if(source)bindings.set(segment.noteId,source); }
       const afterIndex=indexMusicXml(document);
-      review?.time({scope:'score',at:boundary,delta:new Fraction(effect.durationBeats),position:effect.cursor},beforeIndex,afterIndex,effect.sourceSegments);
+      const change:TimeChange={scope:'score',at:boundary,delta:new Fraction(effect.durationBeats),position:effect.cursor};
+      review?.time(change,beforeIndex,afterIndex,effect.sourceSegments);
+      layoutChanged?.(change,afterIndex,true);
       finishGeneratedTies(afterIndex,drumTies(afterIndex,effect.sourceSegments),groups);
       const after=sourceSpans(sourceBindings(),afterIndex);
       for(const source of active) {
@@ -293,6 +297,7 @@ export function createSourceScoreTransaction(backends: SourceBackend[], defaults
       };
       const previous=capture(before,clock), drumTies=captureStructuralDrumTies(before);
       const meters=change.scope==='score'&&meterProjections?.length?projectedMeterMaps(serializeMusicXml(document)):undefined;
+      const layoutChanged=change.scope==='voice'?undefined:layoutTime?.(before,clock);
       const segments=mapScoreTime(document,change);
       if(meters)for(const projection of meterProjections!){
         const authored=new Set(meters.get(projection.partId)?.map(value=>JSON.stringify(value)));
@@ -301,6 +306,7 @@ export function createSourceScoreTransaction(backends: SourceBackend[], defaults
       for(const segment of segments){const source=bindings.get(segment.originalId);if(source)bindings.set(segment.noteId,source);}
       const after=reconcile(document);prune();sustainIdentity=undefined;
       review?.time(change,before,after,segments);
+      layoutChanged?.(change,after,false);
       finishGeneratedTies(after,drumTies(after,segments),groups);
       for(const [source,current] of capture(after,measureTimeline(after))){
         const old=previous.get(source)!;

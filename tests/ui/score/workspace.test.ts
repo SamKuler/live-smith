@@ -2761,8 +2761,8 @@ test('part layout form shares notes with the full score and commits its page and
   const edited = h.editor.snapshot().layouts![0]!;
   assert.equal(h.editor.snapshot().revision, 2); assert.equal(edited.name, 'Solo cello');
   assert.equal(edited.page?.orientation, 'landscape'); assert.equal(edited.page?.margins.left, 21);
-  assert.deepEqual(edited.multiMeasureRests,{splitBefore:[{partId:'lower',measureIndex:1}]});
-  assert.deepEqual(edited.breaks, [{ partId: 'lower', measureIndex: 1, kind: 'page' }]);
+  assert.deepEqual(edited.multiMeasureRests, { splitBefore: [{ target: { kind: 'native', partId: 'lower', at: '4' } }] });
+  assert.deepEqual(edited.breaks, [{ target: { kind: 'native', partId: 'lower', at: '4' }, kind: 'page' }]);
   h.control('Page view').click(); await h.view.whenIdle(); assert.equal(h.decoration().pageView, true);
   h.control('Undo').click(); await h.view.whenIdle(); assert.deepEqual(h.editor.snapshot().layouts, [saved]);
   await h.clickNote(b!); change(h, 'pitch', 'G');

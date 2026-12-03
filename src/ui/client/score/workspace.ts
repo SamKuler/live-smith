@@ -8,11 +8,11 @@ import { readScoreDocumentInfo } from '../../../score/document-info.js';
 import { percussionAt, percussionAtNote } from '../../../score/percussion-position.js';
 import { createPercussionFields } from './percussion-input.js';
 import { createLayoutProperties } from './layout-properties.js';
-import { FULL_SCORE_LAYOUT_ID, namedScoreLayout } from '../../../score/layouts.js';
+import { FULL_SCORE_LAYOUT_ID, namedScoreLayout, printScoreLayout } from '../../../score/layouts.js';
 import { hasAnnotationContent } from '../../../score/annotation-types.js';
 import { wordKey, layoutWordLookup } from '../../../score/layout-words.js';
 import { layoutXml, projectScoreLayout } from '../../../score/layout-xml.js';
-import type { HiddenLayoutWord, ScoreLayoutWord, ScoreLayoutEdit, ScorePitchView } from '../../../score/types.js';
+import type { HiddenLayoutWord, ScoreLayoutWord, ScoreLayoutEdit, ScoreLayoutRead, ScorePitchView } from '../../../score/types.js';
 import { sectionMarkId,sectionDirectionId } from '../../../score/section-mark.js';
 import { markedTuplets, tupletEntryGrid, type ScoreTupletGroup } from '../../../score/rhythm-tuplets.js';
 import { beamSelection } from '../../../score/manual-beaming.js';
@@ -509,8 +509,12 @@ export function createScoreWorkspace(options: {
   }
   let documentInfoForm: ReturnType<typeof createDocumentInfoProperties> | undefined;
   let layoutForm: ReturnType<typeof createLayoutProperties> | undefined;
+  function layoutRead(snapshot: ScoreWorkspaceState, id = layoutId) {
+    return snapshot.layouts?.find(item => item.layout.id === id);
+  }
   function layoutDocument(snapshot: ScoreWorkspaceState, id = layoutId) {
-    return projectScoreLayout(snapshot.document, snapshot.layouts, id);
+    const item = layoutRead(snapshot, id);
+    return projectScoreLayout(snapshot.document, item ? [printScoreLayout(item)] : undefined, id);
   }
   let state: ScoreWorkspaceState = { ...owner, document: layoutDocument(owner) }, indexed = indexScoreView(state.document, true), index = indexed.view;
   let selection: ViewSelection = { kind: 'notes', ids: new Set() };
@@ -1675,7 +1679,7 @@ export function createScoreWorkspace(options: {
   }
   function wordVisibilityAction(ref: ScoreLayoutWord, restore: boolean) {
     const revision = state.document.revision, generation = viewGeneration, intent = symbolIntent;
-    const layout = namedScoreLayout(owner.layouts,layoutId);
+    const layout = layoutRead(owner)?.layout ?? namedScoreLayout(undefined, layoutId);
     const origin = symbolMenuOrigin ? scoreMenu.button : canvas.element;
     return () => {
       if (disposed || readOnly || busy || historyPending || intent !== symbolIntent || generation !== viewGeneration
@@ -1727,26 +1731,38 @@ export function createScoreWorkspace(options: {
     closeContextDrafts(); stopEntry();
     const revision = owner.document.revision, view = viewGeneration;
     const parts = indexScoreView(owner.document, fullProject()).view.parts;
-    const layout = creating ? { id: 'layout-' + window.crypto.randomUUID(), name: '', ...(referencePart() ? { partIds: [referencePart()!] } : {}) } : namedScoreLayout(owner.layouts, layoutId);
+    const item: ScoreLayoutRead = (creating ? undefined : layoutRead(owner)) ?? {
+      layout: creating ? { id: 'layout-' + window.crypto.randomUUID(), name: '', ...(referencePart() ? { partIds: [referencePart()!] } : {}) }
+        : namedScoreLayout(undefined, layoutId),
+      positions: { breaks: [], splitBefore: [] },
+    };
+    const { layout } = item;
     let form: ReturnType<typeof createLayoutProperties>;
     const cancel = () => { if (layoutForm !== form) return; closeLayout(); render(); scoreMenu.button.focus({ preventScroll: true }); };
     const submit = (edits: readonly ScoreLayoutEdit[]) => {
       if (disposed || layoutForm !== form || view !== viewGeneration || revision !== owner.document.revision || selectedSource || busy || readOnly) return;
+      let receiptRevision: number | undefined;
       void run(async () => {
         const { edit: _feedback, ...next } = await submitEdits(edits, revision);
+        receiptRevision = next.document.revision;
         return next;
       }).then(accepted => {
-        if (!accepted || disposed || selectedSource || owner.document.revision !== revision + 1 || creating && view !== viewGeneration) return;
+        if (!accepted || disposed || selectedSource || owner.document.revision !== receiptRevision) return;
+        const viewChanged = view !== viewGeneration;
+        if (receiptRevision === revision) {
+          if (viewChanged || layoutForm !== form) return;
+        } else if (receiptRevision !== revision + 1 || (creating && viewChanged) || (layoutForm && layoutForm !== form)) return;
         if (layoutForm === form) closeLayout();
-        if (creating && owner.layouts?.some(item => item.id === layout.id)) selectLayout(layout.id);
+        if (creating && layoutRead(owner, layout.id)) selectLayout(layout.id);
         if (document.activeElement === document.body) scoreMenu.button.focus({ preventScroll: true });
         render();
       });
     };
     try {
-      const { page: _page, ...documentLayout } = layout;
-      const targets = creating ? [] : [namedScoreLayout(owner.layouts), ...(owner.layouts ?? []).filter(item => item.id !== FULL_SCORE_LAYOUT_ID)];
-      form = createLayoutProperties({ layout, parts, xml: layoutXml(owner.document.xml, documentLayout), creating, targets,
+      const { page: _page, ...documentLayout } = printScoreLayout(item);
+      const targets = creating ? [] : [layoutRead(owner, FULL_SCORE_LAYOUT_ID)?.layout ?? namedScoreLayout(undefined),
+        ...(owner.layouts ?? []).map(item => item.layout).filter(layout => layout.id !== FULL_SCORE_LAYOUT_ID)];
+      form = createLayoutProperties({ item, parts, xml: layoutXml(owner.document.xml, documentLayout), creating, targets,
         onApply: submit, onCancel: cancel,
         onRemove: () => submit([{ type: 'remove-layout', layoutId: layout.id }]),
       });
@@ -2021,7 +2037,7 @@ export function createScoreWorkspace(options: {
         if (!current || !recovery && (!edit || receipt.document.revision !== revision + 1)) return receipt;
         const canonical = indexScoreView(receipt.document, true), position = firstWritablePosition(canonical, form.id);
         if (!position) { if (recovery) refreshAddPartFields(form); return receipt; }
-        const members = owner.layouts?.find(layout => layout.id === layoutId)?.partIds;
+        const members = layoutRead(owner)?.layout.partIds;
         if (!source && members && !members.includes(form.id)) { layoutId = FULL_SCORE_LAYOUT_ID; options.onLayoutChange?.(); }
         completed = receipt.document; closeAddPart();
         return {...receipt, edit: edit ?? {selection:[], cursor:position}};
@@ -2047,7 +2063,7 @@ export function createScoreWorkspace(options: {
     })()) ?? (index.parts.length === 1 ? index.parts[0]!.id : undefined);
     closeContextDrafts();
     stopEntry(); partRevision = state.document.revision;
-    partForm = createPartProperties({ parts: index.parts, allowReorder: !fullProject() && (selectedSource !== undefined || !owner.layouts?.find(layout => layout.id === layoutId)?.partIds), ...(target && index.parts.some(part => part.id === target) ? { selected: target } : {}),
+    partForm = createPartProperties({ parts: index.parts, allowReorder: !fullProject() && (selectedSource !== undefined || !layoutRead(owner)?.layout.partIds), ...(target && index.parts.some(part => part.id === target) ? { selected: target } : {}),
       onSubmit: submitParts, onCancel: () => { closeParts(); render(); canvas.element.focus({ preventScroll: true }); },
       onReload: id => { closeParts(); openParts(id && index.parts.some(part => part.id === id) ? id : ''); partForm?.focus(); },
     });
@@ -2230,7 +2246,7 @@ export function createScoreWorkspace(options: {
     readOnly = hostReadOnly || pendingView !== undefined;
   }
   function setEditingView(nextOwner: ScoreWorkspaceState, id: string | undefined, nextLayout = id ? FULL_SCORE_LAYOUT_ID : layoutId) {
-    if (nextLayout !== FULL_SCORE_LAYOUT_ID && !nextOwner.layouts?.some(layout => layout.id === nextLayout)) nextLayout = FULL_SCORE_LAYOUT_ID;
+    if (nextLayout !== FULL_SCORE_LAYOUT_ID && !layoutRead(nextOwner, nextLayout)) nextLayout = FULL_SCORE_LAYOUT_ID;
     const sourceChanged = editingView(nextOwner, id) !== editingView(owner, selectedSource);
     const changed = sourceChanged || nextLayout !== layoutId;
     owner = nextOwner;

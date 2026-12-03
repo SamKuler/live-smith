@@ -1,11 +1,15 @@
+import { uiMessage } from '../i18n/ui-message.js';
+import { partLabelMessage } from './position-label.js';
+import Fraction from 'fraction.js';
+import { layoutTargetKey } from './layout-position.js';
 import { yieldToHost } from '../runtime/host.js';
 import { indexMusicXml } from './index.js';
 import { FULL_SCORE_LAYOUT_ID } from './layouts.js';
 import { layoutWordLookup, wordKey } from './layout-words.js';
-import type { ScoreLayoutDiffMeasure, ScoreLayoutDiffPart, ScoreLayoutDiffSide, ScoreLayoutDiffValue, ScoreNotationDiffRow } from './notation-version-diff.js';
+import type { ScoreLayoutDiffPosition, ScoreLayoutDiffMeasure, ScoreLayoutDiffPart, ScoreLayoutDiffSide, ScoreLayoutDiffValue, ScoreNotationDiffRow } from './notation-version-diff.js';
 import { projectNotation } from './project-notation.js';
-import { initialSourceOccurrenceId, type ScoreOwnerDocument } from './project.js';
-import { ScoreError, type ScoreLayout, type ScoreLayoutMeasureRef, type ScoreLayoutWord, type ScorePageSettings } from './types.js';
+import { scoreLayoutResolver, initialSourceOccurrenceId, type ScoreOwnerDocument } from './project.js';
+import { type StoredScoreLayout, type ScoreLayoutTarget, type ScoreLayoutMeasureRef, type ScoreLayoutWord, type ScorePageSettings } from './types.js';
 import { nativeDiffAddress, pairVersionDiffSources, type VersionDiffSourceIndex } from './version-diff-sources.js';
 import { parseMusicXml } from './xml.js';
 
@@ -35,22 +39,12 @@ function layoutScoreIndex(owner: ScoreOwnerDocument, sources: SourceIndexes) {
     const display = projection.displayId(firstOccurrence.id, id);
     if (display && parts.has(display)) { nativeParts.set(display, id); displayParts.set(id, display); }
   }
-  function nativeBoundary(mark: ScoreLayoutMeasureRef): string | undefined {
-    if (!projection) return boundaryKey(mark);
-    if (!firstOccurrence) return;
-    const partId = nativeParts.get(mark.partId);
-    if (!partId) return;
-    try {
-      const original = projection.measures.originalPosition({ ...mark, offset: '0' });
-      const local = projection.measures.local(original.partId, original.measureIndex);
-      const window = local.window;
-      if (local.occurrence !== firstOccurrence.id || original.offset !== '0' ||
-          window && (!window.offset.equals(0) || window.traversal !== 0)) return;
-      const display = projection.measures.display(firstOccurrence.id, mark.partId, local.index, '0', window?.traversal, false);
-      if (display?.measureIndex === mark.measureIndex && display.offset === '0')
-        return boundaryKey({ partId, measureIndex: local.index });
-    } catch (error) {
-      if (!(error instanceof ScoreError) || error.code !== 'invalid-edit') throw error;
+  const resolver=scoreLayoutResolver(owner,projection);
+  function nativeBoundary({target}:AuthorRow):string|undefined {
+    if (target.kind==='native') return layoutTargetKey(target);
+    if (target.kind==='occurrence' && target.occurrenceId===firstOccurrence?.id && !target.visit && !target.writtenPass) {
+      const {occurrenceId:_,kind:_kind,...point}=target;
+      return layoutTargetKey({...point,kind:'native'});
     }
   }
   function part(id: string): ScoreLayoutDiffPart | undefined {
@@ -71,11 +65,12 @@ function layoutScoreIndex(owner: ScoreOwnerDocument, sources: SourceIndexes) {
         repeatedMeasureNumber: entry.part.measures.some((measure, index) => index !== ref.measureIndex && measure.number === measureNumber) };
     },
     nativePart(id: string) { return projection ? nativeParts.get(id) : id; },
-    nativeBoundary,
+    nativeBoundary, resolver,partLabel:(id:string)=>partLabelMessage(score.parts,id),
   };
 }
 
-function boundaryKey(measure: ScoreLayoutMeasureRef) { return JSON.stringify([measure.partId, measure.measureIndex]); }
+type AuthorRow={target:ScoreLayoutTarget};
+const boundaryKey=(row:AuthorRow)=>layoutTargetKey(row.target);
 
 function layoutWordReader(sources: SourceIndexes) {
   const readers = new Map<string | undefined, ReturnType<typeof layoutWordLookup>>();
@@ -153,7 +148,7 @@ function pageField<Field extends typeof SCORE_LAYOUT_PAGE_DIFF_FIELDS[number]>(
 
 type LayoutRow = Extract<ScoreNotationDiffRow, { category: 'layout' }>;
 type Boundary = NonNullable<ScoreLayoutDiffSide['target']['boundary']>;
-const breakMode = (layout: ScoreLayout) => layout.breaks === undefined ? 'inherited' : 'custom';
+const breakMode = (layout: StoredScoreLayout) => layout.breaks === undefined ? 'inherited' : 'custom';
 
 export async function compareScoreLayouts(
   before: ScoreOwnerDocument, after: ScoreOwnerDocument, beforeSources: SourceIndexes, afterSources: SourceIndexes,
@@ -163,13 +158,13 @@ export async function compareScoreLayouts(
   const old = entries(before), next = entries(after);
   const oldOrder = new Map(old.map((layout, index) => [layout.id, index]));
   const nextOrder = new Map(next.map((layout, index) => [layout.id, index]));
-  const names = (layouts: ScoreLayout[]) => {
+  const names = (layouts: StoredScoreLayout[]) => {
     const counts = new Map<string, number>();
     for (const layout of layouts) counts.set(layout.name, (counts.get(layout.name) ?? 0) + 1);
     return counts;
   };
   const oldNames = names(old), nextNames = names(next);
-  const indexed = (layout: ScoreLayout) => !!(layout.partIds?.length || layout.breaks?.length || layout.multiMeasureRests?.splitBefore.length);
+  const indexed = (layout: StoredScoreLayout) => !!(layout.partIds?.length || layout.breaks?.length || layout.multiMeasureRests?.splitBefore.length);
   const needScoreIndex = old.some(layout => nextOrder.has(layout.id) && indexed(layout)) || next.some(layout => oldOrder.has(layout.id) && indexed(layout));
   await yieldToHost(signal);
   const aScore = needScoreIndex ? layoutScoreIndex(before, beforeSources) : undefined;
@@ -188,7 +183,7 @@ export async function compareScoreLayouts(
     function emit(kind: LayoutDiffChange['kind'], present: () => LayoutRow) {
       count({ group: 3, kind, layoutIndex, fieldIndex: fieldIndex++, present });
     }
-    function side(layout: ScoreLayout, baseline: boolean, boundary?: Boundary): ScoreLayoutDiffSide {
+    function side(layout: StoredScoreLayout, baseline: boolean, boundary?: Boundary): ScoreLayoutDiffSide {
       return { target: { kind: 'layout', layoutId: layout.id, ...(boundary ? { boundary } : {}) },
         layoutIndex: (baseline ? oldOrder : nextOrder).get(layout.id)!, name: layout.name, repeatedName: (baseline ? oldNames : nextNames).get(layout.name)! > 1 };
     }
@@ -236,24 +231,37 @@ export async function compareScoreLayouts(
     if (breakMode(a) !== breakMode(b)) modify('break-mode', () => breakMode(a), () => breakMode(b));
     const boundaryAlignment = {
       sharedAddressDomain,
-      nativeKey: calibrate ? (ref: ScoreLayoutMeasureRef, baseline: boolean) => (baseline ? aScore : bScore)!.nativeBoundary(ref) : undefined,
+      nativeKey: calibrate ? (ref: AuthorRow, baseline: boolean) => (baseline ? aScore : bScore)!.nativeBoundary(ref) : undefined,
     };
-    function orderedBoundaries<T extends ScoreLayoutMeasureRef>(pairs: { before?: T | undefined; after?: T | undefined }[]) {
-      const partOrder = (pair: typeof pairs[number]) => pair.after ? bScore!.partIndex(pair.after.partId) : aScore!.partIndex(pair.before!.partId);
-      return pairs.sort((a, b) => {
-        const left = a.after ?? a.before!, right = b.after ?? b.before!;
-        return partOrder(a) - partOrder(b) || left.measureIndex - right.measureIndex || left.partId.localeCompare(right.partId);
-      });
+    function located(row:AuthorRow,baseline:boolean) {
+      const score=(baseline?aScore:bScore)!, p=score.resolver.locate(row.target);
+      const members=(baseline?a:b)!.partIds;
+      const measure=p.measureIndex===undefined || members && !members.includes(p.partId) ? undefined : score.measure({partId:p.partId,measureIndex:p.measureIndex});
+      return {partIndex:score.partIndex(p.partId),measure,positionLabel:uiMessage('{part} · {position}',{part:score.partLabel(p.partId),position:p.positionLabel})};
     }
-    const boundary = (kind: Boundary['kind'], mark: ScoreLayoutMeasureRef | undefined): Boundary | undefined =>
-      mark ? { kind, partId: mark.partId, measureIndex: mark.measureIndex } : undefined;
+    function orderedBoundaries<T extends AuthorRow>(pairs: { before?: T | undefined; after?: T | undefined }[]) {
+      return pairs.map(pair=>{
+        const row=pair.after??pair.before!, rank=located(row,!pair.after);
+        return {pair,part:rank.partIndex,index:rank.measure?.measureIndex??Infinity,at:new Fraction(row.target.at)};
+      }).sort((a,b)=>a.part-b.part || a.index-b.index || a.at.compare(b.at)).map(item=>item.pair);
+    }
+    function position(own:AuthorRow|undefined,other:AuthorRow|undefined,baseline:boolean):ScoreLayoutDiffPosition {
+      const row=own??other!, index=(baseline?aScore:bScore)!;
+      if (!own && !index.resolver.partFor(row.target)) return {positionLabel:located(row,!baseline).positionLabel};
+      const p=located(row,baseline);
+      return p.measure ? {measure:p.measure} : {positionLabel:p.positionLabel};
+    }
+    function boundary(kind:Boundary['kind'],row:AuthorRow|undefined,baseline:boolean):Boundary|undefined {
+      const m=row && located(row,baseline).measure;
+      return m && {kind,partId:m.partId,measureIndex:m.measureIndex};
+    }
     for (const [index, record] of orderedBoundaries(await pairAddresses(a.breaks ?? [], b.breaks ?? [], boundaryKey, signal, boundaryAlignment)).entries()) {
       if (index % 256 === 0) await yieldToHost(signal);
       const { before, after } = record;
       if (before?.kind === after?.kind) continue;
-      modify('break', () => ({ measure: before ? aScore!.measure(before)! : bScore!.measure(after!)!, kind: before?.kind ?? null }),
-        () => ({ measure: after ? bScore!.measure(after)! : aScore!.measure(before!)!, kind: after?.kind ?? null }),
-        boundary('break', before), boundary('break', after));
+      modify('break', () => ({ ...position(before,after,true), kind: before?.kind ?? null }),
+        () => ({ ...position(after,before,false), kind: after?.kind ?? null }),
+        boundary('break', before,true), boundary('break', after,false));
     }
     if (!!a.multiMeasureRests !== !!b.multiMeasureRests) modify('multi-measure-rests', () => !!a.multiMeasureRests, () => !!b.multiMeasureRests);
     const splits = await pairAddresses(a.multiMeasureRests?.splitBefore ?? [], b.multiMeasureRests?.splitBefore ?? [], boundaryKey, signal, boundaryAlignment);
@@ -261,9 +269,9 @@ export async function compareScoreLayouts(
       if (index % 256 === 0) await yieldToHost(signal);
       const { before, after } = record;
       if (before && after) continue;
-      modify('rest-split', () => ({ measure: before ? aScore!.measure(before)! : bScore!.measure(after!)!, split: !!before }),
-        () => ({ measure: after ? bScore!.measure(after)! : aScore!.measure(before!)!, split: !!after }),
-        boundary('rest-split', before), boundary('rest-split', after));
+      modify('rest-split', () => ({ ...position(before,after,true), split: !!before }),
+        () => ({ ...position(after,before,false), split: !!after }),
+        boundary('rest-split', before,true), boundary('rest-split', after,false));
     }
     const afterHidden = new Map((b.hiddenWords ?? []).map(word => [wordKey(word), word]));
     const sourceWord = (indexes: SourceIndexes, key: string | undefined) => {

@@ -1,3 +1,4 @@
+import { projectLayoutResolver } from './project-layout-position.js';
 import { writeProjectDocumentInfo } from './document-info.js';
 import { croppedPitchContext, type SustainPitchContext } from './layout-pitch-interval.js';
 import { projectPitchView, projectDeclarationDocument, nativePitchView, type ProjectPitchContext } from './layout-pitch.js';
@@ -278,7 +279,7 @@ export function projectNotation(owner: ScoreProjectV3, requested?: ScorePitchVie
         partModes.set(copy.getAttribute('id')!,nativePitchView(source.root));
         const nativePart = element.getAttribute('id')!;
         const channelSource = {measures:source.index.measures.filter(m => m.partId === nativePart), clock:source.clock, boundChannel:source.boundChannels.get(nativePart)};
-        const part: PlacedPart = { address, channelSource, occurrence: occurrence.id, element: copy, measures: index.measures.filter(m => m.partId === element.getAttribute('id')), clock, at: rational(occurrence.at ?? '0'), ...(window ? { window: { positions:window.positions, sourceClock:source.clock } } : {}), ...(playbackSpan ? { playbackSpan } : {}) };
+        const part: PlacedPart = { address, channelSource, visit: occurrence, element: copy, measures: index.measures.filter(m => m.partId === element.getAttribute('id')), clock, at: rational(occurrence.at ?? '0'), ...(window ? { window: { positions:window.positions, spaces:window.spaces, slices:window.slices, sourceClock:source.clock } } : {}), ...(playbackSpan ? { playbackSpan } : {}) };
         if (globalFine) {
           const original=timing(source.index,source.clock);
           if (original.fine?.shift) {
@@ -578,6 +579,14 @@ export function projectNotation(owner: ScoreProjectV3, requested?: ScorePitchVie
     ...(generatedSymbolIds.length ? { generatedSymbolIds } : {}),
     ...(Object.keys(references).length ? { sourceFingerings: references } : {}), ...(diagnostics.length ? { diagnostics } : {}) };
   let clock: MeasureTimeline | undefined;
+  let boundaries:ReturnType<typeof projectLayoutResolver>|undefined;
+  function layoutResolver() {
+    clock ??= bars?.after ?? measureTimeline(indexMusicXml(xml));
+    return boundaries ??= projectLayoutResolver(clock,bars?.origins,placed,id=>{
+      const source=inputs.get(id)!, native=source.nativeIndex().index;
+      return {written:source.clock,native:native===source.index?source.clock:measureTimeline(native),runs:readPlayback(()=>timing(source.index,source.clock).runs)??[]};
+    });
+  }
   function writtenTarget(target: ScoreTransformTarget): ScoreTransformTarget {
     if (!('sharedAt' in target)) return target;
     clock ??= measureTimeline(indexMusicXml(xml));
@@ -624,7 +633,7 @@ export function projectNotation(owner: ScoreProjectV3, requested?: ScorePitchVie
     const placements=visits.filter(visit=>visit.sourceId===sourceId);
     return placements.length===1 && !visitSourceWindow(placements[0]!) && !placements[0]!.playLength;
   }
-  return { view, pitchContext, sources, visits, wholeSourceVisit, displayNoteAt, visibleSustainStart(node:ProjectNode) {return visibleStarts.get(visitSustain(node));}, timing:owner.timing, timingGlyphs, entrySpan, sourceNativeIndex(sourceId:string) { return inputs.get(sourceId)!.nativeIndex(); }, sourceClock(sourceId:string) { return inputs.get(sourceId)!.clock; }, sourceDeclarations(sourceId:string,mode?:ScorePitchView,id?:string) {
+  return { view, layoutResolver, pitchContext, sources, visits, wholeSourceVisit, displayNoteAt, visibleSustainStart(node:ProjectNode) {return visibleStarts.get(visitSustain(node));}, timing:owner.timing, timingGlyphs, entrySpan, sourceNativeIndex(sourceId:string) { return inputs.get(sourceId)!.nativeIndex(); }, sourceClock(sourceId:string) { return inputs.get(sourceId)!.clock; }, sourceDeclarations(sourceId:string,mode?:ScorePitchView,id?:string) {
     const source=inputs.get(sourceId)!;
     if (!mode || mode===nativePitchView(source.root)) return source.index.declarations;
     return indexMusicXml(projectDeclarationDocument(source.document.xml,mode,id)).declarations;

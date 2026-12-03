@@ -1,8 +1,17 @@
+import { acceptScoreLayout } from './layouts.js';
+import { lazyLayoutResolver, nativeLayoutResolver } from './layout-position.js';
+import { measureTimeline } from './measure-timeline.js';
+import { indexMusicXml } from './index.js';
 import type { RestStyleBaseline } from './layout-rests.js';
 import { XMLSerializer, type Element, type Text } from '@xmldom/xmldom';
-import { layoutBreakMeasures, printPageFields } from './layout-xml.js';
+import { layoutBreakMeasures, printPageFields, printedLayoutBreaks } from './layout-xml.js';
 import type { ScoreLayout } from './types.js';
 import { child, childElements, parseMusicXml, replaceText, directText, serializeMusicXml } from './xml.js';
+
+export function standaloneLayout(root:Element,{hiddenWords:_,...layout}:ScoreLayout) {
+  const resolver=lazyLayoutResolver(()=>nativeLayoutResolver(measureTimeline(indexMusicXml(root.ownerDocument!))));
+  return acceptScoreLayout({...layout,...(layout.breaks && {breaks:printedLayoutBreaks(root)})},undefined,resolver);
+}
 
 /** Only engraving fields overwritten by a full-score export need a portable baseline. */
 interface PrintBaseline {

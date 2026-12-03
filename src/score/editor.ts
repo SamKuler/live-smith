@@ -1,3 +1,4 @@
+import { projectLayoutTime } from './layout-time.js';
 import { reviewProjection, applyReviewComments, nativeReviewChanges, reviewAnchorIdentity } from './review-comments.js';
 import { isReviewCommentEdit } from './types.js';
 import type { InstrumentDefinitions } from './instrument-definition.js';
@@ -32,7 +33,7 @@ import type { ScorePasteCue } from './clipboard-cue.js';
 import { prepareScoreClipboard } from './clipboard-fragment.js';
 import type { ClipboardLaneMapping } from './clipboard-paste.js';
 import { applyLeafScoreEdits, cutLeafScoreClipboard, pasteLeafScoreClipboard } from './leaf-transaction.js';
-import { projectReviewReferences, arrangeScore, appendScoreSource, projectFromLeaf, type AppendScoreSourceOptions, projectSource, scoreOwnerView, scoreLayoutContext, snapshotScoreOwner, type ScoreOwnerDocument, type ScoreProjectV3 } from './project.js';
+import { scoreLayoutReads, scoreLayoutResolver, projectReviewReferences, arrangeScore, appendScoreSource, projectFromLeaf, type AppendScoreSourceOptions, projectSource, scoreOwnerView, scoreLayoutContext, snapshotScoreOwner, type ScoreOwnerDocument, type ScoreProjectV3 } from './project.js';
 import { isLayoutEdit, isArrangementEdit, ScoreError, PitchViewError, type ScoreDocument, type ScoreDocumentView, type ScoreEdit, type ScoreOwnerEdit, type ScoreEditFeedback, type ScoreEditResult, type ScorePasteTarget, type ScoreStructureEdit } from './types.js';
 
 type SavePartEdit = (document: ScoreOwnerDocument, accept: () => void, feedback: Partial<ScoreEditFeedback>) => Promise<void>;
@@ -199,7 +200,7 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
     if(candidate.version===3 && candidate.reviewComments && 'sourceNode' in candidateView && (score.version!==3||score.sources!==candidate.sources))
       Object.assign(candidate,projectReviewReferences(candidate,candidateView));
     if (candidate.version===3 && candidate.layouts && 'sourceNode' in candidateView) {
-      const layouts=pruneLayouts(candidate.layouts,layoutPartMeasures(parseMusicXml(candidateView.view.xml,true).documentElement!),layoutWordLookup(candidateView));
+      const layouts=pruneLayouts(candidate.layouts,layoutPartMeasures(parseMusicXml(candidateView.view.xml,true).documentElement!),layoutWordLookup(candidateView),t=>candidateView.layoutResolver().partFor(t));
       if (layouts.length) candidate.layouts=layouts;
       else delete candidate.layouts;
     }
@@ -238,10 +239,10 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
     return nativeReviewChanges(comments);
   }
   async function edit<Result extends ScoreEditResult>(old: ScoreDocument, result: Result, revision: number, work: ScoreEditorWork,
-    options: { alwaysChanged?: true; save?: SavePartEdit; reviews?:ReturnType<typeof nativeReviewChanges> } = {}) {
+    options: { alwaysChanged?: true; save?: SavePartEdit; reviews?:ReturnType<typeof nativeReviewChanges>; layoutTime?:ReturnType<typeof projectLayoutTime> } = {}) {
     const { document: _leaf, ...feedback } = result;
     const changed = options.alwaysChanged || !isDeepStrictEqual(comparable(old), comparable(result.document));
-    const music = changed ? score.version === 3 ? { ...score, sources: score.sources.map(source =>
+    const music = changed ? score.version === 3 ? { ...score,...(options.layoutTime && {layouts:options.layoutTime.layouts}), sources: score.sources.map(source =>
       source.id === work.sourceId ? { ...source, document: result.document } : source) } : result.document : score;
     const candidate=musicCandidate(music,options.reviews?.comments??result.document.reviewComments);
     if (candidate!==score) {
@@ -312,7 +313,7 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
       if (work.sourceId!==undefined || commands.length!==layoutEdits.length) throw new ScoreError('invalid-edit','Edit layouts together in a separate score transaction.');
       const body=parseMusicXml(prepared.view.xml,true);
       const words=layoutWordLookup('sourceNode' in prepared ? prepared : ()=>indexMusicXml(body));
-      const layouts=editLayouts(score.layouts,layoutEdits,layoutPartMeasures(body.documentElement!),words);
+      const layouts=editLayouts(score.layouts,layoutEdits,layoutPartMeasures(body.documentElement!),words,scoreLayoutResolver(score,'sourceNode' in prepared?prepared:undefined));
       if (!isDeepStrictEqual(layouts,score.layouts??[])) {
         const {layouts:_old,...owner}=score;
         await commit({...owner,...(layouts.length?{layouts}:{})},revision,work);
@@ -333,7 +334,7 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
       return { document: snapshot(), selection: [], ...(timingEvent ? {projectTimingSelection:timingEvent.id}:{}), ...(selected ? { annotationSelection:sectionMarkId(selected) } : {}) };
     }
     const notation = commands.filter(edit => !isReviewCommentEdit(edit) && edit.type !== 'set-document-info' && !isArrangementEdit(edit) && !isLayoutEdit(edit));
-    const reviews = reviewSourceChanges();
+    const reviews = reviewSourceChanges(), layoutTime=score.version===3 ? projectLayoutTime(score):undefined;
     if (score.version === 3 && work.sourceId === undefined && 'resolve' in prepared) {
       if (!commands.length) return { document: snapshot(), selection: [] };
       const projected = notation.map(edit => {
@@ -348,7 +349,7 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
       const routed = routeProjectEdits(projection, projected, pitchView, sourceId => {
         let source = leaves.get(sourceId);
         if (!source) {
-          source = projectEditSource(documents.get(sourceId)!, pitchView, () => projection.sourceNativeIndex(sourceId).index,reviews?.forSource(sourceId));
+          source = projectEditSource(documents.get(sourceId)!, pitchView, () => projection.sourceNativeIndex(sourceId).index,reviews?.forSource(sourceId),layoutTime?.forSource(sourceId));
           leaves.set(sourceId, source);
         }
         return source;
@@ -363,7 +364,7 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
         return { ...source, document: result.document };
       });
       let feedback:Partial<ScoreEditFeedback>;
-      const candidate=musicCandidate(changed?{...score,sources}:score,reviews?.comments);
+      const candidate=musicCandidate(changed?{...score,sources,...(layoutTime && {layouts:layoutTime.layouts})}:score,reviews?.comments);
       if (candidate!==score) {
         await commit(candidate,revision,work,{ inspect(view) {
           if ('resolve' in view) feedback=projectedFeedback(view,routed,leaves);
@@ -398,13 +399,13 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
       save = await work.preparePartEdit(partIds);
       assertWorkCurrent(work); current(revision);
     }
-    return edit(document, applyLeafScoreEdits(document, notation,work.pitchView,work.instrumentDefinitions,reviews?.forSource(work.sourceId)), revision, work, {...(save?{save}:{}),reviews});
+    return edit(document, applyLeafScoreEdits(document, notation,work.pitchView,work.instrumentDefinitions,reviews?.forSource(work.sourceId),layoutTime?.forSource(work.sourceId)), revision, work, {...(save?{save}:{}),reviews,layoutTime});
   }
   return {
     snapshot, apply, leaf,
     staffRoleAt:(position:ScoreStaffRolePosition,scope?:ScoreStaffRoleScope)=>inspectScoreStaffRole(score,position,scope),
     staffTuningAt:(position:ScoreStaffTuningPosition,scope?:ScoreStaffTuningScope)=>inspectScoreStaffTuning(score,position,scope),
-    get layouts() { return score.layouts ? cloneJsonValue(score.layouts) : undefined; },
+    get layouts() { return scoreLayoutReads(score,'sourceNode' in prepared?prepared:undefined); },
     get projectSources() {
       return 'sources' in prepared ? prepared.sources.map(source => ({ ...source })) : undefined;
     },
@@ -480,14 +481,14 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
       assertWorkCurrent(work); current(revision);
       const document = leaf(work.sourceId);
       checkPasteView(target, lanes, work);
-      const reviews = reviewSourceChanges();
-      return edit(document, pasteLeafScoreClipboard(document, text, target, lanes, cue,reviews?.forSource(work.sourceId)), revision, work, {alwaysChanged: true,reviews});
+      const reviews = reviewSourceChanges(), layoutTime=score.version===3 ? projectLayoutTime(score):undefined;
+      return edit(document, pasteLeafScoreClipboard(document, text, target, lanes, cue,reviews?.forSource(work.sourceId),layoutTime?.forSource(work.sourceId)), revision, work, {alwaysChanged: true,reviews,layoutTime});
     },
     async cutClipboard(noteIds: readonly string[], anchorNoteId: string, revision: number, work: ScoreEditorWork = {}, insertion?:import('./types.js').ScoreInsertion) {
       assertWorkCurrent(work); current(revision);
       const document = leaf(work.sourceId);
-      const reviews = reviewSourceChanges();
-      return edit(document, cutLeafScoreClipboard(document, noteIds, anchorNoteId, insertion===undefined?undefined:parseScoreInsertion(insertion),reviews?.forSource(work.sourceId)), revision, work,{reviews});
+      const reviews = reviewSourceChanges(), layoutTime=score.version===3 ? projectLayoutTime(score):undefined;
+      return edit(document, cutLeafScoreClipboard(document, noteIds, anchorNoteId, insertion===undefined?undefined:parseScoreInsertion(insertion),reviews?.forSource(work.sourceId),layoutTime?.forSource(work.sourceId)), revision, work,{reviews,layoutTime});
     },
     undo: (revision: number, work: ScoreEditorWork = {}) => restore(history, future, revision, work),
     redo: (revision: number, work: ScoreEditorWork = {}) => restore(future, history, revision, work),

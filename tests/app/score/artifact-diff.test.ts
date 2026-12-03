@@ -8,7 +8,7 @@ import { readScoreArtifactDiff, readScoreArtifactDiffLocation } from '../../../s
 import { fragmentTuningProject } from '../../score/support/fragment-tuning.js';
 import { createScoreOwnerEditor } from '../../../src/score/editor.js';
 import { projectNotation } from '../../../src/score/project-notation.js';
-import { importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
+import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
 import { arrangeScore, appendScoreSource, projectFromLeaf, scoreLayoutView, scoreOwnerView } from '../../../src/score/project.js';
 import type { ScoreLayoutDiffSide, ScoreNotationDiffAnnotation } from '../../../src/score/notation-version-diff.js';
 import type { ProjectTempoEvent } from '../../../src/score/types.js';
@@ -21,6 +21,7 @@ import { readScoreArtifact, saveScoreArtifact, SCORE_ARTIFACT_ROOT, ScoreArtifac
 import { listScoreDrafts } from '../../../src/storage/score-drafts.js';
 import { createSession } from '../../../src/storage/sessions.js';
 import { removeStoredEntry, writeStoredBytes } from '../../../src/storage/sqlite.js';
+import { isScoreNotationDiffRow } from '../../../src/ui/client/wire-contracts/score-notation-diff.js';
 import { isScoreArtifactDiff, isScoreArtifactDiffLocation } from '../../../src/ui/client/wire-contracts/score-artifact-diff.js';
 import { scoreNotationDiffProjectFixture, scoreRepeatedTextVersions, scoreVersionDiffLeafFixture } from '../../score/support/score-version-diff.js';
 
@@ -427,6 +428,55 @@ test('saved layout break overrides count their switch separately from their indi
       assert.ok(isScoreArtifactDiffLocation(location) && 'target' in location && 'position' in location && location.position.partId === 'P1');
     }
   }
+});
+
+test('dormant layout break and rest split differences cross the wire without approximate jump targets', async t => {
+  const h = await fixture(t);
+  const source = createScoreDocument({ title: 'Position', parts: [{ id: 'P1', name: 'Piano', presetId: 'treble-staff' }],
+    measures: 6, meter: { beats: 4, beatType: 4 } });
+  const editor = await createScoreOwnerEditor(projectFromLeaf(source));
+  const partId = inspectScoreDocument(editor.documentView()).parts[0]!.id;
+  await editor.apply([{ type: 'set-layout', layout: {
+    id: 'desk', name: 'Desk', breaks: [{ kind: 'page', partId, measureIndex: 2 }],
+    multiMeasureRests: { splitBefore: [{ partId, measureIndex: 2 }] },
+  } }], 0);
+  const visible = await h.save(editor.snapshot());
+  await editor.apply([{ type: 'set-project-meter', at: '0', groups: [{ beats: 3, beatType: 4 }] }], 1);
+  const dormant = await h.save(editor.snapshot(), visible.id);
+  const layout = editor.layouts[0]!.layout;
+  await editor.apply([{ type: 'set-layout', layout: {
+    ...layout, breaks: [{ ...layout.breaks![0]!, kind: 'system' }], multiMeasureRests: { splitBefore: [] },
+  } }], 2);
+  const changed = await h.save(editor.snapshot(), dormant.id);
+  const request = { storageDirectory: h.storageDirectory, sessionId: h.sessionId, signal: h.signal, scope: 'markings-tempo-layouts' as const };
+  assert.equal((await readScoreArtifactDiff({ ...request, artifactRef: dormant.id, baseArtifactRef: visible.id })).total, 0);
+  const page: unknown = JSON.parse(JSON.stringify(await readScoreArtifactDiff({
+    ...request, artifactRef: changed.id, baseArtifactRef: visible.id,
+  })));
+  assert.ok(isScoreArtifactDiff(page) && page.scope === 'markings-tempo-layouts');
+  assert.deepEqual(page.rows.map(row => row.category === 'layout' && row.field), ['break', 'rest-split']);
+  for (const row of page.rows) {
+    assert.ok(row.category === 'layout' && (row.field === 'break' || row.field === 'rest-split'));
+    assert.ok('measure' in row.before.value);
+    assert.equal(row.before.value.measure.measureIndex, 2);
+    assert.ok('positionLabel' in row.after.value);
+    assert.equal(row.after.target.boundary, undefined);
+    for (const side of ['before', 'after'] as const) {
+      const target = row[side].target;
+      const location: unknown = JSON.parse(JSON.stringify(await readScoreArtifactDiffLocation({
+        ...request, artifactRef: changed.id, baseArtifactRef: visible.id, side, target,
+      })));
+      assert.ok(isScoreArtifactDiffLocation(location) && 'target' in location && !('comment' in location));
+      assert.equal(location.position?.measureIndex, side === 'before' ? 2 : undefined);
+    }
+    for (const after of [
+      { ...row.after, value: { ...row.after.value, measure: row.before.value.measure } },
+      { ...row.after, target: row.before.target },
+    ]) assert.equal(isScoreNotationDiffRow({ ...row, after }), false);
+  }
+  await assert.rejects(readScoreArtifactDiffLocation({ ...request, artifactRef: dormant.id, baseArtifactRef: visible.id,
+    side: 'after', target: { kind: 'layout', layoutId: 'desk', boundary: { kind: 'break', partId, measureIndex: 2 } },
+  }), /location is unavailable/u);
 });
 
 test('resolution-only versions compare one review change and read the exact side with strict wire values',async t=>{

@@ -1886,6 +1886,8 @@ for (const format of ['musicxml', 'mxl'] as const) test(`${format} SDK and compo
   }
   await editor.save(1); editor.dispose();
   const reopened = sdk.ui.mountScoreEditor(root, { source }); const snapshot = await reopened.ready();
-  assert.deepEqual(JSON.parse(JSON.stringify(snapshot.workspace.layouts)), [{ id: 'solo', name: 'Solo', partIds: [part] }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(snapshot.workspace.layouts)), [{
+    layout: { id: 'solo', name: 'Solo', partIds: [part] }, positions: { breaks: [], splitBefore: [] },
+  }]);
   assert.equal(inspectScoreDocument(snapshot.workspace.document).parts.length, 2); reopened.dispose();
 });

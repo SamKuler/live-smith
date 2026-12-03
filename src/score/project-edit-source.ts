@@ -12,13 +12,13 @@ import { measureKey, measureTimeline, type MeasureTimeline } from './measure-tim
 import { writtenNoteBeat } from './section-note-beats.js';
 import { ScoreError, type ScoreDocument, type ScorePitchView, type ScoreEdit, type ScoreNoteInput, type WrittenPitch } from './types.js';
 
-export function projectEditSource(document: ScoreDocument, pitchView: ScorePitchView, originalNotation: () => ReturnType<typeof indexMusicXml>, review?:import('./review-comments.js').NativeReviewChange) {
+export function projectEditSource(document: ScoreDocument, pitchView: ScorePitchView, originalNotation: () => ReturnType<typeof indexMusicXml>, review?:import('./review-comments.js').NativeReviewChange,layoutTime?:import('./layout-time.js').LayoutTimeChange) {
   const zero = new Fraction(0), rewrites: RetainedNotes[] = [];
   let rebarred = false;
   const leaf = beginLeafScoreEdits(document,pitchView,{
     retained: notes => { rewrites.push(notes); },
     rebar() { rebarred = true; rebarTuningSlots(); },
-  },undefined,review);
+  },undefined,review,layoutTime);
   let clockIndex: ReturnType<typeof leaf.readNotation>['index'] | undefined;
   let original: MeasureTimeline | undefined;
   const originalClock = () => original ??= measureTimeline(originalNotation());

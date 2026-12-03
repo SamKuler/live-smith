@@ -13,7 +13,7 @@ import { createSessionLifecycle } from '../../src/app/session/session-lifecycle.
 import { sessionSummaries } from '../../src/app/context/session-context.js';
 import { createHostAbortController } from '../../src/runtime/host.js';
 import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../src/score/document.js';
-import { appendScoreSource } from '../../src/score/project.js';
+import { appendScoreSource, scoreLayoutView } from '../../src/score/project.js';
 import { readScoreArtifact, saveScoreArtifact } from '../../src/storage/score-artifacts.js';
 import { createScoreEditor } from '../../src/score/editor.js';
 import { importMidiScore } from '../../src/score/midi.js';
@@ -302,4 +302,23 @@ test('draft creation keeps the original byte-array admission boundary before res
   await assert.rejects(createScoreDraft(h.directory, h.session.id, { id: 'invalid-original', document,
     original: { name: 'source.xml', mediaType: 'application/xml', bytes: document.xml as unknown as Uint8Array } }));
   assert.deepEqual(await listScoreDrafts(h.directory, h.session.id), []);
+});
+
+test('draft and artifact storage retain an author page while its beat is inside a rebarred measure',async t=>{
+  const h=await setup(t), doc=createScoreDocument({title:'Page study',parts:[{id:'P',name:'Keys',presetId:'treble-staff'}],
+    measures:6,meter:{beats:4,beatType:4}});
+  const editor=await createScoreEditor(doc);
+  await editor.apply([{type:'set-layout',layout:{id:'part',name:'Keys',breaks:[{partId:'P',measureIndex:2,kind:'page'}]}}],0);
+  const meter=(beats:number)=>({type:'set-time-signature' as const,partId:'P',scope:'score' as const,measureIndex:0,offset:'0',groups:[{beats,beatType:4}]});
+  const {document}=await editor.apply([meter(3)],1);
+  assert.deepEqual(document.layouts![0]!.breaks,[{kind:'page',target:{kind:'native',partId:'P',at:'8'}}]);
+  const draft=await createScoreDraft(h.directory,h.session.id,{id:'page-study',document});
+  const version=await saveScoreArtifact(h.directory,h.session.id,{document,label:'Parts',source:{kind:'editor'}});
+  for(const stored of [(await readScoreDraft(h.directory,h.session.id,draft.id)).document,(await readScoreArtifact(h.directory,h.session.id,version.id)).document]) {
+    assert.equal(stored.version,2);
+    assert.deepEqual(stored.layouts,document.layouts);
+    const reopened=await createScoreEditor(stored);
+    const restored=await reopened.apply([meter(4)],stored.revision);
+    assert.deepEqual(scoreLayoutView(restored.document,'part').layout.breaks,[{partId:'P',measureIndex:2,kind:'page'}]);
+  }
 });

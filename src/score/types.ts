@@ -41,9 +41,20 @@ export interface ScoreLayoutMeasureRef { partId:string; measureIndex:number }
 export interface ScoreLayoutBreak extends ScoreLayoutMeasureRef { kind:'system'|'page' }
 export interface ScoreLayoutWord { sourceId?: string; annotationId: string }
 export interface HiddenLayoutWord { ref: ScoreLayoutWord; text: string; partName: string; measureIndex: number; offset: string; positionLabel?: UiMessage; displayIds: string[] }
-export interface ScoreLayout { hiddenWords?: ScoreLayoutWord[]; id:string; name:string; partIds?:string[]; page?:ScorePageSettings; breaks?:ScoreLayoutBreak[]; multiMeasureRests?:{splitBefore:ScoreLayoutMeasureRef[]} }
+export type ScoreLayoutTarget = { partId: string; at: string; zero?: { ordinal: number; count: number } } & (
+  | { kind: 'native' }
+  | { kind: 'occurrence'; occurrenceId: string; visit?: number; writtenPass?: number }
+  | { kind: 'visit-space'; occurrenceId: string; visit?: number; writtenPass?: number; role: 'async' }
+  | { kind: 'visit-space'; occurrenceId: string; visit?: number; writtenPass?: never; role: 'trailing' | 'silent' }
+  | { kind: 'lane-space'; laneId: string }
+);
+export interface ScoreLayout<Row = ScoreLayoutMeasureRef> { hiddenWords?: ScoreLayoutWord[]; id:string; name:string; partIds?:string[]; page?:ScorePageSettings; breaks?:(Row & {kind:ScoreLayoutBreak['kind']})[]; multiMeasureRests?:{splitBefore:Row[]} }
+export type StoredScoreLayout = ScoreLayout<{target:ScoreLayoutTarget}>;
+export type ScoreLayoutInput = ScoreLayout<ScoreLayoutMeasureRef | {target:ScoreLayoutTarget}>;
+export interface ScoreLayoutRowPosition { partId: string; measureIndex?: number; positionLabel: UiMessage }
+export interface ScoreLayoutRead { layout: StoredScoreLayout; positions: { breaks: ScoreLayoutRowPosition[]; splitBefore: ScoreLayoutRowPosition[] } }
 /** Layout commands share one owner-level revision and a separate batch from notation and arrangement. */
-export type ScoreLayoutEdit = {type:'set-layout'; layout:ScoreLayout} | {type:'remove-layout'; layoutId:string};
+export type ScoreLayoutEdit = {type:'set-layout'; layout:ScoreLayoutInput} | {type:'remove-layout'; layoutId:string};
 export function isLayoutEdit(edit:ScoreOwnerEdit):edit is ScoreLayoutEdit { return edit.type==='set-layout' || edit.type==='remove-layout'; }
 
 export interface ReviewPosition { partId: string; staff: number; measureIndex: number; offset: string }
@@ -87,7 +98,7 @@ export type ScorePerformanceGroup = MidiPerformanceGroup | ClipPerformanceGroup;
 export interface ScoreSourceBinding { noteId: string; sourceId: string }
 export interface ScoreDocument {
   reviewComments?: ReviewComment[];
-  layouts?: ScoreLayout[];
+  layouts?: StoredScoreLayout[];
   format: 'musicxml'; version: 2; revision: number; xml: string;
   groups: ScorePerformanceGroup[];
   bindings: { noteId: string; source: { groupId: string; sourceId: string } }[];

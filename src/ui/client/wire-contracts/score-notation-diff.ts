@@ -3,7 +3,7 @@ import type { ScoreLayoutDiffValue, ScoreNotationDiffNativeAddress, ScoreNotatio
 import { isScoreDiffTarget } from "../../../score/version-diff-target.js";
 import { DYNAMIC_SYMBOLS } from "../../../score/annotation-types.js";
 import { NOTE_VALUES, type ScorePosition } from "../../../score/types.js";
-import { hasOnlyWireKeys, includes, isFiniteNumber, isSafeInteger, isWireRecord, isWireStorageId } from "./primitives.js";
+import { hasOnlyWireKeys, includes, isFiniteNumber, isSafeInteger, isWireRecord, isWireStorageId, isWireUiMessage } from "./primitives.js";
 
 const natural = (value: unknown): value is number => isSafeInteger(value) && value >= 0;
 const positive = (value: unknown): value is number => isFiniteNumber(value) && value > 0;
@@ -92,9 +92,14 @@ function isLayoutValue(field: keyof ScoreLayoutDiffValue, value: unknown) {
     case "systemDistance": return value === null || isFiniteNumber(value) && value >= 0;
     case "break-mode": return includes(["inherited", "custom"], value);
     case "break":
-    case "rest-split": return isWireRecord(value) && hasOnlyWireKeys(value, field === "break" ? ["measure", "kind"] : ["measure", "split"]) &&
-      isWireRecord(value.measure) && hasOnlyWireKeys(value.measure, measureKeys) && isMeasure(value.measure) &&
-      (field === "break" ? value.kind === null || includes(["system", "page"], value.kind) : typeof value.split === "boolean");
+    case "rest-split": {
+      if (!isWireRecord(value)) return false;
+      const kindKey = field === "break" ? "kind" : "split";
+      const position = hasOnlyWireKeys(value, ["measure", kindKey]) && isWireRecord(value.measure) &&
+          hasOnlyWireKeys(value.measure, measureKeys) && isMeasure(value.measure) ||
+        hasOnlyWireKeys(value, ["positionLabel", kindKey]) && isWireUiMessage(value.positionLabel);
+      return position && (field === "break" ? value.kind === null || includes(["system", "page"], value.kind) : typeof value.split === "boolean");
+    }
     case "hidden-word": return value === null || isWireRecord(value) && hasOnlyWireKeys(value, ["address", "text", "hidden"]) &&
       isWireRecord(value.address) && hasOnlyWireKeys(value.address, addressKeys) && isNativeAddress(value.address) &&
       text(value.text) && typeof value.hidden === "boolean";

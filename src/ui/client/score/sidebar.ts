@@ -1,5 +1,5 @@
 import { FULL_SCORE_LAYOUT_ID } from '../../../score/layouts.js';
-import type { ScoreLayout, ScorePart } from '../../../score/types.js';
+import type { ScoreLayoutRead, ScorePart } from '../../../score/types.js';
 import { SCORE_SYMBOL_CATEGORIES, SCORE_SYMBOL_CHOICES, type ScoreSymbolCatalogChoice } from './symbol-catalog.js';
 import { createScoreSymbolPalette } from './symbol-palette.js';
 import { createScoreSymbolPreview } from './symbol-preview.js';
@@ -81,8 +81,8 @@ export function createScoreSidebar(options: {
     for (const control of timingEvents.querySelectorAll<HTMLButtonElement>('button')) { control.disabled = !enabled; control.setAttribute('aria-pressed', String(selectedSymbol === control.dataset.timingId)); }
   }
   let layoutKey = '';
-  function updateLayouts(saved: readonly ScoreLayout[], active: string | undefined, enabled: boolean) {
-    const choices = [{ id: FULL_SCORE_LAYOUT_ID, name: t('Full score') }, ...saved.filter(layout => layout.id !== FULL_SCORE_LAYOUT_ID)];
+  function updateLayouts(saved: readonly ScoreLayoutRead[], active: string | undefined, enabled: boolean) {
+    const choices = [{ id: FULL_SCORE_LAYOUT_ID, name: t('Full score') }, ...saved.map(item => item.layout).filter(layout => layout.id !== FULL_SCORE_LAYOUT_ID)];
     const key = JSON.stringify(choices.map(item => [item.id, item.name]));
     if (key !== layoutKey) {
       layoutKey = key;

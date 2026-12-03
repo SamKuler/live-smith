@@ -875,29 +875,44 @@ test('model-authored insert mode shifts the saved score through the same revisio
   assert.equal(inspectScoreDocument(artifact.document).notes.find(note=>note.id==='lead')!.at,'1');
 });
 
-test('layout edits publish an immutable version and model inspection reads its complete layout', async t=>{
-  const h=await setup(t), saved=await h.save(), first=saved.artifacts![0]!.id;
-  const page=JSON.parse((await h.inspect(first,'annotations')).content);
-  const annotationId=page.annotations.find((mark:{kind:string})=>mark.kind==='words').id;
-  const layout={id:'solo',name:'Solo',partIds:['P1'],hiddenWords:[{annotationId}]};
-  const revised=await h.save({revisionOf:first,expectedRevision:0,edits:[{type:'set-layout',layout}]});
-  assert.equal(revised.failed,undefined,revised.content);
-  const second=revised.artifacts![0]!.id;
-  assert.deepEqual(JSON.parse((await h.inspect(second,'layouts')).content).layouts,[layout]);
-  assert.deepEqual(JSON.parse((await h.inspect(first,'layouts')).content).layouts,[]);
-  const settings = { ...DEFAULT_SCORE_PAGE, paper: 'letter' as const, staffSize: 6 };
-  const batch = [{ ...layout, page: settings }, { id: 'full-score', name: 'Full score', page: settings }];
+test('model and MCP layout reads carry saved boundaries through a page edit and visibility restore', async t=>{
+  const h = await setup(t);
+  const score = createScoreDocument({ title: 'Desk', parts: [{ id: 'P1', name: 'Flute', presetId: 'treble-staff' }],
+    measures: 6, meter: { beats: 4, beatType: 4 } });
+  const xml = score.xml.replace('</attributes>', '</attributes><direction><direction-type><words id="cue">Quietly</words></direction-type></direction>');
+  const first = (await h.save({ label: 'Desk', xml })).artifacts![0]!.id;
+  const layout = { id: 'solo', name: 'Solo', partIds: ['P1'], hiddenWords: [{ annotationId: 'cue' }],
+    breaks: [{ kind: 'page', partId: 'P1', measureIndex: 2 }],
+    multiMeasureRests: { splitBefore: [{ partId: 'P1', measureIndex: 2 }] } };
+  const revised = await h.save({ revisionOf: first, expectedRevision: 0, edits: [{ type: 'set-layout', layout }] });
+  assert.equal(revised.failed, undefined, revised.content);
+  const second = revised.artifacts![0]!.id;
+  const firstRead = JSON.parse((await h.inspect(second, 'layouts')).content).layouts[0];
+  assert.deepEqual(firstRead.layout.breaks, [{ kind: 'page', target: { kind: 'native', partId: 'P1', at: '8' } }]);
+  assert.deepEqual(firstRead.layout.multiMeasureRests, { splitBefore: [{ target: { kind: 'native', partId: 'P1', at: '8' } }] });
+  assert.deepEqual(firstRead.positions.breaks.map((position: { measureIndex: number }) => position.measureIndex), [2]);
+  assert.deepEqual(JSON.parse((await h.inspect(first, 'layouts')).content).layouts, []);
+
+  const settings = { ...DEFAULT_SCORE_PAGE, paper: 'letter', staffSize: 6 };
+  const batch = [{ ...firstRead.layout, page: settings }, { id: 'full-score', name: 'Full score', page: settings }];
   const paged = await h.save({ revisionOf: second, expectedRevision: 1, edits: batch.map(layout => ({ type: 'set-layout', layout })) });
   assert.equal(paged.failed, undefined, paged.content);
   const version = paged.artifacts![0]!.id;
-  assert.deepEqual(JSON.parse((await h.inspect(version, 'layouts')).content).layouts, batch);
-  assert.deepEqual(JSON.parse((await h.inspect(second, 'layouts')).content).layouts, [layout]);
-  const external=createScoreArtifactToolset({...h.input,actor:{kind:'mcp',clientId:'editor',clientName:'Music editor'}});
-  const restored=await external.callTool({id:'restore',name:'save_score_artifact',arguments:JSON.stringify({revisionOf:version,expectedRevision:2,
-    edits:[{type:'set-layout',layout:{id:layout.id,name:layout.name,partIds:layout.partIds,page:settings}}]})});
-  assert.equal(restored.failed,undefined,restored.content);
-  const latest=await h.inspect(restored.artifacts![0]!.id,'layouts');
-  assert.equal(JSON.parse(latest.content).layouts[0].hiddenWords,undefined);
+  const pagedRead = JSON.parse((await h.inspect(version, 'layouts')).content).layouts;
+  assert.deepEqual(pagedRead.map((item: { layout: unknown }) => item.layout), batch);
+  assert.deepEqual(pagedRead[0].positions, firstRead.positions);
+  assert.deepEqual(JSON.parse((await h.inspect(second, 'layouts')).content).layouts, [firstRead]);
+
+  const external = createScoreArtifactToolset({ ...h.input, actor: { kind: 'mcp', clientId: 'editor', clientName: 'Music editor' } });
+  const externalRead = await external.callTool({ id: 'read', name: 'inspect_score_artifact',
+    arguments: JSON.stringify({ artifactRef: version, section: 'layouts' }) });
+  assert.deepEqual(JSON.parse(externalRead.content).layouts, pagedRead);
+  const { hiddenWords: _hidden, ...visible } = pagedRead[0].layout;
+  const restored = await external.callTool({ id: 'restore', name: 'save_score_artifact',
+    arguments: JSON.stringify({ revisionOf: version, expectedRevision: 2, edits: [{ type: 'set-layout', layout: visible }] }) });
+  assert.equal(restored.failed, undefined, restored.content);
+  const latest = await h.inspect(restored.artifacts![0]!.id, 'layouts');
+  assert.deepEqual(JSON.parse(latest.content).layouts[0], { layout: visible, positions: firstRead.positions });
 });
 
 test('model XML pages return the portable score for the requested layout', async t => {

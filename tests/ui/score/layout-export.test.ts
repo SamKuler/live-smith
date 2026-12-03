@@ -15,7 +15,7 @@ import { createScoreOwnerEditor } from '../../../src/score/editor.js';
 import { documentInfoScore } from '../../score/support/document-info.js';
 import { layoutXml } from '../../../src/score/layout-xml.js';
 import { parseMusicXml } from '../../../src/score/xml.js';
-import type { ScoreLayout } from '../../../src/score/types.js';
+import type { ScoreLayout, StoredScoreLayout } from '../../../src/score/types.js';
 import { resolveScorePageGeometry } from '../../../src/ui/client/notation/layout-rendering.js';
 import type { createSavedScorePreview } from '../../../src/ui/client/score/preview.js';
 import type { createScoreCanvas } from '../../../src/ui/client/score/canvas.js';
@@ -24,11 +24,11 @@ import { installNotationDom } from '../tools/support/notation-dom.js';
 
 const bundle=(await build({stdin:{contents:"export { createSavedScorePreview } from './src/ui/client/score/preview.ts'; export { createScoreCanvas } from './src/ui/client/score/canvas.ts'; export { createMusicXmlScoreFile } from './src/ui/client/notation/export.ts';",resolveDir:process.cwd()},bundle:true,platform:'browser',format:'iife',globalName:'ScorePages',write:false})).outputFiles[0]!.text;
 
-const violin:ScoreLayout={
+const violin={
   id:'violin',name:'Violin',partIds:['V'],
   page:{paper:'letter',orientation:'landscape',margins:{top:14,right:18,bottom:11,left:20},staffSize:6,systemDistance:9},
   breaks:[{partId:'V',measureIndex:2,kind:'system'},{partId:'V',measureIndex:4,kind:'page'}],
-};
+} satisfies ScoreLayout;
 
 test('SVG reserves diagram space for occupied strings and barres independently of the text divider', async t => {
   const { window, api } = harness(t);
@@ -401,7 +401,10 @@ test('unconfigured custom import keeps physical page dimensions and standalone p
   await assert.rejects(api.createMusicXmlScoreFile(oversize,'pdf','Oversize'),/5080 mm/u);
   const size=resolveScorePageGeometry(xml);
   assert.deepEqual([size.width,size.height,size.margins.left,size.staffSize],[240,280,10,8]);
-  const whole=exportScoreOwnerXml({...importScoreDocument(xml),layouts:[violin]}).replace('</miscellaneous>','<miscellaneous-field name="Live Smith score project v3">original-private-sources</miscellaneous-field></miscellaneous>');
+  const whole=exportScoreOwnerXml({...importScoreDocument(xml),layouts:[{ ...violin, breaks: [
+    { target: { kind: 'native', partId: 'V', at: '8' }, kind: 'system' },
+    { target: { kind: 'native', partId: 'V', at: '16' }, kind: 'page' },
+  ] }]}).replace('</miscellaneous>','<miscellaneous-field name="Live Smith score project v3">original-private-sources</miscellaneous-field></miscellaneous>');
   const subset=await api.createMusicXmlScoreFile(whole,'musicxml','Part',undefined,{id:'solo',name:'Solo',partIds:['V']});
   const part=new TextDecoder().decode(subset.bytes), visible=inspectScoreDocument({xml:part});
   assert.deepEqual(visible.parts.map(value=>value.id),['V']);
@@ -522,7 +525,9 @@ for (const stage of ['fonts', 'decode', 'conversion'] as const) test(`cancelling
 test('the published full score produces two landscape Letter pages in SVG and PDF',async t=>{
   const {window,api}=harness(t), source=score();
   const {publishedScoreView}=await import('../../../src/score/project.js');
-  const full={page:violin.page!,id:'full-score',name:'Conductor',breaks:[{partId:'V',measureIndex:4,kind:'page' as const}]};
+  const full: StoredScoreLayout = { page: violin.page!, id: 'full-score', name: 'Conductor', breaks: [
+    { target: { kind: 'native', partId: 'V', at: '16' }, kind: 'page' },
+  ] };
   const {xml}=publishedScoreView({...source,layouts:[full]});
   const svgFile=await api.createMusicXmlScoreFile(xml,'svg','Festival');
   const svg=new window.DOMParser().parseFromString(new TextDecoder().decode(svgFile.bytes),'image/svg+xml');
@@ -670,7 +675,7 @@ test('reference range metadata leaves SVG engraving and PDF drawing streams unch
 test('concert and written layouts render their bound note and key in SVG and the PDF paint input', async t => {
   const { window, api } = harness(t);
   const source = importScoreDocument(await readFile('tests/ui/score/fixtures/clarinet.musicxml', 'utf8'));
-  const layout: ScoreLayout = { id: 'clarinet', name: 'Clarinet', partIds: ['P'], page: violin.page! };
+  const layout: StoredScoreLayout = { id: 'clarinet', name: 'Clarinet', partIds: ['P'], page: violin.page! };
   const owner = { ...source, layouts: [layout] };
   const chosen: string[] = [];
   const canvas = api.createScoreCanvas(value => { if ('noteId' in value) chosen.push(value.noteId); });

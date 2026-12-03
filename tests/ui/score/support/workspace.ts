@@ -30,7 +30,7 @@ export async function scoreWorkspaceHarness(t: test.TestContext, initial: ScoreD
   let gate: Promise<void> | undefined, replyGate: Promise<void> | undefined, renderGate: Promise<void> | undefined, failure = false, unresolved: string[] = [], pushBeforeReply = false, failureAfterCommit = false;
   let unfoldGate: Promise<void> | undefined, onUnfold: (() => void) | undefined;
   const reveals: ScorePosition[] = [];
-  let previewRefreshes = 0;
+  let previewRefreshes = 0, renderedXml = '';
   dom.window.eval(bundle + '\nglobalThis.createWorkspace = ScoreWorkspace.createScoreWorkspace;');
   const factory = workspaceWire(dom.window, (dom.window as unknown as { createWorkspace: typeof createScoreWorkspace }).createWorkspace);
   const workspace = options && 'workspace' in options ? options : undefined;
@@ -60,6 +60,7 @@ export async function scoreWorkspaceHarness(t: test.TestContext, initial: ScoreD
     return { element, async update(document: ScoreDocument, selected: readonly string[], nextDecoration: ScoreCanvasDecoration = {}) {
       await renderGate;
       decoration = JSON.parse(JSON.stringify(nextDecoration));
+      renderedXml = document.xml;
       if (xml !== document.xml) {
         xml = document.xml; element.replaceChildren();
         const score = inspectScoreDocument(document);
@@ -93,5 +94,5 @@ export async function scoreWorkspaceHarness(t: test.TestContext, initial: ScoreD
   const key = async (key: string, flags: { ctrlKey?: boolean; shiftKey?: boolean } = {}) => {
     view.element.querySelector<HTMLElement>('[data-canvas]')!.dispatchEvent(new dom.window.KeyboardEvent('keydown', { bubbles: true, key, ...flags })); await view.whenIdle();
   };
-  return { dom, editor, view, calls, reveals, snapshot, setUnfoldGate(value?: Promise<void>, started?: () => void) { unfoldGate = value; onUnfold = started; }, previewRefreshes: () => previewRefreshes, setRenderGate(value?: Promise<void>) { renderGate = value; }, interactions: () => interactions!, decoration: () => decoration, clickNote, clickAnnotation, control, key, setUnresolved(ids: string[]) { unresolved = ids; }, setGate(value?: Promise<void>) { gate = value; }, setReplyGate(value?: Promise<void>) { replyGate = value; }, reject() { failure = true; }, pushBeforeReply() { pushBeforeReply = true; }, failAfterCommit() { failureAfterCommit = true; } };
+  return { dom, editor, view, calls, reveals, snapshot, renderedXml: () => renderedXml, setUnfoldGate(value?: Promise<void>, started?: () => void) { unfoldGate = value; onUnfold = started; }, previewRefreshes: () => previewRefreshes, setRenderGate(value?: Promise<void>) { renderGate = value; }, interactions: () => interactions!, decoration: () => decoration, clickNote, clickAnnotation, control, key, setUnresolved(ids: string[]) { unresolved = ids; }, setGate(value?: Promise<void>) { gate = value; }, setReplyGate(value?: Promise<void>) { replyGate = value; }, reject() { failure = true; }, pushBeforeReply() { pushBeforeReply = true; }, failAfterCommit() { failureAfterCommit = true; } };
 }

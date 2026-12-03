@@ -18,7 +18,7 @@ import { MAX_SCORE_XML_ELEMENTS, appendElement, child, childElements, childText,
 /** The XML holds one generated rest measure per part and carries no source reference. */
 export interface ScoreEnsembleTemplate {
   xml: string;
-  layouts: ScoreLayout[];
+  layouts: ScoreLayout<never>[];
   meter: ScoreMeter | null;
 }
 
@@ -232,8 +232,8 @@ function blanks(input: {title: string; measures: number; meter: ScoreMeter}, sou
   return {document:{...document,xml:serializeMusicXml(ordered)}, groupCount: boundaries.count};
 }
 
-function templateLayouts(layouts: readonly ScoreLayout[], aliases: ReadonlyMap<string, string>, root: Element) {
-  return snapshotLayouts(layouts.map(layout => {
+function templateLayouts(layouts: readonly ScoreLayout<unknown>[], aliases: ReadonlyMap<string, string>, root: Element) {
+  const settings:ScoreLayout<never>[]=layouts.map(layout => {
     const partIds = layout.partIds?.map(id => {
       const mapped = aliases.get(id);
       if (!mapped) throw invalid('A template layout refers to a missing part.');
@@ -243,7 +243,9 @@ function templateLayouts(layouts: readonly ScoreLayout[], aliases: ReadonlyMap<s
       ...(partIds ? {partIds} : {}), ...(layout.page ? {page: layout.page} : {}),
       ...(layout.multiMeasureRests ? {multiMeasureRests:{splitBefore:[]}} : {}),
     };
-  }), layoutPartMeasures(root), () => undefined);
+  });
+  snapshotLayouts(settings,layoutPartMeasures(root),()=>undefined);
+  return settings;
 }
 
 const placeholder = {title:'', measures:1, meter:defaultMeter};

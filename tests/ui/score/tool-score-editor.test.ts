@@ -511,3 +511,93 @@ for (const moveFocus of [false, true]) test(`embedded named layout respects key 
     moveFocus ? [['0', 60]] : [['0', 60], ['1', 60]]);
   assert.equal(h.editor.leaf(other.id).xml, other.document.xml);
 });
+
+test('the embedded layout read keeps a cropped source boundary through a page edit and restores the printed break on expansion', async t => {
+  const source = createScoreDocument({ title: 'Repeat', parts: [{ id: 'P', name: 'Piano', presetId: 'treble-staff' }],
+    measures: 6, meter: { beats: 4, beatType: 4 } });
+  const editor = await createScoreOwnerEditor({ format: 'score-project', version: 3, revision: 0, title: 'Repeat',
+    sources: [{ id: 's', document: source }], occurrences: [{ id: 'o', sourceId: 's' }] });
+  const partId = inspectScoreDocument(editor.documentView()).parts[0]!.id;
+  await editor.apply([{ type: 'set-layout', layout: {
+    id: 'desk', name: 'Desk', breaks: [{ kind: 'page', partId, measureIndex: 2 }],
+    multiMeasureRests: { splitBefore: [{ partId, measureIndex: 2 }] },
+  } }], 0);
+  const original = editor.layouts[0]!;
+
+  const dom = new JSDOM('<!doctype html><body></body>', { runScripts: 'outside-only' });
+  dom.window.eval(bundle + '\nglobalThis.createCarrier = Carrier.createToolScoreEditor;');
+  const { createCarrier } = dom.window as unknown as { createCarrier: typeof createToolScoreEditor };
+  let sequence = 0;
+  function state(layoutId?: string): ToolScoreState {
+    return JSON.parse(JSON.stringify({ editorId: 'e', draftId: 'd', sequence: sequence++,
+      workspace: scoreWorkspaceState(editor, undefined, undefined, layoutId), saveState: 'saved' }));
+  }
+  const carrier = createCarrier({
+    source: { source: { kind: 'score-draft', draftId: 'd' } },
+    async call(method, params) {
+      const input = JSON.parse(JSON.stringify(params)) as { edits: ScoreOwnerEdit[]; expectedRevision: number; layoutId?: string };
+      if (method === 'scoreOpen') return state();
+      if (method === 'scoreSourceView') return state(input.layoutId);
+      assert.equal(method, 'scoreEdit');
+      await editor.apply(input.edits, input.expectedRevision);
+      return state();
+    },
+    subscribe() { return () => {}; }, opened() {}, release() {},
+  });
+  t.after(() => { carrier.handle.dispose(); dom.window.close(); });
+  const { handle } = carrier;
+  dom.window.document.body.append(handle.element);
+  await handle.ready();
+  const button = (name: string) => handle.element.querySelector<HTMLButtonElement>(`button[data-label="${name}"]`)!;
+  const field = (name: string) => handle.element.querySelector<HTMLInputElement | HTMLSelectElement>(`[name="${name}"]`)!;
+  const set = (name: string, value: string, event = 'input') => {
+    const element = field(name);
+    element.value = value;
+    element.dispatchEvent(new dom.window.Event(event, { bubbles: true }));
+  };
+  const hasPageBreak = (xml: string) => new dom.window.DOMParser().parseFromString(xml, 'application/xml')
+    .querySelector('print[new-page=yes]')?.parentElement?.getAttribute('number');
+  assert.equal(hasPageBreak((await handle.getView(1, { layoutId: 'desk' })).xml), '3');
+
+  button('Arrange sources…').click();
+  const range = handle.element.querySelector<HTMLDetailsElement>('.score-arrangement-window')!;
+  range.querySelector('summary')!.click();
+  set('occurrence-source-start', '0');
+  set('occurrence-source-end', '4');
+  range.querySelector('form')!.requestSubmit(button('Apply source window'));
+  await until(() => handle.getState().workspace.document.revision === 2);
+  function readLayout() {
+    const item = handle.getState().workspace.layouts![0]!;
+    return JSON.parse(JSON.stringify(item)) as typeof item;
+  }
+  const cropped = readLayout();
+  assert.deepEqual(cropped.layout, original.layout);
+  assert.equal(cropped.positions.breaks[0]!.measureIndex, undefined);
+  assert.equal(cropped.positions.splitBefore[0]!.measureIndex, undefined);
+  assert.equal(hasPageBreak((await handle.getView(2, { layoutId: 'desk' })).xml), undefined);
+
+  handle.element.querySelector<HTMLButtonElement>('[data-layout-id=desk]')!.click();
+  await until(() => !button('Layout settings…').disabled);
+  button('Layout settings…').click();
+  for (const name of ['break-measure', 'rest-split-measure']) {
+    const item = field(name) as HTMLSelectElement;
+    assert.equal(item.checkValidity(), true);
+    assert.match(item.selectedOptions[0]!.text, /Outside the current range.*8/);
+  }
+  set('layout-paper', 'letter', 'change');
+  handle.element.querySelector<HTMLButtonElement>('form.score-layout-properties button[data-label=Apply]')!.click();
+  await until(() => handle.getState().workspace.document.revision === 3);
+  const changed = readLayout().layout;
+  assert.equal(changed.page?.paper, 'letter');
+  assert.deepEqual(changed.breaks, original.layout.breaks);
+  assert.deepEqual(changed.multiMeasureRests, original.layout.multiMeasureRests);
+
+  handle.element.querySelector<HTMLButtonElement>('[data-layout-id=full-score]')!.click();
+  await until(() => !button('Arrange sources…').disabled);
+  button('Arrange sources…').click();
+  if (!range.open) range.querySelector('summary')!.click();
+  button('Use full source').click();
+  await until(() => handle.getState().workspace.document.revision === 4);
+  assert.deepEqual(readLayout().positions, original.positions);
+  assert.equal(hasPageBreak((await handle.getView(4, { layoutId: 'desk' })).xml), '3');
+});

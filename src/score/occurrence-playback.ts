@@ -49,22 +49,23 @@ export function capturedOccurrencePlayback(snapshot: ScoreClipSnapshot, document
 }
 
 /** Visit keys are internal. Stored occurrence IDs contain no colon; all visits keep the owner's staff. */
-export function* occurrenceVisits(occurrences: readonly ScoreProjectOccurrence[]): Generator<ScoreProjectOccurrence & { persistentId:string }> {
+export type OccurrenceVisit = ScoreProjectOccurrence & {persistentId:string;visit:number};
+export function* occurrenceVisits(occurrences: readonly ScoreProjectOccurrence[]): Generator<OccurrenceVisit> {
   for (const occurrence of occurrences) {
-    if (occurrence.repeatFrom === undefined) { yield {...occurrence, persistentId:occurrence.id}; continue; }
+    if (occurrence.repeatFrom === undefined) { yield {...occurrence, persistentId:occurrence.id,visit:0}; continue; }
     const { playLength, repeatFrom, ...first } = occurrence;
     const start = rational(first.sourceStart!), end = rational(first.sourceEnd!);
     const restart = rational(repeatFrom), period = end.sub(restart), duration = rational(playLength!);
     const at = rational(first.at ?? '0'), laneId = first.laneId ?? first.id;
     // Direct editor construction and portable snapshot admission share the same expansion bound.
     occurrencePlayback(first.sourceStart, first.sourceEnd, playLength, repeatFrom);
-    yield {...first, persistentId:first.id};
+    yield {...first, persistentId:first.id,visit:0};
     let elapsed = end.sub(start), visit = 1;
     while (elapsed.compare(duration) < 0) {
       const remaining = duration.sub(elapsed), span = remaining.compare(period) < 0 ? remaining : period;
-      yield { persistentId:first.id, id: first.id + ':' + visit++, laneId, sourceId: first.sourceId, at: at.add(elapsed).toFraction(),
+      yield { persistentId:first.id, visit, id: first.id + ':' + visit, laneId, sourceId: first.sourceId, at: at.add(elapsed).toFraction(),
         sourceStart: restart.toFraction(), sourceEnd: restart.add(span).toFraction() };
-      elapsed = elapsed.add(span);
+      elapsed = elapsed.add(span); visit++;
     }
   }
 }

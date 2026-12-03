@@ -1,3 +1,4 @@
+import { printScoreLayout } from '../../src/score/layouts.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DOMParser } from '@xmldom/xmldom';
@@ -32,7 +33,7 @@ test('browser full and part layouts own nested source addresses and their layout
   const {owner,displayId}=fragmentTuningProject(),editor=await createScoreOwnerEditor(owner);
   const partId=indexScoreView(editor.documentView(),true).view.parts[0]!.id;
   await editor.apply([{type:'set-layout',layout:{id:'solo',name:'Guitar',partIds:[partId]}}],0);
-  const host=editor.documentView(),layouts=editor.layouts!,saved=structuredClone(host),savedLayouts=structuredClone(layouts);
+  const host=editor.documentView(),layouts=editor.layouts.map(printScoreLayout)!,saved=structuredClone(host),savedLayouts=structuredClone(layouts);
   for(const id of [undefined,'solo']) {
     const view=projectScoreLayout(host,layouts,id),expected=structuredClone(view);
     view.sourceFingerings![displayId]!.localNoteId='unrelated';view.page.margins.top=500;view.layout.name='Changed';
@@ -55,10 +56,10 @@ test('browser full and named layouts return independent playback and symbol coll
   Object.assign(source.noteVelocities!,{[note.id]:1});
   assert.deepEqual(editor.documentView(project.sources[0]!.id),sourceBefore);
   for(const id of [undefined,'solo']) {
-    const view=projectScoreLayout(host,editor.layouts,id),expected=structuredClone(view);
+    const view=projectScoreLayout(host,editor.layouts.map(printScoreLayout),id),expected=structuredClone(view);
     for(const key of Object.keys(view.noteVelocities!))Object.assign(view.noteVelocities!,{[key]:1});
     for(const key of Object.keys(view.soundTieSources!))Object.assign(view.soundTieSources!,{[key]:9});
     (view.generatedSymbolIds as string[]).length=0;
-    assert.deepEqual(projectScoreLayout(host,editor.layouts,id),expected);assert.deepEqual(host,saved);
+    assert.deepEqual(projectScoreLayout(host,editor.layouts.map(printScoreLayout),id),expected);assert.deepEqual(host,saved);
   }
 });

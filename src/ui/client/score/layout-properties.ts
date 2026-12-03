@@ -1,22 +1,24 @@
+import { uiMessage } from '../../../i18n/ui-message.js';
 import { scoreMeasureChoices } from './property-fields.js';
 import { DEFAULT_SCORE_PAGE, FULL_SCORE_LAYOUT_ID, scorePageDimensions } from '../../../score/layouts.js';
-import type { ScoreLayout, ScoreLayoutBreak, ScoreLayoutEdit, ScoreLayoutMeasureRef, ScorePageSettings, ScorePart } from '../../../score/types.js';
+import type { ScoreLayoutBreak, ScoreLayoutEdit, ScoreLayoutInput, ScoreLayoutRead, ScoreLayoutRowPosition, ScoreLayoutTarget, ScorePageSettings, ScorePart, StoredScoreLayout } from '../../../score/types.js';
 import { resolveScorePageGeometry } from '../notation/layout-rendering.js';
 import { isImeKeyboardEvent } from '../ime-keyboard.js';
 import { sameJsonData } from '../wire-contracts/primitives.js';
-import { disambiguateScoreLabels, scorePartLabel } from './labels.js';
+import { disambiguateScoreLabels, formatScoreMessage, scorePartLabel } from './labels.js';
 
 const papers = ['a4', 'a3', 'letter', 'legal'] as const;
 const sides = ['top', 'right', 'bottom', 'left'] as const;
 const localFields = ['partIds', 'breaks', 'multiMeasureRests'] as const;
-type LocalLayoutValues = { [Key in typeof localFields[number] | 'name']: ScoreLayout[Key] };
+type LocalLayoutValues = { [Key in (typeof localFields)[number] | 'name']: ScoreLayoutInput[Key] };
+const originalPosition = 'original-position';
 const t = (text: string) => window.LiveSmithI18n?.t(text) ?? text;
 
 export function createLayoutProperties(options: {
-  layout: ScoreLayout; creating: boolean; parts: readonly ScorePart[]; xml: string; targets: readonly ScoreLayout[];
+  item: ScoreLayoutRead; creating: boolean; parts: readonly ScorePart[]; xml: string; targets: readonly StoredScoreLayout[];
   onApply(edits: readonly ScoreLayoutEdit[]): void; onCancel(): void; onRemove(): void;
 }) {
-  const { layout, parts } = options;
+  const { item: { layout, positions }, parts } = options;
   const full = layout.id === FULL_SCORE_LAYOUT_ID;
   const element = document.createElement('form');
   element.className = 'score-note-properties score-layout-properties';
@@ -111,24 +113,47 @@ export function createLayoutProperties(options: {
   const autoRests=document.createElement('input'); autoRests.type='checkbox'; autoRests.name='layout-multi-rests'; autoRests.checked=!!layout.multiMeasureRests;
   label(rests.fields,'Combine silent measures',autoRests);
   const splitRows=document.createElement('div'); splitRows.className=rows.className; rests.fields.append(splitRows);
-  const translateBoundary = new WeakMap<Element, () => void>();
-  function addBoundary(parent:HTMLElement,mark?:ScoreLayoutMeasureRef|ScoreLayoutBreak) {
+  const boundaries = new WeakMap<Element, {
+    position(): { target: ScoreLayoutTarget } | { partId: string; measureIndex: number };
+    translate(): void;
+  }>();
+  type SavedBoundary = { target: ScoreLayoutTarget; kind?: ScoreLayoutBreak['kind'] };
+  function addBoundary(parent: HTMLElement, mark?: SavedBoundary, position?: ScoreLayoutRowPosition) {
     const split=parent===splitRows, prefix=split?'rest-split':'break';
     const row = document.createElement('div'); row.className = 'score-layout-fields';
     const part = document.createElement('select'); part.name = prefix+'-part'; part.dataset.boundaryPart='';
     for (const item of visible()) part.append(option(item.id, scorePartLabel(parts, item.id), false));
-    if (mark) part.value = mark.partId;
+    if (position) part.value = position.partId;
     label(row,'Part',part);
     const measure = document.createElement('select'); measure.name = prefix + '-measure';
     const base = split ? 0 : 1;
     const choices = scoreMeasureChoices(measure, { base });
-    const sync = (value?: string) => choices(parts.find(item => item.id === part.value), value);
-    sync(String((mark?.measureIndex ?? 0) + base));
-    part.addEventListener('change', () => sync());
-    translateBoundary.set(row, () => sync());
+    const savedMeasure = position?.measureIndex === undefined ? undefined : String(position.measureIndex + base);
+    const original = position && option(originalPosition, '', false);
+    function sync(value: string) {
+      choices(parts.find(item => item.id === part.value), value);
+      if (original && position) {
+        if (part.value === position.partId) {
+          const bar = savedMeasure && Array.from(measure.options).find(item => item.value === savedMeasure)?.text;
+          original.textContent = formatScoreMessage(bar
+            ? uiMessage('{measure} · Original · {position}', { measure: bar, position: position.positionLabel })
+            : position.positionLabel);
+          if (!original.parentElement) measure.options[0]!.after(original);
+          measure.value = value;
+        } else original.remove();
+      }
+      if (measure.selectedIndex < 0) measure.value = '';
+    }
+    sync(original ? originalPosition : String(base));
+    part.addEventListener('change', () => sync(''));
+    boundaries.set(row, {
+      position: () => mark && measure.value === originalPosition
+        ? { target: mark.target } : { partId: part.value, measureIndex: Number(measure.value) - base },
+      translate: () => sync(measure.value),
+    });
     label(row, split ? 'Split before measure' : 'Measure', measure);
     if (!split) {
-      const kind=document.createElement('select'); kind.name='break-kind'; kind.append(option('system','System break'),option('page','Page break')); kind.value=mark && 'kind' in mark?mark.kind:'system';
+      const kind=document.createElement('select'); kind.name='break-kind'; kind.append(option('system','System break'),option('page','Page break')); kind.value=mark?.kind ?? 'system';
       label(row,'Break',kind);
     }
     const removeLabel=split?'Remove rest split':'Remove break';
@@ -139,8 +164,8 @@ export function createLayoutProperties(options: {
     remove.addEventListener('click',()=>{row.remove();refresh();(split?addSplit:add).focus();});
     row.append(remove); parent.append(row); return part;
   }
-  for (const mark of layout.breaks??[]) addBoundary(rows,mark);
-  for (const mark of layout.multiMeasureRests?.splitBefore??[]) addBoundary(splitRows,mark);
+  layout.breaks?.forEach((mark, index) => addBoundary(rows, mark, positions.breaks[index]!));
+  layout.multiMeasureRests?.splitBefore.forEach((mark, index) => addBoundary(splitRows, mark, positions.splitBefore[index]!));
   const add=action(breaks.fields,'Add break',()=>{const part=addBoundary(rows);refresh();part.focus();});
   const addSplit=action(rests.fields,'Add rest split',()=>{const part=addBoundary(splitRows);refresh();part.focus();});
   function syncParts() {
@@ -181,20 +206,18 @@ export function createLayoutProperties(options: {
   function localValues(): LocalLayoutValues {
     const partIds = full || all.checked ? undefined : visible().map(part => part.id);
     const breaks = customBreaks.checked ? visibleRows(rows).map(row => ({
-      partId: row.querySelector<HTMLSelectElement>('[name=break-part]')!.value,
-      measureIndex: Number(row.querySelector<HTMLSelectElement>('[name=break-measure]')!.value) - 1,
+      ...boundaries.get(row)!.position(),
       kind: row.querySelector<HTMLSelectElement>('[name=break-kind]')!.value as ScoreLayoutBreak['kind'],
     })) : undefined;
-    const multiMeasureRests = autoRests.checked ? { splitBefore: visibleRows(splitRows).map(row => ({
-      partId: row.querySelector<HTMLSelectElement>('[name=rest-split-part]')!.value,
-      measureIndex: Number(row.querySelector<HTMLSelectElement>('[name=rest-split-measure]')!.value),
-    })) } : undefined;
+    const multiMeasureRests = autoRests.checked ? {
+      splitBefore: visibleRows(splitRows).map(row => boundaries.get(row)!.position()),
+    } : undefined;
     return { name: name.value, partIds, breaks, multiMeasureRests };
   }
   const initialLocal = localValues();
-  function value(pageSettings = pageOverride ? pageValue() : undefined): ScoreLayout {
+  function value(pageSettings = pageOverride ? pageValue() : undefined): ScoreLayoutInput {
     const current = localValues();
-    const result: ScoreLayout = { ...layout };
+    const result: ScoreLayoutInput = { ...layout };
     if (options.creating || current.name !== initialLocal.name) result.name = current.name.trim();
     for (const key of localFields) applyLocalField(key);
     if (pageSettings) result.page = pageSettings;
@@ -211,7 +234,7 @@ export function createLayoutProperties(options: {
   function selectedOtherLayouts() {
     return targetFields.filter(({ check, target }) => check.checked && target.id !== layout.id).map(({ target }) => target);
   }
-  function edits(otherLayouts: readonly ScoreLayout[]): ScoreLayoutEdit[] {
+  function edits(otherLayouts: readonly StoredScoreLayout[]): ScoreLayoutEdit[] {
     const current = includesCurrent();
     if (current && (!visible().length || !full && !name.value.trim())) return [];
     if (!otherLayouts.length) {
@@ -261,5 +284,5 @@ export function createLayoutProperties(options: {
     if (event.key === 'Escape' && !isImeKeyboardEvent(event) && !event.defaultPrevented) { event.preventDefault(); event.stopPropagation(); options.onCancel(); }
   });
   refresh();
-  return { element, translate() { translateTargets(); for (const row of [...rows.children, ...splitRows.children]) translateBoundary.get(row)!(); }, focus() { (full ? paper : name).focus({ preventScroll: true }); }, setBusy(value: boolean) { busy = value; refresh(); } };
+  return { element, translate() { translateTargets(); for (const row of [...rows.children, ...splitRows.children]) boundaries.get(row)!.translate(); }, focus() { (full ? paper : name).focus({ preventScroll: true }); }, setBusy(value: boolean) { busy = value; refresh(); } };
 }

@@ -139,20 +139,38 @@ function markers(bar:IndexedScoreMeasure) {
 }
 
 /** Each compressed OSMD column must cover one complete source measure in every visible part. */
-export function planRestRanges(index:Index,settings?:Settings,clock=measureTimeline(index)):RestRange[] {
+function alignedRestColumns(index:Index,clock:ReturnType<typeof measureTimeline>) {
   const blocked=protectedBars(index,clock);
-  const splits=new Set(settings?.splitBefore.map(ref=>measureKey(ref.partId,ref.measureIndex)));
   const aligned=new Map<string,Column>(), columnKey=(bar:IndexedScoreMeasure)=>
     JSON.stringify([clock.groupIndex(bar),clock.start(bar).toFraction(),bar.span.toFraction(),bar.meterGroups]);
   for (const bar of index.measures) {
     if (blocked.has(bar) || !silentBar(bar) || !clock.start(bar).add(bar.span).equals(clock.rightBoundary(bar))) continue;
     const k=columnKey(bar),group=aligned.get(k)??[]; group.push(bar);aligned.set(k,group);
   }
+  return (bar:IndexedScoreMeasure)=>{
+    const column=aligned.get(columnKey(bar));
+    return column?.length===index.view.parts.length && column.includes(bar) ? column:undefined;
+  };
+}
+
+export function excerptRestSplits(index:Index,clock:ReturnType<typeof measureTimeline>,settings:Settings,parts:ReadonlySet<string>) {
+  if (settings.splitBefore.every(ref=>parts.has(ref.partId))) return settings.splitBefore;
+  const column=alignedRestColumns(index,clock), selected=new Map<string,Settings['splitBefore'][number]>();
+  for (const ref of settings.splitBefore) {
+    const bar=clock.measureMap.get(measureKey(ref.partId,ref.measureIndex))!;
+    const local=parts.has(ref.partId)?bar:column(bar)?.find(b=>parts.has(b.partId));
+    if (local) selected.set(key(local),{partId:local.partId,measureIndex:local.measureIndex});
+  }
+  return [...selected.values()];
+}
+
+export function planRestRanges(index:Index,settings?:Settings,clock=measureTimeline(index)):RestRange[] {
+  const columnAt=alignedRestColumns(index,clock), splits=new Set(settings?.splitBefore.map(ref=>measureKey(ref.partId,ref.measureIndex)));
   const runs:RestRange[]=[];
   let run:RestRange=[];
   for (const first of index.measures.filter(bar=>bar.partId===index.view.parts[0]!.id)) {
-    const column=aligned.get(columnKey(first));
-    if (!column || column.length!==index.view.parts.length || column[0]!==first) {run=[];continue;}
+    const column=columnAt(first);
+    if (!column || column[0]!==first) {run=[];continue;}
     const last=run.at(-1);
     const boundary=column.some((bar,p)=>splits.has(key(bar)) || childElements(bar.element,'print').some(print=>print.getAttribute('new-system')==='yes' || print.getAttribute('new-page')==='yes') ||
       last && (last[p]!.measureIndex+1!==bar.measureIndex || !clock.start(last[p]!).add(last[p]!.span).equals(clock.start(bar)) || JSON.stringify(last[p]!.meterGroups)!==JSON.stringify(bar.meterGroups)));

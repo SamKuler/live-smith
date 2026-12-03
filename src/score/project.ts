@@ -1,3 +1,5 @@
+import { lazyLayoutResolver, nativeLayoutResolver } from './layout-position.js';
+import { measureTimeline } from './measure-timeline.js';
 import { admitReviewReferences,detachReviewComments, mergeSourceComments, reviewProjection, snapshotReviewComments } from './review-comments.js';
 import { readScoreDocumentInfo, scoreDocumentInfoFields, snapshotProjectDocumentInfo } from './document-info.js';
 import { routeProjectEdits } from './project-edits.js';
@@ -5,14 +7,14 @@ import { nativePitchView, projectPitchView } from './layout-pitch.js';
 import { isScorePitchView, type ScorePitchView } from './types.js';
 import type { RestStyleBaseline } from './layout-rests.js';
 import { indexMusicXml } from './index.js';
-import { captureLayoutBaseline, restoreLayoutBaseline, restoreRestStyles } from './layout-interchange.js';
+import { captureLayoutBaseline, restoreLayoutBaseline, restoreRestStyles, standaloneLayout } from './layout-interchange.js';
 import {adoptProjectTiming} from './midi-export-mixed.js';
 import {editProjectTiming,snapshotProjectTiming,relocateProjectMeter} from './project-timing.js';
 import { cloneJsonValue } from '../model/json-clone.js';
 import { layoutWordLookup, layoutWordOrigin } from './layout-words.js';
-import { FULL_SCORE_LAYOUT_ID, layoutPartMeasures, namedScoreLayout, snapshotLayouts } from './layouts.js';
+import { FULL_SCORE_LAYOUT_ID, layoutPartMeasures, namedScoreLayout, snapshotLayouts, printScoreLayout, readScoreLayout, mapLayoutTargets } from './layouts.js';
 import { LAYOUT_FIELD, layoutXml, printedLayoutBreaks, projectScoreLayout, takeScoreFields, writeScoreField, pruneEmptyScoreMetadata } from './layout-xml.js';
-import type {ScoreDocumentInfo,ScoreLayout,ScoreProjectTiming} from './types.js';
+import type {ScoreDocumentInfo,StoredScoreLayout,ScoreProjectTiming} from './types.js';
 import { Buffer } from 'node:buffer';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { assertScoreXmlExportSize } from './export-contracts.js';
@@ -49,7 +51,7 @@ export interface ScoreProjectV3 {
   reviewComments?: import('./types.js').ReviewComment[];
   /** Standard MusicXML defaults inherited from the document that established the project. */
   layoutDefaultsSourceId?: string;
-  layouts?: ScoreLayout[];
+  layouts?: StoredScoreLayout[];
   format: 'score-project';
   version: 3;
   revision: number;
@@ -100,7 +102,7 @@ export function snapshotScoreOwner(value: unknown): ScoreOwnerDocument {
   Object.assign(project,projectReviewReferences(project));
   if (value.layouts !== undefined) {
     const projection=projectNotation(project,'native-pitch');
-    const layouts=snapshotLayouts(value.layouts,layoutPartMeasures(parseMusicXml(projection.view.xml,true).documentElement!),layoutWordLookup(projection));
+    const layouts=snapshotLayouts(value.layouts,layoutPartMeasures(parseMusicXml(projection.view.xml,true).documentElement!),layoutWordLookup(projection),t=>projection.layoutResolver().partFor(t));
     if (layouts.length) project.layouts=layouts;
   }
   return project;
@@ -238,16 +240,10 @@ export function projectFromLeaf(document: ScoreDocument, options: AppendScoreSou
   if (document.layouts?.length) {
     const projection=projectNotation(project,'native-pitch');
     const lanePart=(id:string)=>projection.displayId(project.occurrences[0]!.id,id)!;
-    const mapMeasure=<T extends {partId:string;measureIndex:number}>(mark:T) => {
-      const partId=lanePart(mark.partId);
-      const position=projection.measures.display(project.occurrences[0]!.id,partId,mark.measureIndex,'0');
-      return position ? [{...mark,partId,measureIndex:position.measureIndex}] : [];
-    };
-    project.layouts=document.layouts.map(layout=>({...cloneJsonValue(layout),
+    project.layouts=document.layouts.map(layout=>mapLayoutTargets({...cloneJsonValue(layout),
       ...(layout.partIds?{partIds:layout.partIds.map(lanePart)}:{}),
-      ...(layout.hiddenWords?{hiddenWords:layout.hiddenWords.map(ref=>({...ref,sourceId:source.id}))}:{}),
-      ...(layout.breaks?{breaks:layout.breaks.flatMap(mapMeasure)}:{}),
-      ...(layout.multiMeasureRests?{multiMeasureRests:{splitBefore:layout.multiMeasureRests.splitBefore.flatMap(mapMeasure)}}:{})}));
+      ...(layout.hiddenWords?{hiddenWords:layout.hiddenWords.map(ref=>({...ref,sourceId:source.id}))}:{})},
+      ({partId,at,zero})=>({kind:'occurrence',occurrenceId:project.occurrences[0]!.id,partId,at,...(zero && {zero})})));
   }
   return project;
 }
@@ -263,7 +259,7 @@ export function appendScoreSource(current: ScoreOwnerDocument, addition: ScoreDo
     }));
     const timing=current.timing;
     const shifted=(at:string)=>rational(at).add(shift).toFraction();
-    return { ...current, ...mergeSourceComments(current.reviewComments,addition.reviewComments,added.id,shift), ...(timing && !shift.equals(0) ? {timing:{
+    return { ...current,...(current.layouts && !shift.equals(0) && {layouts:current.layouts.map(layout=>mapLayoutTargets(layout,t=>t.kind==='lane-space'?{...t,at:shifted(t.at)}:t))}), ...mergeSourceComments(current.reviewComments,addition.reviewComments,added.id,shift), ...(timing && !shift.equals(0) ? {timing:{
       ...(timing.meter ? {meter:timing.meter.map(e=>relocateProjectMeter(e,shifted(e.at)))} : {}),
       ...(timing.tempo ? {tempo:timing.tempo.map(e=>({...e,at:shifted(e.at),...(e.ramp?{ramp:{...e.ramp,endAt:shifted(e.ramp.endAt)}}:{})}))} : {}),
     }} : {}), sources: [...current.sources, added], occurrences: [...existing, placed],
@@ -301,11 +297,22 @@ export function scoreOwnerView(owner:ScoreOwnerDocument,sourceId?:string,pitchVi
   return {...scoreDocumentView(leaf), revision:owner.revision, ...(pitchView ? projectPitchView(leaf.xml,mode) : {pitchView:mode})};
 }
 
+export function scoreLayoutResolver(owner:ScoreOwnerDocument,prepared?:ReturnType<typeof projectNotation>) {
+  return lazyLayoutResolver(()=>owner.version===3 ? (prepared??projectNotation(owner,'native-pitch')).layoutResolver()
+    : nativeLayoutResolver(measureTimeline(indexMusicXml(parseMusicXml(owner.xml,true)))));
+}
+export function scoreLayoutReads(owner:ScoreOwnerDocument,prepared?:ReturnType<typeof projectNotation>) {
+  const resolver=scoreLayoutResolver(owner,prepared);
+  return (owner.layouts??[]).map(layout=>readScoreLayout(layout,resolver));
+}
+
 /** Engrave the visible parts after the arrangement and print layout have established the target. */
 export function scoreLayoutContext(owner:ScoreOwnerDocument,layoutId?:string,pitchView?:ScorePitchView,restBaseline?:RestStyleBaseline[]) {
   const project=owner.version===3?projectNotation(owner,'native-pitch'):undefined;
   const base=project?.view??scoreOwnerView(owner);
-  const layout=projectScoreLayout(base,owner.layouts,layoutId,restBaseline,project ? id=>layoutWordOrigin(id,project) : undefined);
+  const stored=namedScoreLayout(owner.layouts,layoutId);
+  const printed=printScoreLayout(readScoreLayout(stored,scoreLayoutResolver(owner,project)));
+  const layout=projectScoreLayout(base,[printed],layoutId,restBaseline,project ? id=>layoutWordOrigin(id,project) : undefined);
   const nativeFull=!project && layout.layout.id===FULL_SCORE_LAYOUT_ID;
   const requested=pitchView??(nativeFull?base.pitchView:undefined);
   const visible=projectVisiblePitch(layout.xml,project?.pitchContext,requested);
@@ -355,7 +362,7 @@ export function exportScoreExcerptView(owner:ScoreOwnerDocument, excerpt:Measure
   const {sourceId,layoutId,pitchView}=scope;
   const context=sourceId===undefined?scoreLayoutContext(owner,layoutId,pitchView):undefined;
   const view=context?.view??scoreOwnerView(owner,sourceId,pitchView);
-  const body=parseMusicXml(measureExcerptXml(view.xml,excerpt),true);
+  const body=parseMusicXml(measureExcerptXml(view.xml,excerpt,context?.view.layout),true);
   materializeScoreNotePlayback(body,owner,true,sourceId,context?.project);
   const xml=serializeMusicXml(body);
   assertScoreXmlExportSize(Buffer.byteLength(xml));
@@ -378,11 +385,9 @@ export function exportScoreOwnerXml(owner: ScoreOwnerDocument, layoutId?:string,
     const portable = { ...owner, sources: owner.sources.map(({ id, document }) => ({ id, document })) };
     writeScoreField(root, SCORE_PROJECT_FIELD, portableData(portable,view.pitchView));
   } else if (owner.layouts?.length || !full) {
-    const {hiddenWords:_hiddenWords,...printedLayout}=view.layout;
-    if (!full && printedLayout.breaks) printedLayout.breaks=printedLayoutBreaks(root);
-    const layouts=full ? owner.layouts : [printedLayout];
+    const layouts=full ? owner.layouts : [standaloneLayout(root,view.layout)];
     const baseline=full && owner.version!==3 ? captureLayoutBaseline(owner.xml,view.layout) : undefined;
-    writeScoreField(root,LAYOUT_FIELD,JSON.stringify({layouts,...(baseline ? {baseline} : {}),...(restBaseline.length?{restBaseline}:{})}));
+    writeScoreField(root,LAYOUT_FIELD,JSON.stringify({layouts,...(!full && {standalone:layout.id}),...(baseline ? {baseline} : {}),...(restBaseline.length?{restBaseline}:{})}));
   }
   if (full && owner.version!==3 && (transformed || owner.reviewComments?.length) && !performance) writeScoreField(root, SCORE_NOTATION_FIELD, portableData(owner,view.pitchView));
   if (performance) writeScoreField(root, SCORE_PERFORMANCE_FIELD, portableData(owner,view.pitchView));
@@ -412,25 +417,32 @@ function restorePortableScore(leaf:ScoreDocument,root:Element,pitchView:ScorePit
     try {
       const metadata:unknown=JSON.parse(layoutFields[0]!);
       if (!isPlainJsonObject(metadata)) throw Error('Invalid layout metadata.');
+      const resolver=scoreLayoutResolver(visible);
       const layouts=snapshotLayouts(metadata.layouts,layoutPartMeasures(root),layoutWordLookup(()=>indexMusicXml(root.ownerDocument!)));
-      if (metadata.restBaseline!==undefined) {
-        const layout=layouts.find(item=>item.id===FULL_SCORE_LAYOUT_ID) ?? (layouts.length===1?layouts[0]:undefined);
-        if (layout?.multiMeasureRests) {
-          try {
-            const candidate=restoreRestStyles(standard,metadata.restBaseline);
-            const projected=layoutXml(candidate,{id:FULL_SCORE_LAYOUT_ID,name:layout.name,multiMeasureRests:layout.multiMeasureRests});
-            if (!notationTree(standard).isEqualNode(notationTree(projected))) throw Error('Changed rest range.');
-            visible.xml=candidate;
-          } catch { delete layout.multiMeasureRests; }
-        }
+      const full=layouts.find(layout=>layout.id===FULL_SCORE_LAYOUT_ID);
+      const standalone=metadata.standalone!==undefined && layouts.length===1 && layouts[0]!.id===metadata.standalone ? layouts[0]:undefined;
+      const active=standalone??full;
+      if (active?.multiMeasureRests) {
+        try {
+          const candidate=restoreRestStyles(standard,metadata.restBaseline??[]);
+          const printed=printScoreLayout(readScoreLayout(active,resolver));
+          const projected=layoutXml(candidate,{id:FULL_SCORE_LAYOUT_ID,name:active.name,multiMeasureRests:printed.multiMeasureRests!});
+          if (!notationTree(standard).isEqualNode(notationTree(projected))) throw Error('Changed rest range.');
+          visible.xml=candidate;
+        } catch { delete active.multiMeasureRests; }
+      }
+      if (standalone) {
+        const printed=printScoreLayout(readScoreLayout(standalone,resolver));
+        if (printed.breaks && JSON.stringify(printed.breaks)!==JSON.stringify(printedLayoutBreaks(root))) delete standalone.breaks;
+        if (printed.page && !notationTree(standard).isEqualNode(notationTree(layoutXml(standard,{id:FULL_SCORE_LAYOUT_ID,name:printed.name,page:printed.page})))) delete standalone.page;
       }
       if (metadata.baseline!==undefined) {
-        const full=layouts.find(layout=>layout.id===FULL_SCORE_LAYOUT_ID);
         if (!full) throw Error('Missing full-score layout.');
         let restored:string|undefined;
         try {
-          const candidate=restoreLayoutBaseline(visible.xml,full,metadata.baseline);
-          const {multiMeasureRests: _rests,...pageLayout}=full;
+          const printed=printScoreLayout(readScoreLayout(full,resolver));
+          const candidate=restoreLayoutBaseline(visible.xml,printed,metadata.baseline);
+          const {multiMeasureRests: _rests,...pageLayout}=printed;
           if (notationTree(visible.xml).isEqualNode(notationTree(layoutXml(candidate,pageLayout)))) restored=candidate;
         } catch { /* A standard editor may remove generated layout elements. */ }
         if (restored!==undefined) visible.xml=restored;

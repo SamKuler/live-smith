@@ -1,3 +1,4 @@
+import { printScoreLayout } from '../../src/score/layouts.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Buffer } from 'node:buffer';
@@ -34,7 +35,7 @@ test('generated symbol and recorded playback metadata stay isolated across cache
   const before=structuredClone(fields(full)),beforeNamed=structuredClone(fields(named));
   assert.ok(full.generatedSymbolIds!.length>named.generatedSymbolIds!.length);
   assert.deepEqual(visible.map(id=>[named.noteVelocities?.[id],named.soundTieSources?.[id]]),[[111,'recorded'],[111,'recorded']]);
-  const projected=projectScoreLayout(full,editor.layouts,'solo');
+  const projected=projectScoreLayout(full,editor.layouts.map(printScoreLayout),'solo');
   assert.deepEqual(fields(projected),beforeNamed);
   for(const view of [full,named,projected]) {
     (view.generatedSymbolIds as string[]).length=0;

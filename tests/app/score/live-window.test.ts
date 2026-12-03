@@ -1029,19 +1029,19 @@ test('layout edits and history save revisions without staging linked Clip writes
   const input=h.input(), before=await h.liveRecord(), original=await readScoreDraft(h.directory,h.session.id,input.draftId);
   const layout={id:'part',name:'Part',partIds:[h.options.initialClip.targetPartId]};
   const changed=await h.state.trustedOperate('edit',{...input,edits:[{type:'set-layout',layout}]});
-  assert.deepEqual(changed.workspace.layouts,[layout]);
+  assert.deepEqual(changed.workspace.layouts?.map(item => item.layout), [layout]);
   const saved=await readScoreDraft(h.directory,h.session.id,input.draftId);
   assert.deepEqual(saved.document,{...original.document,revision:input.expectedRevision+1,layouts:[layout]});
   const page = { ...DEFAULT_SCORE_PAGE, paper: 'letter' as const, staffSize: 6 };
   const layouts = [{ ...layout, page }, { id: 'full-score', name: 'Full score', page }];
   const batch = await h.state.trustedOperate('edit', { ...h.input(), edits: layouts.map(layout => ({ type: 'set-layout', layout })) });
-  assert.deepEqual(batch.workspace.layouts, layouts);
+  assert.deepEqual(batch.workspace.layouts?.map(item => item.layout), layouts);
   assert.deepEqual((await readScoreDraft(h.directory, h.session.id, input.draftId)).document,
     { ...original.document, revision: input.expectedRevision + 2, layouts });
   await h.state.trustedOperate('history', { ...h.input(), direction: 'undo' });
-  assert.deepEqual(h.state.snapshot().workspace.layouts, [layout]);
+  assert.deepEqual(h.state.snapshot().workspace.layouts?.map(item => item.layout), [layout]);
   await h.state.trustedOperate('history', { ...h.input(), direction: 'redo' });
-  assert.deepEqual(h.state.snapshot().workspace.layouts, layouts);
+  assert.deepEqual(h.state.snapshot().workspace.layouts?.map(item => item.layout), layouts);
   assert.equal(h.writes(), 0);
   assert.deepEqual(await h.liveRecord(), before);
 });

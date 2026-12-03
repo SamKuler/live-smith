@@ -103,7 +103,7 @@ function writePage(root:Element,page:ScorePageSettings) {
 export function projectScoreLayout(view:ScoreDocumentView, layouts:readonly ScoreLayout[]|undefined, layoutId?:string,restBaseline?:RestStyleBaseline[], wordOrigin?:(id:string)=>ScoreLayoutWord | undefined) {
   const layout=namedScoreLayout(layouts,layoutId);
   const {sourceFingerings, noteVelocities, noteReleaseVelocities, soundTieSources, rangeStatusOverrides, soundingPitchOverrides, generatedSymbolIds, ...fields} = view;
-  const xml = layoutXml(view.xml, layout, restBaseline, wordOrigin);
+  const xml = layoutXml(view.xml, layout, restBaseline, wordOrigin,splitBefore=>{layout.multiMeasureRests={splitBefore};});
   let tieSources = soundTieSources, velocities = noteVelocities, releases = noteReleaseVelocities, references = sourceFingerings, rangeOverrides = rangeStatusOverrides, pitches = soundingPitchOverrides, symbols = generatedSymbolIds;
   if ((references || rangeOverrides || pitches || velocities || releases || tieSources || symbols) && layout.partIds) {
     const root = parseMusicXml(xml, true).documentElement!;
@@ -300,16 +300,30 @@ function copyPageLayout(page:Element,print:Element) {
   print.insertBefore(copy,print.firstChild);
 }
 
-export function layoutXml(xml:string, layout:ScoreLayout, restBaseline?:RestStyleBaseline[],wordOrigin?:(id:string)=>ScoreLayoutWord | undefined) {
+export function layoutXml(xml:string, layout:ScoreLayout, restBaseline?:RestStyleBaseline[],wordOrigin?:((id:string)=>ScoreLayoutWord | undefined), outputSplits?:(refs:ScoreLayoutMeasureRef[])=>void) {
   if (layout.id===FULL_SCORE_LAYOUT_ID && !layout.page && !layout.breaks && !layout.partIds && !layout.multiMeasureRests) return xml;
   const document=parseMusicXml(xml,true);
-  applyLayoutProjection(document,layout,{restBaseline,wordOrigin});
+  applyLayoutProjection(document,layout,{restBaseline,wordOrigin,outputSplits});
   return serializeMusicXml(document);
+}
+
+/** Follow retained XML measures across materialization, part filtering and excerpt cuts. */
+export function followLayoutMeasures<T extends ScoreLayoutMeasureRef>(root:Element,rows:readonly T[]) {
+  const byPart=new Map(childElements(root,'part').map(p=>[p.getAttribute('id')!,childElements(p,'measure')]));
+  const origins=rows.map(row=>({row,element:byPart.get(row.partId)?.[row.measureIndex]}));
+  return ()=>{
+    const ranks=new Map(childElements(root,'part').flatMap(p=>childElements(p,'measure').map((e,i)=>[e,i] as const)));
+    return origins.flatMap(({row,element})=>{
+      const index=element && ranks.get(element);
+      return index===undefined ? [] : [{...row,measureIndex:index}];
+    });
+  };
 }
 
 export function applyLayoutProjection(document:Document,layout:ScoreLayout, options:{
   restBaseline?:RestStyleBaseline[]|undefined;
   wordOrigin?:((id:string)=>ScoreLayoutWord|undefined)|undefined;
+  outputSplits?:((refs:ScoreLayoutMeasureRef[])=>void)|undefined;
   zeroMeasures?:ReadonlySet<Element>|undefined;
   printOrigins?:ReadonlyMap<Element,LayoutPrintOrigin>|undefined;
 }={}) {
@@ -341,7 +355,10 @@ export function applyLayoutProjection(document:Document,layout:ScoreLayout, opti
         print.getAttribute('new-page')==='yes' || print.getAttribute('new-system')==='yes'))))) {
       zeroMeasures=new Set(indexMusicXml(document).measures.filter(measure=>measure.span.equals(0)).map(measure=>measure.element));
     }
+    const breaks=layout.breaks?.length ? followLayoutMeasures(root,layout.breaks) : undefined;
+    const splits=layout.multiMeasureRests?.splitBefore.length ? followLayoutMeasures(root,layout.multiMeasureRests.splitBefore) : undefined;
     materializePartTime(undefined,document,retained[0]!.getAttribute('id')!,undefined,true);
+    layout={...layout,...(breaks && {breaks:breaks()}),...(splits && {multiMeasureRests:{splitBefore:splits()}})};
     carryLayoutDirections(document,visible);
   }
   const {breaks:marks,pages}=layoutPrintPlan(root,layout,zeroMeasures,options.printOrigins);
@@ -384,6 +401,7 @@ export function applyLayoutProjection(document:Document,layout:ScoreLayout, opti
   if (layout.multiMeasureRests) {
     const index=indexMusicXml(document);
     writeRestRanges(index,planRestRanges(index,layout.multiMeasureRests),restBaseline);
+    options.outputSplits?.(layout.multiMeasureRests.splitBefore);
   }
 }
 

@@ -287,6 +287,7 @@ function cutWrittenSlice(xml: string, source: WrittenIndex, sourceClock: Clock, 
   const nativeMeasures = new Map(index.measures.map(measure=>[measure.element,measure]));
   const aligned = indexMusicXml(doc), layout = measureTimeline(aligned), visible = new Map<Element,WrittenWindowMeasure>();
   const alignedMeasures = new Map(aligned.measures.map(measure=>[measure.element,measure]));
+  const waits = new Map<Element,Fraction>();
   const routes = new Map<string,WindowNote>();
   const notes = new Map<string,IndexedScoreNote[]>();
   for (const note of aligned.notes.values()) {
@@ -412,6 +413,7 @@ function cutWrittenSlice(xml: string, source: WrittenIndex, sourceClock: Clock, 
         ? { index:native.measureIndex, offset:start.sub(clock.start(native)) }
         : (()=>{ const item=sourceClock.locate(part.id,start); return item.kind==='measure' ? { index:item.measure.measureIndex, offset:item.offset } : undefined; })();
       if (origin) visible.set(measure.element,{ ...origin,start,traversal:slice.traversal });
+      else waits.set(measure.element,start);
       const split = !native || !measure.span.equals(native.span);
       if (split) measure.element.setAttribute('implicit','yes');
       for (const sound of Array.from(measure.element.getElementsByTagName('sound'))) {
@@ -478,7 +480,7 @@ function cutWrittenSlice(xml: string, source: WrittenIndex, sourceClock: Clock, 
     inheritedAddresses = bindInheritedSetup(inheritedCopies, measures, doc.documentElement!, fields);
   }
   const address = localProjectAddress(measures, id => `ls-window.${slice.traversal}.${id}`);
-  return { selected, visible, routes, endings, retainedControls, staffBounds, address, inheritedAddresses, metronomes };
+  return { selected, visible, waits, routes, endings, retainedControls, staffBounds, address, inheritedAddresses, metronomes };
 }
 
 export function writtenWindow(xml: string, score: ScoreDocument, start: Fraction, end: Fraction, silent = false, duration = end.sub(start), naturalTail?:Fraction,
@@ -488,6 +490,7 @@ export function writtenWindow(xml: string, score: ScoreDocument, start: Fraction
   const slices = path.slices;
   const channelResets = new Set<Element>();
   const notes = new Map<string,WindowNote>(), positions = new Map<Element,WrittenWindowMeasure>();
+  const spaces=new Map<Element,{role:'trailing'|'silent'|'async';at:Fraction;traversal?:number}>();
   const sustains = scoreSustainKeys(source.notes, score.bindings);
   const local = performedPedals && slices.length ? writtenControls(source.measures,sourceClock).filter(c=>!c.alternate) : [];
   const pedalEdges = local.some(c=>c.specs.pedals.length) ? performedPedals?.() : undefined;
@@ -505,7 +508,7 @@ export function writtenWindow(xml: string, score: ScoreDocument, start: Fraction
     for (const plan of slicePlans) {
       const measures = plan.selected.get(id)!;
       if (!measures.length) {
-        appendSpace(part,plan.slice.end.sub(plan.slice.start));
+        spaces.set(appendSpace(part,plan.slice.end.sub(plan.slice.start)),{role:'async',at:plan.slice.start,traversal:plan.slice.traversal});
         continue;
       }
       const unique = (value: string) => `ls-window.${plan.slice.traversal}.${value}`;
@@ -519,6 +522,8 @@ export function writtenWindow(xml: string, score: ScoreDocument, start: Fraction
       for (const measure of measures) {
         const imported = result.importNode(measure,true), origin = plan.visible.get(measure);
         if (origin) positions.set(imported,origin);
+        const wait=plan.waits.get(measure);
+        if (wait) spaces.set(imported,{role:'async',at:wait,traversal:plan.slice.traversal});
         const entries = [imported, ...Array.from(imported.getElementsByTagName('*'))];
         for (const entry of entries) {
           const raw = entry.getAttribute('id');
@@ -537,7 +542,10 @@ export function writtenWindow(xml: string, score: ScoreDocument, start: Fraction
       if (previous?.staffSetup && bounds) restoreStaffEntry(childElements(copies[0]!, 'attributes')[0]!, previous.staffSetup, bounds.opening);
       previous = { controls, copies, tail:plan.endings.get(id)!, staffSetup:bounds?.tail };
     }
-    if (slack.compare(0)>0 || !childElements(part,'measure').length) appendSpace(part,slack.compare(0)>0 ? slack : end.sub(start));
+    if (slack.compare(0)>0 || !childElements(part,'measure').length) {
+      const padding=appendSpace(part,slack.compare(0)>0 ? slack : end.sub(start));
+      spaces.set(padding,{role:slices.length?'trailing':'silent',at:first.add(covered)});
+    }
   }
   const inheritedAddresses = new Map<string, string>();
   for (const plan of slicePlans) for (const [local, copy] of plan.inheritedAddresses ?? []) {
@@ -560,7 +568,7 @@ export function writtenWindow(xml: string, score: ScoreDocument, start: Fraction
       metronomes.set(address(id),useAnchor);
     }
   }
-  return { root:result.documentElement!, index, clock, notes, positions, inheritedAddresses, channelResets, metronomes, missingPedals };
+  return { root:result.documentElement!, index, clock, notes, positions, spaces, slices:slices.map(s=>({start:s.start,end:s.end,traversal:s.traversal})), inheritedAddresses, channelResets, metronomes, missingPedals };
 }
 
 function appendSpace(part: Element, span: Fraction) {
@@ -568,6 +576,7 @@ function appendSpace(part: Element, span: Fraction) {
   const divisions = new Fraction(span.d); setInitialDivisions(measure,divisions);
   if (span.equals(0)) appendElement(appendElement(child(measure,'attributes')!,'time'),'senza-misura');
   movement(measure,null,new Fraction(0),span,divisions);
+  return measure;
 }
 
 export function windowCanonicalId(id: string) {

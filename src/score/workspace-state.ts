@@ -1,6 +1,6 @@
 import type { ScoreSection } from './section-mark.js';
 import type { ScoreProjectOccurrence } from './project.js';
-import type { ScoreDocumentView, ScoreLayout, ScorePitchView, ScoreProjectTiming } from './types.js';
+import type { ScoreDocumentView, ScoreLayoutRead, ScorePitchView, ScoreProjectTiming } from './types.js';
 import type { ScoreEditor } from './editor.js';
 
 /** The editable view of one document; file ownership and Live bindings stay in the host. */
@@ -8,7 +8,8 @@ export interface ScoreWorkspaceState {
   document: ScoreDocumentView;
   /** The pitch representation declared by a file when first opened in this draft. */
   openingPitchView?: ScorePitchView;
-  layouts?: ScoreLayout[];
+  /** Author settings for set-layout and their display positions at this revision. */
+  layouts?: ScoreLayoutRead[];
   canUndo: boolean;
   canRedo: boolean;
   sourceId?: string;

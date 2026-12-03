@@ -1,8 +1,10 @@
+import { rational } from './rhythm-time.js';
+import { layoutTargetKey, type LayoutResolver } from './layout-position.js';
 import { Decimal } from 'decimal.js';
 import { Validator, type Schema } from '@cfworker/json-schema';
 import type { Element } from '@xmldom/xmldom';
 import { cloneJsonValue } from '../model/json-clone.js';
-import { ScoreError, type ScoreLayout, type ScoreLayoutEdit, type ScorePageSettings } from './types.js';
+import { ScoreError, type ScoreLayout, type ScoreLayoutEdit, type ScoreLayoutBreak, type ScoreLayoutInput, type ScoreLayoutMeasureRef, type ScoreLayoutRead, type ScoreLayoutRowPosition, type ScoreLayoutTarget, type StoredScoreLayout, type ScorePageSettings } from './types.js';
 import { wordKey, type layoutWordLookup } from './layout-words.js';
 import { childElements } from './xml.js';
 
@@ -44,26 +46,41 @@ const fields = (properties:Record<string,Schema>, required=Object.keys(propertie
   ({type:'object',additionalProperties:false,required,properties});
 const partId:Schema = {type:'string',minLength:1};
 const measureRef = {partId,measureIndex:{type:'integer',minimum:0} as Schema};
-export const SCORE_LAYOUT_SCHEMA:Schema = { ...fields({
+const positive:Schema={type:'integer',minimum:1,maximum:Number.MAX_SAFE_INTEGER};
+const coordinates={partId,at:{type:'string',maxLength:128,pattern:'^(0|[1-9][0-9]*)(/[1-9][0-9]*)?$'} as Schema,
+  zero:fields({ordinal:{type:'integer',minimum:0},count:positive})};
+const occurrence={occurrenceId:partId,visit:positive,writtenPass:positive};
+const target:Schema={oneOf:[
+  fields({...coordinates,kind:{const:'native'}},['kind','at','partId']),
+  fields({...coordinates,...occurrence,kind:{const:'occurrence'}},['kind','at','partId','occurrenceId']),
+  fields({partId,at:coordinates.at,...occurrence,kind:{const:'visit-space'},role:{const:'async'}},['kind','at','partId','occurrenceId','role']),
+  fields({partId,at:coordinates.at,occurrenceId:partId,visit:positive,kind:{const:'visit-space'},role:{enum:['trailing','silent']}},['kind','at','partId','occurrenceId','role']),
+  fields({partId,at:coordinates.at,kind:{const:'lane-space'},laneId:partId},['kind','at','partId','laneId']),
+]};
+function layoutSchema(stored:boolean):Schema {
+  const row=(extra:Record<string,Schema>)=>stored?fields({target,...extra}):{oneOf:[fields({target,...extra}),fields({...measureRef,...extra})]};
+  return { ...fields({
   id:{type:'string',pattern:'^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$'}, name:{type:'string',minLength:1,maxLength:256,pattern:'\\S'},
   partIds:{type:'array',minItems:1,uniqueItems:true,items:partId},
   hiddenWords:{type:'array',uniqueItems:true,items:fields({sourceId:partId,annotationId:partId},['annotationId'])},
   page:fields({paper:{enum:Object.keys(paperSizes)},orientation:{enum:['portrait','landscape']},
     margins:fields({top:nonnegative,right:nonnegative,bottom:nonnegative,left:nonnegative}),
     staffSize:{type:'number',exclusiveMinimum:0},systemDistance:nonnegative}),
-  breaks:{type:'array',items:fields({...measureRef,kind:{enum:['system','page']}})},
-  multiMeasureRests:fields({splitBefore:{type:'array',items:fields(measureRef),uniqueItems:true}}),
+  breaks:{type:'array',items:row({kind:{enum:['system','page']}})},
+  multiMeasureRests:fields({splitBefore:{type:'array',items:row({}),uniqueItems:true}}),
 },['id','name']), not:{properties:{id:{const:FULL_SCORE_LAYOUT_ID}},anyOf:[{required:['partIds']},{required:['hiddenWords']}] } };
-const validator = new Validator({type:'array',items:SCORE_LAYOUT_SCHEMA});
+}
+export const SCORE_LAYOUT_SCHEMA = layoutSchema(false), STORED_SCORE_LAYOUT_SCHEMA = layoutSchema(true);
+const validator=new Validator({type:'array',items:STORED_SCORE_LAYOUT_SCHEMA});
 function invalid(message:string):never { throw new ScoreError('invalid-edit',message); }
 
 export function layoutPartMeasures(root:Element) {
   return new Map(childElements(root,'part').map(part=>[part.getAttribute('id')!,childElements(part,'measure').length]));
 }
 
-export function snapshotLayouts(value:unknown, measures:ReadonlyMap<string,number>, word:ReturnType<typeof layoutWordLookup>):ScoreLayout[] {
+export function snapshotLayouts(value:unknown, measures:ReadonlyMap<string,number>, word:ReturnType<typeof layoutWordLookup>,partFor:LayoutResolver['partFor']=t=>t.kind==='native' && measures.has(t.partId)?t.partId:undefined):StoredScoreLayout[] {
   if (!validator.validate(value).valid) invalid('Choose valid layout settings.');
-  const layouts = cloneJsonValue(value as ScoreLayout[]), ids = new Set<string>();
+  const layouts = cloneJsonValue(value as StoredScoreLayout[]), ids = new Set<string>();
   for (const layout of layouts) {
     if (ids.has(layout.id)) invalid('Give each layout a unique ID.');
     ids.add(layout.id);
@@ -71,45 +88,86 @@ export function snapshotLayouts(value:unknown, measures:ReadonlyMap<string,numbe
     if (!layout.hiddenWords?.length) delete layout.hiddenWords;
     else layout.hiddenWords.sort((a,b)=>wordKey(a)<wordKey(b)?-1:1);
     if (layout.partIds?.some(id=>!measures.has(id))) invalid('Choose existing parts for the layout.');
-    const seen = new Set<string>();
-    for (const mark of layout.breaks ?? []) {
-      const key = JSON.stringify([mark.partId,mark.measureIndex]);
-      if (seen.has(key) || mark.measureIndex >= (measures.get(mark.partId) ?? 0) || layout.partIds && !layout.partIds.includes(mark.partId)) invalid('Choose a distinct visible measure for each layout break.');
-      seen.add(key);
-    }
-    for (const mark of layout.multiMeasureRests?.splitBefore ?? []) {
-      if (mark.measureIndex >= (measures.get(mark.partId) ?? 0) || layout.partIds && !layout.partIds.includes(mark.partId)) invalid('Choose a visible measure for each rest split.');
+    for (const rows of [layout.breaks,layout.multiMeasureRests?.splitBefore]) {
+      const seen=new Set<string>();
+      for (const {target} of rows??[]) {
+        const id=partFor(target), key=layoutTargetKey(target);
+        if (!id || layout.partIds && !layout.partIds.includes(id) || seen.has(key) || rational(target.at).toFraction()!==target.at ||
+            target.zero && target.zero.ordinal>=target.zero.count) invalid('Choose a distinct position in a layout part.');
+        seen.add(key);
+      }
     }
     if (layout.page) validateScorePageGeometry({...layout.page,...scorePageDimensions(layout.page)});
   }
   return layouts;
 }
 
-export function namedScoreLayout(layouts:readonly ScoreLayout[]|undefined,id=FULL_SCORE_LAYOUT_ID):ScoreLayout {
+export function namedScoreLayout<Row=ScoreLayoutMeasureRef>(layouts:readonly ScoreLayout<Row>[]|undefined,id=FULL_SCORE_LAYOUT_ID):ScoreLayout<Row> {
   const saved=layouts?.find(layout=>layout.id===id);
   if (saved) return cloneJsonValue(saved);
   if (id===FULL_SCORE_LAYOUT_ID) return {id,name:'Full score'};
   return invalid('Choose an existing score layout.');
 }
 
-export function editLayouts(layouts:readonly ScoreLayout[]|undefined, edits:readonly ScoreLayoutEdit[], measures:ReadonlyMap<string,number>, word:ReturnType<typeof layoutWordLookup>) {
+export function editLayouts(layouts:readonly StoredScoreLayout[]|undefined, edits:readonly ScoreLayoutEdit[], measures:ReadonlyMap<string,number>, word:ReturnType<typeof layoutWordLookup>,resolver:LayoutResolver) {
   const result=new Map((layouts??[]).map(layout=>[layout.id,layout]));
   for (const edit of edits) {
     if (edit.type==='set-layout') {
-      const [layout]=snapshotLayouts([edit.layout],measures,word);
+      const [layout]=snapshotLayouts([acceptScoreLayout(edit.layout,result.get(edit.layout.id),resolver)],measures,word,resolver.partFor);
       result.set(layout!.id,layout!);
     } else if (!result.delete(edit.layoutId) && edit.layoutId!==FULL_SCORE_LAYOUT_ID) invalid('Choose an existing score layout.');
   }
   return [...result.values()];
 }
 
-export function pruneLayouts(layouts:readonly ScoreLayout[], measures:ReadonlyMap<string,number>, word:ReturnType<typeof layoutWordLookup>):ScoreLayout[] {
+export function pruneLayouts(layouts:readonly StoredScoreLayout[], measures:ReadonlyMap<string,number>, word:ReturnType<typeof layoutWordLookup>,partFor:LayoutResolver['partFor']=t=>t.kind==='native' && measures.has(t.partId)?t.partId:undefined):StoredScoreLayout[] {
   return layouts.flatMap(layout=>{
     const partIds=layout.partIds?.filter(id=>measures.has(id));
     if (partIds && !partIds.length) return [];
-    const breaks=layout.breaks?.filter(mark=>mark.measureIndex<(measures.get(mark.partId)??0));
-    const {hiddenWords,...settings}=layout;
-    const retained=hiddenWords?.filter(ref=>word(ref));
-    return [{...settings,...(retained?.length?{hiddenWords:retained}:{}),...(partIds?{partIds}:{}),...(breaks?{breaks}:{}),...(layout.multiMeasureRests?{multiMeasureRests:{splitBefore:layout.multiMeasureRests.splitBefore.filter(mark=>mark.measureIndex<(measures.get(mark.partId)??0))}}:{})}];
+    const {hiddenWords,...settings}=layout, retained=hiddenWords?.filter(ref=>word(ref));
+    return [mapLayoutTargets({...settings,...(partIds && {partIds}),...(retained?.length && {hiddenWords:retained})},t=>partFor(t)?t:undefined)];
   });
+}
+
+export function mapLayoutTargets(layout:StoredScoreLayout,move:(t:ScoreLayoutTarget)=>ScoreLayoutTarget|undefined):StoredScoreLayout {
+  const {breaks,multiMeasureRests,...settings}=layout;
+  function map<T extends {target:ScoreLayoutTarget}>(rows:readonly T[]) {
+    return rows.flatMap(row=>{const target=move(row.target);return target?[{...row,target}]:[];});
+  }
+  return {...settings,...(breaks && {breaks:map(breaks)}),...(multiMeasureRests && {multiMeasureRests:{splitBefore:map(multiMeasureRests.splitBefore)}})};
+}
+
+export function readScoreLayout(stored:StoredScoreLayout,resolver:Pick<LayoutResolver,'locate'>):ScoreLayoutRead {
+  const layout=cloneJsonValue(stored), locate=(row:{target:ScoreLayoutTarget})=>resolver.locate(row.target);
+  return {layout,positions:{breaks:(layout.breaks??[]).map(locate),splitBefore:(layout.multiMeasureRests?.splitBefore??[]).map(locate)}};
+}
+
+export function printScoreLayout({layout,positions}:ScoreLayoutRead):ScoreLayout {
+  const {breaks,multiMeasureRests,...settings}=layout;
+  const lines=new Map<string,ScoreLayoutBreak>(), splits=new Map<string,ScoreLayoutMeasureRef>();
+  const key=(r:ScoreLayoutRowPosition)=>JSON.stringify([r.partId,r.measureIndex]);
+  positions.breaks.forEach((r,i)=>{
+    const kind=breaks![i]!.kind;
+    if (r.measureIndex!==undefined && (kind==='page' || !lines.has(key(r)))) lines.set(key(r),{partId:r.partId,measureIndex:r.measureIndex,kind});
+  });
+  for(const r of positions.splitBefore) if(r.measureIndex!==undefined) splits.set(key(r),{partId:r.partId,measureIndex:r.measureIndex});
+  return {...settings,...(breaks && {breaks:[...lines.values()]}),...(multiMeasureRests && {multiMeasureRests:{splitBefore:[...splits.values()]}})};
+}
+
+export function acceptScoreLayout(input:ScoreLayoutInput,previous:StoredScoreLayout|undefined,resolver:Pick<LayoutResolver,'capture'|'locate'>):StoredScoreLayout {
+  const {breaks,multiMeasureRests,...settings}=input;
+  function acceptRow(prior:readonly {target:ScoreLayoutTarget}[]|undefined) {
+    const keys=new Set(prior?.map(({target})=>layoutTargetKey(target)));
+    return (row:ScoreLayoutMeasureRef|{target:ScoreLayoutTarget})=>{
+      if (!('target' in row)) return resolver.capture(row);
+      if (!keys.has(layoutTargetKey(row.target))) invalid('Keep an existing position or choose a measure.');
+      return input.partIds && !input.partIds.includes(resolver.locate(row.target).partId) ? undefined : row.target;
+    };
+  }
+  const line=acceptRow(previous?.breaks), split=acceptRow(previous?.multiMeasureRests?.splitBefore);
+  return {...settings,...(breaks && {breaks:breaks.flatMap(row=>{
+    const target=line(row);return target?[{kind:row.kind,target}]:[];
+  })}),...(multiMeasureRests && {multiMeasureRests:{splitBefore:multiMeasureRests.splitBefore.flatMap(row=>{
+    const target=split(row);return target?[{target}]:[];
+  })}})};
 }

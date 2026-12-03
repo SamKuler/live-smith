@@ -1,4 +1,5 @@
-import type { WrittenWindowMeasure } from './project-written-window.js';
+import type { OccurrenceVisit } from './occurrence-playback.js';
+import type { writtenWindow, WrittenWindowMeasure } from './project-written-window.js';
 import { repeatWrittenControls, bindWrittenChannels, writtenControls, type WrittenChannelSource } from './project-written-controls.js';
 import Fraction from 'fraction.js';
 import type { Element } from '@xmldom/xmldom';
@@ -11,13 +12,13 @@ import { appendElement, childElements } from './xml.js';
 import { ScoreError } from './types.js';
 
 export interface PlacedPart {
-  occurrence: string;
+  visit: OccurrenceVisit;
   channelSource: WrittenChannelSource;
   element: Element;
   measures: IndexedScoreMeasure[];
   clock: MeasureTimeline;
   at: Fraction;
-  window?: { positions: Map<Element, WrittenWindowMeasure>; sourceClock: MeasureTimeline };
+  window?: { sourceClock: MeasureTimeline } & Pick<ReturnType<typeof writtenWindow>,'positions'|'spaces'|'slices'>;
   playbackSpan?: Fraction;
   address(id: string): string;
 }
@@ -45,7 +46,7 @@ function spacer(part: Element, after: IndexedScoreMeasure, duration: Fraction, c
   movement(gap, null, new Fraction(0), duration, divisions);
   appendElement(appendElement(gap, 'attributes'), 'divisions', decimalText(after.divisions));
   appendElement(appendElement(gap, 'barline'), 'bar-style', barline ? 'regular' : 'none');
-  return inherited;
+  return {inherited,gap};
 }
 
 /** Use the conductor's written bars through its ending, then continue its last complete meter. */
@@ -144,18 +145,22 @@ export function placeProjectMeasures(parts: PlacedPart[], reference: { measures:
   const grid = unchanged ? [] : gapBarlines(reference, parts, scoreEnd);
   const gridKeys = new Set(grid.map(at => at.toFraction()));
   const nativeMeasures = new Map(parts.map(part => [part, childElements(part.element, 'measure')]));
+  const spacerBeats=new Map<Element,Fraction>();
   const spacers = new Map<string, Element[]>();
   for (const [id, lane] of lanes) {
     const destination = lane[0]!.element;
     let cursor = new Fraction(0), column = 0;
-    let gridIndex = 0;
+    let gridIndex = 0, lastControlAt:Fraction|undefined;
     function fill(until: Fraction, next: IndexedScoreMeasure, opening?: IndexedScoreMeasure[]) {
       while (gridIndex < grid.length && grid[gridIndex]!.compare(cursor) <= 0) gridIndex++;
       while (cursor.compare(until) < 0) {
         const line = grid[gridIndex], boundary = line && line.compare(until) <= 0 ? line : until;
-        const inherited = spacer(destination, next, boundary.sub(cursor), !column || common.has(cursor.toFraction()), !column ? opening : undefined, gridKeys.has(boundary.toFraction()) || boundary.equals(scoreEnd), ordered[0]!.address);
+        const controlling=!column || common.has(cursor.toFraction()) && !lastControlAt?.equals(cursor);
+        const {inherited,gap} = spacer(destination, next, boundary.sub(cursor), controlling, !column ? opening : undefined, gridKeys.has(boundary.toFraction()) || boundary.equals(scoreEnd), ordered[0]!.address);
+        spacerBeats.set(gap,cursor);
+        if (controlling) lastControlAt=cursor;
         if (inherited.length) {
-          const occurrence = ordered[0]!.occurrence, copies = spacers.get(occurrence) ?? [];
+          const occurrence = ordered[0]!.visit.id, copies = spacers.get(occurrence) ?? [];
           copies.push(...inherited); spacers.set(occurrence, copies);
         }
         column++; cursor = boundary;
@@ -198,18 +203,19 @@ export function placeProjectMeasures(parts: PlacedPart[], reference: { measures:
           if (previous && !source.measureIndex) reenter(copy, part.measures, previous.measures);
           if (column && !common.has(start.toFraction())) copy.setAttribute('non-controlling', 'yes');
           else if (!column) copy.removeAttribute('non-controlling');
+          if (copy.getAttribute('non-controlling')!=='yes') lastControlAt=start;
           destination.appendChild(copy);
         }
         const origin = part.window?.positions.get(source.element);
         if (!part.window || origin) {
           const index = origin?.index ?? source.measureIndex, offset = origin?.offset ?? new Fraction(0);
-          const key = JSON.stringify([part.occurrence, id, index]), views = display.get(key) ?? [];
+          const key = JSON.stringify([part.visit.id, id, index]), views = display.get(key) ?? [];
           const end = offset.add(source.span);
           const includesMeasureEnd = !part.window || end.equals(part.window.sourceClock.measureMap.get(measureKey(source.partId,index))!.span);
           views.push({ column, start:offset, end, ...(origin ? { traversal:origin.traversal } : {}) });
           display.set(key, views);
-          writtenRows.push({part:id,occurrence:part.occurrence,index,at:start,offset,span:source.span,...(origin ? {traversal:origin.traversal} : {})});
-          local.set(measureKey(id, column), { occurrence: part.occurrence, index, span: source.span, includesMeasureEnd, ...(origin ? { window:origin } : {}) });
+          writtenRows.push({part:id,occurrence:part.visit.id,index,at:start,offset,span:source.span,...(origin ? {traversal:origin.traversal} : {})});
+          local.set(measureKey(id, column), { occurrence: part.visit.id, index, span: source.span, includesMeasureEnd, ...(origin ? { window:origin } : {}) });
         }
         column++;
         cursor = start.add(source.span);
@@ -220,7 +226,7 @@ export function placeProjectMeasures(parts: PlacedPart[], reference: { measures:
   if (channelResets.size) bindWrittenChannels(parts[0]!.element.ownerDocument!.documentElement!,
     new Map([...lanes].map(([id,lane]) => [id,lane[0]!.channelSource])),channelResets);
   for (const [occurrence, copies] of spacers) {
-    const retained = parts.filter(part => part.occurrence === occurrence).flatMap(part => nativeMeasures.get(part)!);
+    const retained = parts.filter(part => part.visit.id === occurrence).flatMap(part => nativeMeasures.get(part)!);
     bindInheritedSetup(copies, retained, parts[0]!.element.ownerDocument!.documentElement!);
   }
   return {
@@ -228,15 +234,19 @@ export function placeProjectMeasures(parts: PlacedPart[], reference: { measures:
     *referenceBodies() {
       for (const part of parts) {
         const measures = nativeMeasures.get(part)!;
-        for (const source of part.measures) yield { root: measures[source.measureIndex]!, occurrenceId: part.occurrence,
+        for (const source of part.measures) yield { root: measures[source.measureIndex]!, occurrenceId: part.visit.id,
           traversal: part.window?.positions.get(source.element)?.traversal };
       }
       for (const [occurrenceId, copies] of spacers) {
-        const part = parts.find(part => part.occurrence === occurrenceId)!;
+        const part = parts.find(part => part.visit.id === occurrenceId)!;
         const traversal = part.window?.positions.values().next().value?.traversal;
         for (const root of copies) yield { root, occurrenceId, traversal };
       }
     },
+    *layoutPlacements() {
+      for (const [part,elements] of nativeMeasures) yield {part,elements,start:placements.get(part)!};
+    },
+    spacerBeats,
     placement(part:PlacedPart) { return placements.get(part)!; },
     local(part: string, index: number) {
       const result = local.get(measureKey(part, index));
