@@ -322,3 +322,19 @@ test('draft and artifact storage retain an author page while its beat is inside 
     assert.deepEqual(scoreLayoutView(restored.document,'part').layout.breaks,[{partId:'P',measureIndex:2,kind:'page'}]);
   }
 });
+
+test('staff edits save the complete native candidate and preserve the imported original on exact retry', async t => {
+  const h = await setup(t), original = emptyScore(), bytes = Buffer.from(original.xml);
+  const draft = await createScoreDraft(h.directory,h.session.id,{id:'staff-edits',document:original,
+    original:{name:'Original.musicxml',mediaType:'application/xml',bytes}});
+  const editor = await createScoreEditor(original);
+  const added = (await editor.apply([{type:'add-staff',partId:'P1',referenceStaff:1,side:'above'}],0)).document;
+  const save = () => saveScoreDraft(h.directory,h.session.id,draft.id,{expectedRevision:0,document:added});
+  const summary = await save();
+  assert.deepEqual(await save(),summary);
+  const reopened = (await readScoreDraft(h.directory,h.session.id,draft.id)).document;
+  assert.equal(reopened.version,2);
+  assert.deepEqual(reopened,added);
+  assert.deepEqual(inspectScoreDocument(reopened).notes.map(n=>n.staff).sort(),[1,2]);
+  assert.deepEqual((await readScoreOriginal(h.directory,h.session.id,draft.id))!.bytes,bytes);
+});

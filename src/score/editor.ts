@@ -227,16 +227,17 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
     }
     return {...music,reviewComments:comments};
   }
-  function reviewSourceChanges() {
+  function reviewSourceChanges(trackStaffChanges = false) {
     const projection = prepared;
-    if (!score.reviewComments?.length || !('sourceNode' in projection)) return;
+    if (score.version !== 3 || !score.reviewComments?.length || !('sourceNode' in projection)) return;
     let positions: ReturnType<typeof reviewProjection> | undefined;
     const comments = score.reviewComments.map(comment => ({ ...comment, anchors: comment.anchors.map(anchor => {
       if (anchor.kind === 'detached' || !(anchor.occurrenceId || anchor.kind === 'staff' && anchor.laneId)) return anchor;
       positions ??= reviewProjection(score, projection.view.xml, undefined, projection);
       return { ...anchor, last: positions.lastLocation(anchor) };
     }) }));
-    return nativeReviewChanges(comments);
+    const laneSources = trackStaffChanges ? new Map(score.occurrences.map(o => [o.laneId ?? o.id, o.sourceId])) : undefined;
+    return nativeReviewChanges(comments, laneSources);
   }
   async function edit<Result extends ScoreEditResult>(old: ScoreDocument, result: Result, revision: number, work: ScoreEditorWork,
     options: { alwaysChanged?: true; save?: SavePartEdit; reviews?:ReturnType<typeof nativeReviewChanges>; layoutTime?:ReturnType<typeof projectLayoutTime> } = {}) {
@@ -334,7 +335,8 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
       return { document: snapshot(), selection: [], ...(timingEvent ? {projectTimingSelection:timingEvent.id}:{}), ...(selected ? { annotationSelection:sectionMarkId(selected) } : {}) };
     }
     const notation = commands.filter(edit => !isReviewCommentEdit(edit) && edit.type !== 'set-document-info' && !isArrangementEdit(edit) && !isLayoutEdit(edit));
-    const reviews = reviewSourceChanges(), layoutTime=score.version===3 ? projectLayoutTime(score):undefined;
+    const reviews = reviewSourceChanges(notation.some(edit => edit.type === 'add-staff' || edit.type === 'delete-staff'));
+    const layoutTime = score.version === 3 ? projectLayoutTime(score) : undefined;
     if (score.version === 3 && work.sourceId === undefined && 'resolve' in prepared) {
       if (!commands.length) return { document: snapshot(), selection: [] };
       const projected = notation.map(edit => {

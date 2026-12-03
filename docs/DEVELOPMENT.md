@@ -224,6 +224,9 @@ await editor.saveVersion(state.workspace.document.revision);
 目标存在全局格式化显示时，设置 `resetDisplay: true` 可移除该字段的显示覆盖。
 `reorder-parts` 的 `partIds` 包含全部分部 ID，调整顺序时保留分部组成员。
 `delete-part` 使用 `partId` 删除分部及其演奏绑定；每个命令执行后至少保留一个分部。批次可先新增再删除，已保留的全谱控制随结构迁移。
+`add-staff` 使用 `partId`、一基 `referenceStaff`、`side: "above" | "below"` 和可选 `clef: {clef, octaveChange?}`。新谱表继承参照行的有效初始设置并采用 regular 角色；省略 clef 可保留 TAB、percussion 等原生谱号。`delete-staff` 使用 `partId` 与一基 `staff`，每个有效上下文至少保留一行。工程中须指定 `sourceId`，使用来源中的原生分部 ID。同一批命令按前一条完成后的编号执行。
+结构回执的 `staffChanges` 按执行顺序提供 `{type: "add" | "delete", partId, staff}`，staff 表示新增后的序号或删除前的序号。窗口、工具和工作区接受部分编辑反馈；仅明确的 `selection` 替换选区，省略时沿幸存对象 ID 保留选择。`cursor` 属于最终候选位置，调用方对旧数字位置应用结构映射后应避免再次映射最终 cursor。所有改动共享保存、撤销和重做历史。
+
 `insert-measures` 使用 `partId`、`staff` 和可选 `voice` 选择参照谱表；`beforeMeasureIndex` 为参照分部的原小节边界，等于小节数时使用该部最后右小节线，省略时追加至完整乐谱末尾。可选 `count` 默认 1，自由节拍使用 `durationBeats` 指定每小节四分音符拍数。
 `create-tuplet` 使用 `position`、`actual`、`normal` 与 `unit`（`WrittenDuration`）建立完整的一组休止占位，回执给出 `tupletSelection` 和第一个输入游标。用相同单位的普通 `insert-event` 填充，按回执游标前进。`edit-tuplet` 使用组 ID `tupletId` 与 `change`。可设 `{kind:"ratio",actual,normal}`、`{kind:"bracket",visible}` 或 `{kind:"dissolve"}`。前者重排完整等分组，后者恢复各单位的普通时值。通过 `inspect_score_artifact` 的 `tuplets` 段读取组 ID 和音符成员。
 `transform-events.target` 使用 `{partId, measureIndex, offset}` 或 `{partId, sharedAt}`，两种时间地址互斥。粘贴目标复用该地址并携带 `voice` 与 `staff`；普通输入游标仍为原小节位置。

@@ -170,7 +170,12 @@ export function deleteNote(source: IndexedScoreNote, notes: Iterable<IndexedScor
   }
   const note = source.element, group = chordGroup(note);
   if (group.length === 1) { replaceWithRest(note); return; }
-  const indexed = [...notes];
+  removeChordMember(source,group,notes);
+}
+
+/** Remove one member of a chord that has at least one surviving pitch or rest. */
+export function removeChordMember(source: IndexedScoreNote, group: readonly Element[], notes: Iterable<IndexedScoreNote>): void {
+  const note = source.element, indexed = [...notes];
   if (group[0] === note) {
     const remaining = group.slice(1).map(member => indexed.find(entry => entry.element === member)!);
     const promoted = remaining.reduce((longest, entry) => new Fraction(entry.view.duration).compare(longest.view.duration) > 0 ? entry : longest);

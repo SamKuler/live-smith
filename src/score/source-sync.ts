@@ -355,13 +355,13 @@ export function createSourceScoreTransaction(backends: SourceBackend[], defaults
       }
       prune(); return effect;
     },
-    structure(document: Document, mutate: (bound: ReadonlyMap<string, string>) => void | import('./measure-structure.js').MeasureSegment[]) {
+    structure(document: Document, mutate: (bound: ReadonlyMap<string, string>, events: ReadonlyMap<string, object>) => void | import('./measure-structure.js').MeasureSegment[]) {
       const beforeIndex = indexMusicXml(document);
       const ids = new Map([...active].map((source, i) => [source, String(i)]));
       const sourceBindings = () => [...bindings].map(([noteId, source]) => ({ noteId, sourceId: ids.get(source)! }));
       const before = sourceSpans(sourceBindings(), beforeIndex);
       const drumTies = captureStructuralDrumTies(beforeIndex);
-      const segments=mutate(new Map([...bindings].map(([noteId, source]) => [noteId, source.groupId])));
+      const segments=mutate(new Map([...bindings].map(([noteId, source]) => [noteId, source.groupId])),bindings);
       for(const segment of segments??[]){const source=bindings.get(segment.originalId);if(source)bindings.set(segment.noteId,source);}
       const afterIndex = reconcile(document); prune(); sustainIdentity = undefined;
       finishGeneratedTies(afterIndex,drumTies(afterIndex,segments ?? []),groups);

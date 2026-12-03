@@ -46,14 +46,27 @@ export function positionContext(index: Index, position: ScorePosition) {
   return measure ? contextAt(measure, position.measureIndex === measure.measureIndex ? new Fraction(position.offset) : measure.span, position.staff) : undefined;
 }
 
-export function firstWritablePosition(index: Index, partId?: string): ScorePosition | undefined {
+export function retainsStaffPosition(previous: Index, next: Index, position: ScorePosition) {
+  const before = positionContext(previous, position), after = positionContext(next, position);
+  if (!before || !after || position.staff > after.staffCount || before.staffCount !== after.staffCount) return false;
+  const previousMeasure = positionMeasure(previous, position), nextMeasure = positionMeasure(next, position);
+  if (previousMeasure?.element.toString() === nextMeasure?.element.toString()) return true;
+  for (const {view} of previous.notes.values()) {
+    if (view.partId !== position.partId || view.staff !== position.staff) continue;
+    const surviving = next.notes.get(view.id)?.view;
+    if (surviving?.partId === position.partId && surviving.staff === position.staff) return true;
+  }
+  return false;
+}
+
+export function firstWritablePosition(index: Index, partId?: string, staff = 1): ScorePosition | undefined {
   for (const measure of index.measures) {
     if (partId && measure.partId !== partId) continue;
     if (measure.span.compare(0) <= 0) continue;
     const offsets = new Set(measure.contexts.map(context => context.at.toFraction()));
     for (const offset of offsets) {
-      if (new Fraction(offset).compare(measure.span) >= 0 || contextAt(measure, new Fraction(offset), 1).staffCount === 0) continue;
-      const target = { partId: measure.partId, measureIndex: measure.measureIndex, offset, staff: 1 };
+      if (new Fraction(offset).compare(measure.span) >= 0 || contextAt(measure, new Fraction(offset), staff).staffCount < staff) continue;
+      const target = { partId: measure.partId, measureIndex: measure.measureIndex, offset, staff };
       return { ...target, voice: inputVoice(index.view, target) };
     }
   }

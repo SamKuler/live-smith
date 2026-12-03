@@ -348,3 +348,107 @@ test('mixed attack edits, voice exchange and a move reconcile an anchored review
   await editor.undo(3);assert.equal(marker(editor,comment).markers[0]?.position.measureIndex,0);
   assert.equal(editor.documentView().noteVelocities?.c,undefined);
 });
+
+function threeStaffScore(partIds = ['P']) {
+  const partList = partIds.map(id => `<score-part id="${id}"><part-name>Keys ${id}</part-name></score-part>`).join('');
+  const parts = partIds.map(id => {
+    const notes = ['C', 'E', 'G'].map((step, index) => {
+      const staff = index + 1;
+      return `${index ? '<backup><duration>4</duration></backup>' : ''}
+        <note id="${id}-${step}"><pitch><step>${step}</step><octave>4</octave></pitch><duration>4</duration>
+          <voice>${staff}</voice><type>whole</type><staff>${staff}</staff></note>`;
+    }).join('');
+    return `<part id="${id}"><measure number="1"><attributes><divisions>1</divisions><staves>3</staves>
+      <clef number="1"><sign>G</sign><line>2</line></clef>
+      <clef number="2"><sign>G</sign><line>2</line></clef>
+      <clef number="3"><sign>F</sign><line>4</line></clef></attributes>${notes}</measure></part>`;
+  }).join('');
+  return importScoreDocument(`<score-partwise version="4.0"><part-list>${partList}</part-list>${parts}</score-partwise>`);
+}
+
+test('native staff edits move point and range anchors and reconcile retained and deleted note IDs', async () => {
+  const editor = await createScoreOwnerEditor(threeStaffScore());
+  const marked = await editor.apply([add('Across staves',
+    { kind: 'point', position: point('1', 2) },
+    { kind: 'range', start: point('0', 3), end: point('2', 3) },
+    note('P-E'), note('P-G'),
+  )], 0);
+  const id = marked.createdCommentIds![0]!;
+  const anchors = (owner: ScoreOwnerDocument) => byId(owner, id).anchors;
+  const initial = anchors(marked.document);
+  const insert = { type: 'add-staff', partId: 'P', referenceStaff: 2, side: 'above' } as const;
+  await assert.rejects(editor.apply([insert, { type: 'delete-staff', partId: 'P', staff: 12 }], 1));
+  assert.deepEqual(editor.snapshot(), marked.document);
+
+  const inserted = await editor.apply([insert], 1);
+  assert.deepEqual(anchors(inserted.document).map(a => a.kind === 'staff' ? [a.staff, a.at, a.end] : a.kind === 'note' ? a.noteId : a.kind),
+    [[3, '1', undefined], [4, '0', '2'], 'P-E', 'P-G']);
+  assert.deepEqual(marker(editor, id).markers, [
+    { position: point('0', 3), noteId: 'P-E' },
+    { position: point('0', 4), end: point('2', 4) },
+    { position: point('0', 4), noteId: 'P-G' },
+    { position: point('1', 3) },
+  ]);
+
+  const deleted = await editor.apply([{ type: 'delete-staff', partId: 'P', staff: 3 }], 2);
+  const [lostPoint, keptRange, lostNote, keptNote] = anchors(deleted.document);
+  const afterInsertion = anchors(inserted.document);
+  assert.deepEqual(lostPoint, { kind: 'detached', last: afterInsertion[0]!.last });
+  assert.deepEqual(lostNote, { kind: 'detached', last: afterInsertion[2]!.last });
+  assert.deepEqual(keptRange, initial[1]);
+  assert.deepEqual(keptNote, initial[3]);
+  assert.deepEqual(serializeScoreDocument(deleted.document).document.reviewComments, deleted.document.reviewComments);
+  assert.deepEqual(anchors(await editor.undo(3)), afterInsertion);
+  assert.deepEqual(anchors(await editor.undo(4)), initial);
+  assert.deepEqual(anchors(await editor.redo(5)), afterInsertion);
+  assert.deepEqual(anchors(await editor.redo(6)), anchors(deleted.document));
+});
+
+test('lane-only reviews follow their native source and part without shifting project beats', async () => {
+  const owner = projectFromLeaf(threeStaffScore(['P', 'Q']), { currentSourceId: 'keys' });
+  const lane = owner.occurrences[0]!.id;
+  owner.sources.push({ id: 'other', document: threeStaffScore() });
+  owner.occurrences.push(
+    { id: 'later', sourceId: 'keys', laneId: lane, at: '8' },
+    { id: 'other-first', sourceId: 'other' },
+    { id: 'other-later', sourceId: 'other', laneId: 'other-first', at: '8' },
+  );
+  const projection = projectNotation(owner);
+  const part = projection.displayId(lane, 'P')!;
+  const peerPart = projection.displayId(lane, 'Q')!;
+  const otherPart = projection.displayId('other-first', 'P')!;
+  const gap = (partId: string, staff: number): ReviewTarget => ({
+    kind: 'range', start: point('1', staff, 1, partId), end: point('3', staff, 1, partId),
+  });
+  const editor = await createScoreOwnerEditor(owner);
+  const marked = await editor.apply([add('Edited lane', gap(part, 2), gap(part, 3)),
+    add('Same source, different part', gap(peerPart, 2)), add('Different source, same part', gap(otherPart, 2))], 0);
+  const [editedId, peerId, otherId] = marked.createdCommentIds! as [string, string, string];
+  const anchors = (document: ScoreOwnerDocument, id = editedId) => byId(document, id).anchors;
+  const address = (document: ScoreOwnerDocument, id: string) => anchors(document, id).map(a =>
+    a.kind === 'staff' ? [a.laneId, a.partId, a.staff, a.at, a.end] : [a.kind]);
+  assert.deepEqual(address(marked.document, editedId), [[lane, 'P', 2, '5', '7'], [lane, 'P', 3, '5', '7']]);
+
+  const work = { sourceId: 'keys' };
+  const inserted = await editor.apply([{ type: 'add-staff', partId: 'P', referenceStaff: 2, side: 'above' }], 1, work);
+  assert.deepEqual(address(inserted.document, editedId), [[lane, 'P', 3, '5', '7'], [lane, 'P', 4, '5', '7']]);
+  for (const id of [peerId, otherId]) assert.deepEqual(anchors(inserted.document, id), anchors(marked.document, id));
+  assert.deepEqual(marker(editor, editedId).markers, [3, 4].map(staff => ({
+    position: point('1', staff, 1, part), end: point('3', staff, 1, part),
+  })));
+
+  const occurrenceMarks = await editor.apply([add('Both occurrences',
+    { kind: 'point', position: point('1', 3, 0, part) },
+    { kind: 'range', start: point('1', 3, 2, part), end: point('2', 3, 2, part) },
+  )], 2);
+  const occurrenceId = occurrenceMarks.createdCommentIds![0]!;
+  assert.deepEqual(anchors(occurrenceMarks.document, occurrenceId).map(a => a.kind !== 'detached' && a.occurrenceId), [lane, 'later']);
+  const deleted = await editor.apply([{ type: 'delete-staff', partId: 'P', staff: 3 }], 3, work);
+  assert.deepEqual(address(deleted.document, editedId), [['detached'], [lane, 'P', 3, '5', '7']]);
+  assert.deepEqual(anchors(deleted.document)[0], { kind: 'detached', last: { ...point('1', 3, 1, part), partName: 'Keys P' } });
+  assert.deepEqual(anchors(deleted.document, occurrenceId), anchors(occurrenceMarks.document, occurrenceId).map(a => ({ kind: 'detached', last: a.last })));
+  for (const id of [peerId, otherId]) assert.deepEqual(anchors(deleted.document, id), anchors(marked.document, id));
+  assert.deepEqual(serializeScoreDocument(deleted.document).document.reviewComments, deleted.document.reviewComments);
+  assert.deepEqual((await editor.undo(4)).reviewComments, occurrenceMarks.document.reviewComments);
+  assert.deepEqual((await editor.redo(5)).reviewComments, deleted.document.reviewComments);
+});

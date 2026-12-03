@@ -306,7 +306,7 @@ test('MIDI capture preserves complete bytes, shares owner, persists edits and re
   assert.equal(midi.performance.tracks.length, 3);
   assert.equal(midi.performance.ticksPerQuarterNote, 1920);
   const edited = await h.call('scoreEdit', { ...selected(first!), edits: pitch(first!) }) as ToolScoreUpdate;
-  assert.ok(edited.edit?.selection.length); assert.ok(h.changes.every(value => !Object.hasOwn(value, 'edit')));
+  assert.ok(edited.edit?.selection?.length); assert.ok(h.changes.every(value => !Object.hasOwn(value, 'edit')));
   await h.call('scoreDetach', { editorId: first!.editorId });
   const resumed = await h.call('scoreOpen', { source }) as ToolScoreState;
   assert.equal(resumed.workspace.document.revision, 1); assert.equal(resumed.workspace.canUndo, true);
@@ -524,7 +524,7 @@ test('shared score edits preserve source identities and omit feedback for struct
   assert.ok(h.changes.every(value => !Object.hasOwn(value, 'edit')));
   await assert.rejects(h.call('scoreEdit', { ...selected(second), edits: [{ type: 'set-part-name', partId: ids[0], name: 'Stale' }] }));
   const mixed = await h.call('scoreEdit', { ...selected(changed), edits: [...pitch(changed), { type: 'set-part-name', partId: ids[0], name: 'Solo' }] }) as ToolScoreUpdate;
-  assert.ok(mixed.edit?.selection.length);
+  assert.ok(mixed.edit?.selection?.length);
 });
 
 test('the embedded editor resolves native word IDs across a long part layout and scopes writes to its owner',async t=>{

@@ -1136,7 +1136,7 @@ test('private clipboard inspection and multi-lane paste preserve the anchor and 
   const lanes = inspection.lanes.map((lane: { id: string }) => ({ lane: lane.id, to: { partId: destination, voice: lane.id === inspection.anchorLane ? '1' : '2', staff: 1 } }));
   const pasted = await send(702, 'clipboard_paste', { ...params, lanes });
   assert.equal(pasted.error, undefined); assert.equal(pasted.result.workspace.document.revision, 1);
-  assert.equal(inspectScoreDocument(pasted.result.workspace.document).notes.find(value => value.id === pasted.result.edit!.selection[0])!.midiPitch, 67);
+  assert.equal(inspectScoreDocument(pasted.result.workspace.document).notes.find(value => value.id === pasted.result.edit!.selection![0])!.midiPitch, 67);
   const undone = await editor.history('undo', 1); assert.equal(undone.workspace.document.revision, 2);
   assert.deepEqual(inspectScoreDocument(undone.workspace.document).notes.map(note => note.midiPitch), inspectScoreDocument(opened.workspace.document).notes.map(note => note.midiPitch));
   const overlay = { ...params, expectedRevision: 2, cue: {}, target: { ...target, offset: '0' } };
@@ -1144,7 +1144,7 @@ test('private clipboard inspection and multi-lane paste preserve the anchor and 
   const one = { ...overlay, text: sourceEditor.prepareClipboard(['b'],'b',0).text };
   assert.equal((await send(704,'clipboard_inspect',one)).result.cue?.label,'Two');
   const added = (await send(705,'clipboard_paste',one)).result;
-  const cue = inspectScoreDocument(added.workspace.document).notes.find(value=>value.id===added.edit!.selection[0])!;
+  const cue = inspectScoreDocument(added.workspace.document).notes.find(value=>value.id===added.edit!.selection![0])!;
   assert.ok(cue.cue); assert.notEqual(cue.voice,target.voice);
 });
 
@@ -1513,7 +1513,7 @@ test('two authored score mounts inspect and edit a project source through the pu
   head(a, firstId!)!.dispatchEvent(new ui.window.MouseEvent('click', { bubbles: true }));
   head(b, secondId!)!.dispatchEvent(new ui.window.MouseEvent('click', { bubbles: true }));
   const batch = await b.edit([firstId!, secondId!].map(noteId => ({ type: 'set-pitch' as const, noteId, pitch: { step: 'G' as const, octave: 4 } })), 1);
-  assert.deepEqual([...batch.edit!.selection], [firstId, secondId]);
+  assert.deepEqual([...batch.edit!.selection!], [firstId, secondId]);
   await waitForCondition(() => a.getState().workspace.document.revision === 2 && head(a, firstId!)?.getAttribute('aria-pressed') === 'true');
   assert.equal(head(a, secondId!)?.getAttribute('aria-pressed'), 'false');
   assert.deepEqual(inspectScoreDocument(batch.workspace.document).notes.map(n => n.midiPitch), [67, 67]);
@@ -1720,6 +1720,7 @@ test('authored SDK scopes comment creation and reattachment with the fifth edit 
   assert.equal(unchanged.workspace.document.reviewCommentViews,undefined);
   const receipt=await handle.edit([{type:'add-review-comment',text:'Check entrance',target:target(visible.id)}],revision,undefined,doc.pitchView,'solo');
   const id=receipt.edit!.createdCommentIds![0]!;
+  assert.deepEqual(receipt.edit?.selection && [...receipt.edit.selection], []);
   const view=await handle.getView(revision+1,{layoutId:'solo',pitchView:'written'});
   assert.equal(view.reviewCommentViews?.find(c=>c.id===id)?.markers[0]?.noteId,visible.id);
   const update=(noteId:string)=>[{type:'update-review-comment' as const,commentId:id,target:target(noteId)}];
@@ -1890,4 +1891,56 @@ for (const format of ['musicxml', 'mxl'] as const) test(`${format} SDK and compo
     layout: { id: 'solo', name: 'Solo', partIds: [part] }, positions: { breaks: [], splitBefore: [] },
   }]);
   assert.equal(inspectScoreDocument(snapshot.workspace.document).parts.length, 2); reopened.dispose();
+});
+
+test('embedded staff editing uses the chosen project source and preserves sibling selections', async t => {
+  const {fixture,dom} = await setup(t,false,'transform');
+  const {appendScoreSource} = await import('../../../src/score/project.js');
+  const {importScoreDocument,inspectScoreDocument} = await import('../../../src/score/document.js');
+  const {createScoreDraft} = await import('../../../src/storage/score-drafts.js');
+  const leaf = importScoreDocument('<score-partwise><part-list><score-part id="P"><part-name>Voice</part-name></score-part></part-list><part id="P"><measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes><note id="voice"><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><type>whole</type></note></measure></part></score-partwise>');
+  const project = appendScoreSource(leaf,leaf);
+  const draft = await createScoreDraft(fixture.directory,fixture.session.id,{id:'embedded-staff-structure',document:project,projectKey:'fixture'});
+  const {ui,sdk} = await connectAuthoredSdk(t,dom,fixture); installNotationDom(ui.window); await sdk.ready();
+  const source = {kind:'score-draft' as const,draftId:draft.id};
+  const a = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, {source});
+  const b = sdk.ui.mountScoreEditor(ui.window.document.getElementById('second')!, {source});
+  t.after(() => { a.dispose(); b.dispose(); });
+  await Promise.all([a.ready(),b.ready()]);
+  const [target, other] = project.sources;
+  const paneA = scoreDoc(a.element), paneB = scoreDoc(b.element);
+  const action = (pane: Document, label: string) => pane.querySelector<HTMLButtonElement>(`button[data-label="${label}"]`)!;
+  const head = (pane: Document) => pane.querySelector<SVGElement>('[data-note-id="voice"]');
+  await waitForCondition(() => action(paneA,'Add staff…')?.disabled === true && action(paneB,'Add staff…')?.disabled === true);
+  assert.match(action(paneA,'Add staff…').title, /score source/u);
+  await assert.rejects(a.edit([{type:'add-staff',partId:'P',referenceStaff:1,side:'above'}],project.revision));
+  for (const pane of [paneA,paneB]) {
+    const picker = pane.querySelector<HTMLSelectElement>('[name=score-source]')!;
+    picker.value = target!.id; picker.dispatchEvent(new pane.defaultView!.Event('change',{bubbles:true}));
+  }
+  await waitForCondition(() => !!head(paneA) && !!head(paneB));
+  for (const pane of [paneA,paneB]) head(pane)!.dispatchEvent(new pane.defaultView!.MouseEvent('click',{bubbles:true}));
+  action(paneB,'Add staff…').click();
+  const side = paneB.querySelector<HTMLSelectElement>('[name=add-staff-side]')!;
+  side.value = 'above'; side.dispatchEvent(new paneB.defaultView!.Event('change',{bubbles:true}));
+  paneB.querySelector<HTMLButtonElement>('[data-score-action=add-staff]')!.click();
+  const revision = project.revision + 1;
+  const position = () => paneB.querySelector<HTMLInputElement>('[name=cursor-staff]');
+  await waitForCondition(() => a.getState().workspace.document.revision === revision && position()?.value === '1'
+    && !paneB.querySelector('[name=add-staff-staff]') && head(paneB)?.getAttribute('aria-pressed') === 'true'
+    && paneA.querySelector<HTMLElement>('.score-position')?.hidden === true && head(paneA)?.getAttribute('aria-pressed') === 'true');
+  assert.equal(inspectScoreDocument(await a.getSourceView(target!.id,revision)).notes.find(note => note.id === 'voice')?.staff,2);
+  assert.equal(inspectScoreDocument(await b.getSourceView(other!.id,revision)).notes.find(note => note.id === 'voice')?.staff,1);
+
+  const beforeDelete = head(paneB);
+  const edited = await b.edit([{type:'delete-staff',partId:'P',staff:1}],revision,target!.id);
+  assert.deepEqual(JSON.parse(JSON.stringify(edited.edit)),{staffChanges:[{type:'delete',partId:'P',staff:1}]});
+  await waitForCondition(() => a.getState().workspace.document.revision === revision + 1 && head(paneA)?.getAttribute('aria-pressed') === 'true');
+  await waitForCondition(() => !!head(paneB) && head(paneB) !== beforeDelete);
+  assert.equal(paneB.querySelector<HTMLElement>('.score-position')!.hidden, false);
+  assert.equal(position()?.value, '1');
+  assert.equal(paneA.querySelector<HTMLElement>('.score-position')!.hidden, true);
+  await a.history('undo',revision + 1);
+  await waitForCondition(() => b.getState().workspace.document.revision === revision + 2);
+  assert.equal(inspectScoreDocument(await b.getSourceView(target!.id,revision + 2)).notes.find(note => note.id === 'voice')?.staff,2);
 });

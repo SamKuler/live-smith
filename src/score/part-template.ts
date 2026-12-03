@@ -127,11 +127,16 @@ export function appendScorePartSetup(attributes: Element, part: ScorePartTemplat
 export function appendScoreMeasureRests(measure: Element, staffCount: number, duration: string, nextNoteId?: () => string): void {
   for (let staff = 1; staff <= staffCount; staff++) {
     if (staff > 1) appendElement(appendElement(measure, 'backup'), 'duration', duration);
-    const note = appendElement(measure, 'note');
-    if (nextNoteId) note.setAttribute('id', nextNoteId());
-    appendElement(note, 'rest').setAttribute('measure', 'yes');
-    appendElement(note, 'duration', duration);
-    appendElement(note, 'voice', String(staff));
-    if (staffCount > 1) appendElement(note, 'staff', String(staff));
+    appendScoreMeasureRest(measure,duration,String(staff),staffCount > 1 ? staff : undefined,nextNoteId?.());
   }
+}
+
+export function appendScoreMeasureRest(measure: Element, duration: string, voice: string, staff?: number, id?: string) {
+  const note = appendElement(measure,'note');
+  if (id) note.setAttribute('id',id);
+  appendElement(note,'rest').setAttribute('measure','yes');
+  appendElement(note,'duration',duration);
+  appendElement(note,'voice',voice);
+  if (staff !== undefined) appendElement(note,'staff',String(staff));
+  return note;
 }

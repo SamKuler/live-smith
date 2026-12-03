@@ -1,3 +1,6 @@
+import { retainStaffRecordings } from './staff-structure-recordings.js';
+import { changeScoreStaff } from './staff-structure.js';
+import { mapStaffNumber, type ScoreStaffChange } from './staff-structure-types.js';
 import { leafLayoutTime, type LayoutTimeChange } from './layout-time.js';
 import { harmonyGroups } from './annotation-index.js';
 import { numeralMeaning, requireNumeralKey } from './harmony-numeral.js';
@@ -33,6 +36,7 @@ import { captureNoteSpans, reconcileRemovedNoteSpans } from './annotation-spans.
 import { createClipScoreTransaction } from './clip-sync.js';
 import { cloneJsonValue } from '../model/json-clone.js';
 import type { RhythmEffect, LeafEditFeedback } from './rhythm-edit.js';
+import { markedTuplets } from './rhythm-tuplets.js';
 import { createSourceScoreTransaction } from './source-sync.js';
 import { localGroupBindings } from './performance-groups.js';
 import { createMidiScoreTransaction } from './midi-sync.js';
@@ -59,6 +63,7 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
   });
   const defaults = new Map(working.defaults.map(value => [value.partId, value.groupId]));
   const sourceTransaction = createSourceScoreTransaction(backends, defaults,working.meterProjections,pitchView,working.groups,review,leafLayoutTime(working,layoutTime));
+  const staffChanges: ScoreStaffChange[] = [];
   let hasFeedback = false;
   let annotationSelection: string | undefined, declarationSelection: string | undefined;
   const removedNoteIds = new Set<string>();
@@ -100,6 +105,28 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
     indexed = undefined;
     if (isStructureEdit(edit)) {
       retainedSelection.clear();
+      if (edit.type === 'add-staff' || edit.type === 'delete-staff') {
+        const currentDocument = () => ({...working,...sourceTransaction.finish(),xml:serializeMusicXml(next)});
+        const recording = edit.type === 'delete-staff' && working.groups.length
+          ? retainStaffRecordings(currentDocument(),beforeEdit ?? indexMusicXml(next),edit.partId,edit.staff) : undefined;
+        sourceTransaction.structure(next,(groups,events) => {
+          const parts = working.groups.length && edit.type === 'delete-staff' ? mixedXmlParts(beforeEdit ?? indexMusicXml(next),groups,working.groups,defaults).parts : undefined;
+          const {change,removedNoteIds:removed} = changeScoreStaff(next,edit,events,parts,recording?.carryExpression);
+          staffChanges.push(change);
+          review?.staff(change);
+          for (const id of removed) removedNoteIds.add(id);
+          effect.selection = effect.selection.filter(id => !removed.has(id));
+          if (effect.cursor?.partId === change.partId) {
+            const staff = mapStaffNumber(change,effect.cursor.staff);
+            if (staff === undefined) delete effect.cursor;
+            else effect.cursor = {...effect.cursor,staff};
+          }
+          if (annotationSelection && !next.getElementById(annotationSelection)) annotationSelection = undefined;
+          if (declarationSelection && !next.getElementById(declarationSelection)) declarationSelection = undefined;
+        });
+        recording?.verify(currentDocument(),indexMusicXml(next));
+        return;
+      }
       if (edit.type === 'set-staff-role') {
         writeStaffRole(beforeEdit ?? indexMusicXml(next), edit);
         return;
@@ -241,7 +268,18 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
     const {groups,bindings} = sourceTransaction.finish();
     if (working.layouts) working.layouts = pruneLayouts(working.layouts,layoutPartMeasures(next.documentElement!),layoutWordLookup(()=>finalIndex));
     const candidate = snapshotScoreDocument({ ...working, xml: serializeMusicXml(next), groups, bindings });
-    return { document: candidate, ...(hasFeedback ? { selection: effect.selection, ...(declarationSelection ? { declarationSelection } : {}), ...(annotationSelection ? { annotationSelection } : {}), ...(effect.tupletSelection ? { tupletSelection:effect.tupletSelection } : {}), ...(effect.cursor ? { cursor: effect.cursor } : {}) } : {}) };
+    const tupletSelection = effect.tupletSelection && markedTuplets(finalIndex.notes.values()).get(effect.tupletSelection)?.view.id;
+    return {
+      document: candidate,
+      ...(staffChanges.length ? {staffChanges} : {}),
+      ...(hasFeedback ? {
+        selection: effect.selection,
+        ...(declarationSelection ? {declarationSelection} : {}),
+        ...(annotationSelection ? {annotationSelection} : {}),
+        ...(tupletSelection ? {tupletSelection} : {}),
+        ...(effect.cursor ? {cursor:effect.cursor} : {}),
+      } : {}),
+    };
   }
   function apply(visible: ScoreEdit, feedback?: (value: LeafEditFeedback) => void) {
     const edit = isScoreNotePerformanceEdit(visible) ? visible : nativePitchEdit(next, visible, pitchView, indexed);

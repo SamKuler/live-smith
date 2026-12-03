@@ -322,7 +322,7 @@ function apply(next: ScoreWindowSnapshot) {
     const pitchPreferences = sameDraft ? workspace?.pitchPreferences : undefined;
     workspace?.dispose();
     workspace = createScoreWorkspace({ initial: next.workspace, shortcutPreferences: next.shortcutPreferences,
-      async saveShortcuts(config, expectedRevision) { await request('save_shortcuts', { config, expectedRevision }); }, ...(pitchPreferences ? { pitchPreferences } : {}), onLayoutChange: updateControls, toolbar: controls, fileMenu: { element: fileControl, actions: fileMenu, refresh: exportMenu.refreshOpenExcerpt }, liveMenu, projectContext: liveContext.element, canvas: createScoreCanvas,
+      async saveShortcuts(config, expectedRevision) { await request('save_shortcuts', { config, expectedRevision }); }, ...(pitchPreferences ? { pitchPreferences } : {}), onLayoutChange: updateControls, toolbar: controls, fileMenu: { element: fileControl, actions: fileMenu, refresh: exportMenu.refreshOpenExcerpt }, liveMenu, projectContext: liveContext.element, liveLinked: () => snapshot?.live?.linked === true, canvas: createScoreCanvas,
       actions: {
         notationPresets,
         async sourceView(sourceId, expectedRevision, pitchView, layoutId) {
@@ -410,7 +410,7 @@ async function mutate(method: string, params: unknown) {
     const result = await request(method, params), current = snapshot!;
     const receipt = result.workspace, latest = current.workspace;
     if (result.draft.id !== current.draft.id || receipt.document.revision !== latest.document.revision ||
-        receipt.sourceId !== workspace?.sourceId || !receipt.sourceId && receipt.document.xml !== latest.document.xml) return latest;
+        receipt.sourceId !== workspace?.sourceId || !receipt.sourceId && receipt.document.xml !== latest.document.xml) return {...latest, superseded:true as const};
     return { ...(receipt.sourceId ? receipt : latest), ...(result.edit ? {edit:result.edit} : {}) };
   }
   finally { --mutations; }

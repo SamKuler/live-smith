@@ -391,7 +391,7 @@ test('saved gestures reach Live and settle their own revisions in admission orde
     for (const [index, step] of (['D', 'E', 'F'] as const).entries()) {
       const result = await h.edit(step);
       assert.equal(result.draft.revision, index + 1); assert.equal(result.saveState, 'saved');
-      assert.ok(result.edit?.selection.length); assert.equal(result.live?.status, 'pending'); assert.equal(h.writes(), 0);
+      assert.ok(result.edit?.selection?.length); assert.equal(result.live?.status, 'pending'); assert.equal(h.writes(), 0);
     }
   } finally { release(); await held; }
   await h.synced();
@@ -937,7 +937,7 @@ test('XML sustain split retains identity without a setter; extending across a ba
   await h.enable();
   const pasted = await h.state.trustedOperate('clipboard_paste', { ...h.input(), text, target: { partId: h.options.initialClip.targetPartId, measureIndex: 1, offset: '3', voice: '2', staff: 1 } });
   await h.synced();
-  const id = (await h.liveRecord())!.baseline.sources[1]!.id, root = pasted.edit!.selection[0]!;
+  const id = (await h.liveRecord())!.baseline.sources[1]!.id, root = pasted.edit!.selection![0]!;
   const afterPaste = h.writes();
   await h.state.trustedOperate('edit', { ...h.input(), edits: [{ type: 'split-event', noteId: root, offset: '1/2' }] }); await h.synced();
   assert.equal(h.writes(), afterPaste); assert.equal((await h.liveRecord())!.baseline.sources[1]!.id, id);
@@ -1267,4 +1267,87 @@ test('retrograding captured notes enters the existing link review before writing
   await h.synced();
   assert.equal(h.writes(),1);
   assert.deepEqual(h.clipData.notes.map(n=>[n.pitch,n.startTime,n.duration]).sort(),[[60,1,0.5],[64,0,1]]);
+});
+
+test('renumbering the sounding staff keeps linked performance, track and Clip without host writes', async t => {
+  const h = await fixture(t);
+  const partId = h.options.initialClip.targetPartId;
+  const address = {...h.input(),partId,layoutId:'full-score'};
+  const tracks = (await h.state.trustedOperate('live_publish_tracks',address)).publicationTracks!;
+  await h.state.trustedOperate('live_publish_binding',{...address,token:tracks.choices[0]!.token});
+  await h.enable(); await h.synced();
+  const initial = (await h.liveRecord())!;
+  const notes = h.clipData.notes.map(note => ({...note}));
+  const projectLedger = () => readProjectClipLedger(h.directory,h.session.id,h.input().draftId,{projectKey:'score'});
+  const ledger = await projectLedger();
+  assert.ok(ledger?.partTrackBindings?.parts.length);
+  const [head] = inspectScoreDocument(h.state.snapshot().workspace.document).notes.filter(note => note.kind === 'pitched');
+  const run = (edit: {type:'add-staff';partId:string;referenceStaff:number;side:'above'} | {type:'delete-staff';partId:string;staff:number}) =>
+    h.state.trustedOperate('edit', {...h.input(), edits:[edit]});
+
+  const added = await run({type:'add-staff',partId,referenceStaff:1,side:'above'});
+  assert.deepEqual(added.edit, {staffChanges:[{type:'add',partId,staff:1}]});
+  await h.synced();
+  assert.equal(inspectScoreDocument(added.workspace.document).notes.find(note => note.id === head!.id)?.staff, 2);
+  assert.deepEqual(h.clipData.notes, notes);
+  assert.equal(h.writes(), 0); assert.equal(h.setters(), 0);
+
+  const deleted = await run({type:'delete-staff',partId,staff:1});
+  assert.deepEqual(deleted.edit, {staffChanges:[{type:'delete',partId,staff:1}]});
+  await h.synced();
+  assert.equal(inspectScoreDocument(deleted.workspace.document).notes.find(note => note.id === head!.id)?.staff, 1);
+  assert.deepEqual(h.clipData.notes, notes);
+  assert.equal(h.writes(), 0); assert.equal(h.setters(), 0);
+  assert.deepEqual(h.song.tracks, [h.track]);
+  assert.deepEqual(h.track.arrangementClips, [h.clip]);
+  const final = (await h.liveRecord())!;
+  assert.deepEqual([final.baseline.identity, final.targetPartId, final.baseline.sources], [initial.baseline.identity, initial.targetPartId, initial.baseline.sources]);
+  assert.deepEqual(await projectLedger(), ledger);
+});
+
+for (const blocked of [false, true]) test(`linked staff deletion preserves the Clip and surviving notes (${blocked ? 'read-only Live Scope' : 'undo'})`, async t => {
+  const notes = [{pitch:60,startTime:0,duration:1,velocity:88,releaseVelocity:48},
+    {pitch:64,startTime:2,duration:0.5,velocity:95,releaseVelocity:52,selected:false}];
+  const h = await fixture(t,'arrangement',undefined,{notes:notes.map(note => ({...note}))}, score => {
+    const xml = parseMusicXml(score.xml,true);
+    const part = child(xml.documentElement!,'part')!;
+    const measure = child(part,'measure')!, attributes = child(measure,'attributes')!;
+    setChildText(attributes, 'staves', '2');
+    for (const note of inspectScoreDocument(score).notes.filter(note => note.midiPitch === 64))
+      setChildText(xml.getElementById(note.id)!, 'staff', '2');
+    return {...score,xml:serializeMusicXml(xml)};
+  });
+  await h.enable(); await h.synced();
+  const before = (await h.liveRecord())!, partId = before.targetPartId;
+  const ledger = () => readProjectClipLedger(h.directory,h.session.id,h.input().draftId,{projectKey:'score'});
+  const priorLedger = await ledger();
+  let scopeSave: Promise<unknown> | undefined;
+  if (blocked) interceptStoredWrites(t, {afterCommit(writes) {
+    if (!scopeSave && writes.some(write => write.key.includes('/live/') && JSON.parse(write.bytes.toString()).pending))
+      scopeSave = updateSession(h.directory, h.session.id, {editScopes:[]});
+  }});
+  const deleted = await h.state.trustedOperate('edit', {...h.input(), edits:[{type:'delete-staff',partId,staff:2}]});
+  assert.equal(deleted.saveState, 'saved');
+  assert.deepEqual(inspectScoreDocument(deleted.workspace.document).notes.filter(note => note.kind !== 'rest').map(note => note.midiPitch), [60]);
+  if (blocked) {
+    await h.settled(); assert.ok(scopeSave); await scopeSave;
+    assert.equal(h.writes(), 0); assert.deepEqual(h.clipData.notes, notes);
+    assert.equal(h.state.snapshot().live?.status, 'conflict');
+  } else {
+    await h.synced();
+    assert.equal(h.writes(), 1);
+    assert.deepEqual(h.clipData.notes, [notes[0]]);
+    const after = (await h.liveRecord())!;
+    assert.deepEqual(after.baseline.sources, before.baseline.sources.filter(note => note.pitch === 60));
+    await h.state.trustedOperate('history', {...h.input(), direction:'undo'});
+    await h.synced();
+    assert.equal(h.writes(), 2);
+    assert.deepEqual(h.clipData.notes, notes);
+    assert.deepEqual((await h.liveRecord())!.baseline.sources, before.baseline.sources);
+  }
+  assert.equal(h.setters(), 0);
+  assert.deepEqual(h.song.tracks, [h.track]);
+  assert.deepEqual(h.track.arrangementClips, [h.clip]);
+  assert.deepEqual((await h.liveRecord())!.baseline.identity, before.baseline.identity);
+  assert.deepEqual(await ledger(), priorLedger);
 });

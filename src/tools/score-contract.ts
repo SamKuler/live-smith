@@ -14,7 +14,7 @@ export interface ToolScoreState {
   editorId: string; sequence: number; draftId: string; workspace: ScoreWorkspaceState;
   saveState: 'saved' | 'unsaved'; published?: ToolScorePublication;
 }
-export type ToolScoreUpdate = ToolScoreState & { edit?: ScoreEditFeedback };
+export type ToolScoreUpdate = ToolScoreState & { edit?: Partial<ScoreEditFeedback> };
 export interface ToolScoreDraftSummary {
   draftId: string; title: string; revision: number; updatedAt: string;
   source: ToolMidiScoreSource; toolArtifactId: string; copyNumber: number;

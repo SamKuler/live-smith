@@ -11,6 +11,7 @@ import type { ScoreOwnerDocument } from './project.js';
 import type { projectNotation } from './project-notation.js';
 import { parseMusicXml } from './xml.js';
 import { rational } from './rhythm-time.js';
+import { mapStaffNumber, type ScoreStaffChange } from './staff-structure-types.js';
 import { ScoreError, isReviewResolution, type ReviewAnchor, type ReviewComment, type ReviewCommentEdit, type ReviewCommentView, type ReviewMarker, type ReviewPosition, type ReviewTarget } from './types.js';
 
 function invalid():never { throw new ScoreError('invalid-edit','Choose a valid review comment and written score target.'); }
@@ -93,18 +94,36 @@ export function mergeSourceComments(existing:ReviewComment[]|undefined, addition
 }
 
 /** One unpublished music transaction carries the comment changes through its real score rewrites. */
-export function nativeReviewChanges(comments:ReviewComment[]|undefined) {
-  if(!comments?.length) return;
-  let current=comments;
-  function change(sourceId:string|undefined,apply:(a:Exclude<ReviewAnchor,{kind:'detached'}>)=>ReviewAnchor) {
-    current=current.map(c=>({...c,anchors:c.anchors.map(a=>a.kind==='detached'||a.sourceId!==sourceId||a.kind==='staff'&&a.laneId?a:apply(a))}));
-  }
-  const lost=(a:ReviewAnchor):ReviewAnchor=>({kind:'detached',last:a.last});
-  function forSource(sourceId?:string) {
-    if(!current.some(c=>c.anchors.some(a=>a.kind!=='detached'&&a.sourceId===sourceId))) return;
+export function nativeReviewChanges(comments: ReviewComment[] | undefined, laneSources?: ReadonlyMap<string, string>) {
+  if (!comments?.length) return;
+  type AttachedAnchor = Exclude<ReviewAnchor, { kind: 'detached' }>;
+  let current = comments;
+  const lost = (a: ReviewAnchor): ReviewAnchor => ({ kind: 'detached', last: a.last });
+
+  function forSource(sourceId?: string) {
+    function belongs(a: ReviewAnchor, includeLanes: boolean): a is AttachedAnchor {
+      if (a.kind === 'detached') return false;
+      if (a.kind === 'staff' && a.laneId)
+        return includeLanes && sourceId !== undefined && laneSources?.get(a.laneId) === sourceId;
+      return a.sourceId === sourceId;
+    }
+    if (!current.some(c => c.anchors.some(a => belongs(a, true)))) return;
+
+    function change(apply: (a: AttachedAnchor) => ReviewAnchor, includeLanes = false) {
+      current = current.map(c => ({ ...c, anchors: c.anchors.map(a => belongs(a, includeLanes) ? apply(a) : a) }));
+    }
+
     return {
+      staff(edit: ScoreStaffChange) {
+        change(a => {
+          if (a.kind !== 'staff' || a.partId !== edit.partId) return a;
+          const staff = mapStaffNumber(edit, a.staff);
+          if (staff === undefined) return lost(a);
+          return staff === a.staff ? a : { ...a, staff };
+        }, true);
+      },
       retained(notes:RetainedNotes) {
-        change(sourceId,a=>{
+        change(a=>{
           if(a.kind!=='note') return a;
           const member=retainedMember(notes,a.noteId,rational(a.offset));
           return member?{...a,noteId:member.id,offset:member.offset.toFraction()}:lost(a);
@@ -115,7 +134,7 @@ export function nativeReviewChanges(comments:ReviewComment[]|undefined) {
         const roots=new Map<string,string>(),pieces=new Map<string,string[]>();
         for(const s of segments) {const root=roots.get(s.originalId)??s.originalId;roots.set(s.noteId,root);pieces.set(root,[...(pieces.get(root)??[root]),s.noteId]);}
         const removed=(at:Fraction)=>edit.delta.compare(0)<0 && at.compare(edit.at)>=0 && at.compare(edit.at.sub(edit.delta))<0;
-        change(sourceId,a=>{
+        change(a=>{
           if(a.kind==='staff') {
             if(edit.scope==='voice'||edit.scope==='part'&&a.partId!==edit.position.partId) return a;
             const left=rational(a.at), at=mappedBeat(edit,left), end=a.end&&mappedBeat(edit,rational(a.end),true);
@@ -136,11 +155,11 @@ export function nativeReviewChanges(comments:ReviewComment[]|undefined) {
         });
       },
       reconcile(index:Index) {
-        const clock=measureTimeline(index);
-        change(sourceId,a=>{
+        let clock: MeasureTimeline | undefined;
+        change(a=>{
           const note=a.kind==='note'?index.notes.get(a.noteId):undefined;
           const p=a.kind==='note'?(note && note.view.kind!=='rest'&&(a.offset==='0'||rational(a.offset).compare(note.view.duration)<0)?notePosition(index,a.noteId):undefined)
-            :positionAt(clock,a.partId,a.staff,rational(a.at));
+            :positionAt(clock ??= measureTimeline(index),a.partId,a.staff,rational(a.at));
           if(!p) return lost(a);
           if(a.occurrenceId) return a;
           return {...a,last:{...p,partName:index.view.parts.find(part=>part.id===p.partId)!.name}};

@@ -25,6 +25,9 @@ import { formatUiMessage, isUiMessage } from '../../../i18n/ui-message.js';
 import { measureTimeline } from '../../../score/measure-timeline.js';
 import { createInsertMeasuresProperties } from './insert-measures-properties.js';
 import { createDeletePartProperties } from './delete-part-properties.js';
+import { createStaffStructureProperties } from './staff-structure-properties.js';
+import { readScoreStaffStructure } from '../../../score/staff-structure-context.js';
+import { mapStaffNumber, type ScoreStaffChange, type ScoreStaffStructureEdit } from '../../../score/staff-structure-types.js';
 import { createAddPartProperties, type AddPartReferences, type ScoreStaffReference } from './add-part-properties.js';
 import { createPartProperties } from './part-properties.js';
 import { createRhythmPassageProperties } from './rhythm-scale-properties.js';
@@ -70,7 +73,7 @@ import { readClefNotation } from '../../../score/clefs.js';
 import { initialClef } from '../../../score/measure-declarations.js';
 import { noteInputSoundingPitch } from '../../../score/note-input-pitch.js';
 import { durationBeats, rational } from '../../../score/rhythm-time.js';
-import { firstWritablePosition, inputVoice, notePosition, positionBeatType, positionContext, positionMeasure, selectionDuration, sustainStart } from './rhythm-context.js';
+import { firstWritablePosition, inputVoice, notePosition, positionBeatType, positionContext, positionMeasure, retainsStaffPosition, selectionDuration, sustainStart } from './rhythm-context.js';
 import { createReviewCommentPanel, reviewPosition } from './review-comments.js';
 import type { ReviewCommentView, ReviewTarget } from '../../../score/types.js';
 import { isReviewCommentEdit } from '../../../score/types.js';
@@ -155,7 +158,7 @@ export interface ScoreWorkspaceActions {
     read(): Promise<string | undefined>;
   };
 }
-export type ScoreWorkspaceUpdate = ScoreWorkspaceState & { edit?: ScoreEditFeedback };
+export type ScoreWorkspaceUpdate = ScoreWorkspaceState & { edit?: Partial<ScoreEditFeedback>; superseded?: true };
 
 function identifiedPitchView(snapshot: ScoreWorkspaceState): ScoreWorkspaceState {
   if (snapshot.document.pitchView) return snapshot;
@@ -186,6 +189,7 @@ export function createScoreWorkspace(options: {
   toolbar?: HTMLElement;
   fileMenu?: { element: HTMLElement; actions: ScoreActionMenu; refresh(): void };
   liveMenu?: ScoreActionMenu;
+  liveLinked?(): boolean;
   projectContext?: HTMLElement;
 }) {
   const t = (text: string, values?: Record<string, string>) => window.LiveSmithI18n?.t(text, values)
@@ -261,6 +265,7 @@ export function createScoreWorkspace(options: {
   const swapVoices = commandButton('swapVoices', () => openVoiceExchange());
   swapVoices.prepend(createScoreIcon('M4 7h14m-4-4 4 4-4 4M20 17H6m4-4-4 4 4 4'));
   const scaleRhythm = button('Scale rhythm…'), retrograde = button('Retrograde…');
+  const addStaffButton = button('Add staff…'), deleteStaffButton = button('Delete staff…');
   const move = button('Move…'), copy = button('Copy to…'), partsButton = button('Parts…'), addPartButton = button('Add part…'), deletePartButton = button('Delete part…'), insertMeasuresButton = button('Insert measures…');
   const cutClipboard = button('Cut'), copyClipboard = button('Copy'), pasteClipboard = button('Paste'), pasteCue = button('Paste as cue');
   const savePassage = button('Save selection to Library…'), insertPassage = button('Insert passage from Library…');
@@ -347,7 +352,7 @@ export function createScoreWorkspace(options: {
     reviewPanel.open();render();
   });
   showReview.addEventListener('click',()=>{showComments=!showComments;render();});
-  const scoreMenu = createScoreActionMenu('Score', [documentInfoButton,addReview,listReview,showReview, 'separator', newLayout, layoutSettings, pageViewButton, expandRests, rangeWarnings, 'separator', ...pitchItems, 'separator', partsButton, addPartButton, deletePartButton, insertMeasuresButton, tuningButton, staffRoleButton, 'separator', createTuplet, editTuplet, addAnnotation, chooseAnnotation, 'separator', projectMeter, projectTempo, arrange]);
+  const scoreMenu = createScoreActionMenu('Score', [documentInfoButton,addReview,listReview,showReview, 'separator', newLayout, layoutSettings, pageViewButton, expandRests, rangeWarnings, 'separator', ...pitchItems, 'separator', partsButton, addPartButton, deletePartButton, addStaffButton, deleteStaffButton, insertMeasuresButton, tuningButton, staffRoleButton, 'separator', createTuplet, editTuplet, addAnnotation, chooseAnnotation, 'separator', projectMeter, projectTempo, arrange]);
   const menuInput = commandButton('noteInput', () => toggleEntry()), endInput = commandButton('endInput', () => toggleEntry(false));
   const menuEnter = commandButton('enterNote', () => submitInput()), menuRest = button('Rest input');
   addChord.setAttribute('role', 'menuitemcheckbox');
@@ -480,7 +485,7 @@ export function createScoreWorkspace(options: {
   type ViewSelection = FoundAnnotations | { kind: 'notes'; ids: Set<string>; writtenIds?: string[] | undefined; anchor?: string | undefined } | { kind: 'symbol' | 'tuplet'; id: string };
   type ViewRequest = {
     sourceId: string | undefined; layoutId: string | undefined; mode: ScorePitchView | undefined; revision: number;
-    task: Promise<void>; finish(next?: Promise<void> | void): void; edit?: ScoreEditFeedback;
+    task: Promise<void>; finish(next?: Promise<void> | void): void; edit?: Partial<ScoreEditFeedback>;
   };
   let pendingView: ViewRequest | undefined;
   let sourceReceipt: ScoreWorkspaceState | undefined;
@@ -505,7 +510,11 @@ export function createScoreWorkspace(options: {
   async function submitEdits(edits: readonly ScoreOwnerEdit[], revision: number) {
     const receipt = edits.some(isReviewCommentEdit) && !selectedSource && layoutId!==FULL_SCORE_LAYOUT_ID
       ? await options.actions.edit(edits,revision,activeMode(),layoutId) : await options.actions.edit(edits, revision, activeMode());
-    return currentCommandReceipt(receipt);
+    const next = currentCommandReceipt(receipt);
+    if (activeOperation && !next.superseded && next.document.revision === revision + 1) {
+      activeOperation.keepsStaffNumbers = !edits.some(({type}) => type === 'add-staff' || type === 'delete-staff' || type === 'add-part' || type === 'delete-part');
+    }
+    return next;
   }
   let documentInfoForm: ReturnType<typeof createDocumentInfoProperties> | undefined;
   let layoutForm: ReturnType<typeof createLayoutProperties> | undefined;
@@ -596,6 +605,7 @@ export function createScoreWorkspace(options: {
   let partForm: ReturnType<typeof createPartProperties> | undefined, partRevision = state.document.revision, partIntent = 0, partStale = false;
   let addPartForm: ReturnType<typeof createAddPartProperties> | undefined, addPartRevision = state.document.revision, addPartStale = false;
   let deletePartForm: ReturnType<typeof createDeletePartProperties> | undefined, deletePartRevision = state.document.revision, deletePartStale = false;
+  let staffStructureDraft: { form: ReturnType<typeof createStaffStructureProperties>; revision: number } | undefined;
   let insertForm: ReturnType<typeof createInsertMeasuresProperties> | undefined, insertRevision = state.document.revision, insertXml = state.document.xml, insertStale = false, insertSubmitted = false;
   type SymbolForm = ScoreSymbolProperties | ReturnType<typeof lyricFlowProperties>;
   let symbolForm: SymbolForm | undefined, symbolRevision = state.document.revision;
@@ -653,7 +663,7 @@ export function createScoreWorkspace(options: {
   let historyRevision = state.document.revision, historyPending: Promise<void> | undefined;
   type CursorCheckpoint = { revision: number; before: ViewPosition };
   let addPartSubmission: CursorCheckpoint | undefined;
-  let activeOperation: { revision: number; generation: number; invalidated: boolean; propertyTargets: string | undefined } | undefined;
+  let activeOperation: { revision: number; generation: number; invalidated: boolean; keepsStaffNumbers: boolean; propertyTargets: string | undefined } | undefined;
   type EntryInput = {
     duration: WrittenDuration;
     input: ScoreNoteInput | { kind: 'screen'; note: ScreenNoteInput } | undefined;
@@ -1026,7 +1036,7 @@ export function createScoreWorkspace(options: {
     return insertionMode && !fullProject() ? notes : notes.filter(note => note.kind !== 'rest');
   }
   function hasContextDraft() {
-    return !!documentInfoForm || !!layoutForm || !!clefDraft || !!partForm || !!addPartForm || !!deletePartForm || !!insertForm
+    return !!documentInfoForm || !!layoutForm || !!clefDraft || !!partForm || !!addPartForm || !!deletePartForm || !!staffStructureDraft || !!insertForm
       || !!selectionForm || !!tupletDraft || !!symbolForm || !symbolPicker.hidden || !!transformDraft || !!clipboardForm || !!staffProperties;
   }
   function showPitchFields(value: WrittenPitch) {
@@ -1177,6 +1187,10 @@ export function createScoreWorkspace(options: {
     documentInfoForm?.setBusy(documentInfoButton.disabled);
     layoutForm?.setBusy(busy || readOnly || !!historyPending);
     partsButton.disabled = addPartButton.disabled = busy || readOnly || !!historyPending || !index.parts.length;
+    for (const control of [addStaffButton, deleteStaffButton]) {
+      control.disabled = busy || readOnly || !!historyPending || fullProject() || !indexed.measures.length;
+      control.title = fullProject() ? t('Choose a score source to change its structure.') : '';
+    }
     tuningButton.hidden = !options.actions.inspectStaffTuning;
     tuningButton.disabled = busy || readOnly || !!historyPending || !inputPosition() && !tuningPosition();
     staffRoleButton.hidden = !options.actions.inspectStaffRole;
@@ -1212,6 +1226,7 @@ export function createScoreWorkspace(options: {
     partForm?.setBusy(busy || readOnly || !!historyPending);
     addPartForm?.setBusy(busy || readOnly || !!historyPending);
     deletePartForm?.setBusy(busy || readOnly || !!historyPending);
+    staffStructureDraft?.form.setBusy(busy || readOnly || !!historyPending);
     insertForm?.setBusy(busy || readOnly || !!historyPending);
     staffProperties?.form.setBusy(busy || readOnly || !!historyPending);
     clefDraft?.setBusy(busy || readOnly || !!historyPending);
@@ -1774,7 +1789,7 @@ export function createScoreWorkspace(options: {
   function closeDeletePart() { deletePartForm?.dispose(); deletePartForm = undefined; deletePartStale = false; }
   function closeSelectionForm() { selectionForm?.element.remove(); selectionForm = undefined; }
   function closeTuplet() { tupletDraft?.element.remove(); tupletDraft = undefined; }
-  function closeContextDrafts() { cancelNoteNavigation(); closeDocumentInfo(); closeLayout(); pendingSymbol = undefined; pendingSymbolPreview = undefined; sidebar.setPending(undefined); closeClef(); closeStaffProperties(); closeSelectionForm(); closeTuplet(); arrangement.hidden = true; contextIntent++; cancelInteractions(); closeClipboard(); closeTransform(); closeSymbol(); closeParts(); closeAddPart(); closeDeletePart(); closeInsert(); }
+  function closeContextDrafts() { cancelNoteNavigation(); closeDocumentInfo(); closeLayout(); pendingSymbol = undefined; pendingSymbolPreview = undefined; sidebar.setPending(undefined); closeClef(); closeStaffProperties(); closeSelectionForm(); closeTuplet(); arrangement.hidden = true; contextIntent++; cancelInteractions(); closeClipboard(); closeTransform(); closeSymbol(); closeParts(); closeAddPart(); closeDeletePart(); closeStaffStructure(); closeInsert(); }
   function focusedStaffPosition() {
     const anchor = selectedAnchor(), note = anchor ? indexed.notes.get(anchor)?.view : selectedNotes()[0];
     return cursor ?? (note && notePosition(indexed, note));
@@ -1977,6 +1992,105 @@ export function createScoreWorkspace(options: {
       return next;
     }).then(accepted => { if (accepted && closed && !disposed && !readOnly && contextIntent === intent && hadFocus && document.activeElement === document.body) canvas.element.focus({ preventScroll: true }); });
   }
+  function closeStaffStructure() {
+    staffStructureDraft?.form.dispose();
+    staffStructureDraft = undefined;
+  }
+  function staffStructureParts() {
+    const measured = new Set(indexed.measures.map(measure => measure.partId));
+    return index.parts.filter(part => measured.has(part.id)).map(part => ({ part, structure: readScoreStaffStructure(indexed, part.id) }));
+  }
+  function openStaffStructure(mode: ScoreStaffStructureEdit['type']) {
+    if ((mode === 'add-staff' ? addStaffButton : deleteStaffButton).disabled || disposed) return;
+    const parts = staffStructureParts();
+    const reference = selectedReference({parts: parts.map(({part}) => part), staves: parts.flatMap(({structure}) =>
+      structure.staves.map(({staff}) => ({partId:structure.partId, staff})) )});
+    const partId = reference?.partId ?? referencePart();
+    closeContextDrafts(); stopEntry();
+    const form = createStaffStructureProperties({mode, parts, selected: {...(partId ? {partId} : {}), ...(reference ? {staff:reference.staff} : {})},
+      t, liveLinked: () => options.liveLinked?.() === true, onSubmit: submitStaffStructure,
+      onCancel: () => { closeContextDrafts(); render(); canvas.element.focus({preventScroll:true}); },
+      onReload: () => {
+        if (staffStructureDraft?.form !== form || busy || readOnly) return;
+        staffStructureDraft.revision = state.document.revision;
+        form.reload(staffStructureParts()); form.focus();
+      },
+    });
+    staffStructureDraft = {form, revision:state.document.revision};
+    properties.append(form.element); render(); form.focus();
+  }
+  function staffStructurePosition(index: typeof indexed, previous: ScorePosition | undefined, changes: readonly ScoreStaffChange[]) {
+    let partId = previous?.partId, staff = previous?.staff, retainVoice = true;
+    for (const change of changes) {
+      if (change.type === 'add') {
+        partId = change.partId; staff = change.staff; retainVoice = false;
+      } else if (partId === undefined || staff === undefined) {
+        partId = change.partId; staff = change.staff; retainVoice = false;
+      } else if (partId === change.partId) {
+        const surviving = mapStaffNumber(change, staff);
+        retainVoice &&= surviving !== undefined;
+        staff = surviving ?? change.staff;
+      }
+    }
+    if (partId === undefined || staff === undefined) return;
+    if (previous) {
+      const candidate = {...previous, partId, staff};
+      const measure = positionMeasure(index, candidate), context = positionContext(index, candidate);
+      if (measure && measure.span.compare(0) > 0 && new Fraction(candidate.offset).compare(measure.span) <= 0 && context?.staffCount) {
+        const target = {...candidate, staff:Math.min(staff, context.staffCount)};
+        return {...target, voice:retainVoice && target.staff === staff ? previous.voice : inputVoice(index.view, target)};
+      }
+    }
+    const first = firstWritablePosition(index, partId);
+    const count = first && positionContext(index, first)?.staffCount;
+    return count ? firstWritablePosition(index, partId, Math.min(staff, count)) : first;
+  }
+  function captureEditReceipt(revision: number) {
+    const generation = viewGeneration, intent = contextIntent, sourceId = selectedSource;
+    const previous = state.document.revision === revision && state.sourceId === sourceId ? focusedStaffPosition() : undefined;
+    return (receipt: ScoreWorkspaceUpdate): ScoreWorkspaceUpdate['edit'] => {
+      const {edit, document} = receipt;
+      if (!edit || disposed || hostReadOnly || generation !== viewGeneration || intent !== contextIntent
+          || sourceId !== receipt.sourceId || document.revision < revision || document.revision > revision + 1 || !isCurrentCommandReceipt(receipt)) return;
+      if (edit.cursor || !edit.staffChanges?.length) return edit;
+      const position = staffStructurePosition(indexScoreView(document, true), previous, edit.staffChanges);
+      return position ? {...edit, cursor:position} : edit;
+    };
+  }
+  async function submitStaffStructure() {
+    const draft = staffStructureDraft;
+    if (!draft || draft.revision !== state.document.revision || disposed || busy || readOnly || historyPending) return;
+    const command = draft.form.command(); if (!command) return;
+    const {form, revision} = draft, intent = contextIntent, source = selectedSource, generation = viewGeneration;
+    const resolveReceipt = captureEditReceipt(revision);
+    const focused = document.activeElement;
+    const ownsFocus = form.element.contains(focused);
+    if (ownsFocus) form.element.focus({preventScroll:true});
+    const focus = ownsFocus ? watchScoreFocus() : undefined;
+    const ownsView = () => !disposed && !hostReadOnly && intent === contextIntent && generation === viewGeneration && source === selectedSource;
+    let completed: ScoreWorkspaceState['document'] | undefined;
+    try {
+      const accepted = await run(async () => {
+        const next = await submitEdits([command], revision);
+        const {edit: _edit, ...snapshot} = next;
+        if (staffStructureDraft !== draft || activeOperation?.invalidated) return snapshot;
+        const edit = resolveReceipt(next);
+        if (!edit?.staffChanges?.length) return snapshot;
+        completed = snapshot.document;
+        closeStaffStructure();
+        return {...snapshot, edit};
+      });
+      await work;
+      if (!ownsView() || readOnly || !focus?.isHeld()) return;
+      if (accepted && completed && matchesCurrentReceipt(completed) && document.activeElement === document.body) {
+        if (cursor) canvas.revealPosition?.(cursor);
+        canvas.element.focus({preventScroll:true});
+      } else if (staffStructureDraft === draft && document.activeElement === form.element) {
+        if (state.document.revision === revision && focused instanceof HTMLElement && form.element.contains(focused) && !focused.matches(':disabled')) focused.focus();
+        else form.focus();
+      }
+    } finally { focus?.dispose(); }
+  }
   function addPartReferences(): AddPartReferences {
     const staves = indexed.measures.filter(measure => measure.measureIndex === 0).flatMap(measure =>
       Array.from({ length: contextAt(measure, new Fraction(0), 1).staffCount }, (_, index) => ({partId: measure.partId, staff: index + 1})));
@@ -2168,16 +2282,17 @@ export function createScoreWorkspace(options: {
       if (openFields && selection.kind === 'symbol') openSymbol('words', uniqueTarget(selection.id));
     } else if (entering) { stopEntry(); }
   }
-  function currentCommandReceipt(next: ScoreWorkspaceUpdate): ScoreWorkspaceUpdate {
+  function isCurrentCommandReceipt(next: ScoreWorkspaceUpdate) {
     const revision = Math.max(owner.document.revision, state.document.revision);
-    if (next.document === state.document || next.document.revision > revision) return next;
+    if (next.document === state.document || next.document.revision > revision) return true;
     // Source replies carry a complete source in the requested pitch view. Compare like views only.
     const current = next.sourceId ? [sourceReceipt, queriedView?.state].find(view => view?.sourceId === next.sourceId &&
       view?.document.revision === revision && view.document.pitchView === next.document.pitchView) : owner;
-    if (next.document.revision < revision || next.sourceId && (next.sourceId !== selectedSource || activeOperation?.invalidated) ||
-        current?.document.revision === revision && current.document.xml !== next.document.xml) {
-      throw new Error('The score revision changed. Reload before editing.');
-    }
+    return next.document.revision >= revision && (!next.sourceId || next.sourceId === selectedSource && !activeOperation?.invalidated)
+      && (current?.document.revision !== revision || current.document.xml === next.document.xml);
+  }
+  function currentCommandReceipt(next: ScoreWorkspaceUpdate): ScoreWorkspaceUpdate {
+    if (!isCurrentCommandReceipt(next)) throw new Error('The score revision changed. Reload before editing.');
     return next;
   }
   function run(operation: () => Promise<ScoreWorkspaceUpdate>, context: {
@@ -2189,7 +2304,7 @@ export function createScoreWorkspace(options: {
     const generation = viewGeneration;
     const tracked = historyRevision === (recovery ? state.document.revision : beforeRevision);
     const historyEntry = tracked ? (historyDirection === 'undo' ? cursorHistory : cursorFuture).at(-1) : undefined;
-    const active = { revision: beforeRevision, generation, invalidated: false, propertyTargets: context.propertyTargets }; activeOperation = active;
+    const active = { revision: beforeRevision, generation, invalidated: false, keepsStaffNumbers: false, propertyTargets: context.propertyTargets }; activeOperation = active;
     cancelNoteNavigation(); cancelInteractions(); busy = true; error.hidden = true; refreshControls();
     const result = (async () => {
       try {
@@ -2200,9 +2315,15 @@ export function createScoreWorkspace(options: {
           if (intent !== undefined && (intent !== entryIntent || context.cursorEntry && active.invalidated)) {
             const { edit: _edit, ...snapshot } = next;
             await update(snapshot);
-          } else if (next.document === state.document) display(next);
+          } else if (!next.superseded && next.document === state.document) display(next);
           else await update(next);
-          if (next.document.revision === beforeRevision + 1 && state.document.revision === next.document.revision && !active.invalidated && tracked && (!recovery || next.edit)) {
+          const committed = !next.superseded && next.document.revision === beforeRevision + 1 && state.document.revision === next.document.revision && !active.invalidated;
+          const keepsStaffNumbers = active.keepsStaffNumbers || next.edit && !next.edit.staffChanges?.length;
+          if (committed && generation === viewGeneration && !cursor && before.cursor && keepsStaffNumbers
+              && before.cursor.staff <= (positionContext(indexed, before.cursor)?.staffCount ?? 0)) {
+            cursor = before.cursor; positionDirty = false;
+          }
+          if (committed && tracked && (!recovery || next.edit)) {
             if (historyDirection) {
               if (historyEntry) {
                 (historyDirection === 'undo' ? cursorHistory : cursorFuture).pop();
@@ -2288,7 +2409,7 @@ export function createScoreWorkspace(options: {
   });
   function update(next: ScoreWorkspaceUpdate) {
     if (disposed || next.document.revision < Math.max(state.document.revision, owner.document.revision) || next.sourceId && next.sourceId !== selectedSource) return;
-    const { edit, ...payload } = next;
+    const { edit, superseded: _superseded, ...payload } = next;
     const snapshot = identifiedPitchView(payload);
     if (snapshot.sourceId) {
       sourceReceipt = snapshot;
@@ -2301,6 +2422,7 @@ export function createScoreWorkspace(options: {
       }
       const replaced = snapshot.document.revision === owner.document.revision && snapshot.document.xml !== owner.document.xml;
       if (replaced) {
+        viewGeneration++;
         finishViewRequest(); queriedView = undefined; sourceReceipt = undefined;
         closeFind(); clearCursorHistory();
         if (activeOperation) activeOperation.invalidated = true;
@@ -2309,7 +2431,7 @@ export function createScoreWorkspace(options: {
     }
     return refreshView(edit);
   }
-  function refreshView(edit?: ScoreEditFeedback): Promise<void> | void {
+  function refreshView(edit?: Partial<ScoreEditFeedback>): Promise<void> | void {
     const base = selectedSource ? sourceReceipt : owner;
     const currentBase = base?.sourceId === selectedSource ? base : undefined;
     const revision = Math.max(owner.document.revision, currentBase?.document.revision ?? 0);
@@ -2362,7 +2484,7 @@ export function createScoreWorkspace(options: {
     });
     return request.task;
   }
-  function applyView(snapshot: ScoreWorkspaceState, edit?: ScoreEditFeedback, projectedLayout?: string) {
+  function applyView(snapshot: ScoreWorkspaceState, edit?: Partial<ScoreEditFeedback>, projectedLayout?: string) {
     finishViewRequest();
     requestedPitch = undefined;
     syncSourcePicker();
@@ -2414,10 +2536,15 @@ export function createScoreWorkspace(options: {
         clearCursorHistory();
       }
     }
+    const previousIndex = indexed;
     if (reindex) { indexed = indexScoreView(next.document, true); index = indexed.view; ties = indexScoreTies(indexed.notes.values()); tuplets = markedTuplets(indexed.notes.values()); entryGrid=tupletEntryGrid(indexed.notes.values(),tuplets.values()); }
     if (advanced || replaced) { closeDocumentInfo(); closeLayout(); arrangement.hidden = true; closeSelectionForm(); closeTuplet(); closeClef(); }
     state = next;
-    if (cursor && !index.parts.some(part => part.id === cursor!.partId)) { cursor = undefined; positionDirty = false; }
+    // Broadcasts may arrive from another view while a local command is still pending.
+    if (cursor && ((ownerReplaced || xmlChanged && advanced)
+        && !retainsStaffPosition(previousIndex, indexed, cursor) || !index.parts.some(part => part.id === cursor!.partId))) {
+      cursor = undefined; positionDirty = false;
+    }
     if (!activeOperation || viewChanged) historyRevision = state.document.revision;
     if ((advanced || replaced) && !symbolPicker.hidden) { symbolPicker.hidden = true; symbolPicker.replaceChildren(); translatePicker = undefined; symbolPrior = undefined; }
     if ((advanced || replaced) && insertForm) { insertStale = true; insertForm.invalidate(); }
@@ -2426,24 +2553,29 @@ export function createScoreWorkspace(options: {
       finishStaffPropertiesTask(); staffProperties.stale = true; staffProperties.form.invalidate();
       if (restoreFocus) staffProperties.form.focus();
     } else if (next.edit && staffProperties) closeStaffProperties();
+    if ((advanced || replaced) && staffStructureDraft) {
+      const {form} = staffStructureDraft, restoreFocus = !busy && form.element.contains(document.activeElement);
+      form.invalidate();
+      if (restoreFocus) form.focus();
+    }
     if ((advanced || replaced) && deletePartForm) { deletePartStale = true; deletePartForm.invalidate(); }
     if ((advanced || replaced) && addPartForm) { addPartStale = true; addPartForm.invalidate(); }
     if ((advanced || replaced) && partForm) { partStale = true; partForm.invalidate(); }
     if ((advanced || replaced) && symbolForm) { symbolStale = true; pickingEndpoint = false; symbolForm.invalidate(); }
     const keepDraft = symbolForm && symbolSubmission?.form === symbolForm && symbolForm.generation() !== symbolSubmission.generation;
-    if (next.edit) {
-      if (next.edit.tupletSelection && tuplets.has(next.edit.tupletSelection)) {
-        closeSymbol(); selection={kind:'tuplet',id:next.edit.tupletSelection};
-      } else if ((next.edit.projectTimingSelection ?? next.edit.declarationSelection ?? next.edit.annotationSelection) && uniqueTarget((next.edit.projectTimingSelection ?? next.edit.declarationSelection ?? next.edit.annotationSelection)!)) {
-        const id = (next.edit.projectTimingSelection ?? next.edit.declarationSelection ?? next.edit.annotationSelection)!;
-        const same = selection.kind === 'symbol' && selection.id === id && symbolForm && !symbolStale;
-        selection = { kind: 'symbol', id };
-        if (!same && !keepDraft) openSymbol('words', uniqueTarget(id));
-      } else {
-        if (!keepDraft) closeSymbol();
-        const anchor = selectedAnchor();
-        selection = { kind: 'notes', ids: expandSelection(next.edit.selection), writtenIds:next.edit.selection.filter(id=>indexed.notes.has(id)), anchor: next.edit.cursor ? next.edit.selection.find(id => indexed.notes.has(id)) : anchor && next.edit.selection.includes(anchor) ? anchor : next.edit.selection.find(id => indexed.notes.has(id)) };
-      }
+    const edit = next.edit;
+    const symbol = edit?.projectTimingSelection ?? edit?.declarationSelection ?? edit?.annotationSelection;
+    if (edit?.tupletSelection && tuplets.has(edit.tupletSelection)) {
+      closeSymbol(); selection = {kind:'tuplet', id:edit.tupletSelection};
+    } else if (symbol && uniqueTarget(symbol)) {
+      const same = selection.kind === 'symbol' && selection.id === symbol && symbolForm && !symbolStale;
+      selection = {kind:'symbol', id:symbol};
+      if (!same && !keepDraft) openSymbol('words', uniqueTarget(symbol));
+    } else if (edit?.selection !== undefined) {
+      if (!keepDraft) closeSymbol();
+      const anchor = selectedAnchor();
+      const writtenIds = edit.selection.filter(id => indexed.notes.has(id));
+      selection = {kind:'notes', ids:expandSelection(edit.selection), writtenIds, anchor:!edit.cursor && anchor && edit.selection.includes(anchor) ? anchor : writtenIds[0]};
     } else if (selection.kind === 'notes') {
       if (reindex) selection = { kind: 'notes', ids: expandSelection(selection.ids), writtenIds:selection.writtenIds?.filter(id=>indexed.notes.has(id)), ...(selection.anchor && indexed.notes.has(selection.anchor) ? { anchor: selection.anchor } : {}) };
     } else if (selection.kind === 'annotations') {
@@ -2840,7 +2972,7 @@ export function createScoreWorkspace(options: {
     let result: ScoreWorkspaceUpdate | undefined;
     const accepted = await run(async () => { result = await operation(); return result; });
     const anchor = selectedAnchor();
-    if (accepted && result?.edit && anchor && result.edit.selection.includes(anchor) && state.document.revision === result.document.revision) focus.restore(result.document.revision, anchor);
+    if (accepted && anchor && result?.edit?.selection?.includes(anchor) && state.document.revision === result.document.revision) focus.restore(result.document.revision, anchor);
     else focus.dispose();
   }
   async function copyOrCut(cut: boolean) {
@@ -3373,6 +3505,8 @@ export function createScoreWorkspace(options: {
   partsButton.addEventListener('click', () => openParts());
   addPartButton.addEventListener('click', openAddPart);
   deletePartButton.addEventListener('click', openDeletePart);
+  addStaffButton.addEventListener('click', () => openStaffStructure('add-staff'));
+  deleteStaffButton.addEventListener('click', () => openStaffStructure('delete-staff'));
   retrograde.addEventListener('click', () => openTransform('retrograde'));
   scaleRhythm.addEventListener('click', () => openTransform('scale'));
   move.addEventListener('click', () => openTransform('move')); copy.addEventListener('click', () => openTransform('copy'));
@@ -3416,6 +3550,7 @@ export function createScoreWorkspace(options: {
     if (staffProperties) { submitStaffProperties(); return; }
     if (insertForm) { submitInsert(); return; }
     if (deletePartForm) { submitDeletePart(); return; }
+    if (staffStructureDraft) { void submitStaffStructure(); return; }
     if (addPartForm) { submitAddPart(); return; }
     if (partForm) { submitParts(); return; }
     if (transformDraft) { submitTransform(); return; }
@@ -3473,7 +3608,7 @@ export function createScoreWorkspace(options: {
     }
     if (pendingSymbol && event.key === 'Escape' && !isImeKeyboardEvent(event)) { event.preventDefault(); event.stopPropagation(); closeContextDrafts(); render(); canvas.element.focus({ preventScroll: true }); return; }
     if (event.key === 'Escape' && !isImeKeyboardEvent(event)
-      && (selectionForm || clefDraft || tupletDraft || partForm || addPartForm || deletePartForm || insertForm || dragTicket || transformDraft || clipboardForm)) {
+      && (selectionForm || clefDraft || tupletDraft || partForm || addPartForm || deletePartForm || staffStructureDraft || insertForm || dragTicket || transformDraft || clipboardForm)) {
       event.preventDefault();
       event.stopPropagation();
       if (selectionForm || clefDraft || tupletDraft) {
@@ -3481,8 +3616,8 @@ export function createScoreWorkspace(options: {
         else if (clefDraft) closeClef();
         else closeTuplet();
         canvas.element.focus({ preventScroll: true });
-      } else if (partForm || addPartForm || deletePartForm || insertForm) {
-        if (insertForm || deletePartForm) closeContextDrafts();
+      } else if (partForm || addPartForm || deletePartForm || staffStructureDraft || insertForm) {
+        if (insertForm || deletePartForm || staffStructureDraft) closeContextDrafts();
         else if (partForm) closeParts();
         else closeAddPart();
         canvas.element.focus({ preventScroll: true });
@@ -3588,7 +3723,7 @@ export function createScoreWorkspace(options: {
     get layoutId() { return layoutId; },
     get sourceId() { return selectedSource; },
     visibleParts: () => index.parts.map(part => ({ id: part.id, name: part.name })),
-    element, update, showError, clearError,
+    element, update, captureEditReceipt, showError, clearError,
     async editSourceMeter(id?: string) {
       await whenIdle();
       if (disposed || readOnly || busy || historyPending || id && !owner.sources?.some(source => source.id === id) || !id && owner.sources?.length) return;
@@ -3623,7 +3758,7 @@ export function createScoreWorkspace(options: {
       noteFind?.translate(); symbolFind?.translate();
       shortcutSettings.translate();
       documentInfoForm?.translate(); layoutForm?.translate();
-      clefDraft?.translate(); transformDraft?.form.translate(); symbolForm?.translate(); partForm?.translate(); addPartForm?.translate(); deletePartForm?.translate(); insertForm?.translate(); staffProperties?.form.translate(); translatePicker?.(); translateClipboard?.();
+      clefDraft?.translate(); transformDraft?.form.translate(); symbolForm?.translate(); partForm?.translate(); addPartForm?.translate(); deletePartForm?.translate(); staffStructureDraft?.form.translate(); insertForm?.translate(); staffProperties?.form.translate(); translatePicker?.(); translateClipboard?.();
       for (const node of element.querySelectorAll<HTMLElement>('[data-icon-label]')) { node.setAttribute('aria-label', t(node.dataset.iconLabel!)); node.dataset.tooltip = t(node.dataset.iconLabel!); }
       for (const node of element.querySelectorAll<HTMLElement>('[data-title]')) node.title = t(node.dataset.title!);
       render();

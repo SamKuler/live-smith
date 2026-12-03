@@ -213,6 +213,7 @@ export type AddScorePartEdit = { type: 'add-part'; partId: string; referencePart
   | (InstrumentReference & { name?: string; presetId?: never })
 );
 export type ScoreStructureEdit =
+  | import('./staff-structure-types.js').ScoreStaffStructureEdit
   | import('./staff-role-types.js').ScoreStaffRoleEdit
   | import('./staff-tuning-types.js').ScoreStaffTuningEdit
   | { type: 'insert-measures'; partId: string; staff: number; voice?: string; beforeMeasureIndex?: number; count?: number; durationBeats?: string }
@@ -321,7 +322,7 @@ export function isArrangementEdit(edit: ScoreOwnerEdit): edit is ScoreArrangemen
   return edit.type === 'set-project-meter' || edit.type === 'set-project-tempo' || edit.type === 'remove-project-timing' || edit.type === 'add-section' || edit.type === 'update-section' || edit.type === 'remove-section' || edit.type === 'move-occurrence' || edit.type === 'place-occurrence' || edit.type === 'remove-occurrence' || edit.type === 'set-occurrence-window';
 }
 
-export interface ScoreEditFeedback { createdCommentIds?:string[]; projectTimingSelection?:string; selection: string[]; cursor?: ScorePosition; annotationSelection?: string; declarationSelection?: string; tupletSelection?: string }
+export interface ScoreEditFeedback { staffChanges?: import('./staff-structure-types.js').ScoreStaffChange[]; createdCommentIds?:string[]; projectTimingSelection?:string; selection: string[]; cursor?: ScorePosition; annotationSelection?: string; declarationSelection?: string; tupletSelection?: string }
 export type ScoreEditResult = { document: ScoreDocument } & Partial<ScoreEditFeedback>;
 export type ScoreEditResultWithFeedback = { document: ScoreDocument } & ScoreEditFeedback;
 export type ScoreAnnotationEdit = AnnotationEdit | Extract<ScoreEdit, {type: 'set-lyric' | 'set-articulation' | 'flow-lyrics'}>;

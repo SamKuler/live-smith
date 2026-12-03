@@ -44,6 +44,7 @@ for(const kind of ['leaf','project'] as const)test('review content survives clos
   const target=inspectScoreDocument(h.state.snapshot().workspace.document).notes[0]!.id;
   const added=await h.state.operate('edit',{...h.input(),edits:[{type:'add-review-comment',text:'Check attack',target:[{kind:'note',noteId:target}]}]});
   const id=added.edit!.createdCommentIds![0]!;
+  assert.deepEqual(added.edit?.selection, []);
   const open=await h.state.operate('publish',h.input());
   const resolved=await h.state.operate('edit',{...h.input(),edits:[{type:'update-review-comment',commentId:id,resolution:'resolved'}]});
   assert.equal(resolved.saveState,'saved');assert.equal(resolved.workspace.document.reviewCommentViews?.[0]?.resolution,'resolved');
@@ -547,7 +548,7 @@ for(const position of [{measureIndex:1,offset:'0'},{sharedAt:'4'}])test(`clipboa
   const inspected = await h.state.trustedOperate('clipboard_inspect', { ...fixed, text, target });
   assert.ok(inspected.clipboard && 'anchorLane' in inspected.clipboard);
   const result = await h.state.trustedOperate('clipboard_paste', { ...fixed, text, target });
-  assert.equal(result.saveState, 'saved'); assert.equal(result.edit!.selection.length, 1);
+  assert.equal(result.saveState, 'saved'); assert.equal(result.edit!.selection!.length, 1);
   assert.equal(inspectScoreDocument(result.workspace.document).notes.filter(note => note.kind === 'pitched').length, 2);
   await assert.rejects(h.state.trustedOperate('clipboard_cut', { ...fixed, noteIds: [noteId], anchorNoteId: noteId }), /revision changed/i);
   await h.state.trustedOperate('history', { ...h.input(), direction: 'undo' });

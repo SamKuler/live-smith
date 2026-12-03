@@ -92,7 +92,7 @@ export function createToolScoreEditor(options: {
             const current = state!, receipt = next.workspace, latest = current.workspace;
             // Current source projections are resolved by the workspace from the canonical subscription.
             if (next.draftId !== current.draftId || receipt.document.revision !== latest.document.revision ||
-                receipt.sourceId !== workspace?.sourceId || !receipt.sourceId && receipt.document.xml !== latest.document.xml) return latest;
+                receipt.sourceId !== workspace?.sourceId || !receipt.sourceId && receipt.document.xml !== latest.document.xml) return {...latest, superseded:true};
             return { ...(receipt.sourceId ? receipt : latest), ...(next.edit ? { edit: next.edit } : {}) };
           },
           async history(direction, revision) { const next = await command('scoreHistory', { ...sourceParams(), direction, expectedRevision: revision }); return next.workspace; },
@@ -171,6 +171,16 @@ export function createToolScoreEditor(options: {
       return staffReader<Result>(method, requested ?? state!)(position, expectedRevision, scope);
     };
   }
+  function captureEditReceipt(revision: number) {
+    const origin = workspace, resolveReceipt = origin?.captureEditReceipt(revision);
+    return (next: ToolScoreUpdate) => {
+      apply(next);
+      if (origin && origin === workspace && state?.workspace.document.revision === next.workspace.document.revision) {
+        const edit = resolveReceipt?.({...next.workspace, ...(next.edit ? {edit:next.edit} : {})});
+        if (edit) origin.update({...(next.workspace.sourceId ? next.workspace : state.workspace), edit});
+      }
+    };
+  }
   const handle: ToolScoreEditor = {
     element, ready: () => ready.then(clone),
     getState() { if (!state) throw new Error('Await the score editor ready() first.'); return clone(state); },
@@ -179,8 +189,12 @@ export function createToolScoreEditor(options: {
     getSourceView(sourceId, expectedRevision) { return getView(expectedRevision, { sourceId }); },
     getStaffTuning: getStaff<ScoreStaffTuningInspection>('scoreStaffTuning'),
     getStaffRole: getStaff<ScoreStaffRoleInspection>('scoreStaffRole'),
-    async edit(edits, expectedRevision, sourceId, pitchView, layoutId) { const next = await command('scoreEdit', { edits, expectedRevision, ...(sourceId !== undefined ? { sourceId } : {}), ...(pitchView !== undefined ? { pitchView } : {}), ...(layoutId !== undefined ? { layoutId } : {}) });
-      if (!disposed && workspace?.sourceId === sourceId && state?.workspace.document.revision === next.workspace.document.revision && next.edit) workspace?.update({ ...next.workspace, edit: next.edit }); return next; },
+    async edit(edits, expectedRevision, sourceId, pitchView, layoutId) {
+      const applyReceipt = captureEditReceipt(expectedRevision);
+      const next = await command('scoreEdit', { edits, expectedRevision, ...(sourceId !== undefined ? { sourceId } : {}), ...(pitchView !== undefined ? { pitchView } : {}), ...(layoutId !== undefined ? { layoutId } : {}) });
+      applyReceipt(next);
+      return next;
+    },
     history: (direction, expectedRevision) => command('scoreHistory', { direction, expectedRevision }),
     save: expectedRevision => command('scoreSave', { expectedRevision }),
     reload: () => { workspace?.cancelDraft(); return command('scoreReload', {}); },
@@ -195,6 +209,7 @@ export function createToolScoreEditor(options: {
   save.addEventListener('click', () => action(() => handle.save(state!.workspace.document.revision)));
   reload.addEventListener('click', () => action(() => handle.reload())); cancel.addEventListener('click', () => exporting?.abort());
   return {
+    captureEditReceipt,
     updateShortcutPreferences(next: ScoreShortcutPreferences) {
       if (shortcutPreferences && next.revision <= shortcutPreferences.revision) return;
       shortcutPreferences = next; workspace?.updateShortcutPreferences(next);

@@ -1,7 +1,7 @@
 import type { ScoreShortcutPreferences } from '../../score/shortcuts.js';
 import { isWireRecord, isWireUiMessage } from './wire-contracts/primitives.js';
 import { readScoreClipboard, writeScoreClipboard } from './score/clipboard-adapter.js';
-import { TOOL_RPC_BYTES, TOOL_RPC_ENVELOPE_BYTES, toolOperationJson, toolScoreMethods, isToolScoreViewMethod, type ToolScoreState } from '../../tools/score-contract.js';
+import { TOOL_RPC_BYTES, TOOL_RPC_ENVELOPE_BYTES, toolOperationJson, toolScoreMethods, isToolScoreViewMethod, type ToolScoreState, type ToolScoreUpdate } from '../../tools/score-contract.js';
 import { exportToolEditor, isToolEditorExportRequest } from './tool-editor-export.js';
 import { autoUpdate, computePosition, flip, offset, shift, size } from '@floating-ui/dom';
 import type { ToolDocumentConfiguration } from '../interactive-tool-document.js';
@@ -324,7 +324,9 @@ window.addEventListener('message', event => {
   if (Object.keys(message).sort().join(',') !== 'id,jsonrpc,method,params' || !Number.isSafeInteger(message.id) || message.id < 1 || typeof message.method !== 'string') return;
   const method = message.method.startsWith('tool/') ? message.method.slice(5) : '';
   const generation = frameGeneration;
-  if (new TextEncoder().encode(toolOperationJson(method, message.params)).byteLength > TOOL_RPC_BYTES) {
+  const {view: editView, ...editParams} = method === 'scoreEdit' && isWireRecord(message.params) ? message.params : {};
+  const scoreParams = editView === undefined ? message.params : editParams;
+  if (new TextEncoder().encode(toolOperationJson(method, scoreParams)).byteLength > TOOL_RPC_BYTES) {
     post({ jsonrpc: '2.0', id: message.id, error: { code: -32602, message: t('The tool operation exceeds the 1 MiB request limit.') } }); return;
   }
   if (method === 'scoreComponentIssue') {
@@ -354,13 +356,31 @@ window.addEventListener('message', event => {
   }
   if ((toolScoreMethods as readonly string[]).includes(method)) {
     const scope = scoreScope(), readView = isToolScoreViewMethod(method);
-    void frameReady.then(() => { if (generation !== frameGeneration) throw new Error('The score editor has disconnected. Reopen it to continue.'); return call('score', { scope, method, params: message.params }); }).then(result => {
+    const origin = typeof editView === 'string' ? componentViews.get(editView) : undefined;
+    if (editView !== undefined && (!origin?.port || origin.closed || origin.generation !== generation || origin.editorId !== editParams.editorId)) {
+      post({ jsonrpc: '2.0', id: message.id, error: { code: -32602, message: 'Choose a valid score operation.' } }); return;
+    }
+    const editResult = (result?: ToolScoreUpdate) => {
+      if (origin && !origin.closed) origin.port?.postMessage({type:'editResult', id:message.id, result});
+    };
+    void frameReady.then(() => {
+      if (generation !== frameGeneration) throw new Error('The score editor has disconnected. Reopen it to continue.');
+      if (origin && !origin.closed) origin.port?.postMessage({type:'editStart', id:message.id, revision:editParams.expectedRevision});
+      return call('score', { scope, method, params: scoreParams });
+    }).then(result => {
       if (generation !== frameGeneration) return;
       if (method === 'scoreDetach') scoreBindings.delete(message.params.editorId);
       else if (method !== 'scoreDrafts' && !readView) { const next = result as ToolScoreState; const previous = scoreBindings.get(next.editorId); if (!next.workspace.sourceId && (!previous || previous.sequence < next.sequence)) scoreBindings.set(next.editorId, next); }
+      if (origin) {
+        const next = result as ToolScoreUpdate;
+        editResult(next.edit?.staffChanges?.length ? next : undefined);
+      }
       post({ jsonrpc: '2.0', id: message.id, result });
-    }, reason => { if (generation === frameGeneration) post({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: reason.message,
-      ...(reason.scoreState && !readView ? { data: { scoreState: reason.scoreState } } : {}) } }); });
+    }, reason => {
+      editResult();
+      if (generation === frameGeneration) post({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: reason.message,
+        ...(reason.scoreState && !readView ? { data: { scoreState: reason.scoreState } } : {}) } });
+    });
     return;
   }
   if (method === 'scoreExport') {

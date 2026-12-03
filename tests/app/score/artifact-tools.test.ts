@@ -1045,3 +1045,46 @@ test('the model creates a Roman numeral and MCP reads and edits the same numeric
   const view=JSON.parse((await h.inspect(response.artifacts![0]!.id,'annotations')).content).annotations.find((item:{id:string})=>item.id===mark.id);
   assert.deepEqual([view.chords[0].numeral,view.chords[0].numeralText,view.chords[0].inversionText,view.chords[0].symbol],['5','5','⁶','5⁶']);
 });
+
+test('model and MCP staff edits publish new source-scoped versions while preserving the original notation file', async t => {
+  const h = await setup(t);
+  const read = (id: string) => readOwnerArtifact(h.input.storageDirectory, h.input.sessionId, id);
+  const {createScoreWindowState} = await import('../../../src/app/score/window-state.js');
+  const state = await createScoreWindowState(h.input);
+  t.after(() => state.close());
+  const first = await state.importFile('first.musicxml', Buffer.from(twoNotePhrase));
+  const second = await state.importFile('second.musicxml', Buffer.from(twoNotePhrase), {draftId:first.draft.id,expectedRevision:first.draft.revision});
+  const published = await state.operate('publish', {draftId:second.draft.id,expectedRevision:second.draft.revision});
+  const {artifact:original,document:project} = await read(published.draft.published!.id);
+  assert.ok(project.version === 3);
+  const [other, target] = project.sources;
+  const partId = inspectScoreDocument(target!.document).parts[0]!.id;
+  const add = {type:'add-staff',partId,referenceStaff:1,side:'above'};
+  const rejected = await h.save({revisionOf:original.id,expectedRevision:project.revision,edits:[add]});
+  assert.equal(rejected.failed, true);
+  const result = await h.save({revisionOf:original.id,expectedRevision:project.revision,sourceId:target!.id,edits:[add]});
+  assert.equal(result.failed, undefined, result.content);
+  const added = await read(result.artifacts![0]!.id);
+  assert.ok(added.document.version === 3);
+  assert.deepEqual(added.document.sources.find(source => source.id === other!.id), other);
+  const heads = (document: NonNullable<typeof target>['document']) => inspectScoreDocument(document).notes.filter(note => note.kind !== 'rest');
+  const targetView = added.document.sources.find(source => source.id === target!.id)!.document;
+  assert.deepEqual(heads(targetView).map(note => [note.id,note.staff]), heads(target!.document).map(note => [note.id,2]));
+
+  const mcp = createScoreArtifactToolset({...h.input,actor:{kind:'mcp',clientId:'staff-editor',clientName:'Staff Editor'}});
+  const response = await mcp.callTool({id:'staff-delete',name:'save_score_artifact',arguments:JSON.stringify({
+    revisionOf:added.artifact.id, expectedRevision:added.document.revision, sourceId:target!.id,
+    edits:[{type:'delete-staff',partId,staff:2}],
+  })});
+  assert.equal(response.failed, undefined, response.content);
+  const deleted = await read(response.artifacts![0]!.id);
+  assert.ok(deleted.document.version === 3);
+  assert.deepEqual(heads(deleted.document.sources.find(source => source.id === target!.id)!.document), []);
+  assert.deepEqual(deleted.document.sources.find(source => source.id === other!.id), other);
+  assert.deepEqual((await read(original.id)).document, project);
+  assert.deepEqual((await read(added.artifact.id)).document, added.document);
+  for (const artifact of [original, added.artifact, deleted.artifact]) {
+    for (const file of second.draft.originals!)
+      assert.deepEqual((await readScoreArtifactOriginal(h.input.storageDirectory, h.input.sessionId, artifact.id, undefined, file.id))!.bytes, Buffer.from(twoNotePhrase));
+  }
+});

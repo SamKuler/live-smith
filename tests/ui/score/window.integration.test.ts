@@ -375,13 +375,19 @@ test('standalone tuning reads preserve the current score and selection', async t
   assert.deepEqual(h.state.snapshot(), before);
 });
 
-test('the rendered score window reads and saves staff playback at the selected notation position', async t => {
+for (const emptyStaff of [false, true]) test(`the rendered score window reads and saves staff playback on the ${emptyStaff ? 'empty staff' : 'selected note staff'}`, async t => {
   const { h, doc, dom, field } = await renderedScoreWindow(t);
-  const before = await h.state.importFile('Guitar.musicxml', Buffer.from(staffRoleXml));
-  const note = () => doc.querySelector('[data-note-id="lower"]');
+  const xml = emptyStaff ? staffRoleXml.replace(/<backup>[\s\S]*?<\/measure>/, '</measure>') : staffRoleXml;
+  const before = await h.state.importFile('Guitar.musicxml', Buffer.from(xml));
+  const note = () => doc.querySelector(`[data-note-id="${emptyStaff ? 'upper' : 'lower'}"]`);
   await waitForScore(() => Boolean(note()));
   note()!.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
   await waitForScore(() => note()?.getAttribute('aria-pressed') === 'true');
+  const staff = field<HTMLInputElement>('cursor-staff');
+  if (emptyStaff) {
+    staff.value = '2';
+    staff.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+  }
   const scoreMenu = doc.querySelector('[role=menu][aria-label="Score"]')!;
   (scoreMenu.previousElementSibling as HTMLButtonElement).click();
   scoreMenu.querySelector<HTMLButtonElement>('button:has([data-label="Staff playback…"])')!.click();
@@ -396,8 +402,11 @@ test('the rendered score window reads and saves staff playback at the selected n
   await waitForScore(() => !role() && h.state.snapshot().saveState === 'saved');
   const { document } = await readOwnerDraft(h.directory, h.session.id, before.draft.id);
   assert.equal(document.revision, before.draft.revision + 1);
-  assert.equal(inspectScoreStaffRole(document, staffRolePosition).role, 'alternate');
-  await waitForScore(() => note()?.getAttribute('aria-pressed') === 'true');
+  const position = emptyStaff ? {...staffRolePosition, offset:'0'} : staffRolePosition;
+  assert.equal(inspectScoreStaffRole(document, position).role, 'alternate');
+  await waitForScore(() => note()?.getAttribute('aria-pressed') === 'true' && doc.querySelector('.score-workspace')?.getAttribute('aria-busy') === 'false');
+  assert.equal(doc.querySelector<HTMLElement>('.score-position')!.hidden, false);
+  assert.equal(staff.value, '2');
 });
 
 test('rendered score page imports a real file and saves selected pitch, undo and reopen through HTTP and WebSocket', async t => {
@@ -1312,4 +1321,26 @@ test('a background passage list error and retry keep the current form and score 
   assert.equal(results.value,id);assert.equal(part.value,'part-2');assert.equal(doc.querySelector('.midi-piano-roll'),roll);
   assert.equal(doc.querySelector('.score-canvas svg'),sheet);assert.deepEqual(h.state.snapshot().workspace.document,before);
   fault.mock.restore();
+});
+
+test('the standalone staff menu applies and undoes a staff-only window receipt without clearing the selected note', async t => {
+  const {h,dom,doc,button,replies} = await renderedScoreWindow(t);
+  const xml = '<score-partwise><part-list><score-part id="P"><part-name>Keys</part-name></score-part></part-list><part id="P"><measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes><note id="held"><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><type>whole</type></note></measure></part></score-partwise>';
+  await h.state.importFile('Keys.musicxml', Buffer.from(xml));
+  const note = () => doc.querySelector<SVGElement>('[data-note-id=held]');
+  await waitForScore(() => !!note());
+  note()!.dispatchEvent(new dom.window.MouseEvent('click',{bubbles:true}));
+  const scoreMenu = doc.querySelector<HTMLElement>('[role=menu][aria-label=Score]')!;
+  (scoreMenu.previousElementSibling as HTMLButtonElement).click();
+  button('Add staff…').click();
+  const side = doc.querySelector<HTMLSelectElement>('[name=add-staff-side]')!;
+  side.value = 'above'; side.dispatchEvent(new dom.window.Event('change',{bubbles:true}));
+  doc.querySelector<HTMLButtonElement>('[data-score-action=add-staff]')!.click();
+  await waitForScore(() => !side.isConnected && h.state.snapshot().draft.revision === 1 && note()?.getAttribute('aria-pressed') === 'true');
+  const feedback = replies.map(reply => (reply.result as {edit?:unknown} | undefined)?.edit).find(Boolean);
+  assert.deepEqual(feedback,{staffChanges:[{type:'add',partId:'P',staff:1}]});
+  assert.equal(inspectScoreDocument(h.state.snapshot().workspace.document).notes.find(note => note.id === 'held')?.staff,2);
+  button('Undo').click();
+  await waitForScore(() => h.state.snapshot().draft.revision === 2);
+  assert.equal(inspectScoreDocument(h.state.snapshot().workspace.document).notes.find(note => note.id === 'held')?.staff,1);
 });

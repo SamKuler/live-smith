@@ -6,7 +6,7 @@ let serial = 0;
 const pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void; cleanup?(): void }>();
 const listeners = new Set<(state: InteractiveToolState) => void>();
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
-function call(method: string, params: unknown = {}, signal?: AbortSignal): Promise<unknown> {
+function call(method: string, params: unknown = {}, signal?: AbortSignal, view?: string): Promise<unknown> {
   if (signal?.aborted) return Promise.reject(signal.reason);
   if (new TextEncoder().encode(toolOperationJson(method, params)).byteLength > TOOL_RPC_BYTES) return Promise.reject(new Error('The tool operation exceeds the 1 MiB request limit.'));
   if (pending.size >= 32) return Promise.reject(new Error('Too many pending tool operations.'));
@@ -18,7 +18,8 @@ function call(method: string, params: unknown = {}, signal?: AbortSignal): Promi
     };
     pending.set(id, { resolve, reject, ...(signal ? { cleanup: () => signal.removeEventListener('abort', abort) } : {}) });
     signal?.addEventListener('abort', abort, { once: true });
-    parent.postMessage({ jsonrpc: '2.0', id, method: `tool/${method}`, params }, '*');
+    const scoped = view === undefined ? params : {...params as Record<string,unknown>, view};
+    parent.postMessage({ jsonrpc: '2.0', id, method: `tool/${method}`, params: scoped }, '*');
   });
 }
 let readyResolve!: (state: InteractiveToolState) => void;
@@ -87,15 +88,15 @@ function mountScoreEditor(target: HTMLElement, options: ToolScoreMountOptions): 
     } catch (reason) { if (!disposed) handle.dispose(); throw reason; }
     finally { openingScores--; releaseScores(); }
   })();
-  async function callBound(method: string, params: Record<string, unknown>) {
+  async function callBound(method: string, params: Record<string, unknown>, useComponent = false) {
     const requested = current;
     await ready;
     if (disposed) throw new Error('The score editor has been disposed.');
     const { editorId, draftId } = requested ?? current!;
-    return call(method, { ...params, editorId, draftId });
+    return call(method, { ...params, editorId, draftId }, undefined, useComponent ? view : undefined);
   }
-  async function command(method: string, params: Record<string, unknown>) {
-    const result = await callBound(method, params) as ToolScoreState;
+  async function command(method: string, params: Record<string, unknown>, useComponent = false) {
+    const result = await callBound(method, params, useComponent) as ToolScoreState;
     if (method !== 'scoreSourceView') apply(result);
     return clone(result);
   }
@@ -111,7 +112,8 @@ function mountScoreEditor(target: HTMLElement, options: ToolScoreMountOptions): 
     getSourceView: (sourceId, expectedRevision) => getView(expectedRevision, { sourceId }),
     getStaffRole: (position, expectedRevision, scope) => callBound('scoreStaffRole', { ...scope, position, expectedRevision }) as ReturnType<ToolScoreEditor['getStaffRole']>,
     getStaffTuning: (position, expectedRevision, scope) => callBound('scoreStaffTuning', { ...scope, position, expectedRevision }) as ReturnType<ToolScoreEditor['getStaffTuning']>,
-    edit: (edits, expectedRevision, sourceId, pitchView, layoutId) => command('scoreEdit', { edits, expectedRevision, ...(sourceId !== undefined ? { sourceId } : {}), ...(pitchView !== undefined ? { pitchView } : {}), ...(layoutId !== undefined ? { layoutId } : {}) }),
+    edit: (edits, expectedRevision, sourceId, pitchView, layoutId) => command('scoreEdit', { edits, expectedRevision, ...(sourceId !== undefined ? { sourceId } : {}), ...(pitchView !== undefined ? { pitchView } : {}), ...(layoutId !== undefined ? { layoutId } : {}) },
+      edits.some(edit => edit.type === 'add-staff' || edit.type === 'delete-staff')),
     history: (direction, expectedRevision) => command('scoreHistory', { direction, expectedRevision }),
     save: expectedRevision => command('scoreSave', { expectedRevision }), async reload() { await ready; if (view) await call('scoreComponentCancelDraft', { view }); return command('scoreReload', {}); },
     async saveVersion(expectedRevision) { const result = await command('scoreSaveVersion', { expectedRevision }); if (!result.published) throw new Error('The score version could not be saved.'); return result.published; },

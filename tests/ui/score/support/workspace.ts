@@ -13,9 +13,9 @@ import { UiMessageError } from '../../../../src/i18n/ui-message.js';
 import { workspaceWire } from './workspace-wire.js';
 
 const bundle = (await build({ entryPoints: ['src/ui/client/score/workspace.ts'], bundle: true, platform: 'browser', format: 'iife', globalName: 'ScoreWorkspace', write: false })).outputFiles[0]!.text;
-export async function scoreWorkspaceHarness(t: test.TestContext, initial: ScoreDocument = importScoreDocument(annotatedScore), existingEditor?: Awaited<ReturnType<typeof createScoreEditor>>, options?: { locale: 'en' | 'zh-CN' } | { workspace: ScoreWorkspaceState; actions: ScoreWorkspaceActions; pitchPreferences?: ScoreWorkspacePitchPreferences }) {
+export async function scoreWorkspaceHarness(t: test.TestContext, initial: ScoreDocument = importScoreDocument(annotatedScore), existingEditor?: Awaited<ReturnType<typeof createScoreEditor>>, options?: ({ locale?: 'en' | 'zh-CN' } | { workspace: ScoreWorkspaceState; actions: ScoreWorkspaceActions; pitchPreferences?: ScoreWorkspacePitchPreferences }) & {liveLinked?(): boolean}) {
   const dom = new JSDOM('<!doctype html><html lang="en"><body></body></html>', { runScripts: 'outside-only' });
-  if (options && 'locale' in options) {
+  if (options && 'locale' in options && options.locale) {
     const script = readFileSync(new URL('../../../../src/ui/client/i18n.script.html', import.meta.url), 'utf8').replace('__UI_I18N__', serializeUiI18nData());
     dom.window.eval(`${script}\nwindow.LiveSmithI18n.configure(${JSON.stringify(options.locale)});`);
   } else Object.defineProperty(dom.window, 'LiveSmithI18n', { value: { t: (text: string, values: Record<string, string> = {}) => Object.entries(values).reduce((result, [key, value]) => result.replaceAll(`{${key}}`, value), dom.window.document.documentElement.lang === 'zh-CN' ? uiCatalogs['zh-CN'][text] ?? text : text) } });
@@ -34,7 +34,7 @@ export async function scoreWorkspaceHarness(t: test.TestContext, initial: ScoreD
   dom.window.eval(bundle + '\nglobalThis.createWorkspace = ScoreWorkspace.createScoreWorkspace;');
   const factory = workspaceWire(dom.window, (dom.window as unknown as { createWorkspace: typeof createScoreWorkspace }).createWorkspace);
   const workspace = options && 'workspace' in options ? options : undefined;
-  const view = factory({ initial: workspace ? workspace.workspace : snapshot(), ...(workspace?.pitchPreferences ? {pitchPreferences:workspace.pitchPreferences} : {}), actions: workspace?.actions ?? {
+  const view = factory({ initial: workspace ? workspace.workspace : snapshot(), ...(workspace?.pitchPreferences ? {pitchPreferences:workspace.pitchPreferences} : {}), ...(options?.liveLinked ? {liveLinked: options.liveLinked} : {}), actions: workspace?.actions ?? {
     async sourceView(id, _revision, pitchView, layoutId) {
       try { return scoreWorkspaceState(editor, id, pitchView, layoutId); }
       catch (reason) { throw wireError(reason); }
@@ -47,7 +47,8 @@ export async function scoreWorkspaceHarness(t: test.TestContext, initial: ScoreD
         if (pushBeforeReply || failureAfterCommit) view.update(snapshot());
         await replyGate;
         if (failureAfterCommit) throw new Error('Reply lost');
-        return { ...snapshot(), ...(result.selection || result.createdCommentIds ? { edit: { selection: result.selection??[],...(result.createdCommentIds?{createdCommentIds:result.createdCommentIds}:{}), ...(result.cursor ? { cursor: result.cursor } : {}), ...(result.annotationSelection ? { annotationSelection: result.annotationSelection } : {}), ...(result.declarationSelection ? { declarationSelection: result.declarationSelection } : {}), ...(result.tupletSelection ? { tupletSelection: result.tupletSelection } : {}) } } : {}) };
+        const selection = result.selection ?? (result.createdCommentIds ? [] : undefined);
+        return { ...snapshot(), ...(selection || result.staffChanges ? { edit: { ...(selection === undefined ? {} : {selection}), ...(result.staffChanges ? {staffChanges:result.staffChanges} : {}),...(result.createdCommentIds?{createdCommentIds:result.createdCommentIds}:{}), ...(result.cursor ? { cursor: result.cursor } : {}), ...(result.annotationSelection ? { annotationSelection: result.annotationSelection } : {}), ...(result.declarationSelection ? { declarationSelection: result.declarationSelection } : {}), ...(result.tupletSelection ? { tupletSelection: result.tupletSelection } : {}) } } : {}) };
       } catch (reason) {
         throw wireError(reason);
       }

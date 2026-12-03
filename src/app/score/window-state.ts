@@ -141,10 +141,15 @@ function clipboardTarget(value: unknown, laneValues: unknown) {
     }
   }
 }
-function editResponse({selection, createdCommentIds, projectTimingSelection, declarationSelection, annotationSelection, tupletSelection, cursor}: Partial<ScoreEditFeedback>): ScoreWindowCommandResult['edit'] {
-  return selection === undefined && !createdCommentIds ? undefined : { selection:selection??[], ...(createdCommentIds?{createdCommentIds}:{}), ...(projectTimingSelection ? {projectTimingSelection} : {}),
-    ...(declarationSelection ? {declarationSelection} : {}), ...(annotationSelection ? {annotationSelection} : {}),
-    ...(tupletSelection ? {tupletSelection} : {}), ...(cursor ? {cursor} : {}) };
+function editResponse({selection, createdCommentIds, projectTimingSelection, declarationSelection, annotationSelection, tupletSelection, cursor, staffChanges}: Partial<ScoreEditFeedback>): ScoreWindowCommandResult['edit'] {
+  const selected = selection ?? (createdCommentIds ? [] : undefined);
+  const edit = {
+    ...(selected === undefined ? {} : {selection:selected}), ...(createdCommentIds ? {createdCommentIds} : {}),
+    ...(projectTimingSelection ? {projectTimingSelection} : {}), ...(declarationSelection ? {declarationSelection} : {}),
+    ...(annotationSelection ? {annotationSelection} : {}), ...(tupletSelection ? {tupletSelection} : {}),
+    ...(cursor ? {cursor} : {}), ...(staffChanges?.length ? {staffChanges} : {}),
+  };
+  return Object.keys(edit).length ? edit : undefined;
 }
 function draftView(summary: ScoreDraftSummary): ScoreWindowDraft {
   const { id, sessionId, title, revision, updatedAt, original, lastPublished } = summary;

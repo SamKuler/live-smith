@@ -36,13 +36,14 @@ async function harness(t: test.TestContext, twoParts = false) {
   const original = inspectScoreDocument(editor.snapshot()).notes[0]!.id; await editor.apply([{ type: 'set-pitch', noteId: original, pitch: { step: 'C', octave: 4 } }], 0);
   let sequence = 0, gate: Promise<void> | undefined; const calls: string[] = [];
   const snapshot = () => ({ editorId: 'e', draftId: 'd', sequence: sequence++, workspace: { document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo }, saveState: 'unsaved' as const });
+  let push: (value: ToolScoreState) => void;
   const carrier = create({ source: { source: { kind: 'score-draft', draftId: 'd' } }, async call(method, params) {
     calls.push(method); const input = params as { edits: ScoreEdit[]; expectedRevision: number; direction: 'undo' | 'redo'; layoutId?: string };
     if (method === 'scoreOpen') return snapshot();
-    if (method === 'scoreEdit') { await gate; const edit = await editor.apply(JSON.parse(JSON.stringify(input.edits)), input.expectedRevision, input); return { ...snapshot(), ...(edit.selection ? { edit: { selection: edit.selection, ...(edit.cursor ? { cursor: edit.cursor } : {}), ...(edit.annotationSelection ? { annotationSelection: edit.annotationSelection } : {}) } } : {}) }; }
+    if (method === 'scoreEdit') { await gate; const { document: _document, ...edit } = await editor.apply(JSON.parse(JSON.stringify(input.edits)), input.expectedRevision, input); return { ...snapshot(), edit }; }
     if (method === 'scoreHistory') { await editor[input.direction](input.expectedRevision); return snapshot(); }
     throw new Error(`Unexpected command: ${method}`);
-  }, subscribe() { return () => {}; }, opened() {}, release() {} });
+  }, subscribe(_id, listener) { push = listener; return () => {}; }, opened() {}, release() {} });
   dom.window.document.body.append(carrier.handle.element); await carrier.handle.ready();
   await until(() => !!carrier.handle.element.querySelector(`[data-note-id="${original}"]`));
   t.after(() => { carrier.handle.dispose(); dom.window.close(); });
@@ -50,7 +51,7 @@ async function harness(t: test.TestContext, twoParts = false) {
   const change = (name: string, value: string) => { const field = carrier.handle.element.querySelector<HTMLInputElement>(`[name="${name}"]`)!; field.value = value; field.dispatchEvent(new dom.window.Event('input', { bubbles: true })); return field; };
   const selected = () => [...carrier.handle.element.querySelectorAll<HTMLElement>('[data-note-id][aria-pressed=true]')].map(node => node.dataset.noteId);
   const hold = () => { const deferred = Promise.withResolvers<void>(); gate = deferred.promise; return deferred; };
-  return { dom, editor, carrier, original, calls, button, change, selected, hold };
+  return { dom, editor, carrier, original, calls, button, change, selected, hold, push: (snapshot: ToolScoreState) => push(snapshot) };
 }
 
 test('the embedded note property writes the selected attack through the shared score handle', async t => {
@@ -146,7 +147,7 @@ test('tool editor normal UI feedback and public edit both select the resulting s
   await until(() => h.carrier.handle.getState().workspace.document.revision === 2 && h.selected().some(id => id !== h.original));
   const previous = h.selected()[0]!; const target = h.original; assert.ok(!h.selected().includes(target)); const result = await h.carrier.handle.edit([{ type: 'set-pitch', noteId: target, pitch: { step: 'D', octave: 4 } }], 2);
   assert.ok(result.edit); await until(() => h.selected().includes(target));
-  assert.ok(result.edit!.selection.every(id => h.selected().includes(id))); assert.ok(!h.selected().includes(previous)); assert.equal(h.editor.snapshot().revision, 3);
+  assert.ok(result.edit!.selection!.every(id => h.selected().includes(id))); assert.ok(!h.selected().includes(previous)); assert.equal(h.editor.snapshot().revision, 3);
 });
 
 test('the embedded export menu cancels its local wait while the accepted edit can finish', async t => {
@@ -600,4 +601,77 @@ test('the embedded layout read keeps a cropped source boundary through a page ed
   await until(() => handle.getState().workspace.document.revision === 4);
   assert.deepEqual(readLayout().positions, original.positions);
   assert.equal(hasPageBreak((await handle.getView(4, { layoutId: 'desk' })).xml), '3');
+});
+
+for (const mixed of [false, true]) test(`public SDK staff receipt uses ${mixed ? 'the domain final cursor' : 'the issuing view position'}`, async t => {
+  const h = await harness(t), {handle} = h.carrier;
+  handle.element.querySelector<HTMLButtonElement>(`[data-note-id="${h.original}"]`)!.click();
+  const field = (name: string) => handle.element.querySelector<HTMLInputElement>(`[name="cursor-${name}"]`)!;
+  const details = handle.element.querySelector<HTMLElement>('.score-position')!;
+  assert.equal(details.hidden, false);
+  const edits: Parameters<typeof handle.edit>[0][number][] = [{type:'add-staff',partId:'P1',referenceStaff:1,side:'above'}];
+  if (mixed) edits.push({type:'insert-event',position:{partId:'P1',measureIndex:1,offset:'1',staff:2,voice:'1'},
+    duration:{value:'quarter',dots:0},content:{kind:'chord',notes:[{kind:'pitched',pitch:{step:'E',octave:4}}]}});
+  const receipt = await handle.edit(edits, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(receipt.edit?.staffChanges)), [{type:'add',partId:'P1',staff:1}]);
+  assert.equal(details.hidden, false);
+  const cursor = receipt.edit?.cursor;
+  if (mixed) {
+    assert.equal(cursor?.staff, 2);
+    assert.equal(field('measure').value, String(cursor!.measureIndex + 1));
+    assert.equal(field('staff').value, '2');
+    assert.equal(field('beat').value, String(Number(cursor!.offset) + 1));
+  } else {
+    assert.equal(cursor, undefined);
+    assert.equal(field('measure').value, '1');
+    assert.equal(field('staff').value, '1');
+    assert.deepEqual(h.selected(), [h.original]);
+  }
+});
+
+test('a late public SDK staff receipt preserves a newly selected note and takes no caret ownership', async t => {
+  const h = await harness(t), {handle} = h.carrier;
+  const note = () => handle.element.querySelector<HTMLButtonElement>(`[data-note-id="${h.original}"]`)!;
+  const position = handle.element.querySelector<HTMLElement>('.score-position')!;
+  note().click();
+  const gate = h.hold();
+  const adding = handle.edit([{type:'add-staff',partId:'P1',referenceStaff:1,side:'above'}], 1);
+  try {
+    await until(() => h.calls.includes('scoreEdit'));
+    note().click();
+  } finally { gate.resolve(); }
+  const receipt = await adding;
+  assert.equal(receipt.workspace.document.revision, 2);
+  assert.equal(inspectScoreDocument(receipt.workspace.document).notes.find(note => note.id === h.original)?.staff, 2);
+  assert.deepEqual(h.selected(), [h.original]);
+  assert.equal(position.hidden, true);
+});
+
+for (const replacement of [false, true]) test(`a delayed staff receipt ${replacement ? 'keeps newer same-revision notation' : 'retains feedback after a save status update'}`, async t => {
+  const h = await harness(t), {handle} = h.carrier;
+  const before = handle.getState();
+  handle.element.querySelector<HTMLButtonElement>(`[data-note-id="${h.original}"]`)!.click();
+  const applyReceipt = h.carrier.captureEditReceipt(before.workspace.document.revision);
+  const other = await createScoreEditor(h.editor.snapshot());
+  const {document, ...edit} = await h.editor.apply([{type:'add-staff',partId:'P1',referenceStaff:1,side:'above'}], before.workspace.document.revision);
+  await other.apply([{type:'set-part-name',partId:'P1',name:'Replacement'}], before.workspace.document.revision);
+  const originalIds = new Set(inspectScoreDocument(other.snapshot()).notes.map(note => note.id));
+  const addedRest = inspectScoreDocument(document).notes.find(note => !originalIds.has(note.id))!;
+  const hasAddedRest = () => !!handle.element.querySelector(`[data-note-id="${addedRest.id}"]`);
+  const receipt = {...before, sequence:before.sequence + 1, workspace:scoreWorkspaceState(h.editor), edit};
+  h.push(receipt);
+  await until(hasAddedRest);
+  const newest = {...receipt, sequence:receipt.sequence + 1, saveState:'saved' as const,
+    workspace:replacement ? scoreWorkspaceState(other) : receipt.workspace};
+  h.push(newest);
+  await until(() => hasAddedRest() === !replacement);
+  const location = handle.element.querySelector<HTMLElement>('.score-position')!;
+  assert.equal(location.hidden, true);
+  applyReceipt(receipt);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(handle.getState().workspace.document.xml, newest.workspace.document.xml);
+  assert.equal(handle.getState().saveState, 'saved');
+  assert.equal(hasAddedRest(), !replacement);
+  assert.equal(location.hidden, replacement);
+  assert.deepEqual(h.selected(), [h.original]);
 });

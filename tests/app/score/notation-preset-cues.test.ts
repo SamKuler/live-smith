@@ -49,7 +49,7 @@ test('a transposing grand-staff preset retains its cue, performance and version 
   assert.deepEqual(baseline.map(n => [n.pitch, n.velocity]), [[65, 89]]);
 
   const pasted = await owner.trustedOperate('clipboard_paste', { draftId, expectedRevision: 1, target, text: await clipPassage('Flute', 60, 73), cue: {} });
-  const cueId = pasted.edit!.selection[0]!;
+  const cueId = pasted.edit!.selection![0]!;
   const composers = ['Wei', 'Lin'];
   await owner.trustedOperate('edit', { draftId, expectedRevision: 2, edits: [{ type: 'set-document-info', changes: { composers } }] });
   await owner.notationPresets({ action: 'delete', id: instrumentReference.instrumentId, expectedRevision: instrumentReference.instrumentRevision });

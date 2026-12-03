@@ -37,7 +37,7 @@ export interface ScorePassagePreviewReply {
 }
 
 export interface ScoreWindowCommandResult extends ScoreWindowSnapshot {
-  edit?: ScoreEditFeedback;
+  edit?: Partial<ScoreEditFeedback>;
   staffTuning?: ScoreStaffTuningInspection;
   staffRole?: ScoreStaffRoleInspection;
   clipboard?: { text: string } | import('../score/clipboard-inspect.js').ScoreClipboardInspection;
