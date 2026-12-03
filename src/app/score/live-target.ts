@@ -5,6 +5,7 @@ import { scoreOwnerStructure, type ScoreOwnerDocument } from '../../score/projec
 import { projectScoreNotes, type PerformanceOrigin, type ScorePerformanceNote } from '../../score/note-performance.js';
 import { projectLinkedClip, linkedClipTargetAvailable } from '../../score/linked-clip-projection.js';
 import { clipFractionNumber } from '../../score/clip-time.js';
+import { clipPlaybackExpression } from '../../score/clip-midi-export.js';
 import { ScoreError, type LiveScoreSource } from '../../score/types.js';
 import { projectClipTargetDocument as liveTargetDocument, type ProjectClipTarget } from '../../storage/score-live-project.js';
 import { splitLiveNoteLanes } from './note-lanes.js';
@@ -28,7 +29,7 @@ export function projectedPartLanes(notes: readonly ScorePerformanceNote[], origi
   return splitLiveNoteLanes(notes.map(note => ({
     ...sourceEvidence(origins?.get(note.id)),
     id: note.id, pitch: note.pitch, startTime: clipFractionNumber(note.start), duration: clipFractionNumber(note.end.sub(note.start)),
-    velocity: note.velocity, releaseVelocity: note.releaseVelocity, selected: false,
+    velocity: note.velocity, releaseVelocity: note.releaseVelocity, ...clipPlaybackExpression(note), selected: false,
   })));
 }
 

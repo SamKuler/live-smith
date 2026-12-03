@@ -55,12 +55,12 @@ export function mixedRouteAllocation(groups: readonly ScorePerformanceGroup[], d
 /** Raw SMF pairing and Clip onset order decide when a part destination first reserves its channel. */
 export function reservePartRecordings(groups: readonly ScorePerformanceGroup[],
   members: (groupId: string, sourceId: string) => readonly IndexedScoreNote[] | undefined,
-  lookup: ReturnType<typeof mixedPartRoutes>['boundPartRoute']) {
+  lookup: ReturnType<typeof mixedPartRoutes>['boundPartRoute'], includeMuted = false) {
   const routes = new Map<string, ReturnType<typeof lookup>>();
   for (const group of groups) {
     if (!group.routing) continue;
     const notes = group.kind === 'midi' ? performanceNotes(group.performance).map(n => ({ id: n.id, at: new Fraction(n.startTick, group.performance.ticksPerQuarterNote) })) :
-      orderedClipNotes(group).map(n => ({ id: n.source.id, at: n.start }));
+      orderedClipNotes(group, includeMuted).map(n => ({ id: n.source.id, at: n.start }));
     for (const note of notes) {
       const selected = members(group.id, note.id);
       if (selected?.length) routes.set(playbackBindingKey(group.id, note.id), lookup(selected, note.at));

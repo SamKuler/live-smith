@@ -12,6 +12,7 @@ import type { PlayedNote } from './midi-export-grace.js';
 import { notePlaybackPasses, playbackContext, playbackHasTail } from './playback-clock.js';
 import { DEFAULT_PLAYBACK_TEMPO } from './global-controls.js';
 import { ScoreError } from './types.js';
+import type { ClipPlaybackExpression } from './clip-midi-export.js';
 
 export type XmlPlayback = Awaited<ReturnType<typeof deriveXmlPlayback>>;
 export interface PlaybackEvent {
@@ -41,7 +42,7 @@ export interface PlaybackNoteOrigin extends PitchDependencies {
   complete: boolean;
   repeated: boolean;
 }
-export interface PlaybackNote extends PitchDependencies {
+export interface PlaybackNote extends PitchDependencies, ClipPlaybackExpression {
   on: PlaybackEvent;
   off: PlaybackEvent;
   groupId: string;

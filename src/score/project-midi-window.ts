@@ -40,11 +40,13 @@ type WindowTrack = { id: string; onsets: PlaybackEvent[]; releases: PlaybackEven
 type ChannelHistory = { prior: PlaybackEvent[]; present: PlaybackEvent[]; notes: PlaybackNote[]; outputs: Set<WindowTrack> };
 
 export function playbackWindowSteps(projection: boolean) {
-  const crops = projection ? new Map<string, PlaybackTrack[]>() : undefined;
+  // Each projected track set already reflects its visible part selection.
+  const crops = projection ? new WeakMap<PlaybackTrack[], Map<string, PlaybackTrack[]>>() : undefined;
   let scanWork = 0;
   return function* (tracks: PlaybackTrack[], start: Fraction, end: Fraction, source: string) {
-    const key = JSON.stringify([source, start.toFraction(), end.toFraction()]);
-    const cached = crops?.get(key);
+    const key = JSON.stringify([start.toFraction(), end.toFraction()]);
+    const windows = crops?.get(tracks);
+    const cached = windows?.get(key);
     if (cached) return cached;
     if (crops) {
       // One event scan finds the terminal traversal. The crop visits each note and event once.
@@ -52,7 +54,8 @@ export function playbackWindowSteps(projection: boolean) {
       if (scanWork > 400000) throw new ScoreError('unsupported-musicxml', 'Playback state resolution exceeds the 400000-step MIDI processing budget.');
     }
     const result = yield* cropPlaybackTracks(tracks, start, end, source);
-    crops?.set(key, result);
+    if (windows) windows.set(key, result);
+    else crops?.set(tracks, new Map([[key, result]]));
     return result;
   };
 }

@@ -10,7 +10,7 @@ import { projectLinkedClip } from '../../src/score/linked-clip-projection.js';
 import { exportScoreMidi } from '../../src/score/midi-export.js';
 import { parseMidiPerformance } from '../../src/score/midi-performance.js';
 import { importMidiScore } from '../../src/score/midi.js';
-import { projectScoreNotes } from '../../src/score/note-performance.js';
+import { projectScoreNotes, scorePerformanceIdentity } from '../../src/score/note-performance.js';
 import { appendScoreSource } from '../../src/score/project.js';
 import { appendOrderedNoteChild } from '../../src/score/score-xml-structure.js';
 import { snapshotScoreDocument } from '../../src/score/snapshot.js';
@@ -153,7 +153,13 @@ test('a bound tail toggles one captured unison and linked projection preserves e
   assert.deepEqual(inspectScoreDocument(cue).notes.filter(note => note.cue).map(note => note.id), individual.map(note => note.id));
   assert.deepEqual(cue.groups, before.groups);
   assert.deepEqual(cue.bindings, before.bindings);
-  assert.deepEqual(await performance(cue), (await performance(original)).filter(note => note[3] !== 91));
+  const beforeRows = (await projectScoreNotes(original)).notes;
+  const kept = beforeRows.filter(row => scorePerformanceIdentity(row.id)?.noteId !== group.sources[0]!.id);
+  assert.equal(kept.length, 2);
+  assert.deepEqual((await projectScoreNotes(cue)).notes, kept);
+  assert.deepEqual((await midiEvents(cue)).flatMap(({event, beat}) =>
+    event.type === 'noteOn' || event.type === 'noteOff' ? [[event.type, beat, event.noteNumber, event.velocity]] : []),
+    [['noteOn', 3.25, 60, 80], ['noteOff', 4.56, 60, 37]]);
   assert.deepEqual(await projectLinkedClip(cue, group.id, tail.partId), [{ ...group.sources[0]!, muted: true }, ...group.sources.slice(1)]);
   const restored = (await editor.apply([setCue(tail.id, false)], 1)).document;
   assert.deepEqual(await projectLinkedClip(restored, group.id, tail.partId), group.sources);

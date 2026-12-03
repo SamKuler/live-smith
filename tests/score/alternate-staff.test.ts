@@ -177,7 +177,10 @@ test('precise Clip bindings retain performance fields and original identity when
   assert.deepEqual(open(exportScoreOwnerXml(take)),take);
   group.sources[0]!.muted=true;
   assert.deepEqual((await projectLinkedClip(take,group.id,'P1')).map(n=>n.muted),[true,true]);
-  assert.deepEqual(await performed(take),[]);
+  assert.deepEqual((await projectScoreNotes(take)).notes.map(n => [
+    n.pitch,n.start.toFraction(),n.end.toFraction(),n.muted,n.probability,n.velocityDeviation,
+  ]),[[64,'1/100','101/100',true,0.7,-9.25]]);
+  assert.deepEqual((await events(take)).filter(e=>e.type==='noteOn'||e.type==='noteOff'),[]);
 });
 
 test('raw SMF separates complete source note pairs before selecting a staff and keeps independent control, device and lyric events', async () => {

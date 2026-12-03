@@ -4,6 +4,7 @@ import type Fraction from 'fraction.js';
 import { throwIfAborted, yieldToHost } from '../runtime/host.js';
 import { performanceTempoBpm, projectProjectPerformance, projectScorePerformance } from './midi-export-mixed.js';
 import type { ScorePlaybackOptions } from './midi-export.js';
+import { clipPlaybackExpression, type ClipPlaybackExpression } from './clip-midi-export.js';
 import { laneDisplayPrefix } from './project-notation.js';
 import type { ScoreOwnerDocument } from './project.js';
 import { comparePlaybackEvents, type PlaybackNoteOrigin } from './source-playback.js';
@@ -16,7 +17,7 @@ export interface PerformanceOrigin extends PlaybackNoteOrigin {
   visitId?: string;
   partId: string;
 }
-export interface ScorePerformanceNote {
+export interface ScorePerformanceNote extends ClipPlaybackExpression {
   id: string;
   partId: string;
   pitch: number;
@@ -37,7 +38,7 @@ export function scorePerformanceIdentity(id: string): {groupId:string; noteId:st
   } catch { return; }
 }
 
-/** Projects selected part IDs (visible IDs in V3) on the whole score's clock. */
+/** Project Live Clip rows, including muted captures, for selected parts on the whole score's clock. */
 export async function projectScoreNotes(document: ScoreOwnerDocument, options: Pick<ScorePlaybackOptions, 'signal' | 'parts'> & { origins?: Map<string, PerformanceOrigin> } = {}): Promise<ScoreNotePerformance> {
   throwIfAborted(options.signal);
   const playback = {...options,readbackOrigins:options.origins!==undefined};
@@ -58,6 +59,7 @@ export async function projectScoreNotes(document: ScoreOwnerDocument, options: P
     });
     notes.push({ id,
       partId:(lane??'')+note.partId,pitch:note.on.event.data[0]!,start:note.on.at,end:note.off.at,velocity:note.on.event.data[1]!,releaseVelocity:note.releaseVelocity,
+      ...clipPlaybackExpression(note),
     });
   }
   const initial=performance.tracks.flatMap(track=>track.events.filter(point=>point.at.compare(0)<=0 && point.event.kind==='meta' && point.event.metaType===0x51)).sort(comparePlaybackEvents).at(-1)?.event;

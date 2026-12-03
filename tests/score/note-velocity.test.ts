@@ -11,7 +11,7 @@ import { importClipScore } from '../../src/score/clip-source.js';
 import { importMidiScore } from '../../src/score/midi.js';
 import { refreshClipNotation } from '../../src/score/clip-refresh.js';
 import { projectLinkedClip } from '../../src/score/linked-clip-projection.js';
-import { projectScoreNotes } from '../../src/score/note-performance.js';
+import { projectScoreNotes, scorePerformanceIdentity } from '../../src/score/note-performance.js';
 import { exportScoreMidi } from '../../src/score/midi-export.js';
 import { parseMidiPerformance, performanceNotes } from '../../src/score/midi-performance.js';
 import { appendScoreSource, exportScoreOwnerXml, importPortableScore, scoreOwnerView, type ScoreOwnerDocument } from '../../src/score/project.js';
@@ -376,7 +376,10 @@ test('captured attacks project one field and retain mixed tie fragments, fractio
   const target=await linked(after);
   assert.deepEqual(target,raw.map((n,i)=>i===0?{...n,velocity:99}:n));
   assert.deepEqual(deriveScoreClipEditAction('fixture',0,raw,target).changes,[{type:'update',sourceId:raw[0]!.id,velocity:99}]);
-  assert.deepEqual((await projectScoreNotes(after)).notes.map(n=>[n.pitch,n.velocity,n.releaseVelocity]),[[60,99,35]]);
+  assert.deepEqual((await projectScoreNotes(after)).notes.map(n=>[
+    scorePerformanceIdentity(n.id)?.noteId,n.pitch,n.velocity,n.releaseVelocity,n.muted,n.probability,n.velocityDeviation,
+  ]),[[group.sources[0]!.id,60,99,35,false,0,-10],[group.sources[1]!.id,62,63,64,true,.8,undefined]]);
+  assert.deepEqual(await smf(after),[[1,60,.125,1,99,35]]);
   const changed=target.map((n,i)=>i===0?{...n,velocity:58}:n);
   await assert.rejects(refreshClipNotation(after,'clip','P1',raw,changed));
   const adopted=await refreshClipNotation(after,'clip','P1',target,changed);

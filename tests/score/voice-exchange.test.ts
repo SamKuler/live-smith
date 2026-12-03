@@ -623,11 +623,20 @@ test('project meter cuts recover the recording for each visible tie head and pre
     const picked=createVoiceExchangePreview(indexMusicXml(parseMusicXml(shown.xml)),shown.soundTieSources).inspect(cmd);
     assert.deepEqual(picked.selection,[...index.notes.values()].filter(n=>n.view.staff===1).map(n=>n.view.id));
   }
-  const {projectScoreNotes}=await import('../../src/score/note-performance.js');
+  const {projectScoreNotes,scorePerformanceIdentity}=await import('../../src/score/note-performance.js');
   const midi=await exportScoreMidi(project),linked=await projectLinkedClip(src.document,'clip',native.view.parts[0]!.id);
   const saved=await editor.apply([cmd],project.revision);assert.ok(saved.document.version===3);
   assert.deepEqual(await exportScoreMidi(saved.document),midi);
-  assert.deepEqual((await projectScoreNotes(saved.document)).notes.map(n=>[n.pitch,n.start.toFraction(),n.end.toFraction(),n.velocity]),[[38,'0','2',90]]);
+  const {notes}=await projectScoreNotes(saved.document);
+  assert.deepEqual(notes.filter(n=>!n.muted).map(n=>[n.pitch,n.start.toFraction(),n.end.toFraction(),n.velocity]),[[38,'0','2',90]]);
+  const groupId=`${project.occurrences[0]!.id}:${src.document.bindings[0]!.source.groupId}`;
+  assert.deepEqual(notes.filter(n=>n.muted).map(n=>({
+    identity:scorePerformanceIdentity(n.id),pitch:n.pitch,start:n.start.toFraction(),end:n.end.toFraction(),
+    velocity:n.velocity,releaseVelocity:n.releaseVelocity,muted:n.muted,probability:n.probability,velocityDeviation:n.velocityDeviation,
+  })),[{
+    identity:{groupId,noteId:'clip-note-1'},pitch:38,start:'0',end:'2',
+    velocity:74,releaseVelocity:41,muted:true,probability:0.2,velocityDeviation:undefined,
+  }]);
   const leaf=saved.document.sources[0]!.document;
   assert.deepEqual(await projectLinkedClip(leaf,'clip',native.view.parts[0]!.id),linked);
   assert.deepEqual(linked.filter(n=>n.muted).map(n=>[n.id,n.velocity,n.releaseVelocity,n.probability]),[['clip-note-1',74,41,0.2]]);
