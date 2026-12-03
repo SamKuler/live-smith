@@ -1,5 +1,6 @@
 import { boundPartChannels } from './playback-instruments.js';
 import { noteVelocityValue } from './playback-note.js';
+import { child } from './xml.js';
 import { uiMessage } from '../i18n/ui-message.js';
 import type { IndexedScoreNote, indexMusicXml } from './index.js';
 import { ScoreError, type ScoreDocument, type ScorePerformanceGroup, type SoundTieSource } from './types.js';
@@ -23,6 +24,29 @@ export function linkedAttackVelocity(binding: PlaybackBinding): number | undefin
 export type PlaybackBindings = ReadonlyMap<string, PlaybackBinding>;
 
 export const playbackBindingKey = (groupId: string, sourceId: string): string => JSON.stringify([groupId, sourceId]);
+
+export interface PlaybackControlScope { partId: string; staff?: number | undefined; instrumentId?: string | undefined }
+
+export function receivesPlaybackControl(note: IndexedScoreNote, scope: PlaybackControlScope): boolean {
+  if (note.alternate || note.view.partId !== scope.partId || scope.staff !== undefined && note.view.staff !== scope.staff) return false;
+  const instrument = child(note.element, 'instrument')?.getAttribute('id');
+  return !scope.instrumentId || !instrument || instrument === scope.instrumentId;
+}
+
+/** Index ordinary control scope by recording owner and part before checking staff and instrument. */
+export function playbackControlMembers(bindings: ScoreDocument['bindings'], notes: ReadonlyMap<string, IndexedScoreNote>) {
+  const byPart = new Map<string, { note: IndexedScoreNote; sourceId: string }[]>();
+  const key = (groupId: string, partId: string) => JSON.stringify([groupId, partId]);
+  for (const binding of bindings) {
+    const note = notes.get(binding.noteId)!;
+    if (note.alternate) continue;
+    const location = key(binding.source.groupId, note.view.partId);
+    const group = byPart.get(location), entry = { note, sourceId: binding.source.sourceId };
+    if (group) group.push(entry);
+    else byPart.set(location, [entry]);
+  }
+  return (groupId: string, partId: string) => byPart.get(key(groupId, partId));
+}
 
 /** Gather written fragments by their recording identity before resolving playback roles. */
 export function playbackBindingMembers(bindings: ScoreDocument['bindings'], index: ReturnType<typeof indexMusicXml>) {

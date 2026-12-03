@@ -205,6 +205,8 @@ await editor.saveVersion(state.workspace.document.revision);
 
 在工程总谱或命名分谱中就地编辑时，以查询返回的 `position` 构造命令，并调用 `editor.edit(edits, tuning.documentRevision, undefined, tuning.pitchView)`。直接编辑来源时，使用 `tuning.source.position`，并传入 `tuning.source.sourceId`。`layoutId` 仅筛选读取视图。聊天及 MCP 使用 `inspect_score_artifact` 的 `staff-tuning` 分页读取同一信息，并按相同的坐标规则调用 `save_score_artifact` 保存新版本。
 
+通过 `editor.edit` 提交 `{type:'set-note-playback', noteId, muted, probability, velocityDeviation}` 可编辑完整持续音的播放设置。至少填写一个字段，省略保持原值，`null` 清除该字段的作者覆盖并恢复录制值或默认值。静音为布尔值；概率范围 0–1，力度偏移范围 −127–127，两者允许有限小数。明确的 `false`、`1` 和 `0` 与继承分别保存。聊天及 MCP 的 `inspect_score_artifact` 在 notes 分页返回可确定的三个有效值；无法确定的字段为 `unavailable`。`save_score_artifact` 接受同一命令，并沿当前修订与来源作用域写入。
+
 `editor.getStaffRole(position, expectedRevision, { sourceId, layoutId, pitchView })` 使用同一谱表坐标读取有效 MusicXML 角色，返回 `documentRevision`、`pitchView`、显示 `position` 和原生 `source`。读取得到的 `role` 可为 `regular`、`alternate`、`cue`、`editorial` 或 `ossia`。未知或冲突的导入值为 `null`，没有角色声明时沿用 `regular`。布尔字段 `declaredHere` 标识原生拍位是否含局部声明。读取可用 `sourceId` 或 `layoutId` 指定视图。
 
 用 `set-staff-role` 提交 `position: inspection.source.position` 与 `role`。可写入 `regular` 或 `alternate`，传 `null` 清除本拍局部声明并恢复继承。`alternate` 用于同一分部内有前一谱表的并列记谱。以 `editor.edit(edits, inspection.documentRevision, inspection.source.sourceId, inspection.pitchView)` 提交。工程写入使用查询返回的原生来源 ID，作用于该来源的各个出现项。

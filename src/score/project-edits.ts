@@ -21,7 +21,8 @@ import { uiMessage } from '../i18n/ui-message.js';
 import { isDeepStrictEqual } from 'node:util';
 import { acceptProjectFeedback, type RoutedEdit } from './project-edit-feedback.js';
 import type { ProjectNode, ProjectNotation } from './project-notation.js';
-import { ScoreError, type ScoreEdit, type ScoreNoteInput, type ScorePercussionChange } from './types.js';
+import { NOTE_PLAYBACK_FIELDS } from './note-playback.js';
+import { isScoreNotePerformanceEdit, ScoreError, type ScoreEdit, type ScoreNoteInput, type ScorePercussionChange } from './types.js';
 
 export function projectDeclarationPosition<T extends { partId: string; measureIndex: number; offset: string }>(display: T, measures: ProjectNotation['measures'], local: (id: string, occurrence?: string, traversal?: number) => string): T {
   const value=measures.originalPosition(display);
@@ -168,6 +169,7 @@ function assignedFields(command: ScoreEdit, note: IndexedScoreNote|undefined): [
     case 'set-unpitched': return Object.entries(command.input).filter(([name]) => name !== 'kind').map(([name,value]) => ['percussion:'+name,value]);
     case 'set-note-release-velocity': return [['releaseVelocity', command.releaseVelocity]];
     case 'set-note-velocity': return [['velocity', command.velocity]];
+    case 'set-note-playback': return NOTE_PLAYBACK_FIELDS.flatMap(field => command[field] === undefined ? [] : [[field, command[field]]]);
     case 'set-cue': return [['cue', command.enabled]];
     case 'update-direction': return Object.entries(command).filter(([key]) => key !== 'type' && key !== 'directionId');
     case 'move-harmony': return [['position', command.position]];
@@ -310,7 +312,7 @@ function editBatch(projection: ProjectNotation, sourceId: string, source?: Proje
   return {
     operations, source, flush,
     before(edit: ScoreEdit, refs: ProjectNode[], visit: string) {
-      if (edit.type === 'set-staff-tuning' || edit.type === 'set-note-velocity' || edit.type === 'set-note-release-velocity' || pendingRhythm || refs.some(ref => touched.has(ref.sustainId ?? ref.localId)) ||
+      if (edit.type === 'set-staff-tuning' || isScoreNotePerformanceEdit(edit) || pendingRhythm || refs.some(ref => touched.has(ref.sustainId ?? ref.localId)) ||
           edit.type === 'set-tab' && written.has(visit)) flush();
       if (edit.type === 'set-tab' || edit.type === 'set-pitch') written.add(visit);
     },
@@ -598,7 +600,7 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly P
     const sustained = ['set-cue', 'set-unpitched', 'set-pitch', 'set-tab', 'add-chord-note', 'delete-note', 'split-event', 'set-duration'].includes(command.type);
     const declarationKey = isDeclarationEdit(nativeCommand) ? claimDeclaration(nativeCommand,primary) : undefined;
     const operands = command.type === 'set-unpitched' || command.type === 'add-chord-note' || command.type === 'insert-event' ? [primary] : refs;
-    const targets = (command.type === 'set-note-velocity' || command.type === 'set-note-release-velocity') && source ? [source.velocityMembers(command.noteId, command.type)[0]!.view.id] : command.type==='set-time-signature' ? [declarationKey!] : operands.map(ref => sustained ? ref.sustainId ?? ref.localId : memberId(ref));
+    const targets = isScoreNotePerformanceEdit(command) && source ? [source.velocityMembers(command.noteId, command.type)[0]!.view.id] : command.type==='set-time-signature' ? [declarationKey!] : operands.map(ref => sustained ? ref.sustainId ?? ref.localId : memberId(ref));
     if (command.type==='update-annotation' || command.type==='delete-annotation') assign(primary,targets[0]!,[['present',command.type==='update-annotation']]);
     const fields = assignedFields(nativeCommand, nativeNote);
     if (fields) assign(primary, targets[0]!, fields, visit);
@@ -627,7 +629,7 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly P
       claims.push({visit,start,end,sustains,placement,staff:pos.staff,value});
       entries.set(lane,claims);
     }
-    if ((sustained || nativeCommand.type === 'set-note-velocity' || nativeCommand.type === 'set-note-release-velocity') && 'noteId' in nativeCommand) value = { ...nativeCommand, noteId: targets[0]! };
+    if ((sustained || isScoreNotePerformanceEdit(nativeCommand)) && 'noteId' in nativeCommand) value = { ...nativeCommand, noteId: targets[0]! };
     if (nativeCommand.type === 'set-tab') value = fields;
     let chordSpelling: readonly (string | number)[] | undefined;
     if (nativeCommand.type === 'add-chord-note' && nativeNote) {

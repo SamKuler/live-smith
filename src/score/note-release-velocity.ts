@@ -2,7 +2,7 @@ import Fraction from 'fraction.js';
 import type { IndexedScoreNote, indexMusicXml } from './index.js';
 import { finishPlayback } from './finish-playback.js';
 import { xmlPlaybackSteps } from './midi-export.js';
-import { clipPlaybackNotes } from './clip-midi-export.js';
+import { orderedClipNotes } from './clip-midi-export.js';
 import { performanceNotes } from './midi-performance.js';
 import { playbackBindingKey } from './playback-bindings.js';
 import { recordedReleaseReader, sourceNoteProjector } from './source-playback.js';
@@ -53,8 +53,8 @@ export function scoreReleaseTargets(document: ScoreDocument, index: ReturnType<t
       for (const id of releaseEnds(key, start, end, velocity) ?? []) ownership.visit(key, members, id);
     }
     for (const group of groups) {
-      if (group.kind === 'clip') for (const note of clipPlaybackNotes(group))
-        recording(playbackBindingKey(group.id, note.source.id), note.start, note.end, note.velocity);
+      if (group.kind === 'clip') for (const note of orderedClipNotes(group, true))
+        recording(playbackBindingKey(group.id, note.source.id), note.start, note.end, note.source.velocity ?? 100);
       else {
         const ppq = group.performance.ticksPerQuarterNote;
         for (const note of performanceNotes(group.performance))

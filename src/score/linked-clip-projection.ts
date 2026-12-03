@@ -8,8 +8,10 @@ import { clipFractionNumber, clipRational } from './clip-time.js';
 import { indexPlaybackBindings, linkedAttackVelocity, playbackBindingKey } from './playback-bindings.js';
 import { linkedXmlNotes } from './midi-export.js';
 import { projectScorePerformance } from './midi-export-mixed.js';
-import { clipNoteInterval } from './clip-midi-export.js';
+import { clipNoteInterval, clipPlaybackExpression, type ClipPlaybackExpression } from './clip-midi-export.js';
+import { recordedNotePlayback } from './source-playback.js';
 import { noteVelocityValue } from './playback-note.js';
+import { readNotePlayback } from './note-playback.js';
 import { ScoreError, type ScoreDocument, type ClipScoreSource } from './types.js';
 
 const fail = (message: string): never => { throw new ScoreError('invalid-edit', message); };
@@ -36,18 +38,22 @@ export async function linkedClipPlayback(document: ScoreDocument, groupId: strin
     owners.add(source.id); result.push(source);
   };
   const performance = await projectScorePerformance(score, signal ? {signal} : {}, 'linked');
-  const authoredReleases = new Map<string, ReadonlySet<string>>();
-  function expression(binding: NonNullable<ReturnType<typeof selected>>, group: string, source: string, interval: {start:Fraction; end:Fraction}, recordedVelocity: number) {
+  const authoredReleases = new Map<string, ReadonlySet<string>>(), authoredPlayback = new Map<string, string>();
+  function expression(binding: NonNullable<ReturnType<typeof selected>>, group: string, source: string, interval: {start:Fraction; end:Fraction}, recordedVelocity: number, recorded?: ClipPlaybackExpression) {
     const velocity = linkedAttackVelocity(binding);
     const ids = binding.notes.some(note => note.element.hasAttribute('end-dynamics'))
       ? performance.linkedReleases!(playbackBindingKey(group, source), interval.start, interval.end, recordedVelocity) : undefined;
     const release = ids?.size ? noteVelocityValue(Array.from(ids, id => index.notes.get(id)!), 'end-dynamics') : null;
     if (ids && typeof release === 'number' && group === groupId) authoredReleases.set(source, ids);
-    return {...(velocity === undefined ? {} : {velocity}), ...(typeof release === 'number' ? {releaseVelocity:release} : {})};
+    const attack = performance.linkedAttack!(binding, interval.start);
+    if (attack && group === groupId && Object.keys(readNotePlayback(attack.element)).length) authoredPlayback.set(source, attack.view.id);
+    return {...recordedNotePlayback(attack, recorded), ...(velocity === undefined ? {} : {velocity}), ...(typeof release === 'number' ? {releaseVelocity:release} : {})};
   }
   for (const source of target.sources) {
     const binding = selected(groupId, source.id);
-    if (binding) result.push(binding.alternate || binding.cue ? { ...source, muted: true } : { ...source, ...expression(binding, groupId, source.id, clipNoteInterval(source, origin), source.velocity ?? 100) });
+    if (binding) result.push({ ...source,
+      ...expression(binding, groupId, source.id, clipNoteInterval(source, origin), source.velocity ?? 100, source),
+      ...(binding.alternate || binding.cue ? { muted: true } : {}) });
   }
   for (const group of score.groups) {
     if (group.id === groupId) continue;
@@ -57,7 +63,7 @@ export async function linkedClipPlayback(document: ScoreDocument, groupId: strin
         if (!binding || binding.alternate) continue;
         const { id, selected: _selected, ...fields } = source;
         const interval = clipNoteInterval(source, clipRational(group.sourceOrigin));
-        add({ ...fields, ...expression(binding, group.id, id, interval, source.velocity ?? 100), id: identity('ref', [group.id, id]), startTime: clipFractionNumber(interval.start.add(origin)), selected: false,
+        add({ ...fields, ...expression(binding, group.id, id, interval, source.velocity ?? 100, source), id: identity('ref', [group.id, id]), startTime: clipFractionNumber(interval.start.add(origin)), selected: false,
           ...(binding.cue ? { muted: true } : {}) });
       }
     } else {
@@ -85,9 +91,9 @@ export async function linkedClipPlayback(document: ScoreDocument, groupId: strin
   }
   for (const note of projected) add({
     id: identity('xml', note.logicalId), pitch: note.pitch!, startTime: clipFractionNumber(note.start.add(origin)),
-    duration: clipFractionNumber(note.end.sub(note.start)), velocity: note.velocity, releaseVelocity: note.release, selected: false,
+    duration: clipFractionNumber(note.end.sub(note.start)), velocity: note.velocity, releaseVelocity: note.release, ...clipPlaybackExpression(note), selected: false,
   });
-  return {sources:result, authoredReleases};
+  return { sources: result, authoredReleases, authoredPlayback };
 }
 
 export function linkedClipTargetAvailable(document: ScoreDocument, groupId: string, partId: string): boolean {

@@ -30,7 +30,12 @@ export function orderedClipNotes(backing: Pick<ClipPerformanceGroup, 'sourceOrig
   }).sort((a, b) => a.start.compare(b.start) || a.end.compare(b.end) || a.occurrence - b.occurrence);
 }
 
+export function clipMidiVelocities(attack: number | undefined, release: number | undefined) {
+  return { velocity: velocity(attack ?? 100, true), release: velocity(release ?? 64, false) };
+}
+
 export function clipPlaybackNotes(backing: Pick<ClipPerformanceGroup, 'sourceOrigin' | 'sources'>, includeMuted = false) {
-  return orderedClipNotes(backing, includeMuted).map(note => ({ ...note,
-    velocity: velocity(note.source.velocity ?? 100, true), release: velocity(note.source.releaseVelocity ?? 64, false) }));
+  return orderedClipNotes(backing, includeMuted).map(note => ({
+    ...note, ...clipMidiVelocities(note.source.velocity, note.source.releaseVelocity),
+  }));
 }

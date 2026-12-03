@@ -448,7 +448,9 @@ test('notes and parts pages expose exact IDs and rational times; Unicode XML pag
     assert.equal(page.paginationUnit, 'items'); assert.equal(page.timing.unit, 'quarter-note-beats');
     notes.push(...page.notes);
   }
-  assert.deepEqual(notes.map(({ offset: _offset, attackVelocity: _attack, releaseVelocity: _release, ...note }) => note), indexed.notes);
+  assert.deepEqual(notes.map(({ offset: _offset, attackVelocity: _attack, releaseVelocity: _release, ...note }) => note), indexed.notes.map(note => ({
+    ...note, ...(note.kind === 'rest' ? {muted:'unavailable',probability:'unavailable',velocityDeviation:'unavailable'} : {muted:false,probability:1,velocityDeviation:0}),
+  })));
   assert.deepEqual(notes.map(n => [n.id,n.attackVelocity]), [['melody',75],['chord',null],['next',null],['bass',null],['rest','unavailable']]);
   assert.equal(notes.find(note => note.id === 'next').offset, '1/3');
   assert.equal(notes.find(note => note.kind === 'rest').measureIndex, 1);

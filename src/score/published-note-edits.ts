@@ -4,11 +4,13 @@ import { clipNumberFraction } from './clip-time.js';
 import type { RoutedTransform, SharedNoteSpan } from './event-transform-plan.js';
 import { measureTimeline } from './measure-timeline.js';
 import { writtenNoteBeat } from './section-note-beats.js';
-import { clipMusicValue } from './clip-note-values.js';
+import { clipMusicFields, clipMusicValue } from './clip-note-values.js';
 import { respellScorePitch } from './event-transform-pitch.js';
 import type { indexMusicXml, IndexedScoreNote } from './index.js';
 import { beginLeafScoreEdits } from './leaf-transaction.js';
 import type { PerformanceOrigin } from './note-performance.js';
+import { NOTE_PLAYBACK_FIELDS, type NotePlaybackPatch } from './note-playback.js';
+import { playbackBindingKey } from './playback-bindings.js';
 import { pitchFraction, soundingPitchFraction } from './pitch-arithmetic.js';
 import { insertPublishedNotes, preservePublishedStructure, publishedDeletionPitchMatches, type PublishedAddition } from './published-note-structure.js';
 import type { NativeReviewChange } from './review-comments.js';
@@ -16,7 +18,7 @@ import { rational } from './rhythm-time.js';
 import { assertCompleteSourceTies, scoreSustainKeys } from './ties.js';
 import { ScoreError, type LiveScoreSource, type ScoreDocument, type ScoreEdit, type ScoreVelocityEdit } from './types.js';
 
-type PublishedField = 'pitch' | 'startTime' | 'duration' | 'velocity' | 'releaseVelocity';
+type PublishedField = typeof clipMusicFields[number];
 export interface PublishedNoteChange {
   origin: PerformanceOrigin;
   baseline: LiveScoreSource;
@@ -31,6 +33,9 @@ const conflicts: Record<PublishedField, string> = {
   pitch: 'Live and the score changed the pitch of the same note. Capture the Clip as a new score.',
   velocity: 'Live and the score changed the attack velocity of the same note. Capture the Clip as a new score.',
   releaseVelocity: 'Live and the score changed the release velocity of the same note. Capture the Clip as a new score.',
+  muted: 'Live and the score changed the mute state of the same note. Capture the Clip as a new score.',
+  probability: 'Live and the score changed the probability of the same note. Capture the Clip as a new score.',
+  velocityDeviation: 'Live and the score changed the velocity deviation of the same note. Capture the Clip as a new score.',
 };
 
 export function sharedPublishedNote(): never {
@@ -122,6 +127,12 @@ function noteVelocity(value:number, minimum:number) {
   return value;
 }
 
+function insertedPlaybackBases(document:ScoreDocument) {
+  const sources = new Map(document.groups.flatMap(group=>group.kind==='clip'
+    ? group.sources.map(source=>[playbackBindingKey(group.id,source.id),source] as const) : []));
+  return new Map(document.bindings.map(({noteId,source})=>[noteId,sources.get(playbackBindingKey(source.groupId,source.sourceId))]));
+}
+
 /** Resolve all edits against the native endpoints heard in the published performance. */
 export function applyPublishedNoteEdits(leaf: ScoreDocument, changes: readonly PublishedNoteChange[], review?: NativeReviewChange, structure?: PublishedNoteStructure) {
   const transaction = beginLeafScoreEdits(leaf, undefined, undefined, undefined, review);
@@ -131,6 +142,7 @@ export function applyPublishedNoteEdits(leaf: ScoreDocument, changes: readonly P
   const rows = new Map<string,{id:string;target:SharedNoteSpan}>();
   const timing = new Map<string,{target:SharedNoteSpan; members:readonly string[]}>();
   const pitches: ScoreEdit[] = [], attacks: ScoreVelocityEdit[] = [], releases: ScoreVelocityEdit[] = [];
+  const playback: {id:string;members:readonly string[];patch:NotePlaybackPatch}[] = [];
   const touched = new Set<string>();
   function claim(origin:PerformanceOrigin) {
     if (origin.repeated) sharedPublishedNote();
@@ -143,6 +155,7 @@ export function applyPublishedNoteEdits(leaf: ScoreDocument, changes: readonly P
   for (const change of changes) {
     const { origin, baseline, local, observed } = change;
     claim(origin);
+    const patch:NotePlaybackPatch = {};
     for (const field of change.fields) {
       const current = clipMusicValue(local, field), value = clipMusicValue(observed, field);
       if (current !== value && current !== clipMusicValue(baseline, field))
@@ -153,18 +166,20 @@ export function applyPublishedNoteEdits(leaf: ScoreDocument, changes: readonly P
         continue;
       }
       if (field === 'startTime' || field === 'duration') continue;
-      noteVelocity(value,field === 'velocity' ? 1 : 0);
       const noteId = origin.members[0]!;
       if (field === 'velocity') {
+        const velocity = noteVelocity(clipMusicValue(observed,field),1);
         const members = transaction.velocityMembers(noteId, 'set-note-velocity');
         if (!isDeepStrictEqual(members.map(note => note.view.id).sort(), origin.members)) incomplete();
-        if (current !== value) attacks.push({ type: 'set-note-velocity', noteId, velocity: value });
-      } else {
+        if (current !== value) attacks.push({ type: 'set-note-velocity', noteId, velocity });
+      } else if (field === 'releaseVelocity') {
+        const releaseVelocity = noteVelocity(clipMusicValue(observed,field),0);
         const ends = transaction.velocityMembers(noteId, 'set-note-release-velocity');
         if (ends.length !== 1 || !origin.members.includes(ends[0]!.view.id)) incomplete();
-        if (current !== value) releases.push({ type: 'set-note-release-velocity', noteId, releaseVelocity: value });
-      }
+        if (current !== value) releases.push({ type: 'set-note-release-velocity', noteId, releaseVelocity });
+      } else if (current !== value) Object.assign(patch,{[field]:value});
     }
+    if (Object.keys(patch).length) playback.push({id:local.id,members:origin.members,patch});
     if (change.fields.some(field => (field === 'startTime' || field === 'duration') && local[field] !== observed[field])) {
       const members = originalSustain(origin), head = members[0]!.view.id;
       clock ??= measureTimeline(transaction.readNotation().index);
@@ -183,6 +198,7 @@ export function applyPublishedNoteEdits(leaf: ScoreDocument, changes: readonly P
     for (const member of members) removedMembers.add(member.view.id);
   }
   const edits = [...releases, ...attacks, ...pitches];
+  const additions = structure?.added ?? [];
   function applyEdits() {
     for (const noteId of removals) transaction.applyOne({type:'delete-note',noteId});
     // Resolve release endpoints on the original ties before changing attacks or pitches.
@@ -198,8 +214,8 @@ export function applyPublishedNoteEdits(leaf: ScoreDocument, changes: readonly P
         }
       });
     }
-    const additions=(structure?.added ?? []).map(addition=>({...addition,anchors:addition.anchors.map(anchor=>({...anchor,members:timing.get(anchor.id)?.members ?? anchor.members}))}));
-    const inserted=insertPublishedNotes(transaction,additions);
+    const anchoredAdditions=additions.map(addition=>({...addition,anchors:addition.anchors.map(anchor=>({...anchor,members:timing.get(anchor.id)?.members ?? anchor.members}))}));
+    const inserted=insertPublishedNotes(transaction,anchoredAdditions);
     for (const [i,ids] of inserted.entries()) {
       const observed=additions[i]!.observed, noteId=ids[0] ?? incomplete();
       const releaseVelocity=noteVelocity(clipMusicValue(observed,'releaseVelocity'),0);
@@ -209,8 +225,30 @@ export function applyPublishedNoteEdits(leaf: ScoreDocument, changes: readonly P
     }
     return inserted;
   }
-  const inserted=removals.length || spans.size || structure?.added.length
+  const inserted=removals.length || spans.size || additions.length
     ? preservePublishedStructure(transaction,applyEdits,removedMembers)
     : applyEdits();
-  return { touched, timing, inserted, document: edits.length || spans.size || removals.length || inserted.length ? transaction.finish().document : leaf };
+  for (const {id,members,patch} of playback) {
+    const finalMembers = timing.get(id)?.members ?? members;
+    const noteId = finalMembers[0]!;
+    const actual = transaction.velocityMembers(noteId,'set-note-playback');
+    if (!isDeepStrictEqual(actual.map(note=>note.view.id).sort(),finalMembers)) incomplete();
+    transaction.applyOne({type:'set-note-playback',noteId,...patch});
+  }
+  // A new chord member can inherit the raw expression of its captured anchor.
+  const capturedBases = inserted.length && leaf.groups.some(group=>group.kind==='clip')
+    ? insertedPlaybackBases(transaction.finish().document) : undefined;
+  for (const [i,ids] of inserted.entries()) {
+    const {observed} = additions[i]!, noteId = ids[0]!;
+    const {pitch,startTime,duration} = observed;
+    const defaults = {pitch,startTime,duration};
+    const inherited = capturedBases?.get(noteId) ?? defaults;
+    const patch:NotePlaybackPatch = {};
+    for (const field of NOTE_PLAYBACK_FIELDS) {
+      const value = clipMusicValue(observed,field);
+      if (value !== clipMusicValue(defaults,field) || value !== clipMusicValue(inherited,field)) Object.assign(patch,{[field]:value});
+    }
+    if (Object.keys(patch).length) transaction.applyOne({type:'set-note-playback',noteId,...patch});
+  }
+  return { touched, timing, inserted, document: edits.length || playback.length || spans.size || removals.length || inserted.length ? transaction.finish().document : leaf };
 }

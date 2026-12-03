@@ -9,6 +9,7 @@ import { parseHarmonySymbol } from './harmony-symbol.js';
 import type { AnnotationEdit } from './annotation-types.js';
 import { Validator, type Schema } from '@cfworker/json-schema';
 import { cloneJsonValue } from '../model/json-clone.js';
+import { NOTE_PLAYBACK_FIELDS } from './note-playback.js';
 import { scoreClefSettingProperties } from './clefs.js';
 import { MAX_SCORE_EDIT_COMMANDS, REVIEW_RESOLUTIONS, NOTE_VALUES, SCORE_NOTEHEADS, SCORE_ARTICULATIONS, WRITTEN_PITCH_STEPS, ScoreError, isReviewCommentEdit, isLayoutEdit, isArrangementEdit, type ScoreEdit, type ScoreOwnerEdit } from './types.js';
 
@@ -56,10 +57,21 @@ const staffTuningEdit: Schema = {
       properties:{string,pitch:{anyOf:[pitch,{type:'null'}]}}}},
     capo:{type:['integer','null'],minimum:0,maximum:Number.MAX_SAFE_INTEGER}},
 };
+const notePlaybackEdit: Schema = {
+  type: 'object', additionalProperties: false, required: ['type', 'noteId'],
+  anyOf: NOTE_PLAYBACK_FIELDS.map(field => ({ required: [field] })),
+  properties: {
+    type: { const: 'set-note-playback' },
+    noteId,
+    muted: { type: ['boolean', 'null'], description: 'Mute the whole sounding note. Use null to inherit.' },
+    probability: { type: ['number', 'null'], minimum: 0, maximum: 1, description: 'Playback probability. Use null to inherit.' },
+    velocityDeviation: { type: ['number', 'null'], minimum: -127, maximum: 127, description: 'Playback velocity deviation. Use null to inherit.' },
+  },
+};
 const actual: Schema={type:'integer',minimum:2,maximum:32}, normal: Schema={type:'integer',minimum:1,maximum:32};
 const meterGroups: Schema = {type:'array',minItems:1,maxItems:128,items:{type:'object',additionalProperties:false,required:['beats','beatType'],properties:{beats:{type:'integer',minimum:1,maximum:255},beatType:{enum:[1,2,4,8,16,32,64,128]}}}};
 const bpm: Schema = { type:'number',exclusiveMinimum:0 };
-const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type'] | 'set-staff-tuning' | 'add-part'>, Record<string, Schema>> = {
+const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type'] | 'set-staff-tuning' | 'add-part' | 'set-note-playback'>, Record<string, Schema>> = {
   'set-staff-role': {
     position: SCORE_STAFF_ROLE_POSITION_SCHEMA,
     role: { enum: ['regular', 'alternate', null], description: 'Use alternate for parallel notation on a staff after the first staff of its part. Use null to clear the local declaration. In a project, use sourceId.' },
@@ -159,7 +171,7 @@ function scoreEditsSchema(includePrivatePresets:boolean): Schema {
   return {
   type: 'array', minItems: 1, maxItems: MAX_SCORE_EDIT_COMMANDS,
   description: 'Submit layout edits together in their own owner-level batch. Submit a document information edit separately. Use a separate batch for musical notation or project arrangement.',
-  items: { oneOf: [...ANNOTATION_EDIT_SCHEMAS, staffTuningEdit, ...(includePrivatePresets ? [customPart] : []), {
+  items: { oneOf: [...ANNOTATION_EDIT_SCHEMAS, staffTuningEdit, notePlaybackEdit, ...(includePrivatePresets ? [customPart] : []), {
     type: 'object', additionalProperties: false, required: ['type', 'partId', 'presetId', 'referencePartId', 'referenceStaff'],
     properties: { type: { const: 'add-part' }, partId: noteId, presetId: { enum: [...SCORE_INSTRUMENT_PRESET_IDS] },
       name: { type: 'string' }, referencePartId: noteId, referenceStaff: { type: 'integer', minimum: 1 } },

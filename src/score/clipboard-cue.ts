@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Document } from '@xmldom/xmldom';
+import { hasUnsupportedNotePlay } from './note-playback.js';
 import Fraction from 'fraction.js';
 import { applyAnnotationEdit } from './annotations.js';
 import { checkCueChange, setCue } from './cue-edit.js';
@@ -83,7 +84,7 @@ export function prepareCuePaste(document: Document, fragment: ScoreClipboardFrag
       if (tupletFor(note)?.complete === false) return fail('Select the complete tuplet to paste it as a cue.');
       const { element } = note;
       const refs = childElements(element, 'instrument');
-      if (refs.length > 1 || child(element, 'play') || child(element, 'listen'))
+      if (refs.length > 1 || hasUnsupportedNotePlay(element) || child(element, 'listen'))
         return fail('Choose cue notes with a single instrument and no independent play or listen instructions.');
       if (!instruments.length) for (const ref of refs) element.removeChild(ref);
     }

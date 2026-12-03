@@ -22,6 +22,7 @@ export function recordedPartSelection(tracks: PlaybackTrack[], groupId: string, 
       nativeRoutes.set(part.partId,Array.from(ports,port => port+':'+channel));
     }
   }
+  const endpoints = new Set(tracks.flatMap(track => track.notes.flatMap(note => [note.on, note.off])));
   const soundingParts = new Set<string>(), soundingRoutes = new Set<string>();
   function retain(partId: string, port: number, channel: number) {
     soundingParts.add(partId);
@@ -45,7 +46,6 @@ export function recordedPartSelection(tracks: PlaybackTrack[], groupId: string, 
       return event.kind === 'channel' ? routes.has(point.port+':'+(event.status & 15)) : event.kind === 'sysex' && ports.has(point.port);
     }
     return tracks.map((track): PlaybackTrack => {
-      const endpoints = new Set(track.notes.flatMap(note => [note.on,note.off]));
       const shared = selectedTracks.has(track.id) || !declaredTracks.has(track.id) && selectedTracks.size > 0 &&
         (track.events.some(addressed) || track.events.every(point => point.event.kind === 'meta'));
       const events = track.events.filter(point => {
@@ -62,5 +62,14 @@ export function recordedPartSelection(tracks: PlaybackTrack[], groupId: string, 
       return { id:track.id, events, notes:[] };
     });
   }
-  return {tracks, retain, retainNotes, addresses, controls};
+  function reservations(addressed = addresses()) {
+    const routes = new Set(soundingRoutes);
+    for (const track of tracks) for (const point of track.events) {
+      if (point.event.kind !== 'channel' || endpoints.has(point)) continue;
+      const key = point.port + ':' + (point.event.status & 15);
+      if (addressed.has(key)) routes.add(key);
+    }
+    return routes;
+  }
+  return {tracks, retain, retainNotes, addresses, controls, reservations};
 }

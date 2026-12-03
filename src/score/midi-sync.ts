@@ -56,7 +56,8 @@ export function createMidiScoreTransaction(backing: MidiPerformanceGroup, inputB
     playback(source) {
       const note=source.current!, ppq=backing.performance.ticksPerQuarterNote;
       const {startTick,endTick}=checkedNoteTicks(note.startTick,note.endTick,ppq);
-      return { groupId, ...(source.original ? {sourceId:source.original.id} : {}), note:{start:new Fraction(startTick,ppq),end:new Fraction(endTick,ppq),velocity:note.velocity,route:{owner:groupId,track:groupId+':'+note.trackId,port:operations.endpoints(source).port!,channel:note.channel-1}} };
+      const velocity = note.velocity;
+      return { groupId, ...(source.original ? {sourceId:source.original.id} : {}), note:{start:new Fraction(startTick,ppq),end:new Fraction(endTick,ppq),velocity:()=>velocity,route:{owner:groupId,track:groupId+':'+note.trackId,port:operations.endpoints(source).port!,channel:note.channel-1}} };
     },
     endpoints(source) {
       const ppq=backing.performance.ticksPerQuarterNote;

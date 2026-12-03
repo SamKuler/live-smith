@@ -7,6 +7,7 @@ import { indexMusicXml, midiToPitch } from './index.js';
 import { applyLeafScoreEdits } from './leaf-transaction.js';
 import { indexPlaybackBindings, linkedAttackVelocity, playbackBindingKey } from './playback-bindings.js';
 import { linkedClipPlayback, projectLinkedClip } from './linked-clip-projection.js';
+import { NOTE_PLAYBACK_FIELDS, readNotePlayback, writeNotePlayback } from './note-playback.js';
 import { durationBeats } from './rhythm-time.js';
 import { snapshotScoreDocument } from './snapshot.js';
 import { NOTE_VALUES, ScoreError, type ClipScoreSource, type ClipSourceNote, type ScoreDocument } from './types.js';
@@ -187,9 +188,10 @@ export function matchPublishedClipNotes(before: readonly ClipScoreSource[], note
 
 export async function refreshClipNotation(document: ScoreDocument, groupId: string, partId: string, before: ClipScoreSource[], notes: readonly ClipSourceNote[],review?:import('./review-comments.js').NativeReviewChange) {
   const sources = matchedSources(before, notes);
-  const {sources:original, authoredReleases} = await linkedClipPlayback(document, groupId, partId);
+  const {sources:original, authoredReleases, authoredPlayback} = await linkedClipPlayback(document, groupId, partId);
   const expected = new Map(original.map(source => [source.id, { ...source }]));
   const velocityChanges = new Set<string>(), releaseChanges = new Set<string>();
+  const playbackChanges = new Map<string, (typeof NOTE_PLAYBACK_FIELDS[number])[]>();
   let score = cloneJsonValue(document);
   const group = () => {
     const target = score.groups.find(item => item.id === groupId);
@@ -207,12 +209,16 @@ export async function refreshClipNotation(document: ScoreDocument, groupId: stri
   for (const {host, changed} of changes) {
     if (changed.includes('releaseVelocity')) for (const id of authoredReleases.get(host.id) ?? []) releaseChanges.add(id);
     if (changed.includes('velocity')) velocityChanges.add(host.id);
+    const attack = authoredPlayback.get(host.id);
+    const fields = NOTE_PLAYBACK_FIELDS.filter(field=>changed.includes(field));
+    if (attack && fields.length) playbackChanges.set(attack,fields);
   }
-  if (velocityChanges.size || releaseChanges.size) {
+  if (velocityChanges.size || releaseChanges.size || playbackChanges.size) {
     const xml = parseMusicXml(score.xml);
-    const index = indexMusicXml(xml), bindings = indexPlaybackBindings(score.bindings, index);
-    let cleared = false;
+    const index = indexMusicXml(xml);
+    let cleared = false, bindings: ReturnType<typeof indexPlaybackBindings> | undefined;
     for (const id of velocityChanges) {
+      bindings ??= indexPlaybackBindings(score.bindings,index);
       const binding = bindings.get(playbackBindingKey(groupId, id));
       if (!binding || linkedAttackVelocity(binding) === undefined) continue;
       for (const note of binding.notes) note.element.removeAttribute('dynamics');
@@ -221,6 +227,14 @@ export async function refreshClipNotation(document: ScoreDocument, groupId: stri
     for (const id of releaseChanges) {
       const endpoint = index.notes.get(id)?.element;
       if (endpoint?.hasAttribute('end-dynamics')) { endpoint.removeAttribute('end-dynamics'); cleared = true; }
+    }
+    for (const [id,fields] of playbackChanges) {
+      const attack = index.notes.get(id)!.element;
+      const authored = readNotePlayback(attack);
+      const adopted = fields.filter(field=>authored[field] !== undefined);
+      if (!adopted.length) continue;
+      writeNotePlayback(attack,Object.fromEntries(adopted.map(field=>[field,null])));
+      cleared = true;
     }
     if (cleared) score.xml = serializeMusicXml(xml);
   }

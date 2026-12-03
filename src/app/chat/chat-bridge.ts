@@ -33,6 +33,7 @@ import { MAX_SEARCH_QUERY_LENGTH, normalizeSearchQuery, type SessionSearchInput,
 import type { SessionFileExport } from "../../storage/file-export.js";
 import { isScoreDiffTarget } from "../../score/version-diff-target.js";
 import { scoreMediaTypes, type ScoreFile } from "../../score/export-contracts.js";
+import { isMeasureExcerpt, type MeasureExcerpt } from "../../score/measure-excerpt.js";
 import { MAX_PENDING_ATTACHMENT_COUNT } from "../../attachments/contracts.js";
 import type { SessionAttachmentRef } from "../../storage/attachments.js";
 import type { SessionModelSelection } from "../../storage/sessions.js";
@@ -420,6 +421,7 @@ export interface ChatBridgeOptions {
   materialLibrary?(input: MaterialLibraryRequest, signal: AbortSignal): Promise<MaterialLibraryResponse>;
   readLibraryAudio?(sessionId: string, id: string, signal: AbortSignal): Promise<SessionFileExport>;
   readPortableScore?(sessionId: string, kind: 'artifact' | 'library', id: string, signal: AbortSignal): Promise<ScoreFile>;
+  readScoreExcerpt?(sessionId: string, kind: 'artifact' | 'library', id: string, excerpt: MeasureExcerpt, signal: AbortSignal): Promise<ScoreFile>;
   readOriginalScore?(sessionId: string, kind: 'artifact' | 'library', id: string, signal: AbortSignal, fileId?: string): Promise<ScoreFile>;
   readLibraryWaveform?(sessionId: string, id: string, signal: AbortSignal): Promise<{ peaks: number[]; durationSeconds: number } | undefined>;
   readSessionArtifacts?(input: { sessionId: string; offset: number; query?: string; kind?: ArtifactRef["kind"] }, signal: AbortSignal): Promise<unknown>;
@@ -1849,17 +1851,29 @@ export async function createChatBridge(
       }
 
       if (request.method === "GET" && (url.pathname.startsWith("/score-original/") || url.pathname.startsWith("/score-musicxml/"))) {
-        assertExactQueryParameters(url, ["token", "sessionId"], "Original score request");
         const portable = url.pathname.startsWith('/score-musicxml/');
+        assertExactQueryParameters(url, portable ? ["token", "sessionId", "excerpt"] : ["token", "sessionId"], portable ? "MusicXML request" : "Original score request");
         const match = /^\/score-(?:original|musicxml)\/(artifact|library)\/([^/]+)(?:\/([^/]+))?$/u.exec(url.pathname), sessionId = url.searchParams.get("sessionId");
         if (!match || !isSafeStorageId(match[2]) || match[3] !== undefined && (portable || !isSafeStorageId(match[3])) || !isSafeStorageId(sessionId) || url.searchParams.getAll("sessionId").length !== 1) {
           throw new ChatBridgeRequestValidationError("Original score request is invalid.");
         }
-        const readFile = portable ? options.readPortableScore : options.readOriginalScore;
+        let excerpt: MeasureExcerpt | undefined;
+        const excerpts = url.searchParams.getAll('excerpt');
+        if (excerpts.length) {
+          try {
+            const value: unknown = JSON.parse(excerpts[0]!);
+            if (excerpts.length === 1 && isMeasureExcerpt(value)) excerpt = value;
+          } catch { /* The request uses the same validation error as a malformed range. */ }
+          if (!excerpt) throw new ChatBridgeRequestValidationError('Score excerpt request is invalid.');
+        }
+        const artifactKind = match[1] as 'artifact' | 'library', id = match[2];
+        const readFile = excerpt ? options.readScoreExcerpt && ((signal: AbortSignal) => options.readScoreExcerpt!(sessionId, artifactKind, id, excerpt, signal))
+          : portable ? options.readPortableScore && ((signal: AbortSignal) => options.readPortableScore!(sessionId, artifactKind, id, signal))
+            : options.readOriginalScore && ((signal: AbortSignal) => options.readOriginalScore!(sessionId, artifactKind, id, signal, match[3]));
         if (!readFile) { response.writeHead(404).end("Not found"); return; }
         const signal = beginReadOnlyBuild(response, handlerTerminal);
         let file: ScoreFile;
-        try { file = await readFile(sessionId, match[1] as 'artifact' | 'library', match[2], signal, match[3]); }
+        try { file = await readFile(signal); }
         catch (error) {
           if (!portable || !(error instanceof UiMessageError)) throw error;
           response.writeHead(400, { 'Cache-Control': 'no-store', 'Content-Type': 'application/json' }).end(JSON.stringify({ error: error.displayMessage }));

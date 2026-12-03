@@ -1,4 +1,5 @@
 import { captureNoteSpans } from './annotation-spans.js';
+import { captureNotePlaybackReferences, hasUnsupportedNotePlay } from './note-playback.js';
 import { removeOverwrittenGraces, discardOverwrittenAttack, overwriteIntervals, preserveOverwriteReferences, retireOverwriteTremolos, reconcileOverwriteSpans } from './overwrite-entry.js';
 import { inspectOverwriteIntervals, type OverwriteInterval } from './overwrite-intervals.js';
 import { beamGroups, fixedPassageBeams, projectBeams, repairBeams } from './rhythm-beams.js';
@@ -103,8 +104,10 @@ function updateWritten(plan: PlannedNote, divisions: Fraction): void {
   if (rest) { rest.removeAttribute('measure'); if (plan.at.equals(plan.measure.start) && plan.duration.equals(plan.measure.span)) rest.setAttribute('measure', 'yes'); }
 }
 function checkRemovable(note: Element, survivingEnd?: Element): void {
+  const play = child(note, 'play');
   const allowed = new Set(['cue', 'chord', 'pitch', 'unpitched', 'rest', 'duration', 'tie', 'voice', 'type', 'dot', 'time-modification', 'staff', 'instrument', 'notations']);
   for (const element of childElements(note)) {
+    if (element === play && !hasUnsupportedNotePlay(note)) continue;
     if (element.localName === 'notehead' && child(note,'unpitched') && survivingEnd && child(survivingEnd,'notehead')?.isEqualNode(element)) continue;
     if (element.namespaceURI !== note.namespaceURI || !allowed.has(element.localName!)) throw new ScoreError('unsupported-musicxml', 'An ending segment carries annotations that need an explicit destination before shortening.');
     if (element.localName === 'cue' && (element.attributes.length || !isEmptyScoreMark(element))) throw new ScoreError('unsupported-musicxml', 'An ending segment carries annotations that need an explicit destination before shortening.');
@@ -387,6 +390,7 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, targetPeer
   let destinationTuplet = (edit.type === 'transform-events' || passage) && !externalSource ? memberTuplets(notes, undefined, 'outer') : undefined;
   const extents = [...clearEnvelope, ...originalIntervals, ...changes.map(change => ({ partId: change.partId, ...change.after }))];
   const affectedMeasures = index.measures.filter(measure => extents.some(span => span.partId === measure.partId && overlaps(span.start, span.end, measure.start, measure.start.add(measure.span))));
+  const playbackReferences = captureNotePlaybackReferences(document.documentElement!, affectedMeasures.map(measure => measure.element));
   const required = changes.flatMap(change => [change.after.start, change.after.end, ...(change.before ? [change.before.start, change.before.end] : []), change.split ?? change.after.start, ...(change.retime ? change.originals.map(n=>change.retime!(new Fraction(n.view.at))) : [])]);
   for (const span of clearEnvelope) required.push(span.start, span.end);
   for (const change of changes) if (change.transform && !change.retime) for (const note of change.originals)
@@ -909,8 +913,10 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, targetPeer
   }
   for (const layer of targetLayers) if (discarded.has(layer.parentElement!)) checkDiscardedTupletLayer(layer);
   for (const [element, survivingEnd] of discarded) checkRemovable(element, survivingEnd);
+  playbackReferences.protectDeletion([...discarded.keys()].flatMap(note => childElements(note, 'play')));
   if(edit.type === 'scale-rhythm') for (const plan of written) scaleTupletUnits(plan.element, edit.factor);
   for (const measure of touched) rewriteMeasure(measure, plans.filter(plan => plan.measure === measure), removed, common, notes);
+  playbackReferences.restore();
   if (externalSource) reconcileOverwriteSpans(document, noteSpans);
   transformXml?.finish(fixedAddresses);
   checkBeamReferences?.();

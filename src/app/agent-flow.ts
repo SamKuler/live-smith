@@ -75,7 +75,7 @@ import { hasSessionToolContent } from "../storage/tool-artifacts.js";
 import { hasSessionScoreContent } from "../storage/score-drafts.js";
 import { hasSessionScoreArtifactContent, readScoreArtifact, readScoreArtifactOriginal, scoreArtifactSummary, ScoreArtifactStorageError } from "../storage/score-artifacts.js";
 import { originalScoreFile, scoreFileName } from "../score/export-contracts.js";
-import { exportScoreOwnerXml, publishedScoreView } from "../score/project.js";
+import { exportScoreExcerptView, exportScoreOwnerXml, publishedScoreView, type ScoreOwnerDocument } from "../score/project.js";
 import { initializeScoreWindows } from "./score/windows.js";
 import { searchSessions } from "./session/session-search.js";
 import {
@@ -2961,6 +2961,15 @@ export async function createAgentRuntime(
     }
     assertLiveSetCurrent();
   };
+  const readSavedScoreXml = async (sessionId:string, kind:'artifact'|'library', id:string, signal:AbortSignal, render:(document:ScoreOwnerDocument)=>string) => {
+    await authorizeLibraryRead(sessionId, signal);
+    const directory=requireLibraryStorage();
+    const detail=kind==='library'?await inspectLibraryMaterial(directory,id,signal):undefined;
+    const score=detail?('score' in detail?detail.score:undefined):await readScoreArtifact(directory,sessionId,id,signal);
+    if (!score) throw new ChatBridgeResourceNotFoundError('The score file is unavailable.');
+    await authorizeLibraryRead(sessionId, signal);
+    return {format:'musicxml' as const,name:scoreFileName(score.artifact.label,'musicxml'),bytes:Buffer.from(render(score.document))};
+  };
   const materialLibrary = async (input: MaterialLibraryRequest, signal: AbortSignal): Promise<MaterialLibraryResponse> => {
     const directory = requireLibraryStorage();
     const { sessionId } = input;
@@ -3617,15 +3626,9 @@ export async function createAgentRuntime(
         return result;
       },
       materialLibrary,
-      readPortableScore: async (sessionId, kind, id, signal) => {
-        await authorizeLibraryRead(sessionId, signal);
-        const directory = requireLibraryStorage();
-        const detail = kind === 'library' ? await inspectLibraryMaterial(directory, id, signal) : undefined;
-        const score = detail ? ('score' in detail ? detail.score : undefined) : await readScoreArtifact(directory, sessionId, id, signal);
-        if (!score) throw new ChatBridgeResourceNotFoundError('The score file is unavailable.');
-        await authorizeLibraryRead(sessionId, signal);
-        return { format: 'musicxml', name: scoreFileName(score.artifact.label, 'musicxml'), bytes: Buffer.from(exportScoreOwnerXml(score.document)) };
-      },
+      readPortableScore: (sessionId, kind, id, signal) => readSavedScoreXml(sessionId, kind, id, signal, exportScoreOwnerXml),
+      readScoreExcerpt: (sessionId, kind, id, excerpt, signal) => readSavedScoreXml(sessionId, kind, id, signal,
+        document => exportScoreExcerptView(document,excerpt,{}).xml),
       readOriginalScore: async (sessionId, kind, id, signal, fileId) => {
         await authorizeLibraryRead(sessionId, signal);
         try {

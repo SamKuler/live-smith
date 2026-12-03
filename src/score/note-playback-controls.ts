@@ -2,12 +2,12 @@ import Fraction from 'fraction.js';
 import {ScoreError,type ScorePerformanceGroup} from './types.js';
 import { finishPlayback } from './finish-playback.js';
 import { instrument, routedInstrument,declaredInstrumentChannels,boundPartChannels,partInstruments } from './playback-instruments.js';
-import { sourceTimelineSteps,type SourceNoteState } from './midi-export-state.js';
+import { sourceStateCursor, sourceTimelineSteps,type SourceNoteState } from './midi-export-state.js';
 import { notePositionInRun, playbackContext, playbackRuns, type PlaybackRun, type playbackNoteOccurrences } from './playback-clock.js';
 import type { PlaybackItinerary } from './playback-traversal.js';
 import type { Element } from '@xmldom/xmldom';
 import type { IndexedScoreMeasure, IndexedScoreNote,indexMusicXml } from './index.js';
-import { playbackDynamics } from './playback-note.js';
+import { authoredAttackVelocity, playbackDynamics } from './playback-note.js';
 import { playbackPasses } from './global-controls.js';
 import { soundingPlaybackPoints } from './playback-control-specs.js';
 import { child,childElements,childText } from './xml.js';
@@ -75,6 +75,43 @@ export function scopedNoteStates(index:ReturnType<typeof indexMusicXml>,clock:Me
     }
   }
   return states;
+}
+
+/** Read the attack velocity of actual visits before resolving any instrument or endpoint routing. */
+export function recordedVisitVelocities(index: ReturnType<typeof indexMusicXml>, clock: MeasureTimeline,
+  path: PlaybackItinerary, runs: PlaybackRun[], selected: ReturnType<typeof playbackNoteOccurrences>) {
+  const byPart = new Map<string, typeof selected>();
+  for (const visit of selected) {
+    const visits = byPart.get(visit.part) ?? [];
+    visits.push(visit);
+    byPart.set(visit.part, visits);
+  }
+  const result: { note: IndexedScoreNote; traversal: number; velocity?: number }[] = [];
+  for (const [part, visits] of byPart) {
+    const positions = visits.map(({source, runIndex}) => ({
+      source, runIndex, ...notePositionInRun(clock, source, runs[runIndex]!),
+    })).sort((a,b) => a.runIndex - b.runIndex || a.at.compare(b.at) || a.intervalIndex - b.intervalIndex);
+    const through = positions.reduce((latest, position) => position.at.compare(latest) > 0 ? position.at : latest, new Fraction(0));
+    const controls = notePlaybackControls(index.measures, clock, { part, through, dynamics: true, staves: new Set(visits.map(v => v.source.view.staff)) })
+      .filter(event => event.dynamics !== undefined);
+    let activeRun = -1, cursor: ReturnType<typeof sourceStateCursor> | undefined;
+    for (const position of positions) {
+      const {source, runIndex} = position;
+      if (runIndex !== activeRun) {
+        const run = runs[runIndex]!;
+        cursor = sourceStateCursor(controls, [], event => {
+          const point = path.point(clock.measureMap.get(measureKey(event.part, event.measure))!, event.at, event.element);
+          return path.applies(event.pass, point, playbackContext(run, point));
+        }, routedInstrument);
+        activeRun = runIndex;
+      }
+      finishPlayback(cursor!.advance(position));
+      const dynamic = cursor!.dynamicForStaff(source.view.staff);
+      const velocity = authoredAttackVelocity(source, dynamic.sequence >= 0 ? dynamic.value : undefined);
+      result.push({ note: source, traversal: runIndex, ...(velocity === undefined ? {} : { velocity }) });
+    }
+  }
+  return result;
 }
 
 /** Physical channel reservation uses every effective instrument change in the participating parts. */

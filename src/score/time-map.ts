@@ -1,3 +1,4 @@
+import { captureNotePlaybackReferences } from './note-playback.js';
 import { fretForPitch } from './note-input-pitch.js';
 import Fraction from 'fraction.js';
 import { randomUUID } from 'node:crypto';
@@ -71,6 +72,9 @@ export function mapScoreTime(document: Document, change: TimeChange) {
       contextAt(measure, new Fraction(change.position.offset), change.position.staff).staffCount
   )
     throw new ScoreError('invalid-edit', 'Choose an existing measure, voice and staff.');
+  const participating = new Set(parts.map(part => part.id));
+  const playbackReferences = captureNotePlaybackReferences(document.documentElement!,
+    index.measures.filter(measure => participating.has(measure.partId)).map(measure => measure.element));
   const segments: MeasureSegment[] = [];
   for (const part of parts) segments.push(...materializePartTime(newId, document, part.id, end));
   index = indexMusicXml(document);
@@ -397,6 +401,7 @@ export function mapScoreTime(document: Document, change: TimeChange) {
       throw located(n.view.partId, n.view.measureIndex, 'Imported note data would be removed.');
     }
   }
+  playbackReferences.protectDeletion([...retired].flatMap(id => childElements(index.notes.get(id)!.element, 'play')));
   // Include the other heads if only some durations of an existing chord were clipped.
   const groups = new Set(notes.filter((n) => removed.has(n.view.id)).map((n) => n.chordLeaderId));
   for (const n of notes)
@@ -450,5 +455,6 @@ export function mapScoreTime(document: Document, change: TimeChange) {
       meter.node
     );
   }
+  playbackReferences.restore();
   return segments;
 }

@@ -11,6 +11,7 @@ import { importScoreDocument, inspectScoreDocument, indexScoreView } from '../..
 import { reviewProjection } from '../../score/review-comments.js';
 import { scoreLayoutContext, exportScoreOwnerXml, importPortableScore, scoreLayoutPitchView, scoreOwnerView, type ScoreOwnerDocument } from '../../score/project.js';
 import { scoreNotePlaybackView } from '../../score/note-velocity-view.js';
+import { scoreNotePlaybackReader } from '../../score/note-playback-inspect.js';
 import { projectNotation } from '../../score/project-notation.js';
 import { createScoreOwnerEditor, type ScoreEditorWork } from '../../score/editor.js';
 import { inspectScoreStaffRole } from '../../score/staff-role.js';
@@ -368,7 +369,9 @@ function inspectPage(artifact: ScoreArtifact, owner: ScoreOwnerDocument, args: R
   })), offset, limit, artifact.id, scope) : undefined;
   const page = partPage ? [] : index.notes.slice(offset, offset + limit);
   const {noteVelocities:velocities, noteReleaseVelocities:releases} = partPage ? {} : scoreNotePlaybackView(owner, sourceId, projection, () => page);
+  const effectivePlayback = scoreNotePlaybackReader(owner, sourceId, projection);
   const entries = partPage?.entries ?? page.map(note => ({ ...note,
+    ...effectivePlayback(note.id).values,
     releaseVelocity: note.kind === 'rest' ? 'unavailable' : releases && Object.hasOwn(releases,note.id) ? releases[note.id] : null,
     attackVelocity: note.kind === 'rest' ? 'unavailable' : velocities && Object.hasOwn(velocities,note.id) ? velocities[note.id] : null,
     offset: new Fraction(note.at).sub(index.parts.find(part => part.id === note.partId)!.measures[note.measureIndex]!.at).toFraction() }));

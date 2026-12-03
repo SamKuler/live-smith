@@ -73,6 +73,7 @@ export function definesStandardXmlId(element: Element): boolean { return !elemen
 export function definesXmlId(element: Element): boolean {
   return !!element.namespaceURI || definesStandardXmlId(element);
 }
+export const XMLNS_NAMESPACE = 'http://www.w3.org/2000/xmlns/';
 export const XML_NAMESPACE = 'http://www.w3.org/XML/1998/namespace';
 
 export function clearXmlIdentity(element: Element): void {

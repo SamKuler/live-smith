@@ -1,6 +1,6 @@
 import Fraction from 'fraction.js';
 import { randomUUID } from 'node:crypto';
-import { clipPlaybackNotes } from './clip-midi-export.js';
+import { clipMidiVelocities, clipNoteInterval } from './clip-midi-export.js';
 import { clipFractionNumber, clipRational } from './clip-time.js';
 import { sourceBackend, type SourceOperations } from './source-sync.js';
 import { type ClipPerformanceGroup, type ScoreSourceBinding, type ClipScoreSource } from './types.js';
@@ -15,8 +15,12 @@ export function createClipScoreTransaction(backing: ClipPerformanceGroup, inputB
   const bindings = new Map(inputBindings.map(({noteId,sourceId}) => [noteId,byId.get(sourceId)!]));
   const operations: SourceOperations<SourceCell> = {
     playback(source) {
-      const note=clipPlaybackNotes({sourceOrigin:backing.sourceOrigin,sources:[source.current!]})[0];
-      return {groupId,sourceId:source.current!.id,note};
+      const current = source.current!;
+      const { velocity, releaseVelocity, muted, id } = current;
+      return { groupId, sourceId: id, note: {
+        ...clipNoteInterval(current, origin), muted: muted ?? false,
+        velocity: () => clipMidiVelocities(velocity, releaseVelocity).velocity,
+      } };
     },
     endpoints(source) { return { startResidual:source.startResidual,endResidual:source.endResidual,releaseVelocity:source.current!.releaseVelocity }; },
     rearticulate(source,span,endpoints) {

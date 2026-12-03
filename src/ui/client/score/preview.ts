@@ -25,9 +25,13 @@ interface PreviewVisit {
   readReview?: ReviewDocumentReader;
   message?: string;
 }
+export interface SavedScoreDownloads {
+  full?(signal:AbortSignal):Promise<ScoreFile>;
+  excerpt?(range:MeasureExcerpt,signal:AbortSignal):Promise<ScoreFile>;
+}
 
 /** Saved versions use the editor's engraving surface with portable document exports. */
-export function createSavedScorePreview(document: ScoreDocumentView, title: string, readOriginal?: (signal: AbortSignal, fileId?: string) => Promise<ScoreFile>, files?: import('../../../storage/score-drafts.js').ScoreOriginalFile[], portable?: (signal: AbortSignal) => Promise<ScoreFile>,readSource?:(id:string,signal:AbortSignal)=>Promise<ScoreDocumentView>) {
+export function createSavedScorePreview(document: ScoreDocumentView, title: string, readOriginal?: (signal: AbortSignal, fileId?: string) => Promise<ScoreFile>, files?: import('../../../storage/score-drafts.js').ScoreOriginalFile[], downloads?: SavedScoreDownloads,readSource?:(id:string,signal:AbortSignal)=>Promise<ScoreDocumentView>) {
   const t = (source: string) => window.LiveSmithI18n?.t(source) ?? source;
   const element = window.document.createElement('section'); element.className = 'artifact-score-preview';
   const heading = window.document.createElement('div'); heading.className = 'artifact-score-preview-heading';
@@ -122,12 +126,14 @@ export function createSavedScorePreview(document: ScoreDocumentView, title: stri
     const controller = new window.AbortController(); exporting = controller; menu.update(true); status.hidden = true;
     try {
       let file: ScoreFile;
+      const read = range ? downloads?.excerpt && ((signal:AbortSignal)=>downloads.excerpt!(range,signal)) : downloads?.full;
       if (isOriginalChoice(format)) file = await readOriginal!(controller.signal, originalChoiceId(format));
-      else if (range) file=await createMusicXmlScoreFile(measureExcerptXml(current.xml,range),format,excerptFileTitle(name,range),controller.signal);
-      else if ((format === 'musicxml' || format === 'mxl') && portable) {
-        file = await portable(controller.signal);
-        if (format === 'mxl') file = { name: scoreFileName(name, format), format, bytes: compressMusicXml(file.bytes) };
-      } else file = await createMusicXmlScoreFile(current.xml, format, name, controller.signal);
+      else if ((format === 'musicxml' || format === 'mxl') && read) {
+        file = await read(controller.signal);
+        if (format === 'mxl' || range) file = { name: scoreFileName(range ? excerptFileTitle(name,range) : name, format), format,
+          bytes: format === 'mxl' ? compressMusicXml(file.bytes) : file.bytes };
+      } else file = await createMusicXmlScoreFile(range ? measureExcerptXml(current.xml,range) : current.xml,
+        format, range ? excerptFileTitle(name,range) : name, controller.signal);
       if (!disposed && !controller.signal.aborted) await saveScoreFile(file);
     } catch (reason) { if (!disposed && !controller.signal.aborted) error(reason); }
     finally { if (exporting === controller) exporting = undefined; if (!disposed) menu.update(Boolean(exporting)); }

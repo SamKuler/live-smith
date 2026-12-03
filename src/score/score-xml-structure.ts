@@ -1,7 +1,9 @@
 import { hasBeamFlag, isBeamFlag, setBeamFlag } from './beam-flags.js';
 import type { Element, Node } from '@xmldom/xmldom';
+import { hasUnsupportedNotePlay, NOTE_PLAYBACK_FIELDS, readNotePlayback, writeNotePlayback } from './note-playback.js';
+import { captureReferenceTargets, checkRemovedXmlReferences } from './xml-bookmarks.js';
 import { ScoreError } from './types.js';
-import { appendElement, child, childElements, localReferenceId } from './xml.js';
+import { appendElement, child, childElements, localReferenceId, XMLNS_NAMESPACE } from './xml.js';
 
 const noteOrder = ['grace', 'cue', 'chord', 'pitch', 'unpitched', 'rest', 'duration', 'tie', 'instrument', 'footnote', 'level', 'voice', 'type', 'dot', 'accidental', 'time-modification', 'stem', 'notehead', 'notehead-text', 'staff', 'beam', 'notations', 'lyric', 'play', 'listen'];
 const noteAttackPlaybackAttributes = ['attack', 'dynamics', 'time-only', 'pizzicato'] as const;
@@ -59,7 +61,35 @@ export function continuation(source: Element, newId: () => string, printSource =
     const positions = childElements(technical).filter(node => ['string', 'fret'].includes(node.localName!));
     if (positions.length) { const target = appendElement(child(note, 'notations') ?? appendElement(note, 'notations'), 'technical'); for (const node of positions) target.appendChild(cloneStructure(node)); }
   }
+  if (child(note, 'pitch') || child(note, 'unpitched')) writeNotePlayback(note, readNotePlayback(printSource));
   return note;
+}
+
+function mergeAttackPlay(source: Element, destination: Element, mark: Element, prior: Element, ambiguous: () => never): void {
+  function plain(note: Element, play: Element) {
+    return !hasUnsupportedNotePlay(note) && Array.from(play.childNodes).every(node =>
+      node.nodeType === 1 ? Array.from(node.childNodes).every(child => child.nodeType === 3 || child.nodeType === 4) :
+        node.nodeType === 3 || node.nodeType === 4);
+  }
+  const left = readNotePlayback(source), right = readNotePlayback(destination);
+  if (NOTE_PLAYBACK_FIELDS.some(field => left[field] !== undefined && right[field] !== undefined && left[field] !== right[field])) ambiguous();
+  const sourcePlain = plain(source, mark), destinationPlain = plain(destination, prior);
+  if (!sourcePlain && !destinationPlain) ambiguous();
+  const keepSource = !sourcePlain;
+  const discarded = keepSource ? prior : mark, owner = keepSource ? destination : source;
+  const root = owner.ownerDocument!.documentElement!;
+  const anchors = captureReferenceTargets(root, owner);
+  checkRemovedXmlReferences(root, [discarded], anchors.targets, ambiguous);
+  const carried = keepSource ? left : right, other = keepSource ? right : left;
+  const patch = Object.fromEntries(NOTE_PLAYBACK_FIELDS
+    .filter(field => carried[field] === undefined && other[field] !== undefined)
+    .map(field => [field, other[field]]));
+  if (keepSource) destination.replaceChild(mark, prior);
+  try { writeNotePlayback(destination, patch); }
+  catch (error) {
+    if (error instanceof ScoreError && error.code === 'unsupported-musicxml') ambiguous();
+    throw error;
+  }
 }
 /** Move the authored attack as XML so lyrics, notation IDs and attached engraving survive together. */
 export function migrateAttack(source: Element, destination: Element, ambiguous: () => never): void {
@@ -113,6 +143,10 @@ export function migrateAttack(source: Element, destination: Element, ambiguous: 
         continue;
       const prior = child(destination, name);
       if (prior) {
+        if (name === 'play') {
+          mergeAttackPlay(source, destination, mark, prior, ambiguous);
+          continue;
+        }
         if (
           prior.attributes.length ||
           prior.textContent !== mark.textContent ||
@@ -195,7 +229,7 @@ export function checkDiscardedContent(note: Element): void {
     if (node.nodeType === 8 || node.nodeType === 7) throw new ScoreError('unsupported-musicxml', 'An ending segment carries a comment or processing instruction that needs an explicit destination.');
     if (node.nodeType === 1) {
       const element = node as Element;
-      if (element.namespaceURI !== note.namespaceURI || Array.from({ length: element.attributes.length }, (_, i) => element.attributes.item(i)!).some(attribute => !!attribute.namespaceURI)) throw new ScoreError('unsupported-musicxml', 'An ending segment carries annotations that need an explicit destination before shortening.');
+      if (element.namespaceURI !== note.namespaceURI || Array.from({ length: element.attributes.length }, (_, i) => element.attributes.item(i)!).some(attribute => attribute.namespaceURI && attribute.namespaceURI !== XMLNS_NAMESPACE)) throw new ScoreError('unsupported-musicxml', 'An ending segment carries annotations that need an explicit destination before shortening.');
     }
     for (let nested = node.firstChild; nested; nested = nested.nextSibling) pending.push(nested);
   }

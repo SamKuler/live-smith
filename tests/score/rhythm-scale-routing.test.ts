@@ -197,15 +197,31 @@ test('a channel actually used by another native part participates in the default
   const capture = (await importClipScore([{ startTime: 0, duration: .5, pitch: 60 }, { startTime: 1.5, duration: .5, pitch: 67 }], { title: 'Source', grid: '1/16' })).document;
   const group = structuredClone(capture).groups[0]!; if (group.kind !== 'clip') assert.fail();
   const patch = (id: string, ch: number) => '<sound><midi-instrument id="' + id + '"><midi-channel>' + ch + '</midi-channel></midi-instrument></sound>';
+  const authoredPrograms = async (value: ScoreDocument) => {
+    const file = parseMidiPerformance(await exportScoreMidi(value));
+    return file.tracks.flatMap(track => track.events.flatMap(event => {
+      if (event.kind !== 'channel' || event.status < 0xc0 || event.status >= 0xc2) return [];
+      return [[(event.status & 15) + 1, event.tick / file.ticksPerQuarterNote, event.data[0]]];
+    })).sort((a, b) => a[0]! - b[0]! || a[1]! - b[1]!);
+  };
   for (const channel of [1, 2]) {
     const native = score(definition('A', 1), head('c', 'C', 'A', 'x') + '<forward><duration>2</duration></forward>' + head('g', 'G', 'A', 'x') + patch('A', channel) + '<forward><duration>4</duration></forward>');
     const xml = native.xml.replace('</part-list>', '<score-part id="P2"><part-name>P2</part-name><score-instrument id="H"><instrument-name>H</instrument-name></score-instrument>' + definition('H', 1) + '</score-part></part-list>').replace('</score-partwise>', '<part id="P2"><measure number="1"><attributes><divisions>2</divisions></attributes>' + patch('H', 1) + head('h', 'F', 'H', '1') + '<forward><duration>7</duration></forward></measure></part></score-partwise>');
     const mixed = structuredClone(importScoreDocument(xml)); mixed.groups = [group]; mixed.defaults = [{ partId: 'P1', groupId: group.id }];
     mixed.bindings = group.sources.map(n => ({ noteId: n.pitch === 60 ? 'c' : 'g', source: { groupId: group.id, sourceId: n.id } }));
     const editor = await createScoreEditor(mixed);
-    assert.deepEqual((await heard(mixed)).find(n => n[0] === 67), [67, 2, 0, 1.5, 2]);
-    if (channel === 1) { await assert.rejects(editor.apply([scale(['c', 'g'])], 0), /instrument changes/); assert.deepEqual(editor.snapshot(), mixed); }
-    else { const next = await editor.apply([scale(['c', 'g'])], 0); assert.deepEqual((await heard(next.document)).find(n => n[0] === 67), [67, 2, 0, 3, 4]); }
+    const originalChannel = channel === 1 ? 2 : 3;
+    const before = await heard(mixed), controls = await authoredPrograms(mixed);
+    assert.deepEqual(before.find(n => n[0] === 67), [67, originalChannel, 0, 1.5, 2]);
+    assert.ok(controls.some(([ch, beat, program]) => ch === 1 && beat === 0 && program === 0));
+    assert.ok(controls.some(([ch, beat, program]) => ch === channel && beat === 2 && program === 0));
+    await assert.rejects(editor.apply([scale(['c', 'g'])], 0), /instrument changes/);
+    assert.deepEqual(editor.snapshot(), mixed);
+    const next = await editor.apply([scale(['c', 'g'], 'half')], 0);
+    const after = await heard(next.document);
+    assert.deepEqual(after.find(n => n[0] === 67), [67, originalChannel, 0, .75, 1]);
+    assert.deepEqual(after.find(n => n[0] === 65), before.find(n => n[0] === 65));
+    assert.deepEqual(await authoredPrograms(next.document), controls);
   }
 });
 test('native unison export duplicates the instrument controls while the other voice keeps its authored endpoints', async () => {
@@ -253,4 +269,204 @@ test('MIDI-only technique and spatial restrictions stay with export', async () =
     await assert.rejects(exportScoreMidi(updated.document), error);
     assert.deepEqual(await editor.undo(1), { ...leaf, revision: 2 });
   }
+});
+
+for (const mutePeer of [false, true]) test('part-routed SMF first-use channels ignore author-muted recordings: peer muted ' + mutePeer, async () => {
+  const input = structuredClone(score(definition('A', 1) + definition('B', 2),
+    head('anchor', 'C', 'A', 'x') + '<forward><duration>2</duration></forward>' + head('a', 'D', 'A', 'x') +
+    head('b', 'E', 'B', 'y') + '<backup><duration>5</duration></backup>' + head('quiet', 'F', 'A', 'z') + '<forward><duration>7</duration></forward>'));
+  const raw = midi(96, [
+    { type: 'noteOn', deltaTime: 0, channel: 5, noteNumber: 65, velocity: 80 },
+    { type: 'noteOff', deltaTime: 48, channel: 5, noteNumber: 65, velocity: 40 },
+    { type: 'noteOn', deltaTime: 96, channel: 5, noteNumber: 62, velocity: 80 },
+    { type: 'noteOff', deltaTime: 48, channel: 5, noteNumber: 62, velocity: 40 },
+    { type: 'noteOn', deltaTime: 0, channel: 5, noteNumber: 64, velocity: 84 },
+    { type: 'noteOff', deltaTime: 48, channel: 5, noteNumber: 64, velocity: 40 },
+    { type: 'endOfTrack', deltaTime: 200 },
+  ]);
+  const recorded = (await importMidiScore(raw, { title: 'Source', grid: '1/16' })).document;
+  const group = recorded.groups[0]!;
+  assert.equal(group.kind, 'midi');
+  if (group.kind !== 'midi') return;
+  const noteIds = new Map([[62, 'a'], [64, 'b'], [65, 'quiet']]);
+  input.groups = [{ ...group, routing: 'part' }];
+  input.bindings = performanceNotes(group.performance).map(n => ({ noteId: noteIds.get(n.pitch)!, source: { groupId: group.id, sourceId: n.id } }));
+  const editor = await createScoreEditor(snapshotScoreDocument(input));
+  const { document } = await editor.apply(mutePeer ? [
+    { type: 'delete-note', noteId: 'quiet' },
+    { type: 'set-note-playback', noteId: 'b', muted: true },
+  ] : [{ type: 'set-note-playback', noteId: 'quiet', muted: true }], 0);
+  if (mutePeer) {
+    assert.deepEqual(await heard(document), [[60, 1, 0, 0, .5], [62, 1, 0, 1.5, 2]]);
+    const result = await editor.apply([scale(['anchor', 'a'])], 1);
+    assert.deepEqual(await heard(result.document), [[60, 1, 0, 0, 1], [62, 1, 0, 3, 4]]);
+  } else {
+    const before = [[60, 1, 0, 0, .5], [62, 1, 0, 1.5, 2], [64, 2, 0, 2, 2.5]];
+    assert.deepEqual(await heard(document), before);
+    await assert.rejects(editor.apply([scale(['anchor', 'a'])], 1), /instrument changes/);
+    assert.deepEqual(editor.snapshot(), document);
+  }
+});
+
+test('silent native parts reserve channels only for independent authored controls', async () => {
+  const captured = (await importClipScore([{ startTime: 0, duration: 1, pitch: 70 }], { title: 'Source', grid: '1/16' })).document;
+  const channels = Array.from({ length: 16 }, (_, i) => i + 1).filter(channel => channel !== 10);
+  for (const control of [false, true]) {
+    const declarations = channels.map(channel => '<score-part id="S' + channel + '"><part-name>Silent</part-name>' +
+      '<score-instrument id="I' + channel + '"><instrument-name>Silent</instrument-name></score-instrument>' +
+      '<midi-instrument id="I' + channel + '"><midi-channel>' + channel + '</midi-channel>' +
+      (channel === 1 && control ? '<midi-program>24</midi-program>' : '') + '</midi-instrument></score-part>').join('');
+    const measures = channels.map(channel => '<part id="S' + channel + '"><measure number="1"><attributes><divisions>1</divisions></attributes>' +
+      head('silent-' + channel, 'E', 'I' + channel, '1').replace('</note>', '<play><other-play type="live-smith-muted">true</other-play></play></note>') +
+      '<forward><duration>3</duration></forward></measure></part>').join('');
+    const leaf = snapshotScoreDocument({ ...captured, xml: captured.xml.replace('</part-list>', declarations + '</part-list>')
+      .replace('</score-partwise>', measures + '</score-partwise>') });
+    const editor = await createScoreEditor(leaf);
+    const expectedChannel = control ? 2 : 1;
+    assert.deepEqual(await heard(leaf), [[70, expectedChannel, 0, 0, 1]]);
+    const { document } = await editor.apply([scale(leaf.bindings.map(binding => binding.noteId), 'half')], 0);
+    assert.deepEqual(await heard(document), [[70, expectedChannel, 0, 0, .5]]);
+  }
+});
+
+async function mixedClipRouting(controlOnly: boolean, rawMuted = true, dynamics = '0') {
+  const input = structuredClone(score(definition('A', 1) + definition('B', 1),
+    head('anchor', 'C', 'A', 'x') + '<forward><duration>2</duration></forward>' + head('a', 'D', 'A', 'x') +
+    head('b', 'E', 'B', 'y') + '<backup><duration>5</duration></backup>' +
+    head('quiet', 'F', 'A', 'z').replace('id="quiet"', 'id="quiet" dynamics="' + dynamics + '"') + '<forward><duration>7</duration></forward>'));
+  const quiet = { startTime: 0, duration: .5, pitch: 65, muted: rawMuted };
+  const active = [{ startTime: 1.5, duration: .5, pitch: 62 }, { startTime: 2, duration: .5, pitch: 64 }];
+  const routed = (await importClipScore(controlOnly ? active : [quiet, ...active], { title: 'Source', grid: '1/16', sourceEndBeat: 4 })).group;
+  const noteIds = new Map([[62, 'a'], [64, 'b'], [65, 'quiet']]);
+  input.groups = [{ ...routed, id: 'routed-clip', routing: 'part' }];
+  input.bindings = routed.sources.map(source => ({ noteId: noteIds.get(source.pitch)!, source: { groupId: 'routed-clip', sourceId: source.id } }));
+  if (controlOnly) {
+    const group = (await importClipScore([quiet], { title: 'Original', grid: '1/16', sourceEndBeat: 4 })).group;
+    input.groups.unshift(group);
+    input.defaults = [{ partId: 'P1', groupId: group.id }];
+    input.bindings.push({ noteId: 'quiet', source: { groupId: group.id, sourceId: group.sources[0]!.id } });
+  }
+  return snapshotScoreDocument(input);
+}
+
+test('a recorded unmute with zero effective velocity cannot reserve a receiving channel', async () => {
+  const editor = await createScoreEditor(await mixedClipRouting(false));
+  const { document } = await editor.apply([{ type: 'set-note-playback', noteId: 'quiet', muted: false }], 0);
+  const before = [[60, 1, 0, 0, .5], [62, 1, 0, 1.5, 2], [64, 2, 0, 2, 2.5]];
+  assert.deepEqual(await heard(document), before);
+  await assert.rejects(editor.apply([scale(['anchor', 'a'])], 1), /instrument changes/);
+  assert.deepEqual(editor.snapshot(), document);
+  const updated = await editor.apply([scale(['anchor', 'a'], 'half')], 1);
+  assert.deepEqual(await heard(updated.document), [[60, 1, 0, 0, .25], [62, 1, 0, .75, 1], [64, 2, 0, 2, 2.5]]);
+});
+
+test('independent controls retain the receiving channel of a silent default Clip during scale', async () => {
+  const leaf = await mixedClipRouting(true), editor = await createScoreEditor(leaf);
+  const programs = async (value: ScoreDocument) => {
+    const file = parseMidiPerformance(await exportScoreMidi(value));
+    return file.tracks.flatMap(track => track.events.flatMap(event => event.kind === 'channel' && event.status >> 4 === 12
+      ? [[(event.status & 15) + 1, event.tick / file.ticksPerQuarterNote, event.data[0]]] : []));
+  };
+  assert.deepEqual(await heard(leaf), [[60, 1, 0, 0, .5], [62, 1, 0, 1.5, 2], [64, 1, 0, 2, 2.5]]);
+  const before = await programs(leaf);
+  assert.ok(before.some(([channel, beat, program]) => channel === 1 && beat === 0 && program === 0));
+  const { document } = await editor.apply([scale(['anchor', 'a'])], 0);
+  assert.deepEqual(await heard(document), [[60, 1, 0, 0, 1], [62, 1, 0, 3, 4], [64, 1, 0, 2, 2.5]]);
+  assert.deepEqual(await programs(document), before);
+
+  const unmatched = snapshotScoreDocument({ ...leaf, xml: leaf.xml.replace(definition('A', 1), '<midi-instrument id="A"/>') });
+  const otherInstrument = await createScoreEditor(unmatched);
+  assert.deepEqual(await heard(unmatched), [[60, 1, 0, 0, .5], [62, 1, 0, 1.5, 2], [64, 2, 0, 2, 2.5]]);
+  await assert.rejects(otherInstrument.apply([scale(['anchor', 'a'])], 0), /instrument changes/);
+  assert.deepEqual(otherInstrument.snapshot(), unmatched);
+});
+
+test('rhythm scaling leaves an empty part with multiple declared ports outside the route lookup', async () => {
+  const { document: capture, group } = await importClipScore([{ startTime: 0, duration: 1, pitch: 70 }], { title: 'Source', grid: '1/16', sourceEndBeat: 4 });
+  const empty = '<score-part id="P2"><part-name>Unused</part-name>' +
+    '<score-instrument id="I1"><instrument-name>One</instrument-name></score-instrument>' +
+    '<score-instrument id="I2"><instrument-name>Two</instrument-name></score-instrument>' +
+    '<midi-device id="I1" port="1">One</midi-device><midi-device id="I2" port="2">Two</midi-device></score-part>';
+  const xml = capture.xml.replace('</part-list>', empty + '</part-list>')
+    .replace('</score-partwise>', '<part id="P2"><measure number="1"><attributes><divisions>1</divisions></attributes><forward><duration>4</duration></forward></measure></part></score-partwise>');
+  const leaf = snapshotScoreDocument({ ...capture, xml }), editor = await createScoreEditor(leaf);
+  const { document } = await editor.apply([scale(leaf.bindings.map(binding => binding.noteId), 'half')], 0);
+  assert.deepEqual(document.bindings, leaf.bindings);
+  const captured = document.groups[0]!;
+  assert.equal(captured.kind, 'clip');
+  if (captured.kind !== 'clip') return;
+  assert.deepEqual(captured.sources, [{ ...group.sources[0], duration: .5 }]);
+  assert.equal(parseMusicXml(document.xml).getElementById('P2')?.getElementsByTagName('midi-device').length, 2);
+});
+
+test('equal explicit and inherited mute retain the same actual zero-velocity route eligibility', async () => {
+  const leaf = await mixedClipRouting(false, false, '.25'), editor = await createScoreEditor(leaf);
+  const explicit = (await editor.apply([{ type: 'set-note-playback', noteId: 'quiet', muted: false }], 0)).document;
+  const explicitPerformance = await heard(explicit);
+  const explicitWriter = await createScoreEditor(explicit);
+  const cleared = (await editor.apply([{ type: 'set-note-playback', noteId: 'quiet', muted: null }], 1)).document;
+  assert.deepEqual(await heard(cleared), explicitPerformance);
+  await assert.rejects(explicitWriter.apply([scale(['anchor', 'a'])], explicit.revision), /instrument changes/);
+  await assert.rejects(editor.apply([scale(['anchor', 'a'])], 2), /instrument changes/);
+
+  const { document } = await editor.apply([
+    { type: 'transform-events', mode: 'move', noteIds: ['a'], anchorNoteId: 'a', target: { partId: 'P1', sharedAt: '3' } },
+    { type: 'set-duration', noteIds: ['anchor', 'a'], duration: { value: 'quarter', dots: 0 } },
+  ], 2);
+  assert.deepEqual(await heard(document), [[60, 2, 0, 0, 1], [62, 2, 0, 3, 4], [64, 1, 0, 2, 2.5]]);
+});
+
+test('a zero-velocity recording outside every played pass leaves the other instrument channels stable', async () => {
+  const base = await mixedClipRouting(false);
+  const leaf = snapshotScoreDocument({ ...base, xml: base.xml.replace('id="a"', 'id="a" time-only="3" dynamics="0"')
+    .replace('</measure>', '<barline location="right"><repeat direction="backward"/></barline></measure>') });
+  const editor = await createScoreEditor(leaf);
+  const before = [[60, 2, 0, 0, .5], [60, 2, 0, 4, 4.5], [64, 1, 0, 2, 2.5], [64, 1, 0, 6, 6.5]];
+  const heardBefore = await heard(leaf);
+  const { document } = await editor.apply([scale(['anchor', 'a'])], 0);
+  const after = await heard(document);
+  assert.deepEqual(after.filter(([pitch]) => pitch === 64), heardBefore.filter(([pitch]) => pitch === 64));
+  assert.deepEqual(heardBefore, before);
+  assert.deepEqual(after, [[60, 2, 0, 0, 1], [60, 2, 0, 4, 5], ...before.slice(2)]);
+});
+
+test('an unvisited zero-velocity recording cannot conceal a real channel change', async () => {
+  const base = await mixedClipRouting(false, false);
+  const leaf = snapshotScoreDocument({ ...base, xml: base.xml.replace('id="quiet"', 'id="quiet" time-only="3"')
+    .replace('</measure>', '<barline location="right"><repeat direction="backward"/></barline></measure>') });
+  const editor = await createScoreEditor(leaf);
+  const before = [[60, 1, 0, 0, .5], [60, 1, 0, 4, 4.5], [62, 1, 0, 1.5, 2], [62, 1, 0, 5.5, 6], [64, 2, 0, 2, 2.5], [64, 2, 0, 6, 6.5]];
+  assert.deepEqual(await heard(leaf), before);
+  await assert.rejects(editor.apply([scale(['anchor', 'a'])], 0), /instrument changes/);
+  assert.deepEqual(editor.snapshot(), leaf);
+  const { document } = await editor.apply([
+    { type: 'transform-events', mode: 'move', noteIds: ['a'], anchorNoteId: 'a', target: { partId: 'P1', sharedAt: '3' } },
+    { type: 'set-duration', noteIds: ['anchor', 'a'], duration: { value: 'quarter', dots: 0 } },
+  ], 0);
+  assert.deepEqual(await heard(document), [[60, 2, 0, 0, 1], [60, 2, 0, 4, 5], [62, 2, 0, 3, 4], [62, 2, 0, 7, 8], [64, 1, 0, 2, 2.5], [64, 1, 0, 6, 6.5]]);
+});
+
+test('scaling an audible recording does not interpret an unrelated silent recording instrument', async () => {
+  const capture = await importClipScore([{ startTime: 0, duration: 1, pitch: 70 }], { title: 'Source', grid: '1/16', sourceEndBeat: 4 });
+  const quiet = (await importClipScore([{ startTime: 0, duration: 1, pitch: 65 }], { title: 'Silent', grid: '1/16', sourceEndBeat: 4 })).group;
+  const declaration = '<score-part id="P2"><part-name>Silent</part-name>' +
+    '<score-instrument id="I1"><instrument-name>One</instrument-name></score-instrument>' +
+    '<score-instrument id="I2"><instrument-name>Two</instrument-name></score-instrument>' +
+    '<midi-instrument id="I1"/><midi-instrument id="I2"/></score-part>';
+  const body = '<part id="P2"><measure number="1"><attributes><divisions>1</divisions></attributes>' +
+    '<note id="silent"><pitch><step>F</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type>' +
+    '<play><other-play type="live-smith-muted">true</other-play></play></note><forward><duration>3</duration></forward></measure></part>';
+  const leaf = snapshotScoreDocument({ ...capture.document,
+    xml: capture.document.xml.replace('</part-list>', declaration + '</part-list>').replace('</score-partwise>', body + '</score-partwise>'),
+    groups: [...capture.document.groups, { ...quiet, id: 'quiet', routing: 'part' }],
+    bindings: [...capture.document.bindings, { noteId: 'silent', source: { groupId: 'quiet', sourceId: quiet.sources[0]!.id } }],
+  });
+  const editor = await createScoreEditor(leaf);
+  const { document } = await editor.apply([scale(capture.document.bindings.map(binding => binding.noteId), 'half')], 0);
+  assert.deepEqual(document.bindings, leaf.bindings);
+  assert.deepEqual(document.groups[1], leaf.groups[1]);
+  const updated = document.groups[0]!;
+  if (updated.kind !== 'clip') assert.fail();
+  assert.deepEqual(updated.sources, [{ ...capture.group.sources[0], duration: .5 }]);
+  assert.equal(parseMusicXml(document.xml).getElementById('silent')?.getElementsByTagName('instrument').length, 0);
 });

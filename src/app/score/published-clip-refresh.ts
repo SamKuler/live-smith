@@ -38,8 +38,6 @@ export async function preparePublishedClipRefresh(owner: ScoreOwnerDocument, led
   const changed = sources.flatMap(row=>{
     const old=before.get(row.id)!;
     const fields=clipMusicFields.filter(key=>clipMusicValue(row,key)!==clipMusicValue(old,key));
-    if (!fields.every(key=>key==='pitch' || key==='startTime' || key==='duration' || key==='velocity' || key==='releaseVelocity'))
-      fail('This Clip changed note mute, probability or velocity deviation. Capture the Clip as a new score to keep these changes.');
     return fields.length ? [{old,row,fields}] : [];
   });
   if (!changed.length && !added.length && !deleted.length)
@@ -67,7 +65,7 @@ export async function preparePublishedClipRefresh(owner: ScoreOwnerDocument, led
     claim(nativeSource(origin),origin.partId);
     changes.push({origin,baseline:old,local:current,observed:row,fields});
     const merged={...current};
-    for (const field of fields) merged[field]=clipMusicValue(row,field);
+    for (const field of fields) Object.assign(merged,{[field]:clipMusicValue(row,field)});
     expected.set(row.id,merged);
   }
   for (const deletedRow of deleted) {
@@ -84,8 +82,6 @@ export async function preparePublishedClipRefresh(owner: ScoreOwnerDocument, led
 
   const additions: {input:PublishedNoteStructure['added'][number]; position:Awaited<ReturnType<typeof targets.addition>>}[] = [];
   for (const row of added) {
-    if (clipMusicValue(row,'muted') || clipMusicValue(row,'probability')!==1 || clipMusicValue(row,'velocityDeviation')!==0)
-      fail('This Clip changed note mute, probability or velocity deviation. Capture the Clip as a new score to keep these changes.');
     const position=await targets.addition(row);
     const sameOnset=[...expected.values()].find(current=>current.pitch===row.pitch && current.startTime===row.startTime);
     if (sameOnset) {

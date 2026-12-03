@@ -17,11 +17,11 @@ import { ScoreError, type ScoreSourceEdit, type ScoreIntervalEdit, type ScoreNot
 import { insertScoreMeasures, type InsertMeasures, type InsertMeasuresEffect } from './insert-measures.js';
 import { measureTimeline } from './measure-timeline.js';
 
-/** A captured event owns its exact current recording. Muted Clip notes contribute no MIDI attack. */
+/** A captured event retains its exact endpoints before written playback overrides are applied. */
 export interface RecordedPlayback {
   groupId:string;
   sourceId?: string;
-  note: { start: Fraction; end: Fraction; velocity: number; route?: PlaybackRoute } | undefined;
+  note: { start: Fraction; end: Fraction; velocity(): number; muted?: boolean; route?: PlaybackRoute };
 }
 
 export interface ArticulationEndpoints {

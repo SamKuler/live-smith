@@ -2,9 +2,9 @@ import Fraction from 'fraction.js';
 import type { IndexedScoreNote } from './index.js';
 import type { Instrument } from './midi-export.js';
 import { midiTrackPortAt, performanceNotes } from './midi-performance.js';
-import { ScoreError, type ScorePerformanceGroup } from './types.js';
+import { ScoreError, type ClipScoreSource, type ScorePerformanceGroup } from './types.js';
 import { orderedClipNotes } from './clip-midi-export.js';
-import { playbackBindingKey } from './playback-bindings.js';
+import { playbackBindingKey, type PlaybackControlScope } from './playback-bindings.js';
 import { child } from './xml.js';
 
 export interface PlaybackRoute { owner: string; track: string; port: number; channel: number }
@@ -13,6 +13,10 @@ type MidiGroup = Extract<ScorePerformanceGroup, {kind: 'midi'}>;
 type MidiPart = MidiGroup['parts'][number];
 const nativeTrack = (group: MidiGroup, part: MidiPart) => group.id + ':' + part.trackId;
 const writtenTrack = (partId: string) => 'xml:' + partId;
+
+export function automaticMidiChannel(port: number, used: ReadonlySet<string>): number | undefined {
+  return Array.from({length:16}, (_, channel) => channel).find(channel => channel !== 9 && !used.has(`${port}:${channel}`));
+}
 
 export function midiPartRoute(group: MidiGroup, partId: string, at: Fraction, instrument?: Instrument): PlaybackRoute | undefined {
   const part = group.parts.find(item => item.partId === partId);
@@ -31,7 +35,7 @@ export function mixedRouteAllocation(groups: readonly ScorePerformanceGroup[], d
   for (const route of fixedRoutes) used.add(route);
   function allocate(port: number, preferred?: number, explicit = false) {
     if (projection) return 0;
-    const channel = explicit ? preferred : Array.from({ length: 16 }, (_, n) => n).find(n => n !== 9 && !used.has(port + ':' + n));
+    const channel = explicit ? preferred : automaticMidiChannel(port, used);
     if (channel === undefined) throw new ScoreError('unsupported-musicxml', 'Mixed MIDI export has exhausted available channels.');
     used.add(port + ':' + channel); if (explicit) fixedRoutes.add(port + ':' + channel); return channel;
   }
@@ -50,6 +54,31 @@ export function mixedRouteAllocation(groups: readonly ScorePerformanceGroup[], d
     return route;
   }
   return { ...mixedPartRoutes(groups, defaults, id => clipRoutes.get(id), xmlRoute), xmlRoute, clipRoutes };
+}
+
+/** A native Clip can receive authored controls even when its recordings make no audible attacks. */
+export function* activeDefaultClipGroups(groups: readonly ScorePerformanceGroup[],
+  ordinaryRows: (groupId: string) => readonly ClipScoreSource[],
+  plays: (groupId: string, sourceId: string) => boolean,
+  controls: Iterable<PlaybackControlScope | undefined>,
+  receivesControl: (groupId: string, control: PlaybackControlScope) => boolean): Generator<void, Set<string>> {
+  const active = new Set<string>(), silent = new Set<string>();
+  for (const group of groups) if (group.kind === 'clip' && !group.routing) {
+    const rows = ordinaryRows(group.id);
+    if (rows.some(row => plays(group.id, row.id))) active.add(group.id);
+    else if (rows.length) silent.add(group.id);
+  }
+  let work = 0;
+  for (const control of controls) {
+    if (!silent.size) break;
+    if (++work % 256 === 0) yield;
+    if (!control) continue;
+    for (const id of silent) if (receivesControl(id, control)) {
+      active.add(id);
+      silent.delete(id);
+    }
+  }
+  return active;
 }
 
 /** Raw SMF pairing and Clip onset order decide when a part destination first reserves its channel. */

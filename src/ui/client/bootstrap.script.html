@@ -394,12 +394,14 @@
           return completed && known;
         };
         let composerArtifactSource;
+        const portableScoreUrl = (sessionId, kind, id) => bridgeConfig.baseUrl + "/score-musicxml/" + kind + "/" + encodeURIComponent(id) +
+          "?token=" + encodeURIComponent(bridgeConfig.token) + "&sessionId=" + encodeURIComponent(sessionId);
         const artifactLibrary = factories.createArtifactLibrary({
           notify: (message, isError) => presentStatus({ message, isError }),
           openTool: input => bridgeClient.runCommand("open_tool", input),
           openScore: input => bridgeClient.runCommand("open_score", input),
-          portableScoreUrl: (sessionId, kind, id) => bridgeConfig.baseUrl + "/score-musicxml/" + kind + "/" + encodeURIComponent(id) +
-            "?token=" + encodeURIComponent(bridgeConfig.token) + "&sessionId=" + encodeURIComponent(sessionId),
+          portableScoreUrl,
+          scoreExcerptUrl: (sessionId, kind, id, excerpt) => portableScoreUrl(sessionId, kind, id) + "&excerpt=" + encodeURIComponent(JSON.stringify(excerpt)),
           originalScoreUrl: (sessionId, kind, id, fileId) => bridgeConfig.baseUrl + "/score-original/" + kind + "/" + encodeURIComponent(id) + (fileId ? "/" + encodeURIComponent(fileId) : "") +
             "?token=" + encodeURIComponent(bridgeConfig.token) + "&sessionId=" + encodeURIComponent(sessionId),
           materialLibrary: bridgeClient.materialLibrary,

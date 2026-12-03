@@ -1,6 +1,7 @@
 import Fraction from 'fraction.js';
 import type { Element, Node } from '@xmldom/xmldom';
 import type { IndexedScoreMeasure } from './index.js';
+import { referenceMarkerPrefix } from './xml-bookmarks.js';
 import { appendElement, child, childElements, directText, replaceText } from './xml.js';
 import { decimalText } from './rhythm-time.js';
 import { ScoreError } from './types.js';
@@ -71,7 +72,7 @@ export function ensureInitialAttributes(measure: Element): Element {
   const first = childElements(measure).find(element => element.namespaceURI === measure.namespaceURI && !['print', 'bookmark', 'link'].includes(element.localName!) && !(element.localName === 'barline' && element.getAttribute('location') === 'left'));
   if (first?.localName === 'attributes') return first;
   const attributes = appendElement(measure, 'attributes');
-  if (first) measure.insertBefore(attributes, first);
+  if (first) measure.insertBefore(attributes, referenceMarkerPrefix(first, measure.namespaceURI)[0] ?? first);
   return attributes;
 }
 export function setInitialDivisions(measure: Element, divisions: Fraction): void {

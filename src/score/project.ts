@@ -24,6 +24,8 @@ import type { ScoreArrangementEdit } from './types.js';
 import type { ScoreSection } from './section-mark.js';
 import { scoreSection } from './project-sections.js';
 import { projectNotation, projectVisiblePitch } from './project-notation.js';
+import { materializeScoreNotePlayback } from './note-playback-portable.js';
+import { measureExcerptXml, type MeasureExcerpt } from './measure-excerpt.js';
 import { applyLeafScoreEdits } from './leaf-transaction.js';
 import { createStorageId, hasUniqueStorageIds, isSafeStorageId } from '../storage/id.js';
 import { isPlainJsonObject } from '../tools/parameters.js';
@@ -343,18 +345,35 @@ function hasPortablePerformance(document: ScoreDocument) {
   return document.groups.length > 0 || document.meterPlayback !== undefined || !!document.meterProjections?.length;
 }
 
+function portableScoreBody(owner:ScoreOwnerDocument, context:ReturnType<typeof scoreLayoutContext>, standalone=false) {
+  const body = parseMusicXml(context.view.xml,true);
+  materializeScoreNotePlayback(body,owner,standalone,undefined,context.project);
+  return body;
+}
+
+export function exportScoreExcerptView(owner:ScoreOwnerDocument, excerpt:MeasureExcerpt, scope:{sourceId?:string;layoutId?:string;pitchView?:ScorePitchView}):ScoreDocumentView {
+  const {sourceId,layoutId,pitchView}=scope;
+  const context=sourceId===undefined?scoreLayoutContext(owner,layoutId,pitchView):undefined;
+  const view=context?.view??scoreOwnerView(owner,sourceId,pitchView);
+  const body=parseMusicXml(measureExcerptXml(view.xml,excerpt),true);
+  materializeScoreNotePlayback(body,owner,true,sourceId,context?.project);
+  const xml=serializeMusicXml(body);
+  assertScoreXmlExportSize(Buffer.byteLength(xml));
+  return {format:view.format,version:view.version,revision:view.revision,pitchView:view.pitchView,xml};
+}
+
 /** Part exports are stand-alone notation. Full exports retain their performance sources. */
 export function exportScoreOwnerXml(owner: ScoreOwnerDocument, layoutId?:string, pitchView?:ScorePitchView): string {
   const layout=namedScoreLayout(owner.layouts,layoutId), full=layout.id===FULL_SCORE_LAYOUT_ID;
   const restBaseline:RestStyleBaseline[]=[];
-  const view=scoreLayoutContext(owner,layout.id,pitchView,restBaseline).view;
+  const context=scoreLayoutContext(owner,layout.id,pitchView,restBaseline), {view}=context;
   const transformed=full && owner.version!==3 && view.pitchView!==nativePitchView(parseMusicXml(owner.xml,true).documentElement!);
   const performance = owner.version !== 3 && full && hasPortablePerformance(owner);
   if (owner.version!==3 && !owner.layouts?.length && !performance && !transformed && !owner.reviewComments?.length) {
     assertScoreXmlExportSize(Buffer.byteLength(view.xml));
     return view.xml;
   }
-  const document = parseMusicXml(view.xml,true), root = document.documentElement!;
+  const document = portableScoreBody(owner,context,!full), root = document.documentElement!;
   if (owner.version===3 && full) {
     const portable = { ...owner, sources: owner.sources.map(({ id, document }) => ({ id, document })) };
     writeScoreField(root, SCORE_PROJECT_FIELD, portableData(portable,view.pitchView));
@@ -443,8 +462,8 @@ function restorePortableScore(leaf:ScoreDocument,root:Element,pitchView:ScorePit
       if (source.version === 3 || hasPortablePerformance(source) !== !!performanceFields.length) return visible;
       if (sourcePitchView === pitchView) {
         try {
-          const expected = scoreLayoutContext(source, undefined, pitchView).view;
-          if (notationTree(standard).isEqualNode(notationTree(expected.xml))) return {...source, revision: 0};
+          const expected = portableScoreBody(source,scoreLayoutContext(source,undefined,pitchView));
+          if (notationTree(standard).isEqualNode(notationTree(expected.documentElement!))) return {...source, revision: 0};
         }catch { /* The verified owner text survives an unrepresentable external body. */ }
       }
       return retainText(source);
@@ -466,8 +485,8 @@ function restorePortableScore(leaf:ScoreDocument,root:Element,pitchView:ScorePit
 
 function reconcilePortableBody(project: ScoreProjectV3, standard: string, pitchView: ScorePitchView): ScoreProjectV3 | undefined {
   const body = notationTree(standard);
-  const { project: projected, view } = scoreLayoutContext(project, undefined, pitchView);
-  const expected = notationTree(view.xml);
+  const context = scoreLayoutContext(project, undefined, pitchView);
+  const expected = notationTree(portableScoreBody(project,context).documentElement!);
   if (body.isEqualNode(expected)) return project;
   const baseline = indexMusicXml(expected.ownerDocument!).notes;
   const changes: Extract<ScoreEdit,{type:'set-pitch'}>[] = [];
@@ -477,18 +496,18 @@ function reconcilePortableBody(project: ScoreProjectV3, standard: string, pitchV
       changes.push({type:'set-pitch',noteId:note.id,pitch:note.pitch});
   }
   if (!changes.length) return;
-  const routed = routeProjectEdits(projected!, changes, pitchView);
+  const routed = routeProjectEdits(context.project!, changes, pitchView);
   for (const source of project.sources) {
     const operations = routed.get(source.id);
     if (operations) source.document = applyLeafScoreEdits(source.document, operations.map(op => op.edit), pitchView).document;
   }
-  const revised = scoreLayoutContext(project, undefined, pitchView).view;
-  if (body.isEqualNode(notationTree(revised.xml))) return project;
+  const revised = portableScoreBody(project,scoreLayoutContext(project,undefined,pitchView));
+  if (body.isEqualNode(notationTree(revised.documentElement!))) return project;
 }
 
 /** XML indentation between elements is independent of the words and lyrics they contain. */
-function notationTree(xml: string): Element {
-  const root = parseMusicXml(xml,true).documentElement!;
+function notationTree(xml: string | Element): Element {
+  const root = typeof xml === 'string' ? parseMusicXml(xml,true).documentElement! : xml;
   for (const parent of [root, ...Array.from(root.getElementsByTagName('*'))]) {
     const children=childElements(parent);
     if (parent.namespaceURI || !children.some(node=>node.namespaceURI===parent.namespaceURI) ||

@@ -6,6 +6,7 @@ import Fraction from 'fraction.js';
 import { fretForPitch, noteInputSoundingPitch, tabInputSoundingPitch, tabWrittenPitch } from './note-input-pitch.js';
 import type { Document, Element } from '@xmldom/xmldom';
 import { contextAt, indexMusicXml, pitchToMidi, readPitch, type IndexedScoreNote } from './index.js';
+import { captureNotePlaybackReferences } from './note-playback.js';
 import { child, childElements, directText, ensureElement, replaceText, setChildText } from './xml.js';
 import { ScoreError, type ScoreSourceEdit, type ScorePitchView, type WrittenPitch } from './types.js';
 import { finishGeneratedTies } from './tie-playback-routes.js';
@@ -158,7 +159,11 @@ export function applyScoreEdit(document: Document, edit: Exclude<Extract<ScoreSo
         try { assertCompleteSourceTies(removed.sort((a, b) => new Fraction(a.view.at).compare(b.view.at))); }
         catch { throw new ScoreError('unsupported-musicxml', 'Unpitched percussion needs complete ties before deletion.'); }
       }
+      const measures = new Set(removed.map(peer => peer.element.parentElement!));
+      const references = captureNotePlaybackReferences(entry.element.ownerDocument!.documentElement!, measures);
+      references.protectDeletion(removed.flatMap(peer => childElements(peer.element, 'play')));
       for (const peer of removed) deleteNote(peer, index.notes.values());
+      references.restore();
       return { removedNoteIds: removed.filter(peer => !peer.element.parentNode).map(peer => peer.view.id), insertedNoteIds: [] };
     }
     case 'set-pitch':

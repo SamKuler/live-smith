@@ -20,8 +20,9 @@ import type { ParameterArtifactRead, ParameterArtifactCommand } from "../../app/
 import { formatUiMessage, type UiMessage } from "../../i18n/ui-message.js";
 import { artifactKindLabel } from "./artifact-summary.js";
 import { createPassagePreview } from './score/passage-preview.js';
-import { createSavedScorePreview } from "./score/preview.js";
+import { createSavedScorePreview, type SavedScoreDownloads } from "./score/preview.js";
 import { readOriginalScoreFile } from "./score/read-original.js";
+import type { MeasureExcerpt } from "../../score/measure-excerpt.js";
 
 type DeleteScope = "version" | "group";
 type DeleteError = UiMessage | (() => string);
@@ -46,6 +47,7 @@ interface Dependencies {
   openTool?(input: { sessionId: string; toolArtifactId: string }): Promise<boolean>;
   openScore?(input: { sessionId: string; artifactId: string }): Promise<boolean>;
   portableScoreUrl?(sessionId: string, kind: 'artifact' | 'library', id: string): string;
+  scoreExcerptUrl?(sessionId: string, kind: 'artifact' | 'library', id: string, excerpt: MeasureExcerpt): string;
   originalScoreUrl?(sessionId: string, kind: 'artifact' | 'library', id: string, fileId?: string): string;
   useInChat(text: string): Promise<void>;
   resultActions: PluginResultActions;
@@ -56,6 +58,14 @@ interface Dependencies {
 function createArtifactLibraryView(deps: Dependencies) {
   const bindings = createLocaleBindings();
   const t = (value: string, params?: Record<string, string>) => window.LiveSmithI18n?.t(value, params) ?? value;
+  function scoreDownloads(sessionId:string, kind:'artifact'|'library', id:string):SavedScoreDownloads {
+    const {portableScoreUrl,scoreExcerptUrl}=deps;
+    const read=(url:string,signal:AbortSignal)=>readOriginalScoreFile(url,signal,'The score file is unavailable.');
+    return {
+      ...(portableScoreUrl?{full:(signal:AbortSignal)=>read(portableScoreUrl(sessionId,kind,id),signal)}:{}),
+      ...(scoreExcerptUrl?{excerpt:(range:MeasureExcerpt,signal:AbortSignal)=>read(scoreExcerptUrl(sessionId,kind,id,range),signal)}:{}),
+    };
+  }
   const panel = document.getElementById("sessionArtifacts")!;
   const launcher = document.getElementById("artifactsShortcut") as HTMLButtonElement;
   let visible = false;
@@ -525,7 +535,8 @@ function createArtifactLibraryView(deps: Dependencies) {
       renderNotes(true);
     } else if (entry.kind === "score" && value.score?.document) {
       materialScorePreview = createSavedScorePreview(value.score.document, entry.label,
-        (entry.score.original || value.score.originals) && deps.originalScoreUrl ? (signal, fileId) => readOriginalScoreFile(deps.originalScoreUrl!(owner, 'library', entry.id, fileId), signal) : undefined, value.score.originals, deps.portableScoreUrl ? signal => readOriginalScoreFile(deps.portableScoreUrl!(owner, 'library', entry.id), signal, 'The score file is unavailable.') : undefined);
+        (entry.score.original || value.score.originals) && deps.originalScoreUrl ? (signal, fileId) => readOriginalScoreFile(deps.originalScoreUrl!(owner, 'library', entry.id, fileId), signal) : undefined, value.score.originals,
+        scoreDownloads(owner,'library',entry.id));
       body.append(materialScorePreview.element);
     } else if (entry.kind === "tool") {
       body.append(element("p", "field-hint", entry.tool.description), element("p", "field-hint",
@@ -795,9 +806,8 @@ function createArtifactLibraryView(deps: Dependencies) {
             if (scorePreview) scorePreview.update(value.score.document, value.label);
             else {
               const readOriginal = (value.score.original || value.score.originals) && deps.originalScoreUrl ? scoreOriginal : undefined;
-              const portableUrl = deps.portableScoreUrl;
               scorePreview = createSavedScorePreview(value.score.document, value.label, readOriginal, value.score.originals,
-                portableUrl ? signal => readOriginalScoreFile(portableUrl(scoreOwner, "artifact", ref.id), signal, "The score file is unavailable.") : undefined,async(sourceId,signal)=>{
+                scoreDownloads(scoreOwner,'artifact',ref.id),async(sourceId,signal)=>{
                   const result=await deps.readArtifact({sessionId:scoreOwner,artifact:ref,sourceId},signal);
                   if(!isSessionArtifactDetail(result)||result.sessionId!==scoreOwner||result.artifact.ref.id!==ref.id||!result.artifact.score?.document)throw Error(t('Saved version is unavailable.'));
                   return result.artifact.score.document;

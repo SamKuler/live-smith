@@ -178,7 +178,7 @@ test('preserves cumulative playback instrument changes and unpitched mapping', a
   assert.deepEqual(result.events.filter(event=>event.type==='programChange').map(event=>[event.q,event.programNumber]),[[0,0],[1,41],[2,41]]);
 });
 test('rejects track overflow and preserves document state on export failure', async () => {
-  const declarations=Array.from({length:32},(_,i)=>`<score-part id="P${i}"><part-name>Piano</part-name><midi-instrument id="I${i}"><midi-channel>1</midi-channel></midi-instrument></score-part>`).join('');
+  const declarations=Array.from({length:32},(_,i)=>`<score-part id="P${i}"><part-name>Piano</part-name><midi-device port="1">Port</midi-device><midi-instrument id="I${i}"><midi-channel>1</midi-channel></midi-instrument></score-part>`).join('');
   const parts=Array.from({length:32},(_,i)=>`<part id="P${i}">${measure(attributes+'<note><rest/><duration>12</duration><type>quarter</type></note>')}</part>`).join('');
   const document=importScoreDocument(`<score-partwise><part-list>${declarations}</part-list>${parts}</score-partwise>`),original=JSON.stringify(document);
   await assert.rejects(exportScoreMidi(document),/32 tracks/u);assert.equal(JSON.stringify(document),original);

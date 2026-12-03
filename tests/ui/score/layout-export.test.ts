@@ -8,7 +8,9 @@ import test from 'node:test';
 import { build } from 'esbuild';
 import { JSDOM, VirtualConsole } from 'jsdom';
 import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
-import { exportScoreOwnerXml, scoreLayoutView } from '../../../src/score/project.js';
+import { importClipScore } from '../../../src/score/clip-source.js';
+import { projectScoreNotes } from '../../../src/score/note-performance.js';
+import { exportScoreExcerptView, exportScoreOwnerXml, scoreLayoutView } from '../../../src/score/project.js';
 import { createScoreOwnerEditor } from '../../../src/score/editor.js';
 import { documentInfoScore } from '../../score/support/document-info.js';
 import { layoutXml } from '../../../src/score/layout-xml.js';
@@ -190,7 +192,7 @@ test('a saved version exports its chosen silent measures without requesting the 
   const saved=Promise.withResolvers<{id:string;name:string;base64:string}>();
   const browser=window as unknown as {webkit:unknown;LiveSmithScoreFiles:{receive(value:unknown):void}};
   browser.webkit={messageHandlers:{scoreFile:{postMessage:saved.resolve}}};
-  const preview=api.createSavedScorePreview(view,'Quartet',undefined,undefined,async()=>assert.fail('excerpt requested full owner')); doc.body.append(preview.element);
+  const preview=api.createSavedScorePreview(view,'Quartet',undefined,undefined,{full:async()=>assert.fail('excerpt requested full owner')}); doc.body.append(preview.element);
 
   const open=()=>{preview.element.querySelector<HTMLButtonElement>('.score-export > button')!.click();
     [...preview.element.querySelectorAll<HTMLButtonElement>('[role=menuitem]')].find(n=>n.textContent==='Export measure range…')!.click();};
@@ -208,6 +210,39 @@ test('a saved version exports its chosen silent measures without requesting the 
   browser.LiveSmithScoreFiles.receive({id:file.id,status:'saved'}); await new Promise(resolve=>setTimeout(resolve,0));
   open(); form=preview.element.querySelector<HTMLFormElement>('.score-excerpt-form')!;
   preview.update({...view,revision:4},'Quartet'); assert.equal(form.isConnected,false); preview.dispose();
+});
+
+test('a saved Clip preview downloads the requested standalone excerpt and packages its retained playback',async t=>{
+  const {window,api}=harness(t);
+  const captured={muted:true,probability:0.25,velocityDeviation:-2.75};
+  const {document,partId}=await importClipScore([{pitch:60,startTime:3,duration:3,...captured}],{title:'Capture',sourceEndBeat:8});
+  const saved=Promise.withResolvers<{id:string;name:string;base64:string}>();
+  const browser=window as unknown as {webkit:unknown;LiveSmithScoreFiles:{receive(value:unknown):void}};
+  browser.webkit={messageHandlers:{scoreFile:{postMessage:saved.resolve}}};
+  const preview=api.createSavedScorePreview(scoreLayoutView(document),'Capture',undefined,undefined,{
+    full:async()=>assert.fail('excerpt requested full owner'),
+    async excerpt(range) {
+      assert.deepEqual(JSON.parse(JSON.stringify(range)),{first:1,last:1,partIds:[partId]});
+      const {xml}=exportScoreExcerptView(document,range,{});
+      return {name:'Capture.musicxml',format:'musicxml',bytes:Buffer.from(xml)};
+    },
+  });
+  window.document.body.append(preview.element);
+  preview.element.querySelector<HTMLButtonElement>('.score-export > button')!.click();
+  [...preview.element.querySelectorAll<HTMLButtonElement>('[role=menuitem]')].find(n=>n.textContent==='Export measure range…')!.click();
+  const form=preview.element.querySelector<HTMLFormElement>('.score-excerpt-form')!;
+  form.querySelector<HTMLSelectElement>('[name=excerpt-first]')!.value='1';
+  form.querySelector<HTMLSelectElement>('[name=excerpt-last]')!.value='1';
+  form.querySelector<HTMLSelectElement>('[name=excerpt-format]')!.value='mxl';
+  form.querySelector<HTMLButtonElement>('[type=submit]')!.click();
+  const file=await saved.promise;
+  const xml=new TextDecoder().decode(unzipSync(Buffer.from(file.base64,'base64'))['score.musicxml']);
+  assert.equal(file.name,'Capture · Bars 2–2.mxl');
+  const score=importScoreDocument(xml);
+  assert.deepEqual(inspectScoreDocument(score).parts[0]!.measures.map(m=>m.number),['2']);
+  assert.deepEqual((await projectScoreNotes(score)).notes.map(({muted,probability,velocityDeviation})=>({muted,probability,velocityDeviation})),[captured]);
+  browser.LiveSmithScoreFiles.receive({id:file.id,status:'saved'});
+  preview.dispose();
 });
 
 test('the formatter leaves room for a long lyric up to its own stop on the canvas and exported SVG', async t => {

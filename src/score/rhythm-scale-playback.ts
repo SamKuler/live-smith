@@ -11,7 +11,7 @@ import { joinPlaybackTies } from './playback-ties.js';
 import { playbackItinerary } from './playback-traversal.js';
 import type { Change, PlannedNote } from './rhythm-edit.js';
 import { writtenNoteBeat } from './section-note-beats.js';
-import { sourceNoteProjector, type XmlPlayback } from './source-playback.js';
+import { recordedNotePlayback, sourceNoteProjector, type XmlPlayback } from './source-playback.js';
 import { scopedNoteStates } from './note-playback-controls.js';
 import { rhythmRouteTable, type RoutingSnapshot, type RoutedPeer } from './rhythm-scale-routes.js';
 import type { PlaybackRoute } from './mixed-part-route.js';
@@ -32,7 +32,7 @@ function rhythmVisits(index: Index, members: RhythmMembers, readRecording: ReadR
   const result = new Map<string, Visits>();
   const owners = new Map<string, string>(), lanes = new Set<string>();
   const lane = (note: IndexedScoreNote) => JSON.stringify([note.view.partId, note.view.staff, note.view.voice]);
-  const recorded = new Map<string, { binding: PlaybackBinding; note: NonNullable<RecordedPlayback['note']>; groupId: string }>();
+  const recorded = new Map<string, { binding: PlaybackBinding; note: RecordedPlayback['note']; groupId: string }>();
   const spans = new Map<string, { start: Fraction; duration: Fraction }>();
   const clock = measureTimeline(index);
   for (const [change, ids] of members) {
@@ -42,7 +42,7 @@ function rhythmVisits(index: Index, members: RhythmMembers, readRecording: ReadR
     const raw = readRecording?.(first.view.id);
     if (raw) {
       const binding = playbackBinding(notes, raw.sourceId ?? first.view.id);
-      if (!raw.note || binding.alternate || binding.cue) continue;
+      if (binding.alternate || binding.cue) continue;
       recorded.set(change, { binding, note: raw.note, groupId: raw.groupId });
     }
     const start = writtenNoteBeat(clock, first);
@@ -100,11 +100,9 @@ function rhythmVisits(index: Index, members: RhythmMembers, readRecording: ReadR
     if (!isSoundingPlaybackNote(state)) return [];
     const span = spans.get(change)!;
     const fraction = (beat: Fraction) => beat.sub(run.cursor).add(run.start).sub(span.start).div(span.duration);
-    const address = routes.partRoute(source.view.partId, at.compare(run.start) < 0 ? run.start : at, state.instrument.id, state.instrument);
-    const route = JSON.stringify([address.track, address.owner, address.port, address.channel, state.instrument.id, state.instrument.program, state.instrument.bank, state.pitch]);
     return [{
       source, change, runIndex, pass, start, end, ...ties, left: fraction(visit.start), right: fraction(visit.end),
-      attackOffset: start.sub(visit.start), releaseOffset: end.sub(visit.end), route
+      attackOffset: start.sub(visit.start), releaseOffset: end.sub(visit.end), state, routeAt: at.compare(run.start) < 0 ? run.start : at,
     }];
   });
   function append(change: string, traversal: number, pass: number | undefined, left: Fraction, right: Fraction,
@@ -118,15 +116,20 @@ function rhythmVisits(index: Index, members: RhythmMembers, readRecording: ReadR
     (attack, release) => { attack.right = release.right; attack.releaseOffset = release.releaseOffset; });
   const invalid = 'The edited performance has an invalid endpoint in {part}, staff {staff}, voice {voice}, {position}.';
   for (const event of joined) {
+    const { instrument, pitch, muted } = event.state;
+    if (muted) continue;
     if (validate && (event.start.compare(0) < 0 || event.end.compare(event.start) <= 0)) rhythmPositionError(index, event.source, invalid);
-    append(event.change, event.runIndex, event.pass, event.left, event.right, event.attackOffset, event.releaseOffset, event.route);
+    const address = routes.partRoute(event.source.view.partId, event.routeAt, instrument.id, instrument);
+    const route = JSON.stringify([address.track, address.owner, address.port, address.channel, instrument.id, instrument.program, instrument.bank, pitch]);
+    append(event.change, event.runIndex, event.pass, event.left, event.right, event.attackOffset, event.releaseOffset, route);
   }
   const project = sourceNoteProjector({ clock, runs, itinerary: path, expressions, mapTime });
   for (const [change, { binding, note, groupId }] of recorded) for (const [traversal, run] of runs.entries()) {
     const visit = project(binding, note.start, note.end, traversal);
-    if (!visit) continue;
+    if (!visit || recordedNotePlayback(visit.attackNote, note).muted) continue;
+    const velocity = note.velocity();
     if (validate && (visit.on.compare(0) < 0 || visit.off.compare(visit.on) <= 0)) rhythmPositionError(index, binding.notes[0]!, invalid);
-    if (!(visit.velocity ?? note.velocity)) continue;
+    if (!(visit.velocity ?? velocity)) continue;
     const address = routes.recorded(groupId, !!groupById.get(groupId)?.routing, binding.notes, note.start, note.route);
     const prior = previousRoutes?.get(change);
     if (prior && (prior.owner !== address.owner || prior.track !== address.track || prior.port !== address.port ||

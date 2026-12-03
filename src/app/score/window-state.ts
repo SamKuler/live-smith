@@ -31,13 +31,13 @@ import { combineHostAbortSignals, createHostAbortController, throwIfAborted, wai
 import { inspectScoreDocument } from '../../score/document.js';
 import { parsePasteCue } from '../../score/clipboard-cue.js';
 import type { ClipboardLaneMapping } from '../../score/clipboard-paste.js';
-import { exportScoreOwnerXml, importPortableScoreWithView, scoreLayoutPitchView, scoreOwnerStructure, type ScoreProjectV3, type ScoreOwnerDocument } from '../../score/project.js';
+import { exportScoreExcerptView, exportScoreOwnerXml, importPortableScoreWithView, scoreLayoutPitchView, scoreOwnerStructure, type ScoreProjectV3, type ScoreOwnerDocument } from '../../score/project.js';
 import type { ScoreEditFeedback, ScorePasteTarget } from '../../score/types.js';
 import type { ScoreStaffRolePosition } from '../../score/staff-role-types.js';
 import { createScoreOwnerEditor, type ScoreEditorWork } from '../../score/editor.js';
 import { importScoreFile, MAX_SCORE_FILE_BYTES } from '../../score/files.js';
 import { importMidiScore } from '../../score/midi.js';
-import { isMeasureExcerpt, measureExcerptXml, type MeasureExcerpt } from '../../score/measure-excerpt.js';
+import { isMeasureExcerpt, type MeasureExcerpt } from '../../score/measure-excerpt.js';
 import { exportScoreMidi } from '../../score/midi-export.js';
 import { compressMusicXml } from '../../score/mxl-export.js';
 import { originalScoreFile, type ScoreFile } from '../../score/export-contracts.js';
@@ -998,9 +998,7 @@ export async function createScoreWindowState(options: {
         const state = snapshot();
         if (input.excerpt) {
           if (portable) throw invalid();
-          const view=editor.documentView(input.sourceId,input.pitchView,input.layoutId);
-          state.workspace.document={format:view.format,version:view.version,revision:view.revision,
-            ...(view.pitchView?{pitchView:view.pitchView}:{}),xml:measureExcerptXml(view.xml,input.excerpt)};
+          state.workspace.document=exportScoreExcerptView(editor.snapshot(),input.excerpt,input);
           return state;
         }
         if (!portable && input.layoutId === undefined && input.pitchView === undefined && !state.workspace.layouts?.length) return state;

@@ -4,6 +4,7 @@ import type { ScoreInstrumentPresetId } from './instrument-presets.js';
 import type { AnnotationEdit, ScoreAnnotation, ScoreDirection } from './annotation-types.js';
 import type { ScoreDeclaration, ScoreDeclarationEdit } from './declaration-types.js';
 export type { ScoreDeclaration, ScoreDeclarationPosition, ScoreDeclarationEdit } from './declaration-types.js';
+import type { NotePlaybackPatch } from './note-playback.js';
 import type { MidiPerformanceState } from './midi-performance.js';
 import { UiMessageError, uiMessage, type UiMessage, type UiMessageDescriptor } from '../i18n/ui-message.js';
 
@@ -218,6 +219,10 @@ export type ScoreTupletEdit = { type: 'edit-tuplet'; tupletId: string; change:
 export type ScoreBeamChange = { kind: 'auto' | 'group' } | { kind: 'split-primary' | 'split-secondary'; beforeNoteId: string };
 export type ScoreVelocityEdit = { type: 'set-note-velocity'; noteId: string; velocity: number | null }
   | { type: 'set-note-release-velocity'; noteId: string; releaseVelocity: number | null };
+export type ScoreNotePerformanceEdit = ScoreVelocityEdit | ({ type: 'set-note-playback'; noteId: string } & NotePlaybackPatch);
+export function isScoreNotePerformanceEdit(edit: ScoreEdit): edit is ScoreNotePerformanceEdit {
+  return edit.type === 'set-note-playback' || edit.type === 'set-note-velocity' || edit.type === 'set-note-release-velocity';
+}
 export type ScoreBeamEdit = { type: 'set-beaming'; noteIds: string[]; change: ScoreBeamChange };
 export const MAX_SCORE_EDIT_COMMANDS = 4096;
 export interface LyricFlowEdit {
@@ -237,7 +242,7 @@ export interface ScoreVoiceExchange {
 }
 export type ScoreRetrograde = { type: 'retrograde-events'; noteIds: string[] };
 export type ScoreRhythmScale = { type: 'scale-rhythm'; noteIds: string[]; factor: 'double' | 'half' };
-export type ScoreEdit = ScoreVelocityEdit | ScoreRhythmScale | LyricFlowEdit | ScoreBeamEdit | ScoreStructureEdit | AnnotationEdit | ScoreTupletEdit
+export type ScoreEdit = ScoreNotePerformanceEdit | ScoreRhythmScale | LyricFlowEdit | ScoreBeamEdit | ScoreStructureEdit | AnnotationEdit | ScoreTupletEdit
   | ScoreEventTransform | ScoreIntervalEdit | ScoreRetrograde | ScoreVoiceExchange
   | { type: 'delete-events'; noteIds: string[]; insertion?: ScoreInsertion }
   | { type: 'create-tuplet'; position: ScorePosition; actual: number; normal: number; unit: WrittenDuration }
@@ -309,7 +314,7 @@ export interface ScoreEditFeedback { createdCommentIds?:string[]; projectTimingS
 export type ScoreEditResult = { document: ScoreDocument } & Partial<ScoreEditFeedback>;
 export type ScoreEditResultWithFeedback = { document: ScoreDocument } & ScoreEditFeedback;
 export type ScoreAnnotationEdit = AnnotationEdit | Extract<ScoreEdit, {type: 'set-lyric' | 'set-articulation' | 'flow-lyrics'}>;
-export type ScoreSourceEdit = Exclude<ScoreEdit, ScoreAnnotationEdit | ScoreStructureEdit | ScoreBeamEdit | ScoreVoiceExchange | ScoreVelocityEdit>;
+export type ScoreSourceEdit = Exclude<ScoreEdit, ScoreAnnotationEdit | ScoreStructureEdit | ScoreBeamEdit | ScoreVoiceExchange | ScoreNotePerformanceEdit>;
 
 export class ScoreError extends UiMessageError {
   constructor(readonly code: 'invalid-musicxml' | 'unsupported-musicxml' | 'missing-note' | 'revision-conflict' | 'invalid-edit', message: string | UiMessageDescriptor) {

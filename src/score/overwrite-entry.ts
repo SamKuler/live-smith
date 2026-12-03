@@ -7,6 +7,7 @@ import { measureKey, measureTimeline } from './measure-timeline.js';
 import { materializePartTime } from './measure-structure.js';
 import { durationBeats, rational } from './rhythm-time.js';
 import { indexMusicXml, type IndexedScoreNote } from './index.js';
+import { NOTE_PLAYBACK_FIELDS, readNotePlayback, writeNotePlayback } from './note-playback.js';
 import type { inspectOverwriteIntervals, OverwriteSpan } from './overwrite-intervals.js';
 import type { PlannedNote, SustainEffect } from './rhythm-edit.js';
 import { captureNoteSpans, deleteSpan, reconcileRemovedNoteSpans, spanEndpoints } from './annotation-spans.js';
@@ -174,6 +175,8 @@ export function overwriteIntervals(
 /** Remove the indexed attack-owned marks before checking the remaining unassigned XML. */
 export function discardOverwrittenAttack(note: Element, owned: ReadonlySet<Element>) {
   checkDiscardedContent(note);
+  const authored = readNotePlayback(note);
+  writeNotePlayback(note, Object.fromEntries(NOTE_PLAYBACK_FIELDS.filter(field => authored[field] !== undefined).map(field => [field, null])));
   for (const attribute of ['time-only', 'dynamics', 'end-dynamics', 'pizzicato', ...notePrintAttributes]) note.removeAttribute(attribute);
   function detach(parent: Element) {
     for (const el of childElements(parent)) {
