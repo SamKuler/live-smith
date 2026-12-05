@@ -97,6 +97,9 @@ function renderInto(target: Element, source: string): void {
     RETURN_DOM_FRAGMENT: true,
     SANITIZE_NAMED_PROPS: true,
   });
+  if (fragment === null) {
+    throw new Error("Markdown could not be sanitized into a document fragment.");
+  }
 
   secureExternalLinks(fragment);
   wrapTablesForScrolling(fragment);
