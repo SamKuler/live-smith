@@ -442,7 +442,7 @@ export function createScoreWorkspace(options: {
   const feedback = document.createElement('div'); feedback.className = 'score-feedback'; feedback.append(diagnostic, error);
   const footer = document.createElement('footer'); footer.append(feedback, currentPosition);
   const scoreBody = document.createElement('div'); scoreBody.className = 'score-workspace-body';
-  const symbolsButton = iconButton('Sidebar', 'M3 4h18v16H3zM9 4v16'); editBar.append(symbolsButton);
+  const symbolsButton = iconButton('Sidebar', 'M3 4h18v16H3zM9 4v16'); editBar.insertBefore(symbolsButton, undo);
   const sidebar = createScoreSidebar({ button: symbolsButton, sourcePicker, ...(options.projectContext ? { context: options.projectContext } : {}),
     onOpen(value) { scoreBody.dataset.sidebar = String(value); },
     onChoose(choice, preview) {
