@@ -24,7 +24,7 @@ test('published pitch readback retains meter-cut symbol identity, isolated view 
   const sourceId=h.window.snapshot().workspace.sources![0]!.id;
   const partId=indexScoreView(h.window.snapshot().workspace.document,true).view.parts[0]!.id;
   await h.call('edit',{edits:[{type:'set-layout',layout:{id:'solo',name:'Clarinet',partIds:[partId]}}]});
-  await h.call('live_publish_prepare',{partIds:[partId],startBeat:16,syncTempo:false});await h.confirm();
+  await h.call('live_publish_prepare',{layoutId: 'full-score', partIds:[partId],startBeat:16,syncTempo:false});await h.confirm();
   const target=(await h.ledger())!.targets[0]!,writes={...h.writes};assert.equal(target.sourceId,undefined);
   await h.call('edit',{sourceId,edits:[{type:'set-note-velocity',noteId:'held',velocity:111},{type:'set-note-velocity',noteId:'other-held',velocity:79}]});
   const read=()=>readScoreDraft(h.dir,h.session.id,h.params().draftId),before=await read(),original=await readScoreOriginal(h.dir,h.session.id,h.params().draftId);

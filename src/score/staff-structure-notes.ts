@@ -2,15 +2,15 @@ import Fraction from 'fraction.js';
 import type { Element, Node } from '@xmldom/xmldom';
 import type { IndexedScoreMeasure, IndexedScoreNote, indexMusicXml } from './index.js';
 import type { PlannedNote } from './rhythm-edit.js';
-import { beamGroups, projectBeams, repairBeams } from './rhythm-beams.js';
+import { beamGroups, beamLevel, projectBeams, repairBeams } from './rhythm-beams.js';
 import { markedTuplets } from './rhythm-tuplets.js';
 import { movement, rescaleTimedElement } from './rhythm-xml.js';
-import { removeChordMember } from './note-structure.js';
+import { removeChordMember } from './chord-member.js';
 import { appendOrderedNoteChild, placeTupletBoundary } from './score-xml-structure.js';
 import { mapStaffNumber, type ScoreStaffChange } from './staff-structure-types.js';
 import { writtenTieBoundaries } from './ties.js';
 import { child, childElements, replaceText } from './xml.js';
-import { ScoreError } from './types.js';
+import { NOTE_VALUES, ScoreError } from './types.js';
 import { uiMessage } from '../i18n/ui-message.js';
 
 function failAt(note: IndexedScoreNote, reason: string): never {
@@ -59,9 +59,53 @@ function cutTies(notes: IndexedScoreNote[], removed: Set<string>, bindings: Read
 export function changeStaffNotes(index: ReturnType<typeof indexMusicXml>, measures: IndexedScoreMeasure[], change: ScoreStaffChange, bindings: ReadonlyMap<string,object>) {
   const notes = [...index.notes.values()].filter(n => n.view.partId === change.partId);
   const removed = new Set(notes.filter(n => mapStaffNumber(change,n.view.staff) === undefined).map(n => n.view.id));
+  filterStaffNotes(index,measures,notes,removed,bindings);
+  for (const n of notes) {
+    const mapped = mapStaffNumber(change,n.view.staff);
+    if (mapped !== undefined && mapped !== n.view.staff)
+      replaceText(child(n.element,'staff') ?? appendOrderedNoteChild(n.element,'staff'),String(mapped));
+  }
+  return removed;
+}
+
+/** Grace attacks at one written onset have a stream order, but occupy no score time.
+ * Ordinal slots let the existing beam planner retain runs, gaps, hooks and promoted chord heads. */
+function planGraceBeams(notes:readonly IndexedScoreNote[], removed:ReadonlySet<string>) {
+  const sequences=new Map<string,IndexedScoreNote[]>();
+  for (const note of notes) {
+    const {grace,chord,partId,voice,cue,at}=note.view;
+    if (!grace || chord) continue;
+    const key=JSON.stringify([partId,voice,cue,at]), sequence=sequences.get(key)??[];
+    sequence.push(note);
+    sequences.set(key,sequence);
+  }
+  const plans=[...sequences.values()].filter(notes=>notes.some(n=>removed.has(n.view.id))).map(sequence=>{
+    const slots=sequence.map((note,i)=>({...note,view:{...note.view,grace:false,at:String(i),duration:'1'}}));
+    return {slots,groups:beamGroups(slots)};
+  });
+  return (promoted:ReadonlyMap<Element,PlannedNote[]>)=>{
+    for (const {slots,groups} of plans) {
+      const replacements=new Map<Element,PlannedNote[]>();
+      for (const note of slots) {
+        const replacement=promoted.get(note.element);
+        if (replacement) replacements.set(note.element,replacement.map(plan=>({...plan,at:new Fraction(note.view.at),duration:new Fraction(1)})));
+      }
+      const projected=projectBeams(groups,replacements,{removed,replacements:[]});
+      for (const group of projected) for (const member of group.members) if (!member.value) {
+        const depth=Math.max(0,...childElements(member.element,'beam').map(beamLevel));
+        member.value=NOTE_VALUES[NOTE_VALUES.indexOf('eighth')+depth-1];
+      }
+      repairBeams(projected,[]);
+    }
+  };
+}
+
+/** Delete filtered members and preserve the written cursor, surviving chord and rhythmic boundaries. */
+export function filterStaffNotes(index: ReturnType<typeof indexMusicXml>, measures: IndexedScoreMeasure[],
+  notes: IndexedScoreNote[], removed: Set<string>, bindings: ReadonlyMap<string,object>) {
   if (removed.size) {
     cutTies(notes,removed,bindings);
-    const beams = beamGroups(notes);
+    const beams = beamGroups(notes), repairGrace=planGraceBeams(notes,removed);
     const tuplets = markedTuplets(notes);
     const promoted = new Map<Element,PlannedNote[]>();
     const chords = new Map<string,IndexedScoreNote[]>();
@@ -102,6 +146,7 @@ export function changeStaffNotes(index: ReturnType<typeof indexMusicXml>, measur
       }
     }
     repairBeams(projectBeams(beams,promoted,{removed,replacements:[]}),[]);
+    repairGrace(promoted);
     for (const group of tuplets.values()) {
       if (!group.notes.some(n => removed.has(n.view.id))) continue;
       const kept = group.notes.filter(n => !removed.has(n.view.id));
@@ -115,10 +160,4 @@ export function changeStaffNotes(index: ReturnType<typeof indexMusicXml>, measur
       if (lostStop) placeTupletBoundary(group.stop!,kept.at(-1)!.element);
     }
   }
-  for (const n of notes) {
-    const mapped = mapStaffNumber(change,n.view.staff);
-    if (mapped !== undefined && mapped !== n.view.staff)
-      replaceText(child(n.element,'staff') ?? appendOrderedNoteChild(n.element,'staff'),String(mapped));
-  }
-  return removed;
 }

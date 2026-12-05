@@ -2,7 +2,7 @@ import { readLeafDraft as readScoreDraft } from '../../score/support/leaf-storag
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { passagePreviewXml } from '../../score/support/passage-preview.js';
-import { deleteLibraryMaterial } from '../../../src/storage/material-library.js';
+import { deleteLibraryMaterial, listLibraryMaterials, readLibraryPassage } from '../../../src/storage/material-library.js';
 import { mutateMaterialLibrary } from '../../../src/app/session/material-library-events.js';
 import test from 'node:test';
 import { TextEncoder, TextDecoder } from 'node:util';
@@ -21,6 +21,9 @@ import { inspectScoreStaffRole } from '../../../src/score/staff-role.js';
 import { child, childElements, childText, parseMusicXml } from '../../../src/score/xml.js';
 import { documentInfoScore } from '../../score/support/document-info.js';
 import { annotatedScore } from '../../score/support/musicxml.js';
+import { linkedStaffScore } from '../../score/support/layout-selection.js';
+import { parseScoreClipboard } from '../../../src/score/clipboard-validation.js';
+import { publicationScore } from '../../app/score/support/publication-window.js';
 import { scoreWindowFixture, waitForScore } from '../../app/score/support/window-fixture.js';
 import { installNotationDom } from '../tools/support/notation-dom.js';
 
@@ -31,6 +34,7 @@ async function renderedScoreWindow(t: test.TestContext, languages?: string[],
   const errors: Error[] = [];
   const console = new VirtualConsole(); console.on('jsdomError', error => errors.push(error));
   const sockets: WebSocket[] = [];
+  const requests: { method: string; params: unknown }[] = [];
   const replies: {id?:string;error?:unknown;state?:unknown;result?:unknown}[] = [];
   const dom = new JSDOM(h.html, { url: h.bridge.url, runScripts: 'dangerously', virtualConsole: console,
     beforeParse(window) {
@@ -39,6 +43,11 @@ async function renderedScoreWindow(t: test.TestContext, languages?: string[],
       Object.assign(window, { TextEncoder, TextDecoder });
       window.WebSocket = class extends WebSocket {
         constructor(url: string) { super(url, { origin: new URL(h.bridge.url).origin }); sockets.push(this); this.on('message',raw=>replies.push(JSON.parse(String(raw)))); }
+        override send(data: Parameters<WebSocket['send']>[0], options?: Parameters<WebSocket['send']>[1] | Parameters<WebSocket['send']>[2], cb?: Parameters<WebSocket['send']>[2]) {
+          if (typeof data === 'string') requests.push(JSON.parse(data));
+          if (!options || typeof options === 'function') super.send(data, options);
+          else super.send(data, options, cb);
+        }
       } as unknown as typeof window.WebSocket;
       window.fetch = (async (input: string, options: RequestInit = {}) => {
         let body = options.body;
@@ -64,7 +73,7 @@ async function renderedScoreWindow(t: test.TestContext, languages?: string[],
   const button = (label: string) => label === 'Apply annotation' || label === 'Cancel annotation' ? doc.querySelector<HTMLButtonElement>(`[data-score-action="${label === 'Apply annotation' ? 'apply-annotation' : 'cancel-annotation'}"]`)! : doc.querySelector<HTMLButtonElement>(`button[data-text="${label}"],button[data-label="${label}"],button[data-icon-label="${label}"]`)!;
   const field = <T extends HTMLElement>(name: string) => doc.querySelector<T>(`[name="${name}"]`)!;
   await h.bridge.ready; await waitForScore(() => Boolean(button('File')) && !button('File').disabled);
-  return { h, dom, doc, button, field, replies };
+  return { h, dom, doc, button, field, requests, replies };
 }
 
 function openScoreShortcuts(view: Awaited<ReturnType<typeof renderedScoreWindow>>, name = 'Keyboard shortcuts', helpName = 'Help') {
@@ -861,7 +870,7 @@ test('published source readback refreshes sounding-range selection in a named pr
   const sourceId=h.state.snapshot().workspace.sources![0]!.id;
   const partId=inspectScoreDocument(h.state.snapshot().workspace.document).parts[1]!.id;
   await call('edit',{edits:[{type:'set-layout',layout:{id:'solo',name:'Solo',partIds:[partId]}}]});
-  await call('live_publish_prepare',{partIds:[partId],startBeat:16,syncTempo:false});
+  await call('live_publish_prepare',{layoutId: 'full-score', partIds:[partId],startBeat:16,syncTempo:false});
   await waitForScore(()=>!!h.state.snapshot().live?.preview&&!button('Apply to Live').closest('[hidden]'));
   assert.deepEqual(host.writes,{create:0,name:0,notes:0});
   button('Apply to Live').click();
@@ -1343,4 +1352,82 @@ test('the standalone staff menu applies and undoes a staff-only window receipt w
   button('Undo').click();
   await waitForScore(() => h.state.snapshot().draft.revision === 2);
   assert.equal(inspectScoreDocument(h.state.snapshot().workspace.document).notes.find(note => note.id === 'held')?.staff,1);
+});
+
+test('the connected score form keeps filtered parts out of all four Live requests', async t => {
+  const host = scorePublicationHost();
+  const { h, dom, doc, button, field, requests } = await renderedScoreWindow(t, ['zh-CN'], { live: {
+    context: host.context, interaction: { target: {} } as never, mutationQueue: new LiveMutationQueue(),
+  } });
+  h.state.updateLanguage('zh-CN');
+  const imported = await h.state.importFile('Duo.musicxml', Buffer.from(publicationScore));
+  await h.state.trustedOperate('edit', { draftId: imported.draft.id, expectedRevision: imported.draft.revision,
+    edits: [{ type: 'set-layout', layout: { id: 'desk', name: '分谱', partSelections: [{ partId: 'P1', staves: [{ staff: 1, voices: ['1'] }] }] } }],
+  });
+  await waitForScore(() => !!doc.querySelector('[data-layout-id=desk]'));
+  doc.querySelector<HTMLButtonElement>('[data-layout-id=desk]')!.click();
+  await waitForScore(() => requests.some(request => request.method === 'source_view') && !button('Live').disabled);
+  button('Live').click(); button('Send to Live…').click();
+  const destination = field<HTMLSelectElement>('publish-destination');
+  await waitForScore(() => !destination.closest('[hidden]'));
+  const form = destination.form!;
+  const change = (value: string) => {
+    destination.value = value;
+    destination.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+  };
+  for (const [value, label] of [
+    ['new-tracks', 'Create MIDI tracks'], ['arrangement-track', 'Create Arrangement Clip'],
+    ['take-lane', 'Create Take Lane Clip'], ['session', 'Create Session Clip'],
+  ]) {
+    change(value!);
+    assert.equal(button(label!).disabled, true);
+    assert.equal(form.querySelector('.score-layout-target-hint[role=status]:not([hidden])')?.textContent, '切换到总谱以发送此分部到 Live。');
+    form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+  }
+  assert.equal(requests.some(request => ['live_publish_prepare', 'live_publish_tracks', 'live_publish_slots', 'live_publish_lanes'].includes(request.method)), false);
+  assert.deepEqual(host.writes, { create: 0, name: 0, notes: 0 });
+
+  change('new-tracks');
+  form.querySelector<HTMLInputElement>('input[name=publish-part][value=P1]')!.click();
+  assert.equal(button('Create MIDI tracks').disabled, false);
+  button('Create MIDI tracks').click();
+  await waitForScore(() => !!h.state.snapshot().live?.preview);
+  assert.deepEqual(requests.filter(request => request.method === 'live_publish_prepare').map(request => request.params), [{
+    draftId: imported.draft.id, expectedRevision: imported.draft.revision + 1, layoutId: 'desk', partIds: ['P2'], startBeat: 0, syncTempo: false,
+  }]);
+  assert.deepEqual(host.writes, { create: 0, name: 0, notes: 0 });
+});
+
+test('saving a passage from a named layout requires every sounding member to be visible', async t => {
+  const { h, dom, doc, button, requests } = await renderedScoreWindow(t, ['en']);
+  const imported = await h.state.importFile('Cross-staff.musicxml', Buffer.from(linkedStaffScore().xml));
+  await h.state.trustedOperate('edit', { draftId: imported.draft.id, expectedRevision: imported.draft.revision,
+    edits: [{ type: 'set-layout', layout: { id: 'desk', name: 'Desk', partSelections: [{ partId: 'P1', staves: [{ staff: 2 }] }] } }],
+  });
+  const layout = (id: string) => doc.querySelector<HTMLButtonElement>(`[data-layout-id="${id}"]`)!;
+  await waitForScore(() => !!layout('desk'));
+  layout('desk').click();
+  await waitForScore(() => layout('desk').getAttribute('aria-pressed') === 'true' && !!doc.querySelector('[data-note-id=attack]') && !doc.querySelector('[data-note-id=release]'));
+
+  function save() {
+    doc.querySelector<SVGElement>('[data-note-id=attack]')!.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    (doc.querySelector('[role=menu][aria-label="Edit"]')!.previousElementSibling as HTMLButtonElement).click();
+    button('Save selection to Library…').click();
+    doc.querySelector<HTMLInputElement>('[name=passage-name]')!.value = 'Complete tie';
+    button('Save passage').click();
+  }
+  const signal = new AbortController().signal;
+  save();
+  await waitForScore(() => /use the complete event/i.test(doc.querySelector('[role=alert]:not([hidden])')?.textContent ?? ''));
+  assert.equal((await listLibraryMaterials(h.directory, { offset: 0, signal })).total, 0);
+  assert.equal(h.state.snapshot().draft.revision, imported.draft.revision + 1);
+  layout('full-score').click();
+  await waitForScore(() => layout('full-score').getAttribute('aria-pressed') === 'true' && !!doc.querySelector('[data-note-id=release]'));
+  save();
+  await waitForScore(() => !doc.querySelector('[name=passage-name]'));
+  const library = await listLibraryMaterials(h.directory, { offset: 0, signal });
+  assert.equal(library.total, 1);
+  const fragment = parseScoreClipboard(await readLibraryPassage(h.directory, library.entries[0]!.id, signal));
+  assert.deepEqual(fragment.events[0]!.segments.map(segment => segment.duration), ['1', '1']);
+  assert.deepEqual(requests.filter(request => request.method === 'passage_save').map(request => (request.params as { layoutId?: string }).layoutId), ['desk', undefined]);
 });

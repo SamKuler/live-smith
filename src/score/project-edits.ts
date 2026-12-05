@@ -1,3 +1,7 @@
+import { aliasLayoutScopes, type DurationMemberScopes } from './layout-edit-scope.js';
+import type { LayoutRoutedEdit } from './layout-selection-edits.js';
+import { visitLayoutScope } from './layout-selection-state.js';
+import { mapNotationEdit } from './notation-edit-addresses.js';
 import { romanInversion, romanRoot } from './harmony-numeral.js';
 import { noteViewPosition, printedBeat } from './position-label.js';
 import { claimField, conflictingProjectEdits as conflict, type FieldClaims } from './project-field-claims.js';
@@ -22,7 +26,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { acceptProjectFeedback, type RoutedEdit } from './project-edit-feedback.js';
 import type { ProjectNode, ProjectNotation } from './project-notation.js';
 import { NOTE_PLAYBACK_FIELDS } from './note-playback.js';
-import { isScoreNotePerformanceEdit, ScoreError, type ScoreEdit, type ScoreNoteInput, type ScorePercussionChange } from './types.js';
+import { isScoreNotePerformanceEdit, ScoreError, type ScoreEdit, type ScoreLayout } from './types.js';
 
 export function projectDeclarationPosition<T extends { partId: string; measureIndex: number; offset: string }>(display: T, measures: ProjectNotation['measures'], local: (id: string, occurrence?: string, traversal?: number) => string): T {
   const value=measures.originalPosition(display);
@@ -49,77 +53,26 @@ function localEdit(edit: ProjectedEdit, local: (id: string, occurrence?: string,
     return { ...value, partId: local(value.partId, origin?.occurrence,origin?.window?.traversal), ...(origin ? { measureIndex: origin.index } : {}),
       ...(origin?.window && 'offset' in value ? { offset:origin.window.offset.add(value.offset as string).toFraction() } : {}) };
   };
-  const input = <T extends ScoreNoteInput | ScorePercussionChange>(item:T):T => item.kind === 'unpitched' && item.instrumentId !== undefined ? {...item,instrumentId:local(item.instrumentId)} : item;
   switch (edit.type) {
-    case 'swap-voices': return { ...edit, range: {
-      start: projectDeclarationPosition(edit.range.start,measures,local), end: projectDeclarationPosition(edit.range.end,measures,local),
-      staves:edit.range.staves.map(staff=>position(staff)),
-    } };
-    case 'set-staff-tuning': return { ...edit, position: projectDeclarationPosition(edit.position, measures, local) };
     case 'add-staff': case 'delete-staff': case 'set-staff-role': case 'delete-events': case 'insert-time': case 'remove-time': case 'insert-measures': case 'delete-part': case 'add-part': case 'reorder-parts':
       throw new ScoreError('invalid-edit', 'Choose a score source to change its structure.');
-    case 'set-part-range': case 'set-part-name': case 'set-part-abbreviation': return position(edit);
     case 'set-time-signature':
-      if(edit.scope==='score')throw new ScoreError('invalid-edit','Open the score source to change its complete time signature.');
-      return { ...projectDeclarationPosition(edit,measures,local), ...(typeof edit.pickup==='string'?{pickup:rational(edit.pickup).toFraction()}:{}), ...(edit.declarationId ? { declarationId:local(edit.declarationId) } : {}) };
-    case 'set-clef': case 'set-key-signature': return { ...projectDeclarationPosition(edit,measures,local), ...(edit.declarationId ? { declarationId:local(edit.declarationId) } : {}) };
-    case 'delete-declaration': return { ...edit, declarationId:local(edit.declarationId) };
-    case 'move-declaration': return { ...edit, declarationId:local(edit.declarationId), position:projectDeclarationPosition(edit.position,measures,local) };
-    case 'set-beaming': return { ...edit, noteIds: edit.noteIds.map(id => local(id)), change: 'beforeNoteId' in edit.change
-      ? { ...edit.change, beforeNoteId: local(edit.change.beforeNoteId) } : edit.change };
-    case 'retrograde-events': case 'scale-rhythm': case 'set-duration': return { ...edit, noteIds: edit.noteIds.map(id => local(id)) };
-    case 'edit-tuplet': return { ...edit, tupletId:local(edit.tupletId) };
-    case 'set-unpitched': return {...edit,noteId:local(edit.noteId),input:input(edit.input)};
-    case 'add-chord-note': return {...edit,noteId:local(edit.noteId),input:input(edit.input)};
-    case 'insert-event': return {...edit,position:position(edit.position),content:edit.content.kind === 'rest' ? edit.content : {...edit.content,notes:edit.content.notes.map(input)}};
-    case 'create-tuplet': return { ...edit, position: position(edit.position) };
-    case 'transform-events': {
-      const noteIds = [...new Set(edit.noteIds.map(id => local(id)))], anchorNoteId = local(edit.anchorNoteId);
-      let target = position(edit.target);
-      if (anchor?.cropOffset && 'measureIndex' in edit.target) {
-        const dest=measures.originalPosition(edit.target);
-        const origin = measures.local(dest.partId,dest.measureIndex);
-        if (origin.window?.traversal !== anchor.traversal) throw new ScoreError('invalid-edit', 'Move notes within the same written visit or open the source.');
-        if (origin.window) target = { partId:target.partId, sharedAt:origin.window.start.add(dest.offset).sub(anchor.cropOffset).toFraction() };
-        else if ('measureIndex' in target) {
-          const clock=measures.sourceClock(anchor.sourceId), m=clock.measureMap.get(measureKey(target.partId,target.measureIndex))!;
-          target={partId:target.partId,sharedAt:clock.start(m).add(target.offset).sub(anchor.cropOffset).toFraction()};
-        }
-      }
-      return { ...edit, noteIds, anchorNoteId, target,
-        ...(edit.lanes ? { lanes: edit.lanes.map(({ from, to }) => ({ from: position(from), to: { ...position(to), ...(to.instrumentId ? { instrumentId: local(to.instrumentId) } : {}) } })) } : {}) };
-    }
-    case 'split-event': return { ...edit, noteId:local(edit.noteId), ...(anchor?.sustainOffset ? { offset:anchor.sustainOffset.add(edit.offset).toFraction() } : {}) };
-    case 'insert-annotation': {
-      const a = edit.annotation;
-      if ('noteId' in a) return {...edit,annotation:{...a,noteId:local(a.noteId)}};
-      if ('startNoteId' in a) return { ...edit, annotation: { ...a, startNoteId: local(a.startNoteId), endNoteId: local(a.endNoteId) } };
-      if (a.kind === 'ending') return {...edit,annotation:{...a,start:position(a.start),end:position(a.end)}};
-      if ('start' in a) return { ...edit, annotation: { ...a, start: position(a.start), end: position(a.end) } };
-      if (a.kind === 'barline' || a.kind === 'repeat') return {...edit,annotation:{...a,position:position(a.position)}};
-      if (a.kind === 'harmony') return { ...edit, annotation: { ...a, position: position(a.position) } };
-      return { ...edit, annotation: { ...a, position: position(a.position) } };
-    }
-    case 'update-annotation': {
-      const annotationId = local(edit.annotationId), change = edit.change;
-      if ((change.kind==='note-mark' || change.kind==='grace') && change.noteId) return {...edit,annotationId,change:{...change,noteId:local(change.noteId)}};
-      if ((change.kind==='barline' || change.kind==='repeat') && change.position) return {...edit,annotationId,change:{...change,position:position(change.position)}};
-      if (change.kind==='navigation' && change.position) return {...edit,annotationId,change:{...change,position:position(change.position)}};
-      if (change.kind==='ending') return {...edit,annotationId,change:{...change,...(change.start?{start:position(change.start)}:{}),...(change.end?{end:position(change.end)}:{})}};
-      if ('startNoteId' in change || 'endNoteId' in change) return { ...edit, annotationId, change: { ...change,
-        ...(change.startNoteId ? { startNoteId: local(change.startNoteId) } : {}), ...(change.endNoteId ? { endNoteId: local(change.endNoteId) } : {}) } };
-      if (change.kind === 'wedge' || change.kind==='octave-shift' || change.kind==='pedal') return { ...edit, annotationId, change: { ...change,
-        ...(change.start ? { start: position(change.start) } : {}), ...(change.end ? { end: position(change.end) } : {}) } };
-      return { ...edit, annotationId };
-    }
-    case 'delete-annotation': return { ...edit, annotationId: local(edit.annotationId) };
-    case 'update-direction': return { ...edit, directionId: local(edit.directionId), ...(edit.position ? { position: position(edit.position) } : {}) };
-    case 'delete-direction': return { ...edit, directionId: local(edit.directionId) };
-    case 'move-harmony': return { ...edit, harmonyId: local(edit.harmonyId), position: position(edit.position) };
-    case 'resolve-annotation-span': return { ...edit, startEndpointId: local(edit.startEndpointId), endEndpointId: local(edit.endEndpointId), continueEndpointIds: edit.continueEndpointIds.map(id => local(id)) };
-    case 'delete-annotation-endpoint': return { ...edit, endpointId: local(edit.endpointId) };
-    default: return { ...edit, noteId: local(edit.noteId) };
+      if (edit.scope==='score') throw new ScoreError('invalid-edit','Open the score source to change its complete time signature.');
   }
+  return mapNotationEdit(edit,local,position,display=>projectDeclarationPosition(display,measures,local),display=>{
+    let target = position(display);
+    if (anchor?.cropOffset && 'measureIndex' in display) {
+      const dest=measures.originalPosition(display);
+      const origin = measures.local(dest.partId,dest.measureIndex);
+      if (origin.window?.traversal !== anchor.traversal) throw new ScoreError('invalid-edit', 'Move notes within the same written visit or open the source.');
+      if (origin.window) target = { partId:target.partId, sharedAt:origin.window.start.add(dest.offset).sub(anchor.cropOffset).toFraction() };
+      else if ('measureIndex' in target) {
+        const clock=measures.sourceClock(anchor.sourceId), m=clock.measureMap.get(measureKey(target.partId,target.measureIndex))!;
+        target={partId:target.partId,sharedAt:clock.start(m).add(target.offset).sub(anchor.cropOffset).toFraction()};
+      }
+    }
+    return target;
+  },offset=>anchor?.sustainOffset ? anchor.sustainOffset.add(offset).toFraction() : offset);
 }
 
 /** Group new harmonies by their admitted source position, musical structure and print settings. */
@@ -327,7 +280,7 @@ function editBatch(projection: ProjectNotation, sourceId: string, source?: Proje
   };
 }
 
-export function routeProjectEdits(projection: ProjectNotation, edits: readonly ProjectedEdit[], pitchView=projection.view.pitchView, candidate?: (id: string) => ProjectEditSource) {
+export function routeProjectEdits(projection: ProjectNotation, edits: readonly ProjectedEdit[], pitchView=projection.view.pitchView, candidate?: (id: string) => ProjectEditSource, layout?:Pick<ScoreLayout,'partIds'|'partSelections'>) {
   let visibleIndex: ReturnType<typeof indexScoreView> | undefined;
   let readOnlySymbols: ReadonlySet<string> | undefined;
   const addresses = edits.map(edit => {
@@ -340,8 +293,18 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly P
     return addressEdit(projection,edit,readOnlySymbols);
   });
   const hints = pairedTabStrings(projection,edits,addresses);
+  const visitScopes=new Map<string,ReturnType<typeof visitLayoutScope>>();
+  function nativeScope(node:ProjectNode) {
+    if (!layout) return;
+    let scope=visitScopes.get(node.occurrenceId);
+    if (!scope) {
+      scope=visitLayoutScope(layout,projection,node.occurrenceId,node.sourceId);
+      visitScopes.set(node.occurrenceId,scope);
+    }
+    return scope;
+  }
   const batches = new Map<string, ReturnType<typeof editBatch>>();
-  const durationClaims = new Map<string, { occurrence: string; operation: RoutedEdit; durationNote:string }>();
+  const durationClaims = new Map<string, { occurrence: string; operation: RoutedEdit; durationNote:string; scopes?:ReturnType<typeof aliasLayoutScopes> }>();
   function batchFor(sourceId: string) {
     let batch = batches.get(sourceId);
     if (!batch) {
@@ -361,7 +324,7 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly P
     lifetimes.set(key, claims);
   }
   function duration(edit: Extract<ScoreEdit, { type: 'set-duration' }>, order: number) {
-    const groups = new Map<string, RoutedEdit & { edit: typeof edit }>();
+    const groups = new Map<string, RoutedEdit & { edit: typeof edit & {durationScopes?:DurationMemberScopes} }>();
     const selected = new Map<string, Set<string>>();
     for (const [member, id] of edit.noteIds.entries()) {
       const node = projection.resolve(id);
@@ -371,18 +334,20 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly P
       seen.add(node.sustainId); selected.set(visit, seen);
       claimSustain(node, node.sustainId, 'used');
       const key = JSON.stringify([node.sourceId, node.sustainId]), previous = durationClaims.get(key);
+      const scope=layout?.partSelections && nativeScope(node);
       let operation: RoutedEdit, durationNote: string;
       if (previous && previous.occurrence !== visit) {
         if (previous.operation.edit.type !== 'set-duration' || !isDeepStrictEqual(previous.operation.edit.duration, edit.duration)) conflict();
         operation = previous.operation;
         durationNote = previous.durationNote;
+        if (scope) previous.scopes!.add(scope);
       } else {
         const batch = batchFor(node.sourceId);
         let group = groups.get(node.sourceId);
         if (!group) {
           const refs = addresses[order]!.refs.filter(ref => ref.sourceId === node.sourceId);
           batch.before(edit,refs,visit);
-          group = { edit: { ...edit, noteIds: [] }, views: [] };
+          group = { edit: { type:'set-duration', duration:edit.duration, noteIds:[], ...(scope && {durationScopes:new Map()}) }, views: [] };
           groups.set(node.sourceId, group); batch.operations.push(group);
         }
         const member = batch.source?.noteMember(node);
@@ -390,7 +355,9 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly P
         durationNote = member?.id ?? node.localId;
         if (previous?.operation !== group) group.edit.noteIds.push(durationNote);
         operation = group;
-        durationClaims.set(key, { occurrence: visit, operation, durationNote });
+        const scopes=scope && aliasLayoutScopes(scope);
+        if (scopes) group.edit.durationScopes!.set(durationNote,scopes);
+        durationClaims.set(key, { occurrence: visit, operation, durationNote, ...(scopes && {scopes}) });
       }
       operation.views.push({ occurrence: node.occurrenceId, order, member, durationNote, ...(node.fragmentId ? {fragments:[node.fragmentId]} : {}), ...(node.traversal === undefined ? {} : { traversal:node.traversal }) });
     }
@@ -486,7 +453,7 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly P
   }
   const entries = new Map<string, { visit: string; start: Fraction; end: Fraction; sustains: ReadonlySet<string>; placement: 'empty' | 'overwrite'; staff: number; value: unknown }[]>();
   const insertCounts = new Map<string, number>();
-  const aliases = new Map<string, { visits: Set<string>; value: unknown; operation: RoutedEdit; chordSpelling?: readonly (string | number)[] }>();
+  const aliases = new Map<string, { visits: Set<string>; value: unknown; operation: RoutedEdit; scopes?:ReturnType<typeof aliasLayoutScopes>; chordSpelling?: readonly (string | number)[] }>();
   function route(edit: ScoreEdit, order: number, {routed,refs,bindMembers,entrySpan}: ProjectEditAddress) {
     for (const node of refs) {
       if (node.sustainId) claimSustain(node, node.sustainId, edit.type === 'delete-note' ? 'deleted' : 'used');
@@ -533,6 +500,10 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly P
       }
     }
     const { document: sourceDocument, index: nativeIndex } = source?.readNotation() ?? projection.sourceNativeIndex(primary.sourceId);
+    // Only native notation participates in field claims and equality across visits.
+    const {layoutScope:requestedScope,...notation}=command as LayoutRoutedEdit;
+    const scope=requestedScope && nativeScope(primary);
+    command=notation;
     const originalCommand = command;
     const positioned = source?.position(command);
     if (positioned) command = positioned.edit;
@@ -650,11 +621,12 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly P
     const prior = aliases.get(key);
     if (prior && (prior.visits.size > 1 || !prior.visits.has(visit)) && (!fields && declarationKey === undefined || isDeepStrictEqual(value, prior.value))) {
       if (!isDeepStrictEqual(value, prior.value)) conflict();
+      if (scope) prior.scopes?.add(scope);
       if (chordSpelling) {
         if (prior.chordSpelling && !isDeepStrictEqual(chordSpelling, prior.chordSpelling)) conflict();
         if (!prior.chordSpelling) {
           prior.chordSpelling = chordSpelling;
-          if (!prior.operation.executed) prior.operation.edit = command;
+          if (!prior.operation.executed) prior.operation.edit = {...command,...(prior.scopes && {layoutScope:prior.scopes})};
         }
       }
       const previous = prior.operation.edit;
@@ -668,10 +640,10 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly P
         source.applyChordAlias(prior.operation.feedback!.selection, command, primary);
       }
       if (!prior.operation.executed && previous.type === 'set-tab' && command.type === 'set-tab' && nativeNote?.tuning?.[command.string - 1] !== undefined &&
-          nativeIndex.notes.get(previous.noteId)?.tuning?.[previous.string - 1] === undefined) prior.operation.edit = command;
+          nativeIndex.notes.get(previous.noteId)?.tuning?.[previous.string - 1] === undefined) prior.operation.edit = {...command,...(prior.scopes && {layoutScope:prior.scopes})};
       prior.visits.add(visit);
       if (prior.operation.executed && command.type === 'set-tab') {
-        operations.push({edit: command, views: [view]});
+        operations.push({edit: {...command,...(scope && {layoutScope:scope})}, views: [view]});
       } else {
         prior.operation.views.push(view);
         if (prior.operation.feedback) acceptProjectFeedback(projection, primary.sourceId, prior.operation, prior.operation.feedback);
@@ -679,8 +651,10 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly P
       return;
     }
     const string = hints.get(order);
-    const operation = { edit: string !== undefined ? {...command,requestedTabString:string} : withHarmonySpelling(command,primary,visit), views: [view] };
-    aliases.set(key, { visits: new Set([visit]), value, operation, ...(chordSpelling ? { chordSpelling } : {}) });
+    const scopes=scope && aliasLayoutScopes(scope);
+    const nativeEdit=string!==undefined ? {...command,requestedTabString:string} : withHarmonySpelling(command,primary,visit);
+    const operation={edit:scopes ? {...nativeEdit,layoutScope:scopes} : nativeEdit,views:[view]};
+    aliases.set(key, { visits: new Set([visit]), value, operation, ...(scopes && {scopes}), ...(chordSpelling ? { chordSpelling } : {}) });
     operations.push(operation);
     batch.after(command,refs.map(ref => ref.sustainId ?? ref.localId));
   }

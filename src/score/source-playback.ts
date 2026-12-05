@@ -1,3 +1,4 @@
+import { selectedPlaybackSpans } from './layout-selection-playback.js';
 import { Buffer } from 'node:buffer';
 import Fraction from 'fraction.js';
 import type { MidiEvent } from 'midi-file';
@@ -124,7 +125,7 @@ export function recordedVisitPlays(visit: ReturnType<ReturnType<typeof sourceNot
 }
 
 /** Resolve a bound source note against the same traversal and expression as its emitted endpoints. */
-export function sourceNoteProjector(xml: Omit<SourcePlaybackContext,'bindings'>, selectedParts?: ReadonlySet<string>) {
+export function sourceNoteProjector(xml: Omit<SourcePlaybackContext,'bindings'> & {hiddenByLayout?:ReadonlySet<string>}, selectedParts?: ReadonlySet<string>) {
   const expressions = new Map(xml.expressions.map(value => [JSON.stringify([value.note.view.id, value.traversal]), value]));
   const identity = xml.runs.length === 1 && xml.runs[0]!.start.equals(0) && xml.runs[0]!.end.equals(xml.clock.scoreEnd) && xml.itinerary.terminal.reason === 'end';
   return (binding: PlaybackBinding | undefined, sourceStart: Fraction, sourceEnd: Fraction, traversal: number) => {
@@ -134,11 +135,12 @@ export function sourceNoteProjector(xml: Omit<SourcePlaybackContext,'bindings'>,
     const end = !final && sourceEnd.compare(run.end) > 0 ? run.end : sourceEnd;
     if (end.compare(start) <= 0) return;
     if (binding?.alternate || binding?.cue) return;
-    const active = (binding?.notes ?? []).flatMap(note => {
+    const members = (binding?.notes ?? []).map(note => {
       const point = sourcePosition(xml, note);
-      return xml.itinerary.applies(notePlaybackPasses(note, selectedParts),point,playbackContext(run,point))
-        ? [{note, at:point.at, expression:expressions.get(JSON.stringify([note.view.id,traversal]))}] : [];
+      return {note, at:point.at, plays:xml.itinerary.applies(notePlaybackPasses(note, selectedParts),point,playbackContext(run,point)),
+        expression:expressions.get(JSON.stringify([note.view.id,traversal]))};
     });
+    const active = members.filter(member=>member.plays);
     if (binding?.notes.length && !active.length) return;
     const attack = attackAt(active, start);
     const applicable = active.filter(entry => entry.expression !== undefined).sort((a,b) => a.at.compare(b.at));
@@ -148,7 +150,12 @@ export function sourceNoteProjector(xml: Omit<SourcePlaybackContext,'bindings'>,
     const releaseNoteId = last >= 0 && !applicable[last - 1]?.at.equals(applicable[last]!.at) ? terminal?.note.view.id : undefined;
     const on = xml.mapTime(run.cursor.add(start.sub(run.start))).add(expression?.startOffset ?? 0);
     const off = xml.mapTime(run.cursor.add(end.sub(run.start)), true).add(terminal?.endOffset ?? 0);
-    return {start, end, on, off, complete: start.equals(sourceStart) && end.equals(sourceEnd) && active.length === (binding?.notes.length ?? 0), attackNote:attack.value?.note, attackNoteId:attack.id, velocity:expression?.velocity, channel:expression?.channel, release:terminal?.release, releaseNoteId};
+    const hidden = xml.hiddenByLayout;
+    const clippedSpans = hidden?.size && members.some(({note})=>hidden.has(note.view.id))
+      ? selectedPlaybackSpans({start:on,end:off},members.sort((a,b)=>a.at.compare(b.at)).map(({note,at,plays})=>({
+          at:xml.mapTime(run.cursor.add(at.sub(run.start))), visible:plays && !hidden.has(note.view.id),
+        }))) : undefined;
+    return {start, end, on, off, clippedSpans, complete: start.equals(sourceStart) && end.equals(sourceEnd) && active.length === (binding?.notes.length ?? 0), attackNote:attack.value?.note, attackNoteId:attack.id, velocity:expression?.velocity, channel:expression?.channel, release:terminal?.release, releaseNoteId};
   };
 }
 
@@ -224,7 +231,15 @@ export function* sourceTrackSteps(track: PlaybackTrack, xml: SourcePlaybackConte
       if (on.event.kind === 'channel' && velocity !== undefined) on.event = { ...on.event, data: [on.event.data[0]!, velocity] };
       if (off.event.kind === 'channel' && release !== undefined) off.event = { ...off.event, status: 0x80 | (off.event.status & 15), data: [off.event.data[0]!, release] };
       if (on.event.kind === 'channel' && on.event.data[1] === 0) continue;
-      result.events.push(on, off); result.notes.push({ ...note, ...playback, on, off, ...(readbackOrigins ? {recordedSpan:{start:note.on.at,end:note.off.at}} : {}), ...(visit.complete ? {} : {clipped:true as const}), releaseVelocity:release ?? note.releaseVelocity });
+      for (const span of visit.clippedSpans ?? [{start:on.at,end:off.at}]) {
+        const attack = span.start.equals(on.at) ? on : {...on,at:span.start,exact:false};
+        const releaseEvent = span.end.equals(off.at) ? off : {...off,at:span.end,exact:false};
+        result.events.push(attack, releaseEvent);
+        result.notes.push({ ...note, ...playback, on:attack, off:releaseEvent,
+          ...(readbackOrigins ? {recordedSpan:{start:note.on.at,end:note.off.at}} : {}),
+          ...(!visit.complete || attack!==on || releaseEvent!==off ? {clipped:true as const} : {}),
+          releaseVelocity:release ?? note.releaseVelocity });
+      }
     }
     for (const value of controls) {
       if (checkpoint()) yield;

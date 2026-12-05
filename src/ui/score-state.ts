@@ -94,15 +94,14 @@ export interface ScorePublishTracks {
   choices: Pick<ScorePublishSlotChoice, 'token' | 'trackIndex' | 'trackName'>[];
   saved?: { trackLabel: string; choiceToken?: string; clearToken: string };
 }
-export interface ScorePublicationView { sourceId?: string; layoutId?: string }
+export type ScorePublicationView = { sourceId?: string; layoutId?: string };
 export type ScorePublicationTrackForm = ScorePublicationView & { draftId: string; expectedRevision: number; partId: string };
-export type ScorePublicationInput = {
+export type ScorePublicationInput = ScorePublicationView & {
   draftId: string;
   expectedRevision: number;
-  sourceId?: string;
 } & (
   | { partIds: string[]; startBeat: number; syncTempo: boolean; destination?: never }
-  | { partIds: [string]; layoutId?: string; startBeat: number; syncTempo?: never; destination: { kind: 'arrangement-track' | 'take-lane'; token: string } }
+  | { partIds: [string]; startBeat: number; syncTempo?: never; destination: { kind: 'arrangement-track' | 'take-lane'; token: string } }
   | { partIds: [string]; destination: { kind: 'session'; token: string }; startBeat?: never; syncTempo?: never }
 );
 export type ScoreSetAction = import('../storage/score-live-project.js').ScoreSetAction;

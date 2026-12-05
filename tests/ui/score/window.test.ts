@@ -1018,7 +1018,7 @@ test('Live publication uses the visible part layout and the shared project revie
   h.field<HTMLInputElement>('publish-start-beat').value='16'; h.field<HTMLInputElement>('publish-tempo').click();
   h.button('Create MIDI tracks').click();
   const prepare=await h.next('live_publish_prepare');
-  assert.deepEqual(prepare.params,{draftId:'first',expectedRevision:1,partIds:['B'],startBeat:16,syncTempo:true});
+  assert.deepEqual(prepare.params,{draftId:'first',expectedRevision:1,layoutId:'cello',partIds:['B'],startBeat:16,syncTempo:true});
   const review=h.state({...state,sequence:state.sequence+1,live:{...live,status:'review',preview:{purpose:'publish',token:'publish-review',revision:1,previews:[],actions:[{type:'create_midi_track',name:'Cello',ref:'cello'},{type:'create_midi_clip',trackRef:'cello',name:'Duo',startBeat:16,durationBeats:8,notes:[]}]}}});
   h.reply(prepare,review);
   await wait(()=>!h.button('Apply to Live').disabled && !h.button('Apply to Live').closest('[hidden]'));
@@ -1104,7 +1104,7 @@ test('Session publication selects one part and the precise empty slot for shared
   h.button('Create Session Clip').click();
   const prepare = await h.next('live_publish_prepare');
   assert.deepEqual(prepare.params, {
-    draftId: 'first', expectedRevision: 0, partIds: ['P2'],
+    draftId: 'first', expectedRevision: 0, layoutId: 'full-score', partIds: ['P2'],
     destination: { kind: 'session', token: 'second-slot' },
   });
 

@@ -73,10 +73,10 @@ test('Arrangement publication and linked edits resolve only selected visible or 
   const visibleParts = inspectScoreDocument(h.window.snapshot().workspace.document).parts;
   const before = (await readScoreDraft(h.dir, h.session.id, h.params().draftId)).document;
 
-  await assert.rejects(h.call('live_publish_prepare', {partIds: visibleParts.slice(0, 2).map(part => part.id), startBeat: 8, syncTempo: false}), /explicit note playback techniques/);
+  await assert.rejects(h.call('live_publish_prepare', {layoutId: 'full-score', partIds: visibleParts.slice(0, 2).map(part => part.id), startBeat: 8, syncTempo: false}), /explicit note playback techniques/);
   assert.equal(h.created.length, 0);
 
-  await h.call('live_publish_prepare', {partIds: [visibleParts[0]!.id], startBeat: 8, syncTempo: true});
+  await h.call('live_publish_prepare', {layoutId: 'full-score', partIds: [visibleParts[0]!.id], startBeat: 8, syncTempo: true});
   await h.confirm();
   await h.call('live_publish_prepare', {sourceId, partIds: ['P1'], startBeat: 16, syncTempo: false});
   await h.confirm();
@@ -110,7 +110,7 @@ test('Arrangement publication reserves the written staff rest tail when only a r
     {type: 'add-part', partId: 'P2', name: 'Written', presetId: 'treble-staff', referencePartId: 'P1', referenceStaff: 1 },
     insert('P2', '0', 'G'),
   ]});
-  const preview = (await h.call('live_publish_prepare', {partIds: ['P1'], startBeat: 16, syncTempo: false})).live!.preview!;
+  const preview = (await h.call('live_publish_prepare', {layoutId: 'full-score', partIds: ['P1'], startBeat: 16, syncTempo: false})).live!.preview!;
   const creation = preview.actions!.find(action => action.type === 'create_midi_clip');
   assert.equal(creation?.durationBeats, 4);
   await h.confirm();
@@ -180,7 +180,7 @@ for (const [backing, nativeParts, publishedEnd, projectEnd] of [
         assert.deepEqual(selected.notes, full.notes.filter(note => note.partId === id));
       }
     }
-    const preview = (await h.call('live_publish_prepare', {partIds: ['P1'], startBeat: 16, syncTempo: false})).live!.preview!;
+    const preview = (await h.call('live_publish_prepare', {layoutId: 'full-score', partIds: ['P1'], startBeat: 16, syncTempo: false})).live!.preview!;
     assert.equal(preview.actions!.find(action => action.type === 'create_midi_clip')?.durationBeats, publishedEnd);
     await h.confirm();
     assert.equal(h.created[0]!.clip!.duration, publishedEnd);
@@ -209,14 +209,14 @@ test('lost Clip handles remain unresolved across reopen and reject another publi
   const reopened=await createScoreWindowState({...h.options,source:{kind:'draft' as const,id:h.params().draftId}});t.after(()=>reopened.close());
   assert.equal(reopened.snapshot().live?.status,'unconfirmed');
   await assert.rejects(reopened.trustedOperate('live_recheck',{draftId:h.params().draftId}));
-  await assert.rejects(reopened.trustedOperate('live_publish_prepare',{...h.params(),partIds:['P1'],startBeat:16,syncTempo:false}));assert.equal(h.created.length,1);
+  await assert.rejects(reopened.trustedOperate('live_publish_prepare',{...h.params(), layoutId: 'full-score', partIds:['P1'],startBeat:16,syncTempo:false}));assert.equal(h.created.length,1);
 });
 
 test('publishing a captured leaf keeps its original Clip target alongside the new projection',async t=>{
   const h=await fixture(t);h.songData.tracks.push(h.track);
   Object.defineProperties(h.track,Object.fromEntries(Object.entries({groupTrack:null,mute:false,solo:false,mutedViaSolo:false,arm:false,devices:[]}).map(([key,value])=>[key,{value}])));
   h.clipData.notes=[{pitch:60,startTime:0,duration:4}];Object.assign(h.clipData,{startMarker:0,endMarker:4,loopStart:0,loopEnd:4,duration:4});
-  await h.window.openClip(h.clip);await h.call('live_publish_prepare',{partIds:['P1'],startBeat:24,syncTempo:false});await h.confirm();
+  await h.window.openClip(h.clip);await h.call('live_publish_prepare',{layoutId: 'full-score', partIds:['P1'],startBeat:24,syncTempo:false});await h.confirm();
   const targets=(await h.ledger())!.targets;assert.equal(targets.length,2);assert.equal(targets.filter(t=>t.projection==='notes').length,1);
   assert.equal(targets.find(t=>t.projection!=='notes')!.baseline.identity.clip,String(h.clip.handle.id));
 });
@@ -254,7 +254,7 @@ for(const change of ['scope','set','disconnect'] as const)test(`queued publicati
 test('project owner lanes and selected source parts share the owner history with independent target identities',async t=>{
   const h=await fixture(t);await h.window.importFile('Second.musicxml',Buffer.from(xml),h.params());
   const ownerPart=inspectScoreDocument(h.window.snapshot().workspace.document).parts[0]!.id;
-  await h.call('live_publish_prepare',{partIds:[ownerPart],startBeat:8,syncTempo:false});await h.confirm();
+  await h.call('live_publish_prepare',{layoutId: 'full-score', partIds:[ownerPart],startBeat:8,syncTempo:false});await h.confirm();
   const sourceId=h.window.snapshot().workspace.sources![1]!.id;
   await h.call('live_publish_prepare',{sourceId,partIds:['P1','P2'],startBeat:16,syncTempo:false});await h.confirm();
   const targets=(await h.ledger())!.targets;assert.equal(targets.length,3);assert.equal(targets[0]!.sourceId,undefined);
@@ -326,7 +326,7 @@ test('a partial republish replaces only the verified part and keeps other active
   const active=h.window.snapshot().live!.sources!;assert.equal(active.length,2);
   assert.equal(active.some(t=>t.targetId===old[0]!.targetId),false);assert.equal(active.some(t=>t.targetId===old[1]!.targetId),true);
   assert.equal((await h.ledger())!.publicationReceipts!.at(-1)!.status,'partial');
-  await h.call('live_publish_prepare',{partIds:['P2'],startBeat:16,syncTempo:false});await h.confirm();await h.call('live_enable');
+  await h.call('live_publish_prepare',{layoutId: 'full-score', partIds:['P2'],startBeat:16,syncTempo:false});await h.confirm();await h.call('live_enable');
   assert.equal(h.window.snapshot().live?.status,'synced');assert.equal(h.window.snapshot().live?.sources?.length,2);
   assert.ok(h.window.snapshot().live?.sources?.every(t=>!old.some(o=>o.targetId===t.targetId)));
 });
@@ -345,8 +345,8 @@ test('republishing a leaf after project undo replaces its promoted source projec
 test('appending a Clip after whole-project republication uses the active output origin for document, ledger and locators',async t=>{
   const h=await fixture(t);await h.window.importFile('Second.musicxml',Buffer.from(xml),h.params());
   const ownerPart=inspectScoreDocument(h.window.snapshot().workspace.document).parts[0]!.id;
-  await h.call('live_publish_prepare',{partIds:[ownerPart],startBeat:8,syncTempo:false});await h.confirm();
-  await h.call('live_publish_prepare',{partIds:[ownerPart],startBeat:16,syncTempo:false});await h.confirm();
+  await h.call('live_publish_prepare',{layoutId: 'full-score', partIds:[ownerPart],startBeat:8,syncTempo:false});await h.confirm();
+  await h.call('live_publish_prepare',{layoutId: 'full-score', partIds:[ownerPart],startBeat:16,syncTempo:false});await h.confirm();
   h.songData.tracks.push(h.track);Object.defineProperties(h.track,Object.fromEntries(Object.entries({groupTrack:null,mute:false,solo:false,mutedViaSolo:false,arm:false,devices:[]}).map(([key,value])=>[key,{value}])));
   Object.assign(h.clipData,{notes:[{pitch:60,startTime:0,duration:4}],startTime:32,endTime:36,startMarker:0,endMarker:4,loopStart:0,loopEnd:4,duration:4,looping:false});
   const token=(await h.window.trustedOperate('live_list',{})).liveClips!.find(c=>c.trackName==='Lead')!.token;await h.call('live_append',{token});
@@ -367,7 +367,7 @@ test('whole-project publication keeps the displayed zero after captured material
   const token=(await h.window.trustedOperate('live_list',{})).liveClips!.find(c=>c.name==='Early')!.token;await h.call('live_append',{token});
   assert.equal(h.window.snapshot().live?.canImportLocators,true);
   const part=inspectScoreDocument(h.window.snapshot().workspace.document).parts[0]!.id;
-  await h.call('live_publish_prepare',{partIds:[part],startBeat:16,syncTempo:false});await h.confirm();
+  await h.call('live_publish_prepare',{layoutId: 'full-score', partIds:[part],startBeat:16,syncTempo:false});await h.confirm();
   const target=(await h.ledger())!.targets.find(t=>t.projection==='notes')!;assert.equal(target.projectBeat,-4);
   assert.equal(h.window.snapshot().live?.sources?.find(t=>t.targetId===target.targetId)!.projectBeat,0);assert.equal(h.window.snapshot().live?.canImportLocators,true);
   h.song.cuePoints.push(h.object(CuePoint.prototype,{handle:{id:999n},time:20,name:'Start'}));await h.call('live_import_locators');
@@ -379,7 +379,7 @@ test('whole-project publication keeps the displayed zero after captured material
 test('project output stays with its project across leaf undo, leaf publication and a different promotion',async t=>{
   const h=await fixture(t);await h.window.importFile('Second.musicxml',Buffer.from(xml),h.params());
   const part=inspectScoreDocument(h.window.snapshot().workspace.document).parts[0]!.id;
-  await h.call('live_publish_prepare',{partIds:[part],startBeat:16,syncTempo:false});await h.confirm();const whole=(await h.ledger())!.targets[0]!,oldNotes=h.created[0]!.notes.map(n=>({...n}));
+  await h.call('live_publish_prepare',{layoutId: 'full-score', partIds:[part],startBeat:16,syncTempo:false});await h.confirm();const whole=(await h.ledger())!.targets[0]!,oldNotes=h.created[0]!.notes.map(n=>({...n}));
   await h.call('history',{direction:'undo'});await h.prepare();await h.confirm();
   const canonical=(await h.ledger())!.leafSourceId;assert.ok(canonical);assert.deepEqual(h.window.snapshot().live?.sources?.map(t=>t.sourceId),[canonical,canonical]);
   await h.call('live_enable');await h.call('edit',{edits:[{type:'set-pitch',noteId:'note-P1',pitch:{step:'D',octave:4}}]});await waitForScore(()=>h.window.snapshot().live?.status==='synced');
@@ -395,7 +395,7 @@ test('project output stays with its project across leaf undo, leaf publication a
 const unisonXml='<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes><note id="a" dynamics="60"><pitch><step>C</step><octave>4</octave></pitch><duration>8</duration><voice>1</voice><type>half</type></note><backup><duration>8</duration></backup><note id="b" dynamics="90"><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><voice>2</voice><type>quarter</type></note><note id="c"><pitch><step>C</step><octave>4</octave></pitch><duration>8</duration><voice>2</voice><type>half</type></note></measure></part></score-partwise>';
 async function unisonFixture(t:test.TestContext) {
   const h=await fixture(t);await h.window.importFile('Unisons.musicxml',Buffer.from(unisonXml));
-  const publish=()=>h.call('live_publish_prepare',{partIds:['P1'],startBeat:16,syncTempo:false});
+  const publish=()=>h.call('live_publish_prepare',{layoutId: 'full-score', partIds:['P1'],startBeat:16,syncTempo:false});
   return {...h,publish};
 }
 const music=(notes:readonly NoteDescription[])=>notes.map(n=>[n.pitch,n.startTime,n.duration,n.velocity,n.releaseVelocity]).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
@@ -447,7 +447,7 @@ test('a complete part commits independently while a partial multi-lane part reta
   const h=await fixture(t);
   const two=unisonXml.replace('</part-list>','<score-part id="P2"><part-name>Bass</part-name></score-part></part-list>').replace('</score-partwise>','<part id="P2"><measure number="1"><attributes><divisions>1</divisions></attributes><note id="bass"><pitch><step>G</step><octave>3</octave></pitch><duration>4</duration><type>whole</type></note></measure></part></score-partwise>');
   await h.window.importFile('Two parts.musicxml',Buffer.from(two));
-  const publish=()=>h.call('live_publish_prepare',{partIds:['P2','P1'],startBeat:16,syncTempo:false});await publish();await h.confirm();
+  const publish=()=>h.call('live_publish_prepare',{layoutId: 'full-score', partIds:['P2','P1'],startBeat:16,syncTempo:false});await publish();await h.confirm();
   const before=(await h.ledger())!.targets;h.failOutput(4);await publish();await assert.rejects(h.confirm());h.failOutput(undefined);
   await h.window.trustedOperate('live_recheck',{draftId:h.params().draftId});
   const active=h.window.snapshot().live!.sources!;assert.equal(active.length,3);
@@ -458,7 +458,7 @@ test('a complete part commits independently while a partial multi-lane part reta
 
 test('a rest-only part retains one empty primary output lane',async t=>{
   const h=await fixture(t);const rest='<score-partwise><part-list><score-part id="P1"><part-name>Rest</part-name></score-part></part-list><part id="P1"><measure><attributes><divisions>1</divisions></attributes><note><rest/><duration>4</duration><type>whole</type></note></measure></part></score-partwise>';
-  await h.window.importFile('Rest.musicxml',Buffer.from(rest));await h.call('live_publish_prepare',{partIds:['P1'],startBeat:16,syncTempo:false});await h.confirm();
+  await h.window.importFile('Rest.musicxml',Buffer.from(rest));await h.call('live_publish_prepare',{layoutId: 'full-score', partIds:['P1'],startBeat:16,syncTempo:false});await h.confirm();
   assert.equal(h.created.length,1);assert.deepEqual(h.created[0]!.notes,[]);await h.call('live_enable');assert.equal(h.window.snapshot().live?.status,'synced');
 });
 
@@ -474,7 +474,7 @@ test('a new bass output keeps its notes through undoing the new part and restori
   assert.equal(h.window.snapshot().live?.preview, undefined);
   assert.equal(h.created.length, 0);
   await h.call('edit', {edits: bass('Bass')});
-  await h.call('live_publish_prepare', {partIds: ['Bass'], startBeat: 16, syncTempo: false});
+  await h.call('live_publish_prepare', {layoutId: 'full-score', partIds: ['Bass'], startBeat: 16, syncTempo: false});
   await h.confirm();
   const notes = h.created[0]!.notes;
   assert.deepEqual([...new Set(notes.map(n => n.pitch))], [35]);
@@ -489,7 +489,7 @@ test('a new bass output keeps its notes through undoing the new part and restori
 
 test('reopened draft protects a published native part even when that part is absent from the current score', async t => {
   const h = await fixture(t);
-  await h.call('live_publish_prepare', {partIds: ['P1'], startBeat: 16, syncTempo: false}); await h.confirm();
+  await h.call('live_publish_prepare', {layoutId: 'full-score', partIds: ['P1'], startBeat: 16, syncTempo: false}); await h.confirm();
   await h.call('edit', {edits: [{type: 'delete-part', partId: 'P1'}]});
   const params = h.params(), ledger = await h.ledger(), notes = h.created[0]!.notes;
   await h.window.close();
@@ -516,7 +516,7 @@ test('a project output on a second arrangement lane reserves only its native sou
   await h.call('edit', {edits: [{type: 'place-occurrence', sourceId: first!.id, at: '0'}]});
   const visible = inspectScoreDocument(h.window.snapshot().workspace.document);
   const part = visible.parts.filter(p => p.name === 'Piano').at(-1)!;
-  await h.call('live_publish_prepare', {partIds: [part.id], startBeat: 16, syncTempo: false}); await h.confirm();
+  await h.call('live_publish_prepare', {layoutId: 'full-score', partIds: [part.id], startBeat: 16, syncTempo: false}); await h.confirm();
   await h.call('edit', {sourceId: first!.id, edits: [deleteP1]});
   await h.call('edit', {sourceId: second!.id, edits: [deleteP1]});
   const params = h.params();
@@ -532,10 +532,10 @@ test('a project output on a second arrangement lane reserves only its native sou
 
 test('undoing promotion retains the original project output address when the leaf will reuse its first lane', async t => {
   const h = await fixture(t);
-  await h.call('live_publish_prepare', {partIds: ['P2'], startBeat: 16, syncTempo: false}); await h.confirm();
+  await h.call('live_publish_prepare', {layoutId: 'full-score', partIds: ['P2'], startBeat: 16, syncTempo: false}); await h.confirm();
   await h.window.importFile('Other.musicxml', Buffer.from(xml), h.params());
   const firstPart = inspectScoreDocument(h.window.snapshot().workspace.document).parts[0]!;
-  await h.call('live_publish_prepare', {partIds: [firstPart.id], startBeat: 24, syncTempo: false}); await h.confirm();
+  await h.call('live_publish_prepare', {layoutId: 'full-score', partIds: [firstPart.id], startBeat: 24, syncTempo: false}); await h.confirm();
   await h.call('history', {direction: 'undo'});
   await h.call('edit', {edits: [deleteP1]});
   const params = h.params();
@@ -549,7 +549,7 @@ test('undoing promotion retains the original project output address when the lea
 
 test('a target arriving between preparation and draft CAS prevents creation from entering the history or Live queue', async t => {
   const h = await fixture(t);
-  await h.call('live_publish_prepare', {partIds: ['P1'], startBeat: 16, syncTempo: false}); await h.confirm();
+  await h.call('live_publish_prepare', {layoutId: 'full-score', partIds: ['P1'], startBeat: 16, syncTempo: false}); await h.confirm();
   const target = (await h.ledger())!.targets[0]!;
   await h.call('edit', {edits: [deleteP1]});
   const params = h.params();
@@ -582,7 +582,7 @@ test('a target arriving between preparation and draft CAS prevents creation from
 
 test('an unresolved publication reserves its exact native address independently of retired output receipts', async t => {
   const h = await fixture(t);
-  await h.call('live_publish_prepare', {partIds: ['P1'], startBeat: 16, syncTempo: false}); await h.confirm();
+  await h.call('live_publish_prepare', {layoutId: 'full-score', partIds: ['P1'], startBeat: 16, syncTempo: false}); await h.confirm();
   await h.call('edit', {edits: [deleteP1]});
   const params = h.params();
   await withProjectClipLedger(h.dir, h.session.id, params.draftId, {projectKey: 'score'}, async (ledger, _head, _tx, persist) => {
@@ -613,7 +613,7 @@ for (const destination of ['Live', 'artifact'] as const) test(`publishing to ${d
   const pitch = () => inspectScoreDocument(h.window.snapshot().workspace.document).notes.find(note => note.id === 'note-P1')!.midiPitch;
   assert.equal(pitch(), 60); assert.equal(h.window.snapshot().saveState, 'unsaved');
   const publish = (input: typeof old) => destination === 'Live'
-    ? h.window.trustedOperate('live_publish_prepare', {...input, partIds: ['P1'], startBeat: 24, syncTempo: false})
+    ? h.window.trustedOperate('live_publish_prepare', {...input, layoutId: 'full-score', partIds: ['P1'], startBeat: 24, syncTempo: false})
     : h.window.operate('publish', input);
   await assert.rejects(publish(old), error => error instanceof ScoreError && error.code === 'revision-conflict');
   assert.equal(h.params().expectedRevision, 1); assert.equal(pitch(), 64);
@@ -635,7 +635,7 @@ for (const destination of ['Live', 'artifact'] as const) test(`publishing to ${d
 test('a stale Live publication leaves the original linked revisions queued in order', async t => {
   const h = await fixture(t);
   await updateSession(h.dir, h.session.id, {approvalMode: 'everything'});
-  await h.call('live_publish_prepare', {partIds: ['P1'], startBeat: 8, syncTempo: false});
+  await h.call('live_publish_prepare', {layoutId: 'full-score', partIds: ['P1'], startBeat: 8, syncTempo: false});
   await h.call('live_enable');
   const key = sessionMutationFenceKey(h.dir, h.session.id);
   const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
@@ -647,7 +647,7 @@ test('a stale Live publication leaves the original linked revisions queued in or
       {type: 'add-part', partId: 'bass', name: 'Bass', presetId: 'bass-staff', referencePartId: 'P2', referenceStaff: 1 },
       {type: 'set-pitch', noteId: 'note-P1', pitch: {step: 'E', octave: 4}},
     ]})); restore();
-    await assert.rejects(h.window.trustedOperate('live_publish_prepare', {...previous, partIds: ['P1'], startBeat: 24, syncTempo: false}),
+    await assert.rejects(h.window.trustedOperate('live_publish_prepare', {...previous, layoutId: 'full-score', partIds: ['P1'], startBeat: 24, syncTempo: false}),
       error => error instanceof ScoreError && error.code === 'revision-conflict');
     assert.equal(h.window.snapshot().live?.linked, true);
     assert.equal(h.created.length, 1); assert.deepEqual(h.created[0]!.notes.map(n => n.pitch), [60, 60]);
@@ -662,7 +662,7 @@ test('a stale Live publication leaves the original linked revisions queued in or
 test('a published part keeps its silent tail and linked identity beside an independently created Arrangement Clip', async t => {
   const score = unrelatedTechnique.replace('<duration>4</duration><type>whole</type>', '<duration>1</duration><type>quarter</type>');
   const h = await fixture(t, score);
-  await h.call('live_publish_prepare', {partIds: ['P1'], startBeat: 16, syncTempo: false});
+  await h.call('live_publish_prepare', {layoutId: 'full-score', partIds: ['P1'], startBeat: 16, syncTempo: false});
   await h.confirm();
   const {track, clip} = h.created[0]!;
   assert.ok(clip);
@@ -718,7 +718,7 @@ test('publishing and editing a linked part ignore an unreadable local dynamic in
   const score = xml.replaceAll(/<barline\b[^>]*>[\s\S]*?<\/barline>/gu, '')
     .replace('<note id="note-P2">', '<sound dynamics="unknown"/><note id="note-P2">');
   const h = await fixture(t, score);
-  const prepare = (partIds: string[]) => h.call('live_publish_prepare', {partIds, startBeat: 16, syncTempo: false});
+  const prepare = (partIds: string[]) => h.call('live_publish_prepare', {layoutId: 'full-score', partIds, startBeat: 16, syncTempo: false});
   for (const parts of [['P2'], ['P1', 'P2']]) await assert.rejects(prepare(parts), /requires a finite dynamic/);
   assert.equal(h.created.length, 0);
 

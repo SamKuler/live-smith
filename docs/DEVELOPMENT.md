@@ -195,15 +195,23 @@ await editor.saveVersion(state.workspace.document.revision);
 
 多来源工程的 `state.workspace.sources` 列出各来源的 `id` 和标题。用 `editor.getSourceView(sourceId, expectedRevision)` 读取该来源的谱面 XML，再把其中的音符或标注 ID 传给 `editor.edit(edits, expectedRevision, sourceId)`。修订号取自 `state.workspace.document.revision`。一次撤销作用于整个工程，各个挂载窗口可以查看不同的来源。
 
-`editor.getView(expectedRevision, { sourceId, layoutId, pitchView })` 可显式读取总谱、命名分谱或来源的音高表示；`sourceId` 与 `layoutId` 互斥，二者都省略时读取总谱。`pitchView` 为 `written` 或 `concert`。返回文档的 `pitchView` 表示该 XML 中音高值的解释方式；用 `editor.edit(edits, expectedRevision, sourceId, view.pitchView)` 提交基于该视图的编辑。省略选项时，叶谱和来源采用原生表示，工程总谱与命名分谱优先采用书写表示；按当前可见范围受标准记谱限制时返回可表达的实音。默认编辑采用同一解析结果，显式模式按所指定的表示解释。查询结果只交给调用方，各组件的查看模式独立。
+`editor.getView(expectedRevision, { sourceId, layoutId, pitchView })` 可显式读取总谱、命名分谱或来源的音高表示；`sourceId` 与 `layoutId` 互斥，二者都省略时读取总谱。`pitchView` 为 `written` 或 `concert`。返回文档的 `pitchView` 表示该 XML 中音高值的解释方式。用 `editor.edit(edits, expectedRevision, sourceId, view.pitchView, layoutId)` 提交编辑，沿用读取时的来源或布局。省略选项时，叶谱和来源采用原生表示，工程总谱与命名分谱优先采用书写表示；按当前可见范围受标准记谱限制时返回可表达的实音。默认编辑采用同一解析结果，显式模式按所指定的表示解释。查询结果只交给调用方，各组件的查看模式独立。
 
-在命名分谱上添加或重新挂接审阅备注时，将读取该分谱的 ID 作为第五个参数传给 `editor.edit(edits, expectedRevision, undefined, view.pitchView, layoutId)`。宿主按该布局核对目标。总谱编辑省略来源和布局参数。显式提供的布局 ID 须有效，并与来源参数互斥。
+在命名分谱上编辑音乐或审阅备注时，用分谱的显示谱表编号和可见 ID 构造命令，再调用 `editor.edit(edits, expectedRevision, undefined, view.pitchView, layoutId)`。总谱编辑省略来源和布局参数。
 
 `editor.getStaffTuning(position, expectedRevision, { sourceId, layoutId, pitchView })` 读取指定谱表拍位的调弦。`position` 包含 `partId`、零基 `measureIndex`、精确四分音符分数 `offset` 和一基 `staff`。结果包含实际 `documentRevision`、`pitchView`、显示 `position`、原生 `source.position`、弦数、各弦的裸弦音名、有效空弦音高与 `declaredHere`，以及变调夹值。弦号从谱面最上方的 `1` 开始；未知值为 `null`。该读取保持组件当前视图和草稿内容。
 
 调弦写入使用 `set-staff-tuning`，字段为 `position`、可选 `strings: [{ string, pitch }]` 和可选 `capo`。`pitch` 沿用 `WrittenPitch`，表示加变调夹前的实际空弦音；两种音高视图使用相同值。省略字段保留现状，`null` 撤去本拍局部声明，`capo: 0` 明确关闭变调夹。
 
-在工程总谱或命名分谱中就地编辑时，以查询返回的 `position` 构造命令，并调用 `editor.edit(edits, tuning.documentRevision, undefined, tuning.pitchView)`。直接编辑来源时，使用 `tuning.source.position`，并传入 `tuning.source.sourceId`。`layoutId` 仅筛选读取视图。聊天及 MCP 使用 `inspect_score_artifact` 的 `staff-tuning` 分页读取同一信息，并按相同的坐标规则调用 `save_score_artifact` 保存新版本。
+调弦命令的坐标与 `edit` 参数须来自同一视图。
+
+| 编辑视图 | 命令的 `position` | 提交调用 |
+| --- | --- | --- |
+| 总谱 | `tuning.position` | `editor.edit(edits, tuning.documentRevision, undefined, tuning.pitchView)` |
+| 命名分谱 | `tuning.position` | `editor.edit(edits, tuning.documentRevision, undefined, tuning.pitchView, layoutId)` |
+| 工程原生来源 | `tuning.source.position` | `editor.edit(edits, tuning.documentRevision, tuning.source.sourceId, tuning.pitchView)` |
+
+聊天及 MCP 使用 `inspect_score_artifact` 的 `staff-tuning` 分页读取调弦，并按上述坐标规则调用 `save_score_artifact` 保存新版本。
 
 通过 `editor.edit` 提交 `{type:'set-note-playback', noteId, muted, probability, velocityDeviation}` 可编辑完整持续音的播放设置。至少填写一个字段，省略保持原值，`null` 清除该字段的作者覆盖并恢复录制值或默认值。静音为布尔值；概率范围 0–1，力度偏移范围 −127–127，两者允许有限小数。明确的 `false`、`1` 和 `0` 与继承分别保存。聊天及 MCP 的 `inspect_score_artifact` 在 notes 分页返回可确定的三个有效值；无法确定的字段为 `unavailable`。`save_score_artifact` 接受同一命令，并沿当前修订与来源作用域写入。
 
@@ -238,13 +246,17 @@ await editor.saveVersion(state.workspace.document.revision);
 `set-project-meter` 使用 `at`、`groups`、可选 `eventId` 与 `symbol`；零拍的 `pickup` 和后续位置的 `firstBarLength` 表示首个短小节长度，传 `null` 清除。`set-project-tempo` 使用 `at`、`bpm` 及可选 `ramp: {endAt,endBpm}`；省略 ramp 即普通速度点。`remove-project-timing` 使用 `eventId`。这些工程命令单独成批，在完整工程视图提交，可将独立文档升级为工程。模型以 `inspect_score_artifact` 的 `timing` 分页读取相同事件，组件从 `state.workspace.timing` 取得状态。
 
 工作区的 `layouts` 返回 `ScoreLayoutRead[]`，每项的 `layout` 是可原样回写的作者设置，`positions.breaks` 和 `positions.splitBefore` 分别与作者行一一对应。位置项中的 `measureIndex` 仅在当前可打印时存在，`positionLabel` 描述原位置。通过省略 `sourceId` 的独立批次提交 `set-layout`（完整 `ScoreLayoutInput`）或 `remove-layout`；修改页面或文字显隐时展开读取项的 `layout`，保持其他字段。命名分谱的 `partIds` 使用完整文档中的规范分部 ID，省略时包含所有分部。`full-score` 是保留的总谱 ID。命名分谱的 `hiddenWords` 条目使用普通文字的原生 `annotationId`，工程条目还包含该文字的 `sourceId`。通过 `section="annotations"` 读取叶谱或指定来源的原生 ID；编辑布局时，仅在引用条目内提供来源 ID。移除一条引用即可恢复该文字。模型通过 `inspect_score_artifact(section="layouts")` 列出设置，使用 `section="xml", layoutId` 分页取得同一版本的可移植 MusicXML。
+`ScoreLayoutInput.partSelections?: {partId:string;staves:{staff:number;voices?:string[]}[]}[]` 细化命名分谱中的可见音乐。`partIds` 仍选择分部；未列入 `partSelections` 的可见分部完整保留。`staff` 使用原生一基编号，`voices` 使用区分大小写的原生声部字符串；省略 `voices` 包含整行，明确选择可在部分时段为空。选择数组非空，各层身份唯一。总谱保持完整内容。工程的分部地址使用 lane 的显示 ID，来源视图继续使用原生地址。
+
+从分谱提交音符、拍位、标记、剪贴板和检查请求时传递同一 `layoutId`、修订号及音高视图。宿主将连续的显示谱表编号映射回原生行，再使用既有工程来源路由；返回光标映射到该分谱。`set-layout` 与 `remove-layout` 仍修改 owner 布局。只切换或保存选择不会修改音乐来源。完整文件保留筛选配置，独立分谱文件物化所选内容；MIDI 从来源演奏裁出相应连续段。
+
 `ScoreLayoutInput.multiMeasureRests: { splitBefore: [{ partId, measureIndex }] }` 启用当前布局的自动多小节休止；空数组使用自动分界，省略该设置沿用原谱的休止写法。新建或重新定位分界使用完整文档的规范分部 ID 与零基小节索引。已有行使用读取结果中的 `{target}` 保留作者位置；换行和分页条目另含 `kind`。宿主在当前修订内解析小节地址，持久化精确的原生或工程来源位置。保留引用须属于同一布局的同一集合。`positions` 是读取结果，不提交到 `set-layout`。界面、MusicXML/MXL、PDF 与 SVG 使用同一可打印投影，窗口临时展开状态独立于保存布局。
 `insert-event`、`set-duration`、`delete-events` 和剪贴板剪切、粘贴可携带 `insertion: { scope: "voice" | "part" | "score" }`。范围作用于单份来源。多来源工程通过 `sourceId` 提交这些操作。
 
 `export(format, expectedRevision, { signal, layoutId, pitchView }?)` 支持 `midi`、`musicxml`、`mxl`、`pdf`、`svg`，
-MusicXML、MXL、PDF、SVG 的 `layoutId` 选择已保存分谱，省略时导出总谱；`pitchView` 显式选择实音或书写表示，省略时使用该目标的默认表示。MIDI 使用完整演奏，只接受取消信号。方法返回 `saved`、`downloaded` 或 `cancelled`。导出在发起时固定草稿、修订、布局和模式；文件交给系统保存对话框后，以系统实际结果为准。
+所有格式都可用 `layoutId` 导出已保存的分谱，省略时导出总谱。MusicXML、MXL、PDF、SVG 可用 `pitchView` 选择实音或书写表示。MIDI 按布局的分部、谱表和声部从来源演奏中导出可见片段，可传入 `signal` 取消。方法返回 `saved`、`downloaded` 或 `cancelled`。导出在发起时固定草稿、修订、布局和模式；文件交给系统保存对话框后，以系统实际结果为准。
 
-模型和 MCP 的 `inspect_score_artifact` 可用 `sourceId`、`pitchView` 读取对应的 XML、音符及标注；响应报告实际模式。`save_score_artifact` 的修订请求使用同一 `sourceId`、`pitchView` 解释音高，省略时采用相同的基础默认。布局选择沿用便携 XML 出口的范围，实际写入仍由规范来源与既有事务授权。完整 MusicXML 与 MXL 重开时按文件的音高表示和当前投影核对正文及内嵌来源。
+模型和 MCP 的 `inspect_score_artifact` 可用 `layoutId` 读取命名分谱，用 `sourceId` 读取原生来源，两者均省略时读取总谱。`pitchView` 选择记谱音高表示。根据读取的音符或标注调用 `save_score_artifact` 修订时，将响应的 `documentRevision` 传给 `expectedRevision`，同时传入响应中的实际 `pitchView` 以及对应的 `layoutId` 或 `sourceId`。完整 MusicXML 与 MXL 重开时按文件的音高表示和当前投影核对正文及内嵌来源。
 `{ method, params }` 的 UTF-8 编码上限为 1 MiB，超限整批拒绝。
 
 `element` 是承载可信编辑界面的 iframe。调用方使用公开 handle 读取状态和提交操作，

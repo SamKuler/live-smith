@@ -39,6 +39,7 @@ export interface ScoreLayoutDiffValue {
   layout: null;
   name: string;
   'member-mode': 'all' | 'selected';
+  'part-selection': {part:ScoreLayoutDiffPart;staves:import('./types.js').ScoreLayoutPartSelection['staves']|null};
   member: { part: ScoreLayoutDiffPart; included: boolean | null };
   page: boolean;
   paper: ScorePageSettings['paper'] | null;

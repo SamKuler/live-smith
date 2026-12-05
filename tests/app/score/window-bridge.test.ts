@@ -270,8 +270,9 @@ test('a hidden out-of-range part leaves the selected layout readable, editable a
   }
 
   const noteId = notes(written.workspace.document)[0]!.id, edits = pitchEdit(noteId, 'E');
-  await assert.rejects(channel.call('edit', { ...query, pitchView: 'written', edits }));
-  const after = await channel.call('edit', { ...selected(opened), pitchView: 'written', edits });
+  const hiddenId = notes(base.workspace.document).find(note => note.id !== noteId)!.id;
+  await assert.rejects(channel.call('edit', { ...query, pitchView: 'written', edits: pitchEdit(hiddenId, 'E') }));
+  const after = await channel.call('edit', { ...query, pitchView: 'written', edits });
   assert.equal(after.workspace.document.pitchView, 'concert');
   assert.deepEqual(notes(after.workspace.document).map(note => note.midiPitch), [62, 12]);
   const checked = await channel.call('source_view', { ...selected(after), layoutId });

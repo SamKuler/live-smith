@@ -1,15 +1,12 @@
 import type { Element } from '@xmldom/xmldom';
 import type Fraction from 'fraction.js';
-import { uiMessage } from '../i18n/ui-message.js';
+import { projectPrimaryHarmonies, sameHarmonyContext, failHarmonyContext } from './layout-selection-harmony.js';
 import { notationPosition } from './annotation-time.js';
 import { contextAt, indexMusicXml, type IndexedScoreMeasure } from './index.js';
-import { transposeHarmony } from './layout-pitch.js';
-import { contextViewInterval, mapViewFifths, nativePitchView } from './layout-pitch-interval.js';
+import { nativePitchView } from './layout-pitch-interval.js';
 import { InheritedPartDeclarations } from './inherited-part-declarations.js';
 import type { ScoreStaffChange } from './staff-structure-types.js';
-import { NUMERAL_MODES } from './annotation-types.js';
-import { ScoreError } from './types.js';
-import { appendElement, child, childElements, childText } from './xml.js';
+import { appendElement, child, childElements } from './xml.js';
 
 type PitchContext = ReturnType<typeof contextAt>;
 interface PitchDeclaration {
@@ -22,22 +19,10 @@ interface PrimaryHarmony {
   element: Element; measure: number; at: Fraction; original: PitchContext; declarations: PitchDeclaration[];
 }
 
-/** An unscoped Roman numeral reads the first staff's traditional key unless it has its own. */
-function localizeNumeralKey(harmony: Element, context: PitchContext) {
-  const key = context.key;
-  if (!key || child(key,'key-step')) return;
-  const fifths = childText(key,'fifths'), mode = childText(key,'mode');
-  if (!fifths || !NUMERAL_MODES.some(m=>m===mode)) return;
-  for (const numeral of childElements(harmony,'numeral')) if (!child(numeral,'numeral-key')) {
-    const local = appendElement(numeral,'numeral-key');
-    appendElement(local,'numeral-fifths',fifths);
-    appendElement(local,'numeral-mode',mode);
-  }
-}
-
 /** Only primary declarations in force at an unscoped harmony can affect its pitch. */
 export function primaryStaffHarmonies(measures: IndexedScoreMeasure[], change: ScoreStaffChange) {
   if (change.staff !== 1) return;
+  if (change.type==='delete') { projectPrimaryHarmonies(measures,2); return; }
   const baseline = new Map<string,Element>(), active = new Map<string,PitchDeclaration>();
   const harmonies: PrimaryHarmony[] = [];
   for (const measure of measures) {
@@ -52,7 +37,7 @@ export function primaryStaffHarmonies(measures: IndexedScoreMeasure[], change: S
     for (const {element,at,harmony} of events) {
       if (harmony) {
         harmonies.push({element,at,measure:measure.measureIndex,original:contextAt(measure,at,1),declarations:[...active.values()]});
-      } else if (change.type === 'add') for (const field of childElements(element)) {
+      } else for (const field of childElements(element)) {
         if (field.namespaceURI !== element.namespaceURI || !['key','transpose','for-part'].includes(field.localName!)) continue;
         const number=Number(field.getAttribute('number') ?? 0);
         if (number > 1) continue;
@@ -71,32 +56,8 @@ export function primaryStaffHarmonies(measures: IndexedScoreMeasure[], change: S
   }
   if (!harmonies.length) return;
   const document = measures[0]!.element.ownerDocument!, native=nativePitchView(document.documentElement!);
-  const opposite = native==='written'?'concert':'written';
-  function same(h: PrimaryHarmony, current: PitchContext) {
-    const a=contextViewInterval(h.original,native,opposite), b=contextViewInterval(current,native,opposite);
-    const inherited=childElements(h.element,'numeral').some(n=>!child(n,'numeral-key'));
-    if (inherited) {
-      const oldFifths=h.original.key && childText(h.original.key,'fifths'), nextFifths=current.key && childText(current.key,'fifths');
-      if (oldFifths !== nextFifths || (h.original.key && childText(h.original.key,'mode')) !== (current.key && childText(current.key,'mode'))) return false;
-      if (oldFifths !== undefined && mapViewFifths(Number(oldFifths),a)!==mapViewFifths(Number(oldFifths),b)) return false;
-    }
-    if (a.chromatic===b.chromatic && a.diatonic===b.diatonic) return true;
-    const left=h.element.cloneNode(true) as Element, right=h.element.cloneNode(true) as Element;
-    transposeHarmony(left,a); transposeHarmony(right,b);
-    return left.isEqualNode(right);
-  }
-  const fail=(h:PrimaryHarmony):never=>{throw new ScoreError('invalid-edit',uiMessage(
-    'Part {part}, measure {measure}, beat {beat}: the unscoped harmony {id} needs the original first staff pitch context.',
-    {part:change.partId,measure:h.measure+1,beat:h.at.toFraction(),id:h.element.getAttribute('id') ?? ''}));};
-  if (change.type==='delete') {
-    for (const h of harmonies) {
-      const next=contextAt(measures[h.measure]!,h.at,2);
-      if (same(h,next)) continue;
-      localizeNumeralKey(h.element,h.original);
-      if (!same(h,next)) fail(h);
-    }
-    return;
-  }
+  const same = (h: PrimaryHarmony, current: PitchContext) => sameHarmonyContext(h.element,h.original,current,native);
+  const fail=(h:PrimaryHarmony):never=>failHarmonyContext(change.partId,h);
   return () => {
     const edited = () => indexMusicXml(document).measures.filter(m=>m.partId===change.partId);
     const before = edited();

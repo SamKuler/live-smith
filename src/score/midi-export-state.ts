@@ -76,14 +76,19 @@ export function sourceStateCursor(events: SourceEvent[], declarations: Instrumen
 /** Each effective condition set walks the sorted source once. Notes, emitted controls and
  * jump snapshots share this resolved state rather than rescanning controls. */
 export function* sourceTimelineSteps(events: SourceEvent[], notes: IndexedScoreNote[], declarations: Instrument[], applies: (event: SourceEvent) => boolean,
-  applyInstrument: (element: Element, prior: Instrument) => Instrument, instrumentEvents: (value: Instrument) => MidiEvent[], notePosition: (note: IndexedScoreNote) => {at:Fraction;intervalIndex:number}, eventPosition: (event: SourceEvent) => PlaybackPoint): Generator<void, SourceTimeline> {
+  applyInstrument: (element: Element, prior: Instrument) => Instrument, instrumentEvents: (value: Instrument) => MidiEvent[], notePosition: (note: IndexedScoreNote) => {at:Fraction;intervalIndex:number}, eventPosition: (event: SourceEvent) => PlaybackPoint,
+  {includeControl,hidden}: {includeControl?:((event:SourceEvent)=>boolean)|undefined; hidden?:boolean} = {}): Generator<void, SourceTimeline> {
   const cursor = sourceStateCursor(events,declarations,applies,applyInstrument,instrumentEvents);
   const controls = cursor.controls, resolved = new Map<string,SourceNoteState>();
   const ordered = notes.map(note => ({note,...notePosition(note)})).sort((a,b) => a.at.compare(b.at) || a.intervalIndex-b.intervalIndex);
   let work = 0;
   for (const {note,at,intervalIndex} of ordered) {
     yield* cursor.advance({at,intervalIndex});
-    resolved.set(note.view.id,cursor.forNote(note));
+    try { resolved.set(note.view.id,cursor.forNote(note)); }
+    catch (error) {
+      if (!hidden || !(error instanceof ScoreError)) throw error;
+      // Other written heads can still own a known MIDI destination.
+    }
     if (++work % 256 === 0) yield;
   }
   yield* cursor.advance();
@@ -96,7 +101,7 @@ export function* sourceTimelineSteps(events: SourceEvent[], notes: IndexedScoreN
     histories.set(key, history);
   };
   for (const declaration of declarations) for (const event of instrumentEvents(declaration)) add(event, declaration.id);
-  for (const value of controls) { if (value.event) add(value.event, value.instrumentId, value); if (++work % 256 === 0) yield; }
+  for (const value of controls) { if (value.event && (!includeControl || includeControl(value))) add(value.event, value.instrumentId, value); if (++work % 256 === 0) yield; }
   for (const history of histories.values()) history.values.sort((a, b) => comparePlaybackPoints(a.point, b.point));
   return { notes: resolved, controls, restore(point) {
     const result: { event: MidiEvent; instrumentId: string; sourceControl?: SourceEvent }[] = [];

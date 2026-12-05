@@ -1,3 +1,4 @@
+import type { LayoutScope } from './layout-edit-scope.js';
 import { localGroupBindings } from './performance-groups.js';
 import { markPastedCue, prepareCuePaste, writeCuePrincipalRests, type ScorePasteCue } from './clipboard-cue.js';
 import { parseScoreInsertion } from './commands.js';
@@ -24,7 +25,7 @@ const fail = (message: string): never => { throw new ScoreError('invalid-edit', 
 const fresh = (kind: string) => `ls-${kind}-${randomUUID()}`;
 
 /** Apply the entire fragment to a private document and working source snapshot. */
-export function pasteScoreFragment(document: Document, working: ScoreDocument, text: string, target: ScorePasteTarget, lanes?: readonly ClipboardLaneMapping[], cue?: ScorePasteCue, review?:import('./review-comments.js').NativeReviewChange,layoutTime?:import('./layout-time.js').LayoutTimeChange) {
+export function pasteScoreFragment(document: Document, working: ScoreDocument, text: string, target: ScorePasteTarget, lanes?: readonly ClipboardLaneMapping[], cue?: ScorePasteCue, review?:import('./review-comments.js').NativeReviewChange,layoutTime?:import('./layout-time.js').LayoutTimeChange,layout?:LayoutScope) {
   const fragment = parseScoreClipboard(text), source = clipboardSourceDocument(fragment);
   const sourceLanes = new Map(fragment.lanes.map(lane => [lane.id, lane]));
   let mappings: ClipboardLaneMapping[];
@@ -64,7 +65,7 @@ export function pasteScoreFragment(document: Document, working: ScoreDocument, t
       if (!measure) return fail('Choose a clipboard interval inside the score.');
       const offset = where.kind === 'measure' ? where.offset : measure.span;
       const position = { ...to, measureIndex: measure.measureIndex, offset: offset.toFraction() };
-      transaction.mapTime(document,{position,scope,at,delta});
+      transaction.mapTime(document,{position,scope,at,delta},layout?.partSelections ? layout : undefined);
     }
     clearEnvelope = { start: at, end: at.add(delta), lanes: mappings.map(mapping => mapping.to) };
     target={partId:target.partId,staff:target.staff,voice:target.voice,sharedAt:anchor.toFraction()};
@@ -74,7 +75,8 @@ export function pasteScoreFragment(document: Document, working: ScoreDocument, t
     effect = applyRhythmEdit(document, {
       type: 'transform-events', mode: 'copy', noteIds: fragment.events.map(event => event.segments[0]!.id),
       anchorNoteId: fragment.anchor, target, lanes: transformLanes,
-    }, targetPeers, { ...source, peersFor: id => eventPeers.get(id), ...(clearEnvelope ? { clearEnvelope } : {}) }, undefined,working.groups,review?.retained);
+    }, targetPeers, { ...source, peersFor: id => eventPeers.get(id), ...(clearEnvelope && {clearEnvelope}),
+      ...(layout && {destinationScope:layout}) }, undefined,working.groups,review?.retained);
     return { ...effect, sustains: effect.sustains.filter(sustain => sustain.source.kind !== 'copy') };
   });
   Object.assign(working,transaction.finish());

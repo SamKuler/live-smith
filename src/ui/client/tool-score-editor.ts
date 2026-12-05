@@ -98,7 +98,7 @@ export function createToolScoreEditor(options: {
           async history(direction, revision) { const next = await command('scoreHistory', { ...sourceParams(), direction, expectedRevision: revision }); return next.workspace; },
           ...(options.clipboard ? { clipboard: {
             async write(ticket) {
-              await options.call('clipboard_write', { ...sourceParams(), draftId, expectedRevision: ticket.revision, noteIds: ticket.noteIds, anchorNoteId: ticket.anchorNoteId });
+              await options.call('clipboard_write', { ...sourceParams(), draftId, expectedRevision: ticket.revision, noteIds: ticket.noteIds, anchorNoteId: ticket.anchorNoteId, ...(ticket.layoutId ? { layoutId: ticket.layoutId } : {}) });
             },
             async cut({ revision: expectedRevision, ...selection }) {
               if (disposed || disconnected) throw new Error('Copied, but the score was not cut.');

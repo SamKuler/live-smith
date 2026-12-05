@@ -23,14 +23,14 @@ export async function publicationWindow(t:TestContext, input: string | Uint8Arra
   t.after(async()=>{await window.close();await rm(dir,{recursive:true,force:true});});
   const params=()=>({draftId:window.snapshot().draft.id,expectedRevision:window.snapshot().draft.revision});
   const call=(method:string,extra={})=>window.trustedOperate(method,{...params(),...extra});
-  const prepare=()=>call('live_publish_prepare',{partIds:['P1','P2'],startBeat:16,syncTempo:true});
+  const prepare=()=>call('live_publish_prepare',{layoutId: 'full-score', partIds:['P1','P2'],startBeat:16,syncTempo:true});
   const confirm=()=>call('live_confirm_project',{token:window.snapshot().live!.preview!.token});
   const ledger=()=>readProjectClipLedger(dir,session.id,params().draftId,{projectKey:'score'});
   return {...host,window,options,dir,session,queue,params,call,prepare,confirm,ledger,};
 }
 
 export async function publishForReadback(h: Awaited<ReturnType<typeof publicationWindow>>, partId: string, sourceId?: string) {
-  await h.call('live_publish_prepare', {partIds: [partId], startBeat: 16, syncTempo: false, ...(sourceId ? {sourceId} : {})});
+  await h.call('live_publish_prepare', {partIds: [partId], startBeat: 16, syncTempo: false, ...(sourceId ? { sourceId } : { layoutId: 'full-score' })});
   await h.confirm();
   return (await h.ledger())!.targets.at(-1)!;
 }

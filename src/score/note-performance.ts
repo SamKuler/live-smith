@@ -39,7 +39,7 @@ export function scorePerformanceIdentity(id: string): {groupId:string; noteId:st
 }
 
 /** Project Live Clip rows, including muted captures, for selected parts on the whole score's clock. */
-export async function projectScoreNotes(document: ScoreOwnerDocument, options: Pick<ScorePlaybackOptions, 'signal' | 'parts'> & { origins?: Map<string, PerformanceOrigin> } = {}): Promise<ScoreNotePerformance> {
+export async function projectScoreNotes(document: ScoreOwnerDocument, options: Pick<ScorePlaybackOptions, 'signal' | 'parts' | 'partSelections'> & { origins?: Map<string, PerformanceOrigin> } = {}): Promise<ScoreNotePerformance> {
   throwIfAborted(options.signal);
   const playback = {...options,readbackOrigins:options.origins!==undefined};
   const performance = document.version===3 ? await projectProjectPerformance(document,playback,true) : await projectScorePerformance(document,playback,'notes');

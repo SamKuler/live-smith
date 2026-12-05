@@ -1,3 +1,5 @@
+import { validateExtractedLayouts } from './project.js';
+import { validateLayoutPartSelection } from './layout-selection.js';
 import { localGroupBindings } from './performance-groups.js';
 import { admitReviewReferences,snapshotReviewComments } from './review-comments.js';
 import { layoutWordLookup } from './layout-words.js';
@@ -25,10 +27,13 @@ export function snapshotScoreDocument(value: unknown): ScoreDocument {
   }
   const fields = ['format', 'version', 'revision', 'xml', 'groups', 'bindings', 'defaults', 'layouts', 'reviewComments', 'meterPlayback', 'meterProjections'];
   if (Object.keys(input).some(key => !fields.includes(key))) invalid('unsupported score field.');
-  const parsed = parseMusicXml(input.xml), index = indexMusicXml(parsed);
-  const layouts = input.layouts === undefined ? undefined : snapshotLayouts(input.layouts,layoutPartMeasures(parsed.documentElement!),layoutWordLookup(()=>index));
+  const xml=input.xml;
+  const parsed = parseMusicXml(xml), index = indexMusicXml(parsed);
+  const layouts = input.layouts === undefined ? undefined : snapshotLayouts(input.layouts,layoutPartMeasures(parsed.documentElement!),layoutWordLookup(()=>index),undefined,selection=>validateLayoutPartSelection(xml,selection));
   const review = admitReviewReferences(snapshotReviewComments(input.reviewComments).reviewComments,id=>id===undefined?index:undefined);
-  return { ...review, ...snapshotPerformance(input, index, serializeMusicXml(parsed)), ...(layouts?.length ? {layouts} : {}) };
+  const owner={ ...review, ...snapshotPerformance(input, index, serializeMusicXml(parsed)), ...(layouts?.length ? {layouts} : {}) };
+  validateExtractedLayouts(owner);
+  return owner;
 }
 
 function snapshotMidiGroup(value: unknown, bindings: ScoreSourceBinding[], index: ReturnType<typeof indexMusicXml>, id: string): MidiPerformanceGroup {

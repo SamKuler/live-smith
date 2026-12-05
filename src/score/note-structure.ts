@@ -1,5 +1,6 @@
-import { beamLevel } from './rhythm-beams.js';
-import { hasBeamFlag, setBeamFlag } from './beam-flags.js';
+import { removeChordMember } from './chord-member.js';
+export { removeChordMember, transferRhythmMarks } from './chord-member.js';
+import { setBeamFlag } from './beam-flags.js';
 import Fraction from 'fraction.js';
 import { randomUUID } from 'node:crypto';
 import type { Element } from '@xmldom/xmldom';
@@ -28,17 +29,6 @@ function chordGroup(note: Element): Element[] {
     group.push(entry);
   }
   return group;
-}
-
-function durationText(value: Fraction): string {
-  let denominator = value.d, places = 0;
-  for (const factor of [2n, 5n]) {
-    let count = 0;
-    while (denominator % factor === 0n) { denominator /= factor; count++; }
-    places = Math.max(places, count);
-  }
-  if (denominator !== 1n) throw new ScoreError('unsupported-musicxml', 'This divisions change requires a rhythm edit before changing the chord.');
-  return value.toString(places);
 }
 
 import { appendOrderedNoteChild, cloneStructure } from './score-xml-structure.js';
@@ -128,35 +118,7 @@ function replaceWithRest(note: Element): void {
   }
 }
 
-/** Beam and tuplet boundaries belong to the rhythmic event carried by its leading note. */
-export function transferRhythmMarks(source: Element, successor: Element, sourceDisposition: 'retained' | 'deleted'): void {
-  if (hasBeamFlag(source)) { setBeamFlag(successor,true); setBeamFlag(source,false); }
-  for (const beam of childElements(source, 'beam')) {
-    for (const existing of childElements(successor, 'beam')) {
-      if (beamLevel(existing) === beamLevel(beam)) successor.removeChild(existing);
-    }
-    const before = childElements(successor).find(entry => entry.namespaceURI === successor.namespaceURI && ['notations', 'lyric', 'play', 'listen'].includes(entry.localName!));
-    successor.insertBefore(beam, before ?? null);
-  }
-  const containers = childElements(source, 'notations').filter(container => child(container, 'tuplet'));
-  for (const container of containers) {
-    const others = childElements(container).filter(entry =>
-      entry.namespaceURI !== container.namespaceURI || !['footnote', 'level', 'tuplet'].includes(entry.localName!));
-    let layer = container;
-    if (sourceDisposition === 'retained' && others.length) {
-      // The original editorial layer and its note-owned marks stay on the surviving attack.
-      layer = container.ownerDocument!.createElementNS(container.namespaceURI, container.tagName);
-      if (container.hasAttribute('print-object')) layer.setAttribute('print-object', container.getAttribute('print-object')!);
-      for (const tuplet of childElements(container, 'tuplet')) layer.appendChild(tuplet);
-    } else if (sourceDisposition === 'deleted') {
-      for (const entry of others) container.removeChild(entry);
-    }
-    const before = childElements(successor).find(entry => entry.namespaceURI === successor.namespaceURI && ['lyric', 'play', 'listen'].includes(entry.localName!));
-    successor.insertBefore(layer, before ?? null);
-  }
-}
-
-export function deleteNote(source: IndexedScoreNote, notes: Iterable<IndexedScoreNote>): void {
+export function deleteNote(source: IndexedScoreNote, notes: Iterable<IndexedScoreNote>, onPromote?: (note:IndexedScoreNote)=>void): void {
   if (source.view.kind === 'rest') {
     const note = source.element;
     for (const element of childElements(note)) {
@@ -170,36 +132,5 @@ export function deleteNote(source: IndexedScoreNote, notes: Iterable<IndexedScor
   }
   const note = source.element, group = chordGroup(note);
   if (group.length === 1) { replaceWithRest(note); return; }
-  removeChordMember(source,group,notes);
-}
-
-/** Remove one member of a chord that has at least one surviving pitch or rest. */
-export function removeChordMember(source: IndexedScoreNote, group: readonly Element[], notes: Iterable<IndexedScoreNote>): void {
-  const note = source.element, indexed = [...notes];
-  if (group[0] === note) {
-    const remaining = group.slice(1).map(member => indexed.find(entry => entry.element === member)!);
-    const promoted = remaining.reduce((longest, entry) => new Fraction(entry.view.duration).compare(longest.view.duration) > 0 ? entry : longest);
-    const successor = promoted.element, chord = child(successor, 'chord')!;
-    const boundary = group[group.length - 1]!.nextSibling;
-    if (successor !== group[1]) {
-      const destination = remaining[0]!;
-      const duration = child(successor, 'duration');
-      if (duration) duration.textContent = durationText(new Fraction(promoted.view.duration).mul(destination.divisions));
-      note.parentNode!.insertBefore(successor, group[1]!);
-    }
-    successor.removeChild(chord);
-    transferRhythmMarks(note, successor, 'deleted');
-    if (!source.view.grace) {
-      const active = indexed.find(entry => entry.element === group[group.length - 1])!;
-      const offset = new Fraction(source.view.duration).sub(promoted.view.duration).mul(active.divisions);
-      if (offset.compare(0) > 0) {
-        const movement = appendElement(note.parentNode as Element, 'forward');
-        appendElement(movement, 'duration', durationText(offset));
-        if (child(note, 'voice')) appendElement(movement, 'voice', source.view.voice);
-        if (child(note, 'staff')) appendElement(movement, 'staff', String(source.view.staff));
-        note.parentNode!.insertBefore(movement, boundary);
-      }
-    }
-  }
-  note.parentNode!.removeChild(note);
+  removeChordMember(source,group,notes,onPromote);
 }

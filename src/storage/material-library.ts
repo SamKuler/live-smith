@@ -1,3 +1,4 @@
+import { namedScoreLayout } from '../score/layouts.js';
 import { cloneScoreMaterial, readScoreArtifact, isScoreArtifact, readRetainedScoreMaterial, retainScoreMaterial, scoreArtifactSummary, type ScoreArtifact, type ScoreArtifactSummary } from './score-artifacts.js';
 import { serializeScoreDocument } from './score-content.js';
 import { captureScorePassage } from '../score/clipboard-fragment.js';
@@ -157,7 +158,7 @@ function passageKey(record: PassageIdentity) {
 }
 
 export async function saveLibraryPassage(directory: string, input: {
-  sessionId: string; projectKey: string; owner: PassageOwner; expectedRevision: number; sourceId?: string;
+  sessionId: string; projectKey: string; owner: PassageOwner; expectedRevision: number; sourceId?: string; layoutId?:string;
   noteIds: readonly string[]; anchorNoteId: string; label: string; signal: AbortSignal; assertCurrent: CurrentCheck;
 }) {
   const { sessionId, owner, sourceId, expectedRevision, signal } = input;
@@ -173,7 +174,9 @@ export async function saveLibraryPassage(directory: string, input: {
     if (document.revision !== expectedRevision) throw new ScoreError('revision-conflict', 'The score revision changed. Reload before editing.');
     const leaf = document.version === 3 && sourceId ? projectSource(document, sourceId).document : !sourceId && document.version !== 3 ? document : undefined;
     if (!leaf) throw new ScoreError('invalid-edit', 'Choose a score source to edit.');
-    const { text, identity, sourceTitle, notation } = captureScorePassage(leaf, input.noteIds, input.anchorNoteId);
+    if (sourceId!==undefined && input.layoutId!==undefined) throw new ScoreError('invalid-edit','Choose a score source or a score layout.');
+    const layout=input.layoutId===undefined?undefined:namedScoreLayout(document.layouts,input.layoutId);
+    const { text, identity, sourceTitle, notation } = captureScorePassage(leaf, input.noteIds, input.anchorNoteId,layout);
     const sourceFields = { sourceSessionId: sessionId, sourceArtifactId: owner.id, ownerKind: owner.kind, documentRevision: expectedRevision,
       ...(sourceId ? { sourceId } : {}), selectionKey: materialIdentity([
         'artifact' in source ? source.artifact.sha256 : serializeScoreDocument(document).sha256,

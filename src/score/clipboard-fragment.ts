@@ -1,10 +1,11 @@
+import type { ScoreLayout } from './types.js';
 import { capturePassageNotation } from './passage-notation.js';
 import Fraction from 'fraction.js';
 import { measureTimeline } from './measure-timeline.js';
 import { XMLSerializer, type Element } from '@xmldom/xmldom';
 import { prepareTransformXml } from './event-transform-xml.js';
 import { assignedTupletStartId } from './rhythm-tuplets.js';
-import { resolveTransformSelection } from './event-transform-plan.js';
+import { assertLayoutEventMembers, resolveTransformSelection } from './event-transform-plan.js';
 import { indexMusicXml, scoreSourceTitle } from './index.js';
 import { performanceNotes } from './midi-performance.js';
 import { snapshotScoreDocument } from './snapshot.js';
@@ -17,7 +18,7 @@ import { encodeScoreClipboard } from './clipboard-codec.js';
 import { ScoreError, type ScoreDocument } from './types.js';
 
 /** Expand logical events against the same source identities used for edits. */
-export function selectScoreClipboard(document: ScoreDocument, noteIds: readonly string[], anchorNoteId: string) {
+export function selectScoreClipboard(document: ScoreDocument, noteIds: readonly string[], anchorNoteId: string, layout?:Pick<ScoreLayout,'partSelections'|'partIds'>) {
   if (!Array.isArray(noteIds) || !noteIds.length || noteIds.length > 4096 || noteIds.some(id => typeof id !== 'string' || !id) || typeof anchorNoteId !== 'string' || !anchorNoteId) throw new ScoreError('invalid-edit', 'Choose up to 4096 score events.');
   const source = snapshotScoreDocument(document);
   const xml = parseMusicXml(source.xml), index = indexMusicXml(xml);
@@ -28,6 +29,7 @@ export function selectScoreClipboard(document: ScoreDocument, noteIds: readonly 
   };
   const selection = resolveTransformSelection(index, noteIds, anchorNoteId, peers);
   if (selection.selected.size > 4096) throw new ScoreError('invalid-edit', 'The selection contains too many score segments.');
+  assertLayoutEventMembers(layout,index,selection.selected);
   return { source, xml, index, selection, bound };
 }
 
@@ -36,8 +38,8 @@ export function captureScoreClipboardFragment(document: ScoreDocument, noteIds: 
   return captureSelection(selectScoreClipboard(document, noteIds, anchorNoteId), noteIds, anchorNoteId).fragment;
 }
 
-export function captureScorePassage(document: ScoreDocument, noteIds: readonly string[], anchorNoteId: string) {
-  const selected = selectScoreClipboard(document, noteIds, anchorNoteId);
+export function captureScorePassage(document: ScoreDocument, noteIds: readonly string[], anchorNoteId: string, layout?:Pick<ScoreLayout,'partIds'|'partSelections'>) {
+  const selected = selectScoreClipboard(document, noteIds, anchorNoteId,layout);
   const { fragment, notation } = captureSelection(selected, noteIds, anchorNoteId);
   const explicit = new Set(noteIds);
   const identity = [...selected.selection.selected].sort().map(id => [id, selected.index.notes.get(id)!.view.kind === 'rest' && !explicit.has(id)]);
@@ -194,6 +196,7 @@ function captureSelection({ source, xml, index, selection, bound }: ReturnType<t
 }
 
 export type ScoreClipboardFragment = ReturnType<typeof captureScoreClipboardFragment>;
-export function prepareScoreClipboard(document: ScoreDocument, noteIds: readonly string[], anchorNoteId: string) {
-  return encodeScoreClipboard(captureScoreClipboardFragment(document, noteIds, anchorNoteId));
+export function prepareScoreClipboard(document: ScoreDocument, noteIds: readonly string[], anchorNoteId: string, layout?:Pick<ScoreLayout,'partSelections'|'partIds'>) {
+  const selected=selectScoreClipboard(document,noteIds,anchorNoteId,layout);
+  return encodeScoreClipboard(captureSelection(selected,noteIds,anchorNoteId).fragment);
 }

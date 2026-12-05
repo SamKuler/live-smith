@@ -8,7 +8,7 @@ import { createScoreEditor } from '../../../src/score/editor.js';
 import { exportScoreMidi } from '../../../src/score/midi-export.js';
 import { parseMidiPerformance, performanceNotes } from '../../../src/score/midi-performance.js';
 import type { ScoreDocument } from '../../../src/score/types.js';
-import type { ScoreWorkspaceState } from '../../../src/score/workspace-state.js';
+import { scoreWorkspaceState, type ScoreWorkspaceState } from '../../../src/score/workspace-state.js';
 import { annotatedScore } from '../../score/support/musicxml.js';
 import type { createScoreWorkspace } from '../../../src/ui/client/score/workspace.js';
 import { workspaceWire } from './support/workspace-wire.js';
@@ -33,11 +33,11 @@ async function harness(t: test.TestContext, multi = false, annotated = false, de
   const document = destination ?? (annotated ? importScoreDocument(annotatedScore) : createScoreDocument({ title: 'Destination', parts: [{ id: 'P1', name: 'Piano', presetId: 'treble-staff' }], measures: 1, meter: { beats: 4, beatType: 4 } }));
   const editor = await createScoreEditor(document), source = await createScoreEditor(multi ? two : sourceDocument);
   let text = source.prepareClipboard(multi ? ['a', 'b'] : ['a'], multi ? 'b' : 'a', 0).text;
-  const snapshot = (): ScoreWorkspaceState => ({ document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo });
+  const snapshot = (): ScoreWorkspaceState => scoreWorkspaceState(editor);
   let painted: Pick<ScoreDocument, 'xml'> | undefined;
   let gate: Promise<void> | undefined, renderStarted: (() => void) | undefined, readGate: Promise<void> | undefined, inspectGate: Promise<void> | undefined, writeGate: Promise<void> | undefined, pasteCalls = 0, inspections = 0, cutCalls = 0;
   const view = create({ initial: snapshot(), actions: {
-    async sourceView(id, _revision, mode) { return {...snapshot(),document:editor.documentView(id,mode)}; },
+    async sourceView(id, _revision, mode, layoutId) { return scoreWorkspaceState(editor, id, mode, layoutId); },
     async edit(edits, revision) { const result = await editor.apply(edits, revision); return { ...snapshot(), ...(result.selection !== undefined ? { edit: { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}) } } : {}) }; },
     async history(direction, revision) { await editor[direction](revision); return snapshot(); },
     clipboard: {
@@ -347,4 +347,29 @@ test('mapped paste clears both directions of an existing bar and append collisio
   submit.click(); await h.view.whenIdle(); assert.equal(h.inspections(), before);
   set(measure, '2'); set(part, 'S1'); assert.equal(measure.value, '');
   submit.click(); await h.view.whenIdle(); assert.equal(h.pasteCalls(), 0); assert.equal(h.editor.snapshot().revision, 0);
+});
+
+test('a named layout commits manual lane mappings through the compacted staff', async t => {
+  const destination = importScoreDocument(phrase.xml.replace('</time>', '</time><staves>2</staves>')
+    .replaceAll('</note>', '<staff>2</staff></note>'));
+  destination.layouts = [{ id: 'desk', name: 'Desk', partSelections: [{ partId: 'P1', staves: [{ staff: 2 }] }] }];
+  const h = await harness(t, true, false, destination);
+  await h.view.whenIdle();
+  h.view.element.querySelector<HTMLButtonElement>('[data-layout-id=desk]')!.click();
+  await h.view.whenIdle();
+  await h.start('second');
+  await until(() => h.view.element.querySelectorAll('[data-lane]').length === 2);
+  const form = h.view.element.querySelector<HTMLElement>('.score-transform-properties')!;
+  const lane = [...form.querySelectorAll<HTMLElement>('[data-lane]')].find(row => !row.querySelector<HTMLSelectElement>('[name=lane-part]')!.disabled)!;
+  lane.querySelector<HTMLSelectElement>('[name=lane-part]')!.value = 'P1';
+  lane.querySelector<HTMLInputElement>('[name=lane-voice]')!.value = '2';
+  lane.querySelector<HTMLInputElement>('[name=lane-staff]')!.value = '1';
+  form.querySelector<HTMLButtonElement>('button[data-label=Apply]')!.click();
+  await until(() => h.snapshot().document.revision === 1);
+  await h.view.whenIdle();
+  assert.equal(h.inspections(), 2);
+  assert.equal(h.pasteCalls(), 1);
+  assert.equal(form.isConnected, false);
+  assert.deepEqual(inspectScoreDocument(h.snapshot().document).notes.filter(note => note.kind === 'pitched' && note.at === '1')
+    .map(note => [note.voice, note.staff, note.pitch?.step]).sort(), [['1', 2, 'G'], ['2', 2, 'C']]);
 });

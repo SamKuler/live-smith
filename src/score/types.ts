@@ -48,7 +48,9 @@ export type ScoreLayoutTarget = { partId: string; at: string; zero?: { ordinal: 
   | { kind: 'visit-space'; occurrenceId: string; visit?: number; writtenPass?: never; role: 'trailing' | 'silent' }
   | { kind: 'lane-space'; laneId: string }
 );
-export interface ScoreLayout<Row = ScoreLayoutMeasureRef> { hiddenWords?: ScoreLayoutWord[]; id:string; name:string; partIds?:string[]; page?:ScorePageSettings; breaks?:(Row & {kind:ScoreLayoutBreak['kind']})[]; multiMeasureRests?:{splitBefore:Row[]} }
+export interface ScoreLayoutPartSelection { partId:string; staves:{staff:number; voices?:string[]}[] }
+export interface ScoreLayoutPartChoice { partId:string; staves:{staff:number; voices:string[]}[] }
+export interface ScoreLayout<Row = ScoreLayoutMeasureRef> { hiddenWords?: ScoreLayoutWord[]; id:string; name:string; partIds?:string[]; partSelections?:ScoreLayoutPartSelection[]; page?:ScorePageSettings; breaks?:(Row & {kind:ScoreLayoutBreak['kind']})[]; multiMeasureRests?:{splitBefore:Row[]} }
 export type StoredScoreLayout = ScoreLayout<{target:ScoreLayoutTarget}>;
 export type ScoreLayoutInput = ScoreLayout<ScoreLayoutMeasureRef | {target:ScoreLayoutTarget}>;
 export interface ScoreLayoutRowPosition { partId: string; measureIndex?: number; positionLabel: UiMessage }

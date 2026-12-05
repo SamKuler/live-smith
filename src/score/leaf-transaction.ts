@@ -1,3 +1,6 @@
+import type { LayoutScope } from './layout-edit-scope.js';
+import { checkLayoutDirection, type LayoutRoutedEdit } from './layout-selection-edits.js';
+import { migrateLayoutStaves } from './layout-selection-state.js';
 import { retainStaffRecordings } from './staff-structure-recordings.js';
 import { changeScoreStaff } from './staff-structure.js';
 import { mapStaffNumber, type ScoreStaffChange } from './staff-structure-types.js';
@@ -223,6 +226,8 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
       retainedSelection.clear();
       const touched = tieEditNotes(next,edit);
       const marking = touched.length ? sourceTransaction.ties(next,touched,()=>applyAnnotationEdit(next,edit,recordNumeral)) : applyAnnotationEdit(next,edit,recordNumeral); annotationSelection = marking.annotationSelection;
+      const layout=(edit as LayoutRoutedEdit).layoutScope;
+      if (layout && marking.annotationSelection) checkLayoutDirection(layout,indexMusicXml(next),marking.annotationSelection);
       if(touched.length && marking.annotationSelection) validateTiePlaybackRoute(next,marking.annotationSelection,working.groups);
       feedback?.(marking);
       effect = { removedNoteIds: [], sustains: [], selection: marking.selection }; return;
@@ -266,7 +271,11 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
     }
     if (ownReview) working.reviewComments=ownReview.comments;
     const {groups,bindings} = sourceTransaction.finish();
-    if (working.layouts) working.layouts = pruneLayouts(working.layouts,layoutPartMeasures(next.documentElement!),layoutWordLookup(()=>finalIndex));
+    if (working.layouts) {
+      const measures=layoutPartMeasures(next.documentElement!);
+      if (staffChanges.length) working.layouts=migrateLayoutStaves(working.layouts,staffChanges,[...measures.keys()],id=>id,target=>target.partId);
+      working.layouts=pruneLayouts(working.layouts,measures,layoutWordLookup(()=>finalIndex));
+    }
     const candidate = snapshotScoreDocument({ ...working, xml: serializeMusicXml(next), groups, bindings });
     const tupletSelection = effect.tupletSelection && markedTuplets(finalIndex.notes.values()).get(effect.tupletSelection)?.view.id;
     return {
@@ -342,11 +351,11 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
   return transaction.finish();
 }
 
-export function pasteLeafScoreClipboard(document: ScoreDocument, text: string, target: ScorePasteTarget, lanes: readonly ClipboardLaneMapping[] | undefined, cue?: ScorePasteCue,externalReview?:NativeReviewChange,layoutTime?:LayoutTimeChange): ScoreEditResultWithFeedback {
+export function pasteLeafScoreClipboard(document: ScoreDocument, text: string, target: ScorePasteTarget, lanes: readonly ClipboardLaneMapping[] | undefined, cue?: ScorePasteCue,externalReview?:NativeReviewChange,layoutTime?:LayoutTimeChange,layout?:LayoutScope): ScoreEditResultWithFeedback {
   const next = parseMusicXml(document.xml), working = cloneJsonValue(document);
   const verifyReferences = preserveOverwriteReferences(next), inspectMarks = captureOverwriteMarks(indexMusicXml(next));
   const ownReview=nativeReviewChanges(working.reviewComments),review=externalReview??ownReview?.forSource();
-  const feedback = pasteScoreFragment(next, working, text, target, lanes, cue,review,leafLayoutTime(working,layoutTime));
+  const feedback = pasteScoreFragment(next, working, text, target, lanes, cue,review,leafLayoutTime(working,layoutTime),layout);
   verifyReferences();
   if (inspectMarks || working.layouts || review) {
     const finalIndex=indexMusicXml(next);
@@ -358,9 +367,10 @@ export function pasteLeafScoreClipboard(document: ScoreDocument, text: string, t
   return { document: snapshotScoreDocument({ ...working, xml: serializeMusicXml(next) }), ...feedback };
 }
 
-export function cutLeafScoreClipboard(document: ScoreDocument, noteIds: readonly string[], anchorNoteId: string, insertion?:import('./types.js').ScoreInsertion,review?:NativeReviewChange,layoutTime?:LayoutTimeChange): ScoreEditResultWithFeedback {
-  const { selection } = selectScoreClipboard(document, noteIds, anchorNoteId);
+export function cutLeafScoreClipboard(document: ScoreDocument, noteIds: readonly string[], anchorNoteId: string, insertion?:import('./types.js').ScoreInsertion,review?:NativeReviewChange,layoutTime?:LayoutTimeChange,layout?:Pick<import('./types.js').ScoreLayout,'partSelections'|'partIds'>): ScoreEditResultWithFeedback {
+  const { selection } = selectScoreClipboard(document, noteIds, anchorNoteId,layout);
   const selected=selection.events.filter(event=>event[0]!.view.kind!=='rest'||noteIds.includes(event[0]!.view.id)).map(event=>event[0]!.view.id);
-  const edits:ScoreEdit[]=insertion?[{type:'delete-events',noteIds:selected,insertion}]:selected.map(noteId=>({type:'delete-note',noteId}));
+  const scope=layout?.partSelections ? {layoutScope:layout} : {};
+  const edits:LayoutRoutedEdit[]=insertion?[{type:'delete-events',noteIds:selected,insertion,...scope}]:selected.map(noteId=>({type:'delete-note',noteId,...scope}));
   return { ...applyLeafScoreEdits(document, edits,undefined,undefined,review,layoutTime), selection: [] };
 }

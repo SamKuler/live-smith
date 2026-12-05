@@ -1,3 +1,5 @@
+import type { EditScope } from './layout-edit-scope.js';
+import { assertLayoutEventMembers } from './event-transform-plan.js';
 import { captureNotePlaybackReferences } from './note-playback.js';
 import { fretForPitch } from './note-input-pitch.js';
 import Fraction from 'fraction.js';
@@ -52,7 +54,7 @@ const located = (part: string, measure: number, reason: string) =>
   );
 
 /** Project one physical interval through the existing measure clocks and keep written segment identities. */
-export function mapScoreTime(document: Document, change: TimeChange) {
+export function mapScoreTime(document: Document, change: TimeChange, layoutScope?:EditScope) {
   let index = indexMusicXml(document),
     clock = measureTimeline(index);
   const end = clock.scoreEnd;
@@ -144,11 +146,14 @@ export function mapScoreTime(document: Document, change: TimeChange) {
     return {at, oldEnd, start, stop};
   }
   let through = change.delta.s > 0n ? change.at.add(change.delta) : change.at;
+  const moved = layoutScope && new Set<string>();
   for (const n of index.notes.values())
     if (lane(n.view.partId, n.view.staff, n.view.voice)) {
-      const {stop} = mappedInterval(n);
+      const {at,oldEnd,start,stop} = mappedInterval(n);
+      if (moved && (!at.equals(start) || !oldEnd.equals(stop))) moved.add(n.view.id);
       if (stop.compare(through) > 0) through = stop;
     }
+  if (moved) assertLayoutEventMembers(layoutScope,index,moved);
   for (const mark of marks)
     for (const beat of [mark.notation, mark.sound, mark.listening, mark.standalone])
       if (beat && mappedBeat(change, beat).compare(through) > 0) through = mappedBeat(change, beat);
@@ -346,6 +351,7 @@ export function mapScoreTime(document: Document, change: TimeChange) {
       const old = ordered.at(edge)!,
         surviving = kept.at(edge)!;
       if (old === surviving) continue;
+      assertLayoutEventMembers(layoutScope,index,[surviving.view.id]);
       const lastPiece =
         edge === -1
           ? plans
@@ -386,6 +392,7 @@ export function mapScoreTime(document: Document, change: TimeChange) {
       const original = group.notes.at(edge)!,
         remaining = members.at(edge)!;
       if (!mark || !retired.has(original.view.id)) continue;
+      assertLayoutEventMembers(layoutScope,index,[remaining.view.id]);
       const last = edge === -1 ? segments.filter((s) => s.originalId === remaining.view.id).at(-1) : undefined;
       const carrier = last
         ? plans.find((p) => p.element.getAttribute('id') === last.noteId)!.element
@@ -421,13 +428,17 @@ export function mapScoreTime(document: Document, change: TimeChange) {
       removed.add(n.view.id);
       touched.add(m);
     }
+  const checkCarrier=layoutScope && ((_group:string,id:string)=>{
+    if (index.notes.has(id)) assertLayoutEventMembers(layoutScope,index,[id]);
+  });
   for (const m of [...touched].sort((a, b) => a.measureIndex - b.measureIndex))
     rewriteMeasure(
       m,
       plans.filter((p) => p.measure === m),
       removed,
       common,
-      notes
+      notes,
+      checkCarrier
     );
   if (change.scope === 'voice') {
     const writtenTies = plans.filter(plan => structuralTies(plan.element).length);

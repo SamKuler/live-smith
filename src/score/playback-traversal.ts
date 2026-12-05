@@ -18,7 +18,7 @@ export interface PlaybackPoint { at: Fraction; intervalIndex: number; phase: num
 export interface PlaybackContext { passes: ReadonlyMap<string, number>; movementPass: number }
 export interface PlaybackVisit { from: PlaybackPoint; to: PlaybackPoint; cursor: Fraction; context: PlaybackContext; exit: 'next' | 'repeat' | 'dc' | 'ds' | 'coda' | 'fine' | 'end' }
 interface Origin { measure: IndexedScoreMeasure; order: number; start: Fraction }
-export interface PlaybackFine { measure: IndexedScoreMeasure; divisions: Fraction; value: string; voice?: string; staff?: number }
+export interface PlaybackFine { sound:Element; measure: IndexedScoreMeasure; divisions: Fraction; value: string; voice?: string; staff?: number }
 interface Instruction { fine?: PlaybackFine; kind: 'forward' | 'backward' | 'ending' | 'ending-end' | 'segno' | 'coda' | 'dc' | 'ds' | 'tocoda' | 'fine'; value: string; passes?: number[]; afterJump?: boolean; origin: Origin }
 interface Node { point: PlaybackPoint; instructions: Instruction[] }
 interface Scope { id: string; start: number; end: number; extent: number; times: number; afterJump: boolean; origin: Origin }
@@ -176,7 +176,7 @@ function* navigationGraph(timeline: MeasureTimeline, signal?: AbortSignal, histo
         const position = { ...at, order: at.order + (['segno', 'coda', 'forward'].includes(kind) ? -1 : 1) };
         const voice = direction && childText(direction,'voice'), staff = direction && childText(direction,'staff');
         const fine = kind === 'fine' && value !== 'yes' ? {
-          measure, divisions: entry.divisions, value, ...(voice ? { voice } : {}), ...(staff ? { staff:Number(staff) } : {}),
+          sound, measure, divisions: entry.divisions, value, ...(voice ? { voice } : {}), ...(staff ? { staff:Number(staff) } : {}),
         } : undefined;
         add(position, { kind, value, ...(fine ? { fine } : {}), ...(passes ? { passes } : {}), origin });
       }

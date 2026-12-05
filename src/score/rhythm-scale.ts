@@ -2,7 +2,8 @@ import { tupletOwnsLayer } from './score-xml-structure.js';
 import Fraction from 'fraction.js';
 import type { Element } from '@xmldom/xmldom';
 import { rhythmPositionError } from './position-label.js';
-import { resolveTransformSelection } from './event-transform-plan.js';
+import type { EditScope } from './layout-edit-scope.js';
+import { assertLayoutEventMembers, resolveTransformSelection } from './event-transform-plan.js';
 import { contextAt, type IndexedScoreNote, type indexMusicXml } from './index.js';
 import { measureTimeline, type MeasureTimeline } from './measure-timeline.js';
 import type { Change } from './rhythm-edit.js';
@@ -48,9 +49,10 @@ export function restNeedsSingleCarrier(element: Element, referenced: ReadonlySet
 
 interface RhythmPassageRange { start: Fraction; end: Fraction; targetEnd: Fraction; lanes: ScoreEventLane[]; expandedCount?: number }
 
-export function planRhythmPassage(index: ReturnType<typeof indexMusicXml>, edit: ScoreRhythmScale | ScoreRetrograde,
+export function planRhythmPassage(index: ReturnType<typeof indexMusicXml>, edit: (ScoreRhythmScale | ScoreRetrograde) & {layoutScope?:EditScope},
   peers?: (id: string) => readonly string[] | undefined, onRange?: (range: RhythmPassageRange, clock: MeasureTimeline) => void) {
   const { selected, events, tuplets } = resolveTransformSelection(index, edit.noteIds, edit.noteIds[0]!, peers, undefined, true);
+  assertLayoutEventMembers(edit.layoutScope,index,selected);
   const clock = measureTimeline(index), reverse = edit.type === 'retrograde-events';
   const factor = new Fraction(reverse ? 1 : edit.factor === 'double' ? 2 : '1/2');
   const shared = (note: IndexedScoreNote) => writtenNoteBeat(clock, note);

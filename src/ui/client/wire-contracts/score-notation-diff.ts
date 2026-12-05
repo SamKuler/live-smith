@@ -80,6 +80,12 @@ function isLayoutValue(field: keyof ScoreLayoutDiffValue, value: unknown) {
     case "member": return isWireRecord(value) && hasOnlyWireKeys(value, ["part", "included"]) &&
       isWireRecord(value.part) && hasOnlyWireKeys(value.part, partKeys) && isPart(value.part) &&
       (value.included === null || typeof value.included === "boolean");
+    case "part-selection": return isWireRecord(value) && hasOnlyWireKeys(value, ["part", "staves"]) &&
+      isWireRecord(value.part) && hasOnlyWireKeys(value.part, partKeys) && isPart(value.part) &&
+      (value.staves === null || Array.isArray(value.staves) && value.staves.length > 0 && value.staves.every(row =>
+        isWireRecord(row) && hasOnlyWireKeys(row, row.voices === undefined ? ["staff"] : ["staff", "voices"]) &&
+        natural(row.staff) && row.staff > 0 && (row.voices === undefined || Array.isArray(row.voices) &&
+          row.voices.length > 0 && row.voices.every(address))));
     case "page":
     case "multi-measure-rests": return typeof value === "boolean";
     case "paper": return value === null || includes(["a4", "a3", "letter", "legal"], value);
@@ -136,7 +142,7 @@ export function isScoreNotationDiffRow(value: unknown): value is ScoreNotationDi
       return hasOnlyWireKeys(value, keys) && sides(isProjectTempo) && (!modified ||
         isWireRecord(value.before) && isWireRecord(value.after) && value.before.id === value.after.id);
     case "layout": {
-      if (!includes(["layout", "name", "member-mode", "member", "page", "paper", "orientation", "top", "right", "bottom", "left", "staffSize",
+      if (!includes(["layout", "name", "member-mode", "member", "part-selection", "page", "paper", "orientation", "top", "right", "bottom", "left", "staffSize",
         "systemDistance", "break-mode", "break", "multi-measure-rests", "rest-split", "hidden-word"] as const, value.field) ||
         modified === (value.field === "layout") || !hasOnlyWireKeys(value, [...keys, "field"])) return false;
       const { field } = value;

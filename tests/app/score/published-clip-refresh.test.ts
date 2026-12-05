@@ -260,7 +260,7 @@ test('concert-pitch native score and named part retain concert and written views
   const concert=projectPitchXml(importScoreDocument(readbackScore).xml,'concert');
   const h=await fixture(t,concert);
   await h.call('edit',{edits:[{type:'set-layout',layout:{id:'solo',name:'Solo',partIds:['P2']}}]});
-  await h.call('live_publish_prepare',{partIds:['P2'],startBeat:16,syncTempo:false});await h.confirm();
+  await h.call('live_publish_prepare',{layoutId: 'full-score', partIds:['P2'],startBeat:16,syncTempo:false});await h.confirm();
   const target=(await h.ledger())!.targets[0]!,writes={...h.writes};
   h.created[0]!.notes[0]!.pitch=62;
   await h.call('live_reload',{targetId:target.targetId});

@@ -1,3 +1,4 @@
+import { applyStaffVoiceProjection, selectionReferenceCheck } from './layout-selection-xml.js';
 import { planRestRanges, writeRestRanges, type RestStyleBaseline } from './layout-rests.js';
 import { materializePartTime } from './measure-structure.js';
 import { Decimal } from 'decimal.js';
@@ -105,7 +106,7 @@ export function projectScoreLayout(view:ScoreDocumentView, layouts:readonly Scor
   const {sourceFingerings, noteVelocities, noteReleaseVelocities, soundTieSources, rangeStatusOverrides, soundingPitchOverrides, generatedSymbolIds, ...fields} = view;
   const xml = layoutXml(view.xml, layout, restBaseline, wordOrigin,splitBefore=>{layout.multiMeasureRests={splitBefore};});
   let tieSources = soundTieSources, velocities = noteVelocities, releases = noteReleaseVelocities, references = sourceFingerings, rangeOverrides = rangeStatusOverrides, pitches = soundingPitchOverrides, symbols = generatedSymbolIds;
-  if ((references || rangeOverrides || pitches || velocities || releases || tieSources || symbols) && layout.partIds) {
+  if ((references || rangeOverrides || pitches || velocities || releases || tieSources || symbols) && (layout.partIds || layout.partSelections)) {
     const root = parseMusicXml(xml, true).documentElement!;
     const visible = new Set(Array.from(root.getElementsByTagNameNS(null, 'note'), note => note.getAttribute('id')));
     function visibleEntries<T>(records?: Readonly<Record<string,T>>) {
@@ -330,6 +331,7 @@ export function applyLayoutProjection(document:Document,layout:ScoreLayout, opti
   const root=document.documentElement!, list=child(root,'part-list')!;
   const {restBaseline,wordOrigin}=options;
   let {zeroMeasures}=options;
+  const checkReferences=layout.partSelections && selectionReferenceCheck(root);
 
   if (layout.id!==FULL_SCORE_LAYOUT_ID || layout.partIds) {
     takeScoreFields(root,SCORE_PROJECT_FIELD);
@@ -390,6 +392,7 @@ export function applyLayoutProjection(document:Document,layout:ScoreLayout, opti
       if (!visible.has(element.getAttribute('id')!)) element.parentNode!.removeChild(element);
     }
   }
+  if (layout.partSelections) applyStaffVoiceProjection(document,layout.partSelections,checkReferences);
   if (layout.page) {
     writePage(root,layout.page);
     for (const part of retained) for (const measure of childElements(part,'measure')) {

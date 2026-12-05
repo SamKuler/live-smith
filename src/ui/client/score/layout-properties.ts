@@ -1,7 +1,7 @@
 import { uiMessage } from '../../../i18n/ui-message.js';
 import { scoreMeasureChoices } from './property-fields.js';
 import { DEFAULT_SCORE_PAGE, FULL_SCORE_LAYOUT_ID, scorePageDimensions } from '../../../score/layouts.js';
-import type { ScoreLayoutBreak, ScoreLayoutEdit, ScoreLayoutInput, ScoreLayoutRead, ScoreLayoutRowPosition, ScoreLayoutTarget, ScorePageSettings, ScorePart, StoredScoreLayout } from '../../../score/types.js';
+import type { ScoreLayoutBreak, ScoreLayoutEdit, ScoreLayoutInput, ScoreLayoutPartChoice, ScoreLayoutPartSelection, ScoreLayoutRead, ScoreLayoutRowPosition, ScoreLayoutTarget, ScorePageSettings, ScorePart, StoredScoreLayout } from '../../../score/types.js';
 import { resolveScorePageGeometry } from '../notation/layout-rendering.js';
 import { isImeKeyboardEvent } from '../ime-keyboard.js';
 import { sameJsonData } from '../wire-contracts/primitives.js';
@@ -9,13 +9,13 @@ import { disambiguateScoreLabels, formatScoreMessage, scorePartLabel } from './l
 
 const papers = ['a4', 'a3', 'letter', 'legal'] as const;
 const sides = ['top', 'right', 'bottom', 'left'] as const;
-const localFields = ['partIds', 'breaks', 'multiMeasureRests'] as const;
+const localFields = ['partIds', 'partSelections', 'breaks', 'multiMeasureRests'] as const;
 type LocalLayoutValues = { [Key in (typeof localFields)[number] | 'name']: ScoreLayoutInput[Key] };
 const originalPosition = 'original-position';
 const t = (text: string) => window.LiveSmithI18n?.t(text) ?? text;
 
 export function createLayoutProperties(options: {
-  item: ScoreLayoutRead; creating: boolean; parts: readonly ScorePart[]; xml: string; targets: readonly StoredScoreLayout[];
+  item: ScoreLayoutRead; creating: boolean; parts: readonly ScorePart[]; partChoices: readonly ScoreLayoutPartChoice[]; xml: string; targets: readonly StoredScoreLayout[];
   onApply(edits: readonly ScoreLayoutEdit[]): void; onCancel(): void; onRemove(): void;
 }) {
   const { item: { layout, positions }, parts } = options;
@@ -53,8 +53,87 @@ export function createLayoutProperties(options: {
   if (!full) label(element, 'Layout name', name);
   const choices = group('Visible parts'); choices.details.hidden = full; choices.details.open = options.creating;
   const all = document.createElement('input'); all.type = 'checkbox'; all.checked = !layout.partIds; all.name = 'layout-all-parts'; label(choices.fields, 'All parts', all);
-  const checks = parts.map(part => checkChoice(choices.fields, 'layout-part', part.id,
-    scorePartLabel(parts, part.id), !layout.partIds || layout.partIds.includes(part.id)).check);
+  choices.fields.classList.add('score-layout-parts');
+  const choiceByPart = new Map(options.partChoices.map(choice => [choice.partId, choice.staves]));
+  const savedByPart = new Map(layout.partSelections?.map(selection => [selection.partId, selection.staves]));
+  const translations: (() => void)[] = [];
+  function branch(parent: HTMLElement) {
+    const details = document.createElement('details'), summary = document.createElement('summary');
+    const children = document.createElement('div'); children.className = 'score-layout-children';
+    details.append(summary, children); parent.append(details);
+    return { summary, children };
+  }
+  const partChecks = full ? [] : parts.map(part => {
+    const selected = !layout.partIds || layout.partIds.includes(part.id);
+    const saved = savedByPart.get(part.id);
+    const staves = choiceByPart.get(part.id) ?? [];
+    const partRow = staves.length ? branch(choices.fields) : undefined;
+    const { check } = checkChoice(partRow?.summary ?? choices.fields, 'layout-part', part.id, scorePartLabel(parts, part.id), selected);
+    let restricted = selected && !!saved;
+    const rows = staves.map(({ staff, voices }) => {
+      const savedStaff = saved?.find(row => row.staff === staff);
+      const voiceIds = [...new Set([...voices, ...(savedStaff?.voices ?? [])])].sort();
+      const staffRow = voiceIds.length ? branch(partRow!.children) : undefined;
+      const whole = selected && (!restricted || !!savedStaff);
+      const { check, caption } = checkChoice(staffRow?.summary ?? partRow!.children, 'layout-staff', String(staff), '', whole);
+      translations.push(() => { caption.textContent = formatScoreMessage(uiMessage('Staff {staff}', { staff: String(staff) })); });
+      let staffRestricted = whole && !!savedStaff?.voices;
+      const voiceChecks = voiceIds.map(voice => {
+        const { check, caption } = checkChoice(staffRow!.children, 'layout-voice', voice, '', whole && (!savedStaff?.voices || savedStaff.voices.includes(voice)));
+        translations.push(() => { caption.textContent = formatScoreMessage(uiMessage('Voice {voice}', { voice })); });
+        return check;
+      });
+      staffRow?.children.addEventListener('change', () => {
+        staffRestricted = voiceChecks.some(voice => voice.checked);
+        check.checked = false;
+        sync();
+        changed();
+      });
+      const included = () => check.checked || check.indeterminate;
+      function sync() {
+        check.indeterminate = staffRestricted;
+        if (staffRestricted) check.checked = false;
+      }
+      function setWhole(include: boolean) {
+        staffRestricted = false; check.checked = include; sync();
+        for (const voice of voiceChecks) voice.checked = include;
+      }
+      check.addEventListener('change', () => { setWhole(check.checked); changed(); });
+      // An explicit set remains a restriction even when it includes every known voice.
+      sync();
+      function value() {
+        return { staff, ...(staffRestricted ? { voices: voiceChecks.filter(check => check.checked).map(check => check.value) } : {}) };
+      }
+      return { included, setWhole, value };
+    });
+    const included = () => check.checked || check.indeterminate;
+    function sync() {
+      check.indeterminate = restricted;
+      if (restricted) check.checked = false;
+    }
+    function changed() {
+      restricted = rows.some(row => row.included());
+      check.checked = false;
+      sync();
+      if (!included()) all.checked = false;
+      syncParts();
+    }
+    function setWhole(include: boolean) {
+      restricted = false; check.checked = include; sync();
+      for (const row of rows) row.setWhole(include);
+    }
+    check.addEventListener('change', () => {
+      setWhole(check.checked);
+      if (!included()) all.checked = false;
+      syncParts();
+    });
+    sync();
+    function selection(): ScoreLayoutPartSelection | undefined {
+      if (restricted) return { partId: part.id, staves: rows.filter(row => row.included()).map(row => row.value()) };
+    }
+    return { included, setWhole, selection };
+  });
+  for (const translate of translations) translate();
   const page = group('Page settings'); page.details.open = !options.creating;
   const geometry = resolveScorePageGeometry(options.xml);
   const direction = geometry.width > geometry.height ? 'landscape' : 'portrait';
@@ -108,7 +187,7 @@ export function createLayoutProperties(options: {
   const customBreaks = document.createElement('input'); customBreaks.type = 'checkbox'; customBreaks.name = 'layout-custom-breaks'; customBreaks.checked = !!layout.breaks;
   label(breaks.fields, 'Set layout breaks', customBreaks);
   const rows = document.createElement('div'); rows.className = 'score-layout-breaks'; breaks.fields.append(rows);
-  const visible = () => parts.filter((_, i) => full || all.checked || checks[i]!.checked);
+  const visible = () => parts.filter((_, i) => full || partChecks[i]!.included());
   const rests=group('Multi-measure rests');
   const autoRests=document.createElement('input'); autoRests.type='checkbox'; autoRests.name='layout-multi-rests'; autoRests.checked=!!layout.multiMeasureRests;
   label(rests.fields,'Combine silent measures',autoRests);
@@ -180,11 +259,7 @@ export function createLayoutProperties(options: {
     refresh();
   }
   all.addEventListener('change', () => {
-    if (all.checked) for (const check of checks) check.checked = true;
-    syncParts();
-  });
-  for (const check of checks) check.addEventListener('change', () => {
-    if (all.checked) all.checked = false;
+    if (all.checked) for (const part of partChecks) part.setWhole(true);
     syncParts();
   });
   const buttons = document.createElement('div'); buttons.className = 'score-property-group'; element.append(buttons);
@@ -212,7 +287,8 @@ export function createLayoutProperties(options: {
     const multiMeasureRests = autoRests.checked ? {
       splitBefore: visibleRows(splitRows).map(row => boundaries.get(row)!.position()),
     } : undefined;
-    return { name: name.value, partIds, breaks, multiMeasureRests };
+    const selections = partChecks.flatMap(part => part.selection() ?? []);
+    return { name: name.value, partIds, partSelections: selections.length ? selections : undefined, breaks, multiMeasureRests };
   }
   const initialLocal = localValues();
   function value(pageSettings = pageOverride ? pageValue() : undefined): ScoreLayoutInput {
@@ -284,5 +360,5 @@ export function createLayoutProperties(options: {
     if (event.key === 'Escape' && !isImeKeyboardEvent(event) && !event.defaultPrevented) { event.preventDefault(); event.stopPropagation(); options.onCancel(); }
   });
   refresh();
-  return { element, translate() { translateTargets(); for (const row of [...rows.children, ...splitRows.children]) boundaries.get(row)!.translate(); }, focus() { (full ? paper : name).focus({ preventScroll: true }); }, setBusy(value: boolean) { busy = value; refresh(); } };
+  return { element, translate() { for (const translate of translations) translate(); translateTargets(); for (const row of [...rows.children, ...splitRows.children]) boundaries.get(row)!.translate(); }, focus() { (full ? paper : name).focus({ preventScroll: true }); }, setBusy(value: boolean) { busy = value; refresh(); } };
 }

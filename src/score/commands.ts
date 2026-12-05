@@ -2,7 +2,7 @@ import { instrumentRangeSchema, normalizeInstrumentRange, validateInstrumentRang
 import { instrumentReferenceSchema } from './instrument-definition.js';
 import { SCORE_INSTRUMENT_PRESET_IDS } from './instrument-presets.js';
 import { SCORE_DOCUMENT_INFO_CHANGES_SCHEMA } from './document-info.js';
-import { SCORE_LAYOUT_SCHEMA } from './layouts.js';
+import { SCORE_LAYOUT_SCHEMA, validateLayoutSelectionKeys } from './layouts.js';
 import { ANNOTATION_EDIT_SCHEMAS } from './annotation-schema.js';
 import { validateHarmonyFrame } from './harmony-frame.js';
 import { parseHarmonySymbol } from './harmony-symbol.js';
@@ -205,6 +205,7 @@ export function parseScoreOwnerEdits(value: unknown): ScoreOwnerEdit[] {
     edit.range = normalizeInstrumentRange(edit.range);
   }
   for (const edit of commands) {
+    if (edit.type==='set-layout') validateLayoutSelectionKeys(edit.layout);
     const annotation = edit.type === 'insert-annotation' ? edit.annotation : edit.type === 'update-annotation' ? edit.change : undefined;
     if (annotation?.kind !== 'harmony') continue;
     if ('symbol' in annotation && annotation.symbol !== undefined) parseHarmonySymbol(annotation.symbol);

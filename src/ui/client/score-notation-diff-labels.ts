@@ -9,7 +9,7 @@ import type { ScorePreviewHeading } from "./score/preview.js";
 
 const annotationLabels = { words: "Text marking", rehearsal: "Rehearsal mark", dynamics: "Dynamics", lyric: "Lyrics", tempo: "Notated tempo" };
 const layoutLabels: Record<keyof ScoreLayoutDiffValue, string> = {
-  layout: "Named layout", name: "Layout name", "member-mode": "Visible parts", member: "Visible parts",
+  layout: "Named layout", name: "Layout name", "member-mode": "Visible parts", member: "Visible parts", "part-selection": "Visible staves and voices",
   page: "Page settings", paper: "Paper", orientation: "Orientation", top: "Top margin (mm)", right: "Right margin (mm)",
   bottom: "Bottom margin (mm)", left: "Left margin (mm)", staffSize: "Staff size (mm)", systemDistance: "System distance (mm)",
   "break-mode": "System and page breaks", break: "Layout break", "multi-measure-rests": "Combine silent measures",
@@ -110,6 +110,13 @@ export function notationDiffLabels(t: Translate) {
       case "member": {
         const { part: member, included } = row[side].value;
         return part(member) + " · " + t(included === null ? "All parts" : included ? "Included" : "Excluded");
+      }
+      case "part-selection": {
+        const { part: member, staves } = row[side].value;
+        return [part(member), staves ? staves.map(({ staff, voices }) => [
+          t("Staff {staff}", { staff: String(staff) }),
+          ...(voices ? voices.map(voice => t("Voice {voice}", { voice })) : [t("All voices")]),
+        ].join(" · ")).join(" / ") : t("All staves")].join(" · ");
       }
       case "page": return t(row[side].value ? "Layout page settings" : "Use document page settings");
       case "paper": {

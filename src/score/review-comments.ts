@@ -1,3 +1,6 @@
+import { layoutDisplayStaff, layoutNoteSelected } from './layout-selection.js';
+import { nativeLayoutPosition } from './layout-selection-edits.js';
+import type { ScoreLayout } from './types.js';
 import { isDeepStrictEqual } from 'node:util';
 import { mappedBeat, type TimeChange } from './time-map.js';
 import { retainedMember, type RetainedNotes } from './retained-note-segments.js';
@@ -190,13 +193,14 @@ function notePosition(index:Index,id:string) {
   return {partId:note.partId,staff:note.staff,measureIndex:note.measureIndex,offset:rational(note.at).sub(measure.at).toFraction()};
 }
 /** Capture and display share the placed written intervals, including the original bars before a conductor rebar. */
-export function reviewProjection(owner:ScoreOwnerDocument,xml:string,sourceId?:string,project?:Projection) {
+export function reviewProjection(owner:ScoreOwnerDocument,xml:string,sourceId?:string,project?:Projection,layout:Pick<ScoreLayout,'partIds'|'partSelections'>={}) {
   const visible=indexMusicXml(parseMusicXml(xml,true)), visibleClock=measureTimeline(visible);
   const visits=new Map(project?.visits.map(v=>[v.id,v]));
   const names=new Map(visible.view.parts.map(p=>[p.id,p.name]));
   const leaf=owner.version===3?owner.sources.find(s=>s.id===sourceId)?.document:owner;
-  const nativeClock=leaf && leaf.xml!==xml?measureTimeline(indexMusicXml(parseMusicXml(leaf.xml,true))):visibleClock;
-  const fullClock=project?measureTimeline(indexMusicXml(parseMusicXml(project.view.xml,true))):visibleClock;
+  const nativeIndex=leaf && leaf.xml!==xml ? indexMusicXml(parseMusicXml(leaf.xml,true)) : visible;
+  const nativeClock=nativeIndex===visible ? visibleClock : measureTimeline(nativeIndex);
+  const fullClock=project?measureTimeline(indexMusicXml(parseMusicXml(project.view.xml,true))):nativeClock;
   const partOrder=new Map(visible.view.parts.map((p,i)=>[p.id,i]));
   const lastAt=(p:ReviewPosition)=>({...p,partName:names.get(p.partId)??p.partId});
   const toView=(part:string,staff:number,at:Fraction,end=false)=>positionAt(fullClock,part,staff,at,end?'end':'start');
@@ -212,18 +216,23 @@ export function reviewProjection(owner:ScoreOwnerDocument,xml:string,sourceId?:s
         const p=notePosition(visible,t.noteId);
         if(!p) invalid();
         const node=project?.sourceNode(t.noteId),visit=node&&visits.get(node.occurrenceId);
-        if(visible.notes.get(t.noteId)!.view.kind==='rest') return capture([{kind:'point',position:p}]);
+        if(visible.notes.get(t.noteId)!.view.kind==='rest') {
+          if (layout.partSelections && !(project ? node : nativeIndex.notes.has(t.noteId))) invalid();
+          return capture([{kind:'point',position:p}]);
+        }
         if(project) {
           if(!node||!visit)invalid();
           const native=project.sourceNativeIndex(visit.sourceId).index.notes.get(node.localId)?.view,offset=node.cropOffset;
           if(!native||native.kind==='rest'||offset&&!offset.equals(0)&&offset.compare(native.duration)>=0)invalid();
         }
-        return [{kind:'note',noteId:node?.localId??t.noteId,offset:node?.cropOffset?.toFraction()??'0',last:lastAt(p),
+        return [{kind:'note',noteId:node?.localId??t.noteId,offset:node?.cropOffset?.toFraction()??'0',last:lastAt(nativeLayoutPosition(layout,p)),
           ...(visit?{sourceId:visit.sourceId,occurrenceId:visit.persistentId}:sourceId?{sourceId}:{})}];
       }
-      const p=t.kind==='point'?t.position:t.start, end=t.kind==='range'?t.end:undefined;
+      const display=t.kind==='point'?t.position:t.start,displayEnd=t.kind==='range'?t.end:undefined;
+      const p=nativeLayoutPosition(layout,display),end=displayEnd && nativeLayoutPosition(layout,displayEnd);
       if(!names.has(p.partId)||end&&(p.partId!==end.partId||p.staff!==end.staff)) invalid();
-      const left=checkedBeat(fullClock,p),right=end?checkedBeat(fullClock,end,true):left;
+      const left=project?checkedBeat(fullClock,p):checkedBeat(visibleClock,display);
+      const right=end && displayEnd ? project?checkedBeat(fullClock,end,true):checkedBeat(visibleClock,displayEnd,true) : left;
       if(end && right.compare(left)<=0) invalid();
       const base={kind:'staff' as const,partId:p.partId,staff:p.staff,last:lastAt(p)};
       if(!project) {
@@ -271,7 +280,7 @@ export function reviewProjection(owner:ScoreOwnerDocument,xml:string,sourceId?:s
     const key=JSON.stringify([node.sourceId,node.localId]),items=noteInstances.get(key)??[];
     items.push({id:n.id,node,duration:n.duration}); noteInstances.set(key,items);
   }
-  function projectAnchor(a:ReviewAnchor):ReviewMarker[] {
+  function ownerMarkers(a:ReviewAnchor):ReviewMarker[] {
     if(a.kind==='detached') return [];
     if(!project) {
       if(a.sourceId!==sourceId || a.kind==='staff'&&a.laneId) return [];
@@ -315,12 +324,33 @@ export function reviewProjection(owner:ScoreOwnerDocument,xml:string,sourceId?:s
     }
     return markers;
   }
+  function projectAnchor(a:ReviewAnchor):ReviewMarker[] {
+    const markers=ownerMarkers(a);
+    if (a.kind!=='staff') return markers;
+    return markers.flatMap(marker=>{
+      const staff=layoutDisplayStaff(layout,marker.position.partId,marker.position.staff);
+      if (staff===undefined) return [];
+      return [{position:{...marker.position,staff},...(marker.end && {end:{...marker.end,staff}})}];
+    });
+  }
   function relevant(a:ReviewAnchor) {
     if(a.kind==='detached')return false;
-    if(!project)return a.sourceId===sourceId && (a.kind!=='staff'||!a.laneId) && (sourceId!==undefined||names.has(a.kind==='staff'?a.partId:a.last.partId));
-    const part=a.kind==='note'&&a.sourceId?project.sourceNativeIndex(a.sourceId).index.notes.get(a.noteId)?.view.partId:a.kind==='staff'?a.partId:undefined;
-    return !!part&&project.visits.some(v=>(a.kind==='staff'&&a.laneId?v.laneId===a.laneId||v.persistentId===a.laneId:
-      v.sourceId===a.sourceId&&(!a.occurrenceId||a.occurrenceId===v.persistentId))&&names.has(project.displayId(v.id,part)??''));
+    if(!project) {
+      if (a.sourceId!==sourceId) return false;
+      return a.kind==='note' ? visible.notes.has(a.noteId) : !a.laneId && names.has(a.partId) && layoutDisplayStaff(layout,a.partId,a.staff)!==undefined;
+    }
+    if (a.kind==='note' && layout.partSelections) return false;
+    const note=a.kind==='note' && a.sourceId ? project.sourceNativeIndex(a.sourceId).index.notes.get(a.noteId)?.view : undefined;
+    const part=a.kind==='staff'?a.partId:note?.partId;
+    if (!part) return false;
+    return project.visits.some(v=>{
+      const matches=a.kind==='staff' && a.laneId ? v.laneId===a.laneId || v.persistentId===a.laneId :
+        v.sourceId===a.sourceId && (!a.occurrenceId || a.occurrenceId===v.persistentId);
+      const display=matches && project.displayId(v.id,part);
+      if (!display || !names.has(display)) return false;
+      return note ? layoutNoteSelected(layout,display,note.staff,note.voice) :
+        a.kind==='staff' && layoutDisplayStaff(layout,display,a.staff)!==undefined;
+    });
   }
   function list():ReviewCommentView[] {
     return (owner.reviewComments??[]).map((c):ReviewCommentView=>{

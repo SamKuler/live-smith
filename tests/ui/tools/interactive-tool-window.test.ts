@@ -25,6 +25,7 @@ import { writeStandardMidi } from '../../../src/attachments/midi-writer.js';
 import { withStorageTransaction } from '../../../src/storage/persistence.js';
 import { installNotationDom } from './support/notation-dom.js';
 import { clarinetLayoutProject } from '../../app/score/support/transposing-score.js';
+import { staffRoleXml } from '../../app/score/support/staff-role.js';
 import { fragmentTuningProject } from '../../score/support/fragment-tuning.js';
 
 const waitForCondition = (condition: () => boolean) => wait(condition, 'Tool state did not update');
@@ -1943,4 +1944,85 @@ test('embedded staff editing uses the chosen project source and preserves siblin
   await a.history('undo',revision + 1);
   await waitForCondition(() => b.getState().workspace.document.revision === revision + 2);
   assert.equal(inspectScoreDocument(await b.getSourceView(target!.id,revision + 2)).notes.find(note => note.id === 'voice')?.staff,2);
+});
+
+test('the public SDK edits a compacted layout staff and exports its selected voice', async t => {
+  const { fixture, dom } = await setup(t, false, 'transform');
+  const { createScoreDraft } = await import('../../../src/storage/score-drafts.js');
+  const xml = staffRoleXml.replace('<voice>2</voice><type>eighth', '<voice>4</voice><type>eighth')
+    .replace('<divisions>2</divisions>', '<divisions>2</divisions><time><beats>4</beats><beat-type>4</beat-type></time>');
+  const doc = importScoreDocument(xml);
+  const draft = await createScoreDraft(fixture.directory, fixture.session.id, { id: 'display_staff', document: doc, projectKey: 'fixture' });
+  const { ui, sdk } = await connectAuthoredSdk(t, dom, fixture, true);
+  await sdk.ready();
+  const handle = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source: { kind: 'score-draft', draftId: draft.id } });
+  await handle.ready(); t.after(() => handle.dispose());
+  const layout = { id: 'desk', name: 'Desk', partSelections: [{ partId: 'P', staves: [{ staff: 2, voices: ['2'] }] }] };
+  const baseline = await handle.edit([{ type: 'set-layout', layout }], 0);
+  const view = await handle.getView(1, { layoutId: 'desk' });
+  const position = { partId: 'P', staff: 1, measureIndex: 0, offset: '1/2' };
+  assert.deepEqual(inspectScoreDocument(view).notes.filter(note => note.kind === 'pitched').map(note => [note.id, note.staff, note.voice]), [['lower', 1, '2']]);
+  const staff = await handle.getStaffRole(position, 1, { layoutId: 'desk' });
+  assert.equal(staff.position.staff, 1);
+  assert.equal(staff.source.position.staff, 2);
+  const invalid = { ...layout, partSelections: [{ partId: 'P', staves: [{ staff: 3, voices: ['2'] }] }] };
+  await assert.rejects(handle.edit([{ type: 'set-layout', layout: invalid }], 1));
+  assert.equal(handle.getState().workspace.document.revision, 1);
+  assert.deepEqual(handle.getState().workspace.layouts, baseline.workspace.layouts);
+
+  const result = await handle.edit([{ type: 'insert-event', position: { ...position, offset: '2', voice: '2' },
+    duration: { value: 'quarter', dots: 0 }, content: { kind: 'chord', notes: [{ kind: 'pitched', pitch: { step: 'A', octave: 3 } }] },
+    placement: 'overwrite' }], 1, undefined, view.pitchView, 'desk');
+  const edited = inspectScoreDocument(result.workspace.document).notes;
+  assert.equal(edited.find(note => note.pitch?.step === 'A')?.staff, 2);
+  assert.equal(result.edit?.cursor?.staff, 1);
+  assert.ok(edited.some(note => note.id === 'upper' && note.staff === 1));
+
+  let saved: Buffer | undefined;
+  Object.defineProperty(dom.window, 'webkit', { value: { messageHandlers: { scoreFile: { postMessage(value: { id: string; base64: string }) {
+    saved = Buffer.from(value.base64, 'base64');
+    (dom.window as unknown as { LiveSmithScoreFiles: { receive(value: unknown): void } }).LiveSmithScoreFiles.receive({ id: value.id, status: 'saved' });
+  } } } } });
+  await handle.export('musicxml', result.workspace.document.revision, { layoutId: 'desk' });
+  assert.ok(saved);
+  const excerpt = importScoreFile(saved, 'Desk.musicxml');
+  assert.deepEqual(inspectScoreDocument(excerpt).notes.filter(note => note.kind === 'pitched').map(note => [note.pitch?.step, note.staff, note.voice]), [['F', 1, '2'], ['A', 1, '2']]);
+
+  const pane = scoreDoc(handle.element);
+  pane.querySelector<HTMLButtonElement>('[data-layout-id=desk]')!.click();
+  await waitForCondition(() => !pane.querySelector('[data-note-id=upper]') && Boolean(pane.querySelector('[data-note-id=lower]')));
+  class Item { constructor(readonly items: Record<string, Promise<Blob>>) {} }
+  let text = '';
+  Object.defineProperty(dom.window, 'ClipboardItem', { value: Item });
+  Object.defineProperty(dom.window.navigator, 'clipboard', { value: {
+    async write(items: Item[]) {
+      const blob = await items[0]!.items['text/plain']!;
+      text = await new Promise<string>((resolve, reject) => {
+        const reader = new dom.window.FileReader();
+        reader.onload = () => resolve(String(reader.result)); reader.onerror = () => reject(reader.error);
+        reader.readAsText(blob);
+      });
+    },
+    async readText() { return text; },
+  } });
+  const rpc: [string, unknown][] = [];
+  const clipboard = fixture.state.scores.clipboardOperation.bind(fixture.state.scores);
+  t.mock.method(fixture.state.scores, 'clipboardOperation', (...args: Parameters<typeof clipboard>) => {
+    rpc.push([args[1], (args[2] as { layoutId?: string }).layoutId]);
+    return clipboard(...args);
+  });
+  function key(id: string, chord: string) {
+    const head = pane.querySelector<SVGElement>(`[data-note-id="${id}"]`)!;
+    head.focus(); head.dispatchEvent(new ui.window.MouseEvent('click', { bubbles: true }));
+    head.dispatchEvent(new ui.window.KeyboardEvent('keydown', { key: chord, metaKey: true, bubbles: true, cancelable: true }));
+  }
+  key('lower', 'x');
+  await waitForCondition(() => handle.getState().workspace.document.revision === 3 && pane.querySelector('.score-workspace')?.getAttribute('aria-busy') === 'false');
+  const added = edited.find(note => note.pitch?.step === 'A')!.id;
+  key(added, 'v');
+  await waitForCondition(() => handle.getState().workspace.document.revision === 4);
+  assert.deepEqual(rpc, [['clipboard_prepare', 'desk'], ['clipboard_cut', 'desk'], ['clipboard_inspect', 'desk'], ['clipboard_paste', 'desk']]);
+  const after = inspectScoreDocument(handle.getState().workspace.document).notes.filter(note => note.kind === 'pitched');
+  assert.ok(after.some(note => note.pitch?.step === 'F' && note.staff === 2 && note.voice === '2' && note.at === '2'));
+  assert.ok(after.some(note => note.id === 'upper' && note.staff === 1));
 });

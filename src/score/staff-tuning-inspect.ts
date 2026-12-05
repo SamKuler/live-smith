@@ -1,3 +1,4 @@
+import { nativeLayoutPosition } from './layout-selection-edits.js';
 import { indexScoreView } from './index.js';
 import { namedScoreLayout } from './layouts.js';
 import { projectDeclarationPosition } from './project-edits.js';
@@ -13,17 +14,13 @@ export function inspectScoreStaffTuning(owner: ScoreOwnerDocument, position: Sco
   const { layoutId } = scope;
   if (layoutId !== undefined && sourceId !== undefined) throw new ScoreError('invalid-edit', 'Choose a score source or a score layout.');
   if (sourceId !== undefined && owner.version !== 3) throw new ScoreError('invalid-edit', 'Choose a score source to edit.');
-  if (layoutId !== undefined) {
-    const layout = namedScoreLayout(owner.layouts, layoutId);
-    if (layout.partIds && !layout.partIds.includes(position.partId)) throw new ScoreError('invalid-edit', 'Choose a visible score part.');
-  }
   const displayed = { ...position, offset: rational(position.offset).toFraction() };
-  let native = displayed, index: TuningIndex, pitchView: ScorePitchView;
+  let native = layoutId===undefined ? displayed : nativeLayoutPosition(namedScoreLayout(owner.layouts,layoutId),displayed), index: TuningIndex, pitchView: ScorePitchView;
   if (owner.version === 3 && sourceId === undefined) {
     const layout = layoutId === undefined ? undefined : scoreLayoutContext(owner, layoutId, scope.pitchView);
     const project = layout?.project ?? projectNotation(owner, scope.pitchView);
     pitchView = layout?.view.pitchView ?? project.view.pitchView;
-    native = projectDeclarationPosition(displayed, project.measures, (id, occurrence) => {
+    native = projectDeclarationPosition(native, project.measures, (id, occurrence) => {
       const part = project.resolve(id, occurrence);
       sourceId = part.sourceId;
       return part.localId;

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { uiMessage } from '../i18n/ui-message.js';
 import { partLabelMessage } from './position-label.js';
 import Fraction from 'fraction.js';
@@ -164,7 +165,7 @@ export async function compareScoreLayouts(
     return counts;
   };
   const oldNames = names(old), nextNames = names(next);
-  const indexed = (layout: StoredScoreLayout) => !!(layout.partIds?.length || layout.breaks?.length || layout.multiMeasureRests?.splitBefore.length);
+  const indexed = (layout: StoredScoreLayout) => !!(layout.partIds?.length || layout.partSelections?.length || layout.breaks?.length || layout.multiMeasureRests?.splitBefore.length);
   const needScoreIndex = old.some(layout => nextOrder.has(layout.id) && indexed(layout)) || next.some(layout => oldOrder.has(layout.id) && indexed(layout));
   await yieldToHost(signal);
   const aScore = needScoreIndex ? layoutScoreIndex(before, beforeSources) : undefined;
@@ -201,6 +202,16 @@ export async function compareScoreLayouts(
     }
     if (a.name !== b.name) modify('name', () => a.name, () => b.name);
     if (!!a.partIds !== !!b.partIds) modify('member-mode', () => a.partIds ? 'selected' : 'all', () => b.partIds ? 'selected' : 'all');
+    function memberPart(member:{before?:string|undefined;after?:string|undefined},baseline:boolean) {
+      const target = (baseline ? aScore : bScore)!;
+      const chosen = baseline ? member.before : member.after;
+      if (chosen !== undefined) return target.part(chosen)!;
+      const id = (member.before ?? member.after)!;
+      const other = (baseline ? bScore : aScore)!;
+      const native = calibrate ? other.nativePart(id) : undefined;
+      return (sharedAddressDomain ? target.part(id) : undefined) ??
+        (native === undefined ? undefined : target.partFromNative(native)) ?? other.part(id)!;
+    }
     const partPairs = await pairAddresses(a.partIds ?? [], b.partIds ?? [], id => id, signal, {
       sharedAddressDomain,
       nativeKey: calibrate ? (id, baseline) => (baseline ? aScore : bScore)!.nativePart(id) : undefined,
@@ -210,18 +221,17 @@ export async function compareScoreLayouts(
     for (const [index, member] of partPairs.sort((a, b) => partOrder(a) - partOrder(b) || (a.after ?? a.before!).localeCompare(b.after ?? b.before!)).entries()) {
       if (index % 256 === 0) await yieldToHost(signal);
       if (member.before !== undefined && member.after !== undefined) continue;
-      const part = (baseline: boolean) => {
-        const target = (baseline ? aScore : bScore)!;
-        const chosen = baseline ? member.before : member.after;
-        if (chosen !== undefined) return target.part(chosen)!;
-        const id = (member.before ?? member.after)!;
-        const other = (baseline ? bScore : aScore)!;
-        const native = calibrate ? other.nativePart(id) : undefined;
-        return (sharedAddressDomain ? target.part(id) : undefined) ??
-          (native === undefined ? undefined : target.partFromNative(native)) ?? other.part(id)!;
-      };
-      modify('member', () => ({ part: part(true), included: a.partIds ? member.before !== undefined : null }),
-        () => ({ part: part(false), included: b.partIds ? member.after !== undefined : null }));
+      modify('member', () => ({ part: memberPart(member,true), included: a.partIds ? member.before !== undefined : null }),
+        () => ({ part: memberPart(member,false), included: b.partIds ? member.after !== undefined : null }));
+    }
+    const selections=await pairAddresses(a.partSelections??[],b.partSelections??[],part=>part.partId,signal,{
+      sharedAddressDomain,nativeKey:calibrate?(part,baseline)=>(baseline?aScore:bScore)!.nativePart(part.partId):undefined,
+    });
+    for (const {before,after} of selections) {
+      if (isDeepStrictEqual(before?.staves,after?.staves)) continue;
+      const member={before:before?.partId,after:after?.partId};
+      modify('part-selection',()=>({part:memberPart(member,true),staves:before?.staves??null}),
+        ()=>({part:memberPart(member,false),staves:after?.staves??null}));
     }
     if (!!a.page !== !!b.page) modify('page', () => !!a.page, () => !!b.page);
     for (const field of SCORE_LAYOUT_PAGE_DIFF_FIELDS) {

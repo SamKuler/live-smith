@@ -1,3 +1,4 @@
+import type { EditScope } from './layout-edit-scope.js';
 import type { LayoutTimeChange } from './layout-time.js';
 import { soundTieSourceReader } from './playback-bindings.js';
 import { noteVelocityTargets } from './note-velocity.js';
@@ -283,7 +284,7 @@ export function createSourceScoreTransaction(backends: SourceBackend[], defaults
       sustainIdentity=undefined;return effect;
     },
     peers: peersFor,
-    mapTime(document:Document, change:TimeChange) {
+    mapTime(document:Document, change:TimeChange, layoutScope?:EditScope) {
       const before=indexMusicXml(document),clock=measureTimeline(before);
       const sourceIds=new Map([...active].map((source,i)=>[source,String(i)]));
       const capture=(index:ReturnType<typeof indexMusicXml>,timeline:ReturnType<typeof measureTimeline>)=>{
@@ -298,7 +299,7 @@ export function createSourceScoreTransaction(backends: SourceBackend[], defaults
       const previous=capture(before,clock), drumTies=captureStructuralDrumTies(before);
       const meters=change.scope==='score'&&meterProjections?.length?projectedMeterMaps(serializeMusicXml(document)):undefined;
       const layoutChanged=change.scope==='voice'?undefined:layoutTime?.(before,clock);
-      const segments=mapScoreTime(document,change);
+      const segments=mapScoreTime(document,change,layoutScope);
       if(meters)for(const projection of meterProjections!){
         const authored=new Set(meters.get(projection.partId)?.map(value=>JSON.stringify(value)));
         projection.changes=projection.changes.filter(value=>authored.has(JSON.stringify(value))).map(value=>({...value,at:value.at==='0'?'0':mappedBeat(change,new Fraction(value.at)).toFraction()}));

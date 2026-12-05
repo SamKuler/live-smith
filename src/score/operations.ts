@@ -1,3 +1,5 @@
+import { assertLayoutEventMembers } from './event-transform-plan.js';
+import type { EditScope } from './layout-edit-scope.js';
 import { percussionAtNote } from './percussion-position.js';
 import { requirePercussionInstrument, writePercussionInput } from './percussion.js';
 import { nativePitchView, sustainPitch, viewTransposition } from './layout-pitch-interval.js';
@@ -76,16 +78,19 @@ function assertTabStringAvailable(note: IndexedScoreNote, notes: Iterable<Indexe
 }
 
 export interface NoteEditEffect { removedNoteIds: string[]; insertedNoteIds: string[]; retainsNoteTarget?: true; restoredSoundTies?: SoundTiePair[] }
-export function applyScoreEdit(document: Document, edit: Exclude<Extract<ScoreSourceEdit,{noteId:string}>,{type:'split-event'}> & { requestedTabString?: number }, sourcePeerIds?: readonly string[], pitchView?:ScorePitchView, groups:readonly import('./types.js').ScorePerformanceGroup[] = []): NoteEditEffect {
+export function applyScoreEdit(document: Document, edit: Exclude<Extract<ScoreSourceEdit,{noteId:string}>,{type:'split-event'}> & { requestedTabString?: number; layoutScope?: EditScope }, sourcePeerIds?: readonly string[], pitchView?:ScorePitchView, groups:readonly import('./types.js').ScorePerformanceGroup[] = []): NoteEditEffect {
   const index = indexMusicXml(document);
   const entry = index.notes.get(edit.noteId);
   if (!entry) throw new ScoreError('missing-note', 'The selected note is no longer in this score.');
-  const peers = () => sourcePeerIds
-    ? sourcePeerIds.map(id => {
+  const peers = () => {
+    const members = sourcePeerIds ? sourcePeerIds.map(id => {
       const peer = index.notes.get(id);
       if (!peer) throw new ScoreError('missing-note', 'A bound score note is no longer in this score.');
       return peer;
     }) : tiedNotes(entry, index.notes.values());
+    if (edit.layoutScope) assertLayoutEventMembers(edit.layoutScope,index,members.map(n=>n.view.id));
+    return members;
+  };
   const native=nativePitchView(document.documentElement!);
   function spellPeer(source:IndexedScoreNote,peer:IndexedScoreNote,pitch:WrittenPitch,retainAt?:number):WrittenPitch {
     if (source===peer) return pitch;
@@ -162,7 +167,8 @@ export function applyScoreEdit(document: Document, edit: Exclude<Extract<ScoreSo
       const measures = new Set(removed.map(peer => peer.element.parentElement!));
       const references = captureNotePlaybackReferences(entry.element.ownerDocument!.documentElement!, measures);
       references.protectDeletion(removed.flatMap(peer => childElements(peer.element, 'play')));
-      for (const peer of removed) deleteNote(peer, index.notes.values());
+      const onPromote=edit.layoutScope && ((note:IndexedScoreNote)=>assertLayoutEventMembers(edit.layoutScope,index,[note.view.id]));
+      for (const peer of removed) deleteNote(peer, index.notes.values(),onPromote);
       references.restore();
       return { removedNoteIds: removed.filter(peer => !peer.element.parentNode).map(peer => peer.view.id), insertedNoteIds: [] };
     }

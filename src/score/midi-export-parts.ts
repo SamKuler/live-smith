@@ -3,7 +3,7 @@ import type { MidiPerformanceGroup } from './types.js';
 import type { PlaybackEvent, PlaybackTrack } from './source-playback.js';
 
 /** Channel state crosses SMF tracks on the same port. Note pairs belong to their bound parts. */
-export function recordedPartSelection(tracks: PlaybackTrack[], groupId: string, parts: MidiPerformanceGroup['parts'], visible: ReadonlySet<string>) {
+export function recordedPartSelection(tracks: PlaybackTrack[], groupId: string, parts: MidiPerformanceGroup['parts'], visible: ReadonlySet<string>, restricted: ReadonlySet<string>) {
   const declaredTracks = new Set(parts.map(part => groupId+':'+part.trackId));
   const selectedTracks = new Set<string>(), nativeRoutes = new Map<string,string[]>();
   for (const track of tracks) {
@@ -18,6 +18,7 @@ export function recordedPartSelection(tracks: PlaybackTrack[], groupId: string, 
       ports.add(port); channelPorts.set(channel,ports);
     }
     for (const part of selected) {
+      if (restricted.has(part.partId)) continue;
       const channel = part.channel-1, ports = channelPorts.get(channel) ?? trackPorts;
       nativeRoutes.set(part.partId,Array.from(ports,port => port+':'+channel));
     }

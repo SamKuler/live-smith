@@ -23,11 +23,11 @@ function action(name: string, properties: Record<string, Schema>, required: stri
 }
 export const passageTool = { type: 'function' as const, function: {
   name: 'score_passage_library',
-  description: 'Save named selected score events to the Material Library or reuse a passage. List by name with query and offset. Save from an exact Session score version with noteIds and anchorNoteId. Projects require a native sourceId. Inspect an item at the destination to obtain lane IDs, then paste at the explicit target to publish a new destination version. Multiple lanes need explicit part, voice and staff mapping. Paste overwrites by default. Set target.insertion.scope to voice, part or score to shift time. Use cue: {} to overlay a silent cue from one pitched lane. Set cue.label for an unnamed source and cue.instrumentId to select a declared destination instrument. A project cue inspection at a visible measure returns the native source and position for an explicit paste. A locked score source must match artifactRef. External MCP clients can use passages saved from their authorized Session.',
-  parameters: { type: 'object', oneOf: [
+  description: 'Save named selected score events to the Material Library or reuse a passage. List by name with query and offset. Save from an exact Session score version with noteIds and anchorNoteId. For a named layout on a single score, pass layoutId and its visible note IDs. Projects require a native sourceId. Inspect an item at the destination to obtain lane IDs, then paste at the explicit target to publish a new destination version. Multiple lanes need explicit part, voice and staff mapping. Paste overwrites by default. Set target.insertion.scope to voice, part or score to shift time. Use cue: {} to overlay a silent cue from one pitched lane. Set cue.label for an unnamed source and cue.instrumentId to select a declared destination instrument. A project cue inspection at a visible measure returns the native source and position for an explicit paste. A locked score source must match artifactRef. External MCP clients can use passages saved from their authorized Session.',
+  parameters: { type: 'object', not: { required: ['sourceId', 'layoutId'] }, oneOf: [
     action('list', { query: { type: 'string', maxLength: MAX_SEARCH_QUERY_LENGTH }, offset }, []),
     action('save', {
-      ...source, label: { type: 'string', minLength: 1, maxLength: 120 }, anchorNoteId: id,
+      ...source, layoutId: id, label: { type: 'string', minLength: 1, maxLength: 120 }, anchorNoteId: id,
       noteIds: { type: 'array', minItems: 1, maxItems: MAX_SCORE_EDIT_COMMANDS, uniqueItems: true, items: id },
     }, ['artifactRef', 'expectedRevision', 'label', 'noteIds', 'anchorNoteId']),
     action('inspect', { ...destination, offset }, ['artifactRef', 'expectedRevision', 'id', 'target']),

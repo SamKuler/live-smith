@@ -49,7 +49,7 @@ test('a muted zero-attack capture exports a silent SMF and reports an invalid Li
   const h = await captured(t, [{ pitch: 60, startTime: 0, duration: 1, velocity: 0, muted: true }]);
   const before = h.writes.notes;
   assert.deepEqual(performanceNotes(parseMidiPerformance(await exportScoreMidi(await h.owner()))), []);
-  await assert.rejects(h.call('live_publish_prepare', { partIds: ['P1'], startBeat: 16, syncTempo: false }), /velocit/i);
+  await assert.rejects(h.call('live_publish_prepare', {layoutId: 'full-score', partIds: ['P1'], startBeat: 16, syncTempo: false }), /velocit/i);
   assert.equal(h.writes.notes, before);
   assert.deepEqual(h.clip.notes, [{ pitch: 60, startTime: 0, duration: 1, velocity: 0, muted: true }]);
 });

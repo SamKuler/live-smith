@@ -135,9 +135,12 @@ const trackPicker = createPublicationTrackPicker({ t, format: message => localiz
   changed: publicationTrackChanged, report: showError });
 const lanePicker = createPublicationLanePicker({t, format: message => localization.format(message), field, request,
   changed: updatePublishControls, report: showError});
-publishForm.append(field('Destination', publishDestination), publishParts, publishSessionPartField, publishSlotField, trackPicker.element, lanePicker.element, publishStartField, publishTempoField, createPublication);
+const publicationRestriction = 'Switch to the full score to send this part to Live.';
+const publishHint = document.createElement('p'); publishHint.setAttribute('role', 'status');
+publishHint.dataset.text = publicationRestriction; publishHint.className = 'score-layout-target-hint';
+publishForm.append(field('Destination', publishDestination), publishParts, publishSessionPartField, publishSlotField, trackPicker.element, lanePicker.element, publishStartField, publishTempoField, publishHint, createPublication);
 panel.append(tempoForm, sourceForm, publishForm);
-type PublishTarget = { input: Pick<ScorePublicationInput, 'draftId' | 'expectedRevision' | 'sourceId'>; layoutId: string };
+type PublishTarget = { input: Pick<ScorePublicationInput, 'draftId' | 'expectedRevision' | 'sourceId'>; layoutId: string; restrictedParts: ReadonlySet<string> };
 let publishTarget: PublishTarget | undefined;
 let publishSlots: ScorePublishSlotChoice[] | Promise<ScoreWindowCommandResult> | undefined;
 let sourceRead: { method: 'live_reload' | 'live_capture_new'; draftId: string; expectedRevision: number } | undefined;
@@ -362,7 +365,7 @@ function apply(next: ScoreWindowSnapshot) {
         clipboard: {
           async write(ticket) {
             const draftId = next.draft.id;
-            const params = { draftId, expectedRevision: ticket.revision, noteIds: ticket.noteIds, anchorNoteId: ticket.anchorNoteId };
+            const params = { draftId, expectedRevision: ticket.revision, noteIds: ticket.noteIds, anchorNoteId: ticket.anchorNoteId, ...(ticket.layoutId ? { layoutId: ticket.layoutId } : {}) };
             await writeScoreClipboard(async () => (await request('clipboard_prepare', params) as unknown as { text: string }).text);
           },
           async cut(ticket) {
@@ -643,6 +646,14 @@ function ownsPublishTarget(target: PublishTarget | undefined): boolean {
     target.input.expectedRevision === snapshot.workspace.document.revision &&
     target.input.sourceId === workspace?.sourceId && target.layoutId === workspace?.layoutId;
 }
+function selectedPublishParts() {
+  return publishDestination.value === 'new-tracks'
+    ? [...publishParts.querySelectorAll<HTMLInputElement>('input:checked')].map(input => input.value)
+    : publishSessionPart.value ? [publishSessionPart.value] : [];
+}
+function publishRestricted(target: PublishTarget | undefined, parts = selectedPublishParts()) {
+  return parts.some(id => target?.restrictedParts.has(id));
+}
 function updatePublishControls() {
   const session = publishDestination.value === 'session', arrangement = publishDestination.value === 'arrangement-track';
   const takeLane = publishDestination.value === 'take-lane', existingTrack = arrangement || takeLane;
@@ -655,10 +666,13 @@ function updatePublishControls() {
   publishSessionPartField.hidden = !single; publishSlotField.hidden = !session;
   publishSessionPart.disabled = !single || inactive;
   publishSlot.disabled = !session || inactive || !Array.isArray(publishSlots) || !publishSlots.length;
-  const hasTrack = trackPicker.update(existingTrack, inactive), hasLane = lanePicker.update(takeLane, inactive);
+  const restricted = publishRestricted(publishTarget);
+  publishHint.hidden = !restricted;
+  publishHint.textContent = t(publicationRestriction);
+  const hasTrack = trackPicker.update(existingTrack, inactive || restricted), hasLane = lanePicker.update(takeLane, inactive || restricted);
   createPublication.dataset.text = takeLane ? 'Create Take Lane Clip' : arrangement ? 'Create Arrangement Clip' : session ? 'Create Session Clip' : 'Create MIDI tracks';
   createPublication.textContent = t(createPublication.dataset.text);
-  createPublication.disabled = inactive || (single ? !publishSessionPart.value || (existingTrack ? !hasTrack || takeLane && !hasLane : publishSlot.disabled || !publishSlot.value)
+  createPublication.disabled = inactive || restricted || (single ? !publishSessionPart.value || (existingTrack ? !hasTrack || takeLane && !hasLane : publishSlot.disabled || !publishSlot.value)
     : !publishParts.querySelector('input:checked'));
 }
 function renderPublishSlots() {
@@ -699,13 +713,13 @@ function loadPublishTracks(target: PublishTarget) {
   const partId = publishSessionPart.value;
   trackPicker.reset(); lanePicker.reset();
   const destination = publishDestination.value;
-  if (partId) trackPicker.load({ ...trackView(target), partId }, () => ownsPublishTarget(target) &&
+  if (partId && !publishRestricted(target, [partId])) trackPicker.load({ ...trackView(target), partId }, () => ownsPublishTarget(target) &&
     publishDestination.value === destination && publishSessionPart.value === partId);
   updatePublishControls();
 }
 function publicationTrackChanged() {
   const target = publishTarget, token = trackPicker.selection(), partId = publishSessionPart.value;
-  if (!fileBusy && target && ownsPublishTarget(target) && publishDestination.value === 'take-lane' && token !== lanePicker.trackToken) {
+  if (!fileBusy && target && ownsPublishTarget(target) && !publishRestricted(target, [partId]) && publishDestination.value === 'take-lane' && token !== lanePicker.trackToken) {
     lanePicker.reset();
     if (token) lanePicker.load({...trackView(target), partId}, token, () => ownsPublishTarget(target) &&
       publishDestination.value === 'take-lane' && publishSessionPart.value === partId);
@@ -716,7 +730,9 @@ sendLive.addEventListener('click', () => { void (async () => {
   await workspace?.whenIdle();
   if (!snapshot?.live?.canPublish || !workspace || fileBusy || closing || !connected) return;
   const { sourceId, layoutId } = workspace;
-  publishTarget = { input: { draftId: snapshot.draft.id, expectedRevision: snapshot.workspace.document.revision, ...(sourceId ? { sourceId } : {}) }, layoutId };
+  const layout = !sourceId ? snapshot.workspace.layouts?.find(item => item.layout.id === layoutId)?.layout : undefined;
+  const restrictedParts = new Set(layout?.partSelections?.map(part => part.partId));
+  publishTarget = { input: { draftId: snapshot.draft.id, expectedRevision: snapshot.workspace.document.revision, ...(sourceId ? { sourceId } : {}) }, layoutId, restrictedParts };
   const parts = workspace.visibleParts();
   publishParts.replaceChildren(publishLegend, ...parts.map(part => {
     const check = document.createElement('input'); check.type = 'checkbox'; check.name = 'publish-part'; check.value = part.id; check.checked = true;
@@ -731,18 +747,23 @@ publishDestination.addEventListener('change', () => {
   if (!publishTarget || !ownsPublishTarget(publishTarget) || fileBusy) return;
   publishSlots = undefined; trackPicker.reset(); lanePicker.reset();
   if (publishDestination.value === 'arrangement-track' || publishDestination.value === 'take-lane') loadPublishTracks(publishTarget);
-  else if (publishDestination.value === 'session') loadPublishSlots(publishTarget);
+  else if (publishDestination.value === 'session' && !publishRestricted(publishTarget)) loadPublishSlots(publishTarget);
   else { renderPublishSlots(); updatePublishControls(); }
 });
 publishSessionPart.addEventListener('change', () => {
-  if (publishTarget && ownsPublishTarget(publishTarget) && (publishDestination.value === 'arrangement-track' || publishDestination.value === 'take-lane')) loadPublishTracks(publishTarget);
-  else updatePublishControls();
+  const target = publishTarget;
+  if (target && ownsPublishTarget(target)) {
+    if (publishDestination.value === 'arrangement-track' || publishDestination.value === 'take-lane') { loadPublishTracks(target); return; }
+    if (publishDestination.value === 'session' && !publishSlots && !publishRestricted(target)) { loadPublishSlots(target); return; }
+  }
+  updatePublishControls();
 });
 for (const control of [publishParts, publishSlot]) control.addEventListener('change', updatePublishControls);
 publishForm.addEventListener('submit', event => {
   event.preventDefault();
   const target = publishTarget;
-  if (!target || !ownsPublishTarget(target) || createPublication.disabled || !publishForm.reportValidity()) return;
+  const partIds = selectedPublishParts();
+  if (!target || !ownsPublishTarget(target) || publishRestricted(target, partIds) || createPublication.disabled || !publishForm.reportValidity()) return;
   if (publishDestination.value === 'arrangement-track' || publishDestination.value === 'take-lane') {
     const partId = publishSessionPart.value, startBeat = publishStart.valueAsNumber;
     const kind = publishDestination.value, laneToken = lanePicker.selection();
@@ -759,8 +780,8 @@ publishForm.addEventListener('submit', event => {
   }
   const session = publishDestination.value === 'session';
   const params: ScorePublicationInput = session
-    ? { ...target.input, partIds: [publishSessionPart.value], destination: { kind: 'session', token: publishSlot.value } }
-    : { ...target.input, partIds: [...publishParts.querySelectorAll<HTMLInputElement>('input:checked')].map(input => input.value),
+    ? { ...trackView(target), partIds: [publishSessionPart.value], destination: { kind: 'session', token: publishSlot.value } }
+    : { ...trackView(target), partIds,
       startBeat: publishStart.valueAsNumber, syncTempo: publishTempo.checked };
   if (session) { publishSlots = undefined; renderPublishSlots(); }
   void fileOperation(async () => {

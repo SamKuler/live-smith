@@ -30,6 +30,8 @@ import { listStoredEntries } from '../../../src/storage/sqlite.js';
 import { annotatedScore, twoNotePhrase } from '../../score/support/musicxml.js';
 import { fragmentTuningProject } from '../../score/support/fragment-tuning.js';
 import { boundaryRange, rangeBoundaryScore } from '../../score/support/instrument-range.js';
+import { linkedStaffScore } from '../../score/support/layout-selection.js';
+import { staffRoleXml } from './support/staff-role.js';
 import { clarinetLayoutProject, clarinetScore } from './support/transposing-score.js';
 import { midiBytes, noteTrack } from '../../attachments/support/midi-test-helpers.js';
 import { deviceParameterFixture } from '../../live/support/device-parameter-fixture.js';
@@ -1086,5 +1088,52 @@ test('model and MCP staff edits publish new source-scoped versions while preserv
   for (const artifact of [original, added.artifact, deleted.artifact]) {
     for (const file of second.draft.originals!)
       assert.deepEqual((await readScoreArtifactOriginal(h.input.storageDirectory, h.input.sessionId, artifact.id, undefined, file.id))!.bytes, Buffer.from(twoNotePhrase));
+  }
+});
+
+test('model and MCP tools author and edit a named staff and voice selection', async t => {
+  const h = await setup(t);
+  const xml = staffRoleXml.replace('<voice>2</voice><type>eighth', '<voice>4</voice><type>eighth');
+  const first = (await h.save({ label: 'Duo', xml })).artifacts![0]!.id;
+  const layout = { id: 'desk', name: 'Desk', partSelections: [{ partId: 'P', staves: [{ staff: 2, voices: ['2'] }] }] };
+  const layoutRevision = await h.save({ revisionOf: first, expectedRevision: 0, edits: [{ type: 'set-layout', layout }] });
+  assert.equal(layoutRevision.failed, undefined, layoutRevision.content);
+  const artifactRef = layoutRevision.artifacts![0]!.id;
+  const reading = await h.inspect(artifactRef, 'notes', { layoutId: 'desk' });
+  const notes = JSON.parse(reading.content).notes as ScoreNote[];
+  assert.deepEqual(notes.filter(note => note.kind === 'pitched').map(note => [note.id, note.staff, note.voice]), [['lower', 1, '2']]);
+
+  const mcp = createScoreArtifactToolset({ ...h.input, actor: { kind: 'mcp', clientId: 'editor', clientName: 'Music editor' } });
+  const result = await mcp.callTool({ id: 'edit', name: 'save_score_artifact',
+    arguments: JSON.stringify({ revisionOf: artifactRef, expectedRevision: 1, layoutId: 'desk',
+      edits: [{ type: 'set-clef', partId: 'P', staff: 1, measureIndex: 0, offset: '0', clef: 'tenor' }] }),
+  });
+  assert.equal(result.failed, undefined, result.content);
+  const revised = result.artifacts![0]!.id;
+  const read = await h.inspect(revised, 'declarations', { layoutId: 'desk' });
+  assert.equal(read.failed, undefined, read.content);
+  const clefs = JSON.parse((await h.inspect(revised, 'declarations')).content).declarations;
+  assert.deepEqual(clefs.filter((declaration: { kind: string }) => declaration.kind === 'clef')
+    .map((declaration: { staff: number; value: { clef: string } }) => [declaration.staff, declaration.value.clef]), [[1, 'treble'], [2, 'tenor']]);
+  assert.deepEqual(JSON.parse((await h.inspect(revised, 'layouts')).content).layouts[0].layout, layout);
+});
+
+test('a named passage save enforces its layout for model and MCP callers', async t => {
+  const h = await setup(t);
+  const first = await h.save({ label: 'Cross-staff', xml: linkedStaffScore().xml });
+  const layout = { id: 'desk', name: 'Desk', partSelections: [{ partId: 'P1', staves: [{ staff: 2 }] }] };
+  const next = await h.save({ revisionOf: first.artifacts![0]!.id, expectedRevision: 0, edits: [{ type: 'set-layout', layout }] });
+  assert.equal(next.failed, undefined, next.content);
+  const params = { action: 'save', artifactRef: next.artifacts![0]!.id, expectedRevision: 1,
+    label: 'Complete tie', noteIds: ['attack'], anchorNoteId: 'attack' };
+  for (const actor of [h.input.actor, { kind: 'mcp', clientId: 'editor', clientName: 'Music editor' } as const]) {
+    const tool = createScoreArtifactToolset({ ...h.input, actor });
+    const call = (args: Record<string, unknown>) => tool.callTool({ id: 'save-passage', name: 'score_passage_library', arguments: JSON.stringify(args) });
+    const rejected = await call({ ...params, layoutId: 'desk' });
+    assert.equal(rejected.failed, true);
+    assert.match(rejected.content, /use the complete event/i);
+    const saved = await call(params);
+    assert.equal(saved.failed, undefined, saved.content);
+    assert.equal(typeof JSON.parse(saved.content).id, 'string');
   }
 });

@@ -2,7 +2,8 @@ import Fraction from 'fraction.js';
 import type { Document } from '@xmldom/xmldom';
 import { indexMusicXml } from './index.js';
 import { measureTimeline, measureKey } from './measure-timeline.js';
-import { transformTargetTime } from './event-transform-plan.js';
+import type { EditScope } from './layout-edit-scope.js';
+import { assertLayoutEventMembers, transformTargetTime } from './event-transform-plan.js';
 import { tiedNotes } from './ties.js';
 import { entryRhythm } from './rhythm-tuplets.js';
 import { checkDiscardedContent } from './score-xml-structure.js';
@@ -32,11 +33,11 @@ export function isTimeEdit(edit: ScoreEdit): edit is Command {
 
 export function applyTimeEdit(
   document: Document,
-  edit: Command,
+  edit: Command & {layoutScope?:EditScope},
   source: {
     peers(id: string): string[] | undefined;
-    mapTime(document: Document, change: TimeChange): void;
-    apply(document: Document, edit: Entry | { type: 'delete-note'; noteId: string }): RhythmEffect;
+    mapTime(document: Document, change: TimeChange, layoutScope?:EditScope): void;
+    apply(document: Document, edit: (Entry | { type: 'delete-note'; noteId: string }) & {layoutScope?:EditScope}): RhythmEffect;
   }
 ) {
   const index = indexMusicXml(document),
@@ -53,7 +54,7 @@ export function applyTimeEdit(
   }
   function shift(at: Fraction, delta: Fraction, anchor: ScorePosition, scope: ScoreInsertion['scope']) {
     if (delta.equals(0)) return;
-    source.mapTime(document, { at, delta, scope, position: anchor });
+    source.mapTime(document, { at, delta, scope, position: anchor },edit.layoutScope);
   }
   const feedback = (cursor?: ScorePosition): RhythmEffect => ({
     removedNoteIds: [],
@@ -130,6 +131,7 @@ export function applyTimeEdit(
       if (edit.type === 'set-duration') select(member.view.id);
       else event.full = false;
     }
+  assertLayoutEventMembers(edit.layoutScope,index,selected);
   const ordered = [...events.values()].sort((a, b) => b.start.compare(a.start));
   if (edit.type === 'delete-events') {
     for (const id of selected) {
@@ -148,7 +150,7 @@ export function applyTimeEdit(
       }
     }
     for (const event of ordered)
-      for (const id of event.ids) source.apply(document, { type: 'delete-note', noteId: id });
+      for (const id of event.ids) source.apply(document, { type: 'delete-note', noteId: id, ...(edit.layoutScope && {layoutScope:edit.layoutScope}) });
     if (edit.insertion) {
       const scope = edit.insertion.scope;
       const lanes = new Map<string, typeof ordered>();

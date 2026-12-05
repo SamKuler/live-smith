@@ -8,7 +8,7 @@ import { layoutBreakMeasures, printPageFields, printedLayoutBreaks } from './lay
 import type { ScoreLayout } from './types.js';
 import { child, childElements, parseMusicXml, replaceText, directText, serializeMusicXml } from './xml.js';
 
-export function standaloneLayout(root:Element,{hiddenWords:_,...layout}:ScoreLayout) {
+export function standaloneLayout(root:Element,{hiddenWords:_,partSelections:_selected,...layout}:ScoreLayout) {
   const resolver=lazyLayoutResolver(()=>nativeLayoutResolver(measureTimeline(indexMusicXml(root.ownerDocument!))));
   return acceptScoreLayout({...layout,...(layout.breaks && {breaks:printedLayoutBreaks(root)})},undefined,resolver);
 }

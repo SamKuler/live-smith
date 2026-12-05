@@ -1,3 +1,6 @@
+import { saveLibraryPassage, readLibraryPassage } from '../../src/storage/material-library.js';
+import { parseScoreClipboard } from '../../src/score/clipboard-validation.js';
+import { linkedStaffScore } from '../score/support/layout-selection.js';
 import { midiGroup } from '../score/support/performance.js';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
@@ -117,6 +120,23 @@ test('a draft owns exact XML and complete MIDI backing across reopen while prese
   assert.deepEqual(reopened.original, Array.from(originalBytes));
   const storage = await withStorageDatabase(h.directory, db => db.prepare('SELECT media_object FROM entries WHERE path LIKE ?').all(`${SCORE_DRAFT_ROOT}/%`));
   assert.equal(storage.length, 2); assert.ok(storage.every(row => typeof row.media_object === 'string'));
+});
+
+test('a saved staff selection reopens from SQLite and preserves the imported file bytes', async t => {
+  const h=await setup(t);
+  const bytes=await fs.readFile(new URL('../score/support/midi-export/piano-grandstaff.musicxml',import.meta.url));
+  const document=importScoreDocument(bytes.toString('utf8')), id='piano-draft';
+  await createScoreDraft(h.directory,h.session.id,{id,document,original:{name:'piano.musicxml',mediaType:'application/xml',bytes},projectKey:'set'});
+  const editor=await createScoreEditor(document);
+  const layout={id:'bass',name:'Bass',partSelections:[{partId:'P1',staves:[{staff:2,voices:['2']}]}]};
+  const saved=(await editor.apply([{type:'set-layout',layout}],0)).document;
+  await saveScoreDraft(h.directory,h.session.id,id,{expectedRevision:0,document:saved});
+  const version=await saveScoreArtifact(h.directory,h.session.id,{document:saved,label:'Bass',source:{kind:'editor'}});
+  const reopened=await readScoreDraft(h.directory,h.session.id,id);
+  assert.deepEqual(reopened.document,saved);
+  assert.deepEqual((await readScoreArtifact(h.directory,h.session.id,version.id)).document.layouts,[layout]);
+  assert.deepEqual((await readScoreOriginal(h.directory,h.session.id,id))?.bytes,bytes);
+  assert.equal(saved.xml,document.xml);
 });
 
 test('revision CAS accepts coalesced saves and exact retry, rejecting stale and conflicting writes', async t => {
@@ -337,4 +357,18 @@ test('staff edits save the complete native candidate and preserve the imported o
   assert.deepEqual(reopened,added);
   assert.deepEqual(inspectScoreDocument(reopened).notes.map(n=>n.staff).sort(),[1,2]);
   assert.deepEqual((await readScoreOriginal(h.directory,h.session.id,draft.id))!.bytes,bytes);
+});
+
+test('the Library captures a complete visible event and rejects a hidden continuation before storing it',async t=>{
+  const h=await setup(t),document=linkedStaffScore(),editor=await createScoreEditor(document);
+  const saved=(await editor.apply([{type:'set-layout',layout:{id:'lower',name:'Lower',partSelections:[{partId:'P1',staves:[{staff:2}]}]}}],0)).document;
+  const draft=await createScoreDraft(h.directory,h.session.id,{id:'score',document:saved});
+  const input={sessionId:h.session.id,projectKey:'set',owner:{kind:'draft' as const,id:draft.id},expectedRevision:1,
+    noteIds:['attack'],anchorNoteId:'attack',label:'Tie',signal:createHostAbortController().signal,assertCurrent(){}};
+  await assert.rejects(saveLibraryPassage(h.directory,{...input,layoutId:'lower'}),/complete event/);
+  const entry=await saveLibraryPassage(h.directory,input);
+  const text=await readLibraryPassage(h.directory,entry.id,input.signal);
+  const fragment=parseScoreClipboard(text);
+  assert.deepEqual(fragment.events[0]?.segments.map(s=>s.duration),['1','1']);
+  assert.deepEqual(fragment.lanes.map(l=>l.staff),[2,1]);
 });

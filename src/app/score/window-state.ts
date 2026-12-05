@@ -72,18 +72,14 @@ function publicationInput(value: unknown): ScorePublicationInput {
   const hasDestination = value !== null && typeof value === 'object' && 'destination' in value;
   const destination = hasDestination ? record(value.destination, ['kind', 'token']) : undefined;
   const arrangement = destination?.kind === 'arrangement-track' || destination?.kind === 'take-lane';
-  const input = record(value, ['draftId', 'expectedRevision', 'partIds', ...(destination ? ['destination', ...(arrangement ? ['startBeat'] : [])] : ['startBeat', 'syncTempo'])],
-    arrangement ? ['sourceId', 'layoutId'] : ['sourceId']);
-  const { partIds, sourceId } = input;
-  if (!Array.isArray(partIds) || partIds.some(id => typeof id !== 'string' || !id.trim()) ||
-      sourceId !== undefined && !isSafeStorageId(sourceId)) throw invalid();
-  if (destination) {
-    if (partIds.length !== 1 || typeof destination.token !== 'string' || (!arrangement && destination.kind !== 'session')) throw invalid();
-    if (arrangement) {
-      publicationView(input);
-      if (typeof input.startBeat !== 'number') throw invalid();
-    }
-  } else if (typeof input.startBeat !== 'number' || typeof input.syncTempo !== 'boolean') throw invalid();
+  const input = record(value, ['draftId', 'expectedRevision', 'partIds', ...(destination ? ['destination', ...(arrangement ? ['startBeat'] : [])] : ['startBeat', 'syncTempo'])], ['sourceId', 'layoutId']);
+  publicationView(input);
+  const { partIds } = input;
+  if (!Array.isArray(partIds) || !partIds.length || new Set(partIds).size !== partIds.length ||
+      partIds.some(id => typeof id !== 'string' || !id.trim())) throw invalid();
+  if (destination && (partIds.length !== 1 || typeof destination.token !== 'string' || (!arrangement && destination.kind !== 'session'))) throw invalid();
+  if ((!destination || arrangement) && (typeof input.startBeat !== 'number' || !Number.isFinite(input.startBeat) || input.startBeat < 0) ||
+      (!destination && typeof input.syncTempo !== 'boolean')) throw invalid();
   return input as ScorePublicationInput;
 }
 function publicationView(input: Record<string, unknown>): ScorePublicationView {
@@ -92,24 +88,25 @@ function publicationView(input: Record<string, unknown>): ScorePublicationView {
   if (isSafeStorageId(input.layoutId)) return { layoutId: input.layoutId };
   throw invalid();
 }
-function publicationAddress(owner: ScoreOwnerDocument, { sourceId, layoutId }: ScorePublicationView, partId: string) {
+function publicationAddresses(owner: ScoreOwnerDocument, view: ScorePublicationView, partIds: readonly string[]) {
   const unavailable = () => new UiMessageError(uiMessage('Choose a visible score part.'));
-  let nativePartId = partId;
-  if (layoutId) {
-    const layout = namedScoreLayout(owner.layouts, layoutId);
-    if (layout.partIds && !layout.partIds.includes(partId)) throw unavailable();
-    if (owner.version === 3) {
-      const origin = projectNotation(owner, 'native-pitch').sourceNode(partId);
-      if (!origin) throw unavailable();
-      sourceId = origin.sourceId;
-      nativePartId = origin.localId;
-    }
+  const layout = view.layoutId ? namedScoreLayout(owner.layouts, view.layoutId) : undefined;
+  for (const id of partIds) {
+    if (layout?.partIds && !layout.partIds.includes(id)) throw unavailable();
+    if (layout?.partSelections?.some(part => part.partId === id))
+      throw new UiMessageError(uiMessage('Switch to the full score to send this part to Live.'));
   }
-  const leaf = owner.version === 3 ? owner.sources.find(source => source.id === sourceId)?.document : !sourceId ? owner : undefined;
-  if (!leaf) throw unavailable();
-  const parts = child(parseMusicXml(leaf.xml, true).documentElement!, 'part-list')!;
-  if (!childElements(parts, 'score-part').some(part => part.getAttribute('id') === nativePartId)) throw unavailable();
-  return sourcePartAddress(owner, sourceId, nativePartId);
+  const project = layout && owner.version === 3 ? projectNotation(owner, 'native-pitch') : undefined;
+  return partIds.map(partId => {
+    const origin = project?.sourceNode(partId);
+    if (project && !origin) throw unavailable();
+    const sourceId = origin?.sourceId ?? view.sourceId, nativePartId = origin?.localId ?? partId;
+    const leaf = owner.version === 3 ? owner.sources.find(source => source.id === sourceId)?.document : !sourceId ? owner : undefined;
+    if (!leaf) throw unavailable();
+    const parts = child(parseMusicXml(leaf.xml, true).documentElement!, 'part-list')!;
+    if (!childElements(parts, 'score-part').some(part => part.getAttribute('id') === nativePartId)) throw unavailable();
+    return sourcePartAddress(owner, sourceId, nativePartId);
+  });
 }
 
 function scoreExportInput(value: unknown, format: 'midi' | 'musicxml' | 'mxl' | 'view') {
@@ -120,8 +117,8 @@ function scoreExportInput(value: unknown, format: 'midi' | 'musicxml' | 'mxl' | 
       Object.hasOwn(input,'sourceId') && (!input.excerpt || !isSafeStorageId(input.sourceId))) throw invalid();
   return input as { draftId: unknown; expectedRevision: unknown; layoutId?: string; pitchView?: ScorePitchView; sourceId?:string; excerpt?:MeasureExcerpt };
 }
-function pasteScope(input: Record<string, unknown>) {
-  if (input.layoutId !== undefined && !isSafeStorageId(input.layoutId) || input.sourceId !== undefined && !isSafeStorageId(input.sourceId)) throw invalid();
+function clipboardScope(input: Record<string, unknown>) {
+  if (input.layoutId !== undefined && (!isSafeStorageId(input.layoutId) || input.sourceId !== undefined) || input.sourceId !== undefined && !isSafeStorageId(input.sourceId)) throw invalid();
   return { ...(typeof input.layoutId === 'string' ? { layoutId: input.layoutId } : {}),
     ...(typeof input.sourceId === 'string' ? { sourceId: input.sourceId } : {}) };
 }
@@ -417,7 +414,7 @@ export async function createScoreWindowState(options: {
       if (method === 'passage_list' || method === 'passage_sources' || method === 'passage_inspect') {
         return (async () => {
           const fields = method === 'passage_list' ? ['query', 'offset'] : method === 'passage_sources' ? ['noteIds', 'anchorNoteId'] : ['id', 'target'];
-          const input = record(cloneJsonValue(value), ['draftId', 'expectedRevision', ...fields], method === 'passage_sources' ? [] : method === 'passage_inspect' ? ['sourceId', 'layoutId', 'lanes', 'cue'] : ['sourceId', 'selectedId']);
+          const input = record(cloneJsonValue(value), ['draftId', 'expectedRevision', ...fields], method === 'passage_sources' ? ['layoutId'] : method === 'passage_inspect' ? ['sourceId', 'layoutId', 'lanes', 'cue'] : ['sourceId', 'selectedId']);
           const check = () => { throwIfAborted(preparation.signal); options.assertCurrent?.(); assertConnection?.(); authority?.(); selected(input); };
           await tail;
           await ensureOwner();
@@ -432,14 +429,14 @@ export async function createScoreWindowState(options: {
           }
           if (method === 'passage_sources') {
             if (!Array.isArray(input.noteIds) || !input.noteIds.every(id => typeof id === 'string') || typeof input.anchorNoteId !== 'string') throw invalid();
-            return { ...snapshot(), passageSources: editor.passageSourceSelections(input.noteIds, input.anchorNoteId, Number(input.expectedRevision)) };
+            return { ...snapshot(), passageSources: editor.passageSourceSelections(input.noteIds, input.anchorNoteId, Number(input.expectedRevision), clipboardScope(input).layoutId) };
           }
           if (!isSafeStorageId(input.id)) throw invalid();
           clipboardTarget(input.target, input.lanes);
           const text = await readLibraryPassage(storageDirectory, input.id, preparation.signal);
           await ensureOwner();
           check();
-          return { ...snapshot(), clipboard: editor.inspectClipboard(text, input.target as ScorePasteTarget, input.lanes as ClipboardLaneMapping[] | undefined, Number(input.expectedRevision), pasteScope(input), parsePasteCue(input.cue)) };
+          return { ...snapshot(), clipboard: editor.inspectClipboard(text, input.target as ScorePasteTarget, input.lanes as ClipboardLaneMapping[] | undefined, Number(input.expectedRevision), clipboardScope(input), parsePasteCue(input.cue)) };
         })();
       }
       if (method === 'source_view' || method === 'staff_tuning' || method === 'staff_role') {
@@ -471,7 +468,7 @@ export async function createScoreWindowState(options: {
       let responseSource: string | undefined;
       let responsePitchView: ScorePitchView | undefined;
       const editing = ['edit', 'history', 'clipboard_paste', 'passage_paste', 'clipboard_cut'].includes(method);
-      if (!authority && editing) live?.stop();
+      if (!authority && editing && method !== 'edit') live?.stop();
       try { params = cloneJsonValue(value); } catch { return Promise.reject(invalid()); }
       return run(async () => {
         await ensureOwner();
@@ -492,6 +489,7 @@ export async function createScoreWindowState(options: {
           const pending = pendingSave.part;
           if (method !== 'edit' || !isDeepStrictEqual(params, pending.request))
             throw new ScoreError('revision-conflict', 'Retry the pending save or reload the score before editing.');
+          if (!authority) live?.stop();
           await persistPendingSave();
           const {pitchView} = params as Record<string, unknown>;
           if (isScorePitchView(pitchView)) responsePitchView = pitchView;
@@ -509,6 +507,8 @@ export async function createScoreWindowState(options: {
               responsePitchView = input.pitchView;
             }
             if (!Array.isArray(input.edits) || !input.edits.length) throw new ScoreError('invalid-edit', 'Choose a valid score edit.');
+            editor.assertEditScope(input.edits, work.layoutId);
+            if (!authority) live?.stop();
             const projectTimingOrSections = input.edits.every(edit=>['add-section','update-section','remove-section','set-project-tempo','set-project-meter','remove-project-timing'].includes(edit?.type));
             const converting = projectTimingOrSections && !editor.isProject && work.sourceId === undefined;
             if (converting) {
@@ -548,25 +548,27 @@ export async function createScoreWindowState(options: {
             return;
           }
           case 'passage_save': {
-            const input = record(params, ['draftId', 'expectedRevision', 'noteIds', 'anchorNoteId', 'label', ...viewField]);
+            const input = record(params, ['draftId', 'expectedRevision', 'noteIds', 'anchorNoteId', 'label', ...viewField], ['layoutId']);
             selected(input);
+            const scope = clipboardScope(input);
             const { label, noteIds, anchorNoteId } = input;
             if (typeof label !== 'string' || !Array.isArray(noteIds) || !noteIds.every(id => typeof id === 'string') || typeof anchorNoteId !== 'string') throw invalid();
             await save(input);
             const entry = await mutateMaterialLibrary(storageDirectory, () => saveLibraryPassage(storageDirectory, {
               sessionId, projectKey, owner: { kind: 'draft', id: summary.id }, expectedRevision: Number(input.expectedRevision),
-              ...(work.sourceId ? { sourceId: work.sourceId } : {}), label, noteIds, anchorNoteId, signal: preparation.signal,
+              ...scope, label, noteIds, anchorNoteId, signal: preparation.signal,
               assertCurrent: () => { work.assertCurrent?.(); authority?.(); selected(input); },
             }));
             favoriteId = entry.id;
             return;
           }
           case 'clipboard_prepare': case 'clipboard_cut': {
-            const input = record(params, ['draftId', 'expectedRevision', 'noteIds', 'anchorNoteId', ...(method==='clipboard_cut' && !!params && typeof params==='object' && Object.hasOwn(params,'insertion')?['insertion']:[]), ...viewField]); selected(input);
+            const input = record(params, ['draftId', 'expectedRevision', 'noteIds', 'anchorNoteId', ...viewField], ['layoutId', ...(method === 'clipboard_cut' ? ['insertion'] : [])]); selected(input);
+            const scope = clipboardScope(input);
             if (!Array.isArray(input.noteIds) || !input.noteIds.every(id => typeof id === 'string') || typeof input.anchorNoteId !== 'string') throw invalid();
-            if (method === 'clipboard_prepare') { clipboard = { text: editor.prepareClipboard(input.noteIds, input.anchorNoteId, input.expectedRevision as number, work.sourceId).text }; return; }
-            const result = await editor.cutClipboard(input.noteIds, input.anchorNoteId, input.expectedRevision as number, work, input.insertion===undefined?undefined:parseScoreInsertion(input.insertion));
-            edit = { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}) };
+            if (method === 'clipboard_prepare') { clipboard = { text: editor.prepareClipboard(input.noteIds, input.anchorNoteId, input.expectedRevision as number, scope.sourceId, scope.layoutId).text }; return; }
+            const result = await editor.cutClipboard(input.noteIds, input.anchorNoteId, input.expectedRevision as number, { ...work, ...scope }, input.insertion===undefined?undefined:parseScoreInsertion(input.insertion));
+            edit = editResponse(result);
             await saveEdits(); return;
           }
           case 'passage_paste': case 'clipboard_inspect': case 'clipboard_paste': {
@@ -576,11 +578,11 @@ export async function createScoreWindowState(options: {
             const text = passage ? await readLibraryPassage(storageDirectory, input.id as string, preparation.signal) : input.text as string;
             authority?.();
             clipboardTarget(input.target, input.lanes);
-            const scope = pasteScope(input), cue = parsePasteCue(input.cue);
+            const scope = clipboardScope(input), cue = parsePasteCue(input.cue);
             const args = [text, input.target as ScorePasteTarget, input.lanes as ClipboardLaneMapping[] | undefined, Number(input.expectedRevision)] as const;
             if (method.endsWith('_inspect')) { clipboard = editor.inspectClipboard(...args, scope, cue); return; }
             const result = await editor.pasteClipboard(...args, { ...work, ...scope }, cue);
-            edit = { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}) };
+            edit = editResponse(result);
             await saveEdits(); return;
           }
           case 'history': {
@@ -760,18 +762,19 @@ export async function createScoreWindowState(options: {
         const input = record(value, ['draftId', 'expectedRevision', 'partId', ...(needsToken ? ['token'] : [])], ['sourceId', 'layoutId']);
         const view = publicationView(input);
         if (typeof input.partId !== 'string' || needsToken && typeof input.token !== 'string') throw invalid();
-        selected(input); await save(input); authority();
+        selected(input);
+        const [address] = publicationAddresses(editor.snapshot(), view, [input.partId]);
+        await save(input); authority();
         const form: ScorePublicationTrackForm = { ...view, draftId: summary.id, expectedRevision: Number(input.expectedRevision), partId: input.partId };
         if (method === 'live_publish_lanes') return withStorageTransaction(storageDirectory, async tx => {
           const head = await readScoreDraftInTransaction(tx, storageDirectory, sessionId, form.draftId, {projectKey, assertCurrent: authority});
           authority(); selected(input);
           if (head.document.revision !== form.expectedRevision) throw new ScoreDraftRevisionError();
-          publicationAddress(head.document, view, form.partId);
+          publicationAddresses(head.document, view, [form.partId]);
           return {draftId: form.draftId, expectedRevision: form.expectedRevision,
             publicationLanes: live!.publicationLanes(form, input.token as string, authority)};
         });
-        const address = publicationAddress(editor.snapshot(), view, input.partId);
-        const publicationTracks = await live!.publicationTracks(form, address, authority, input.token as string | undefined);
+        const publicationTracks = await live!.publicationTracks(form, address!, authority, input.token as string | undefined);
         return {draftId: form.draftId, expectedRevision: form.expectedRevision, publicationTracks};
       }, false);
       let liveClips: ScoreWindowCommandResult['liveClips'];
@@ -795,8 +798,9 @@ export async function createScoreWindowState(options: {
         }
         if (method === 'live_publish_prepare') {
           const input = publicationInput(value);
-          selected(input); await save(input); authority();
-          if (input.destination?.kind === 'arrangement-track' || input.destination?.kind === 'take-lane') publicationAddress(editor.snapshot(), input as ScorePublicationView, input.partIds[0]!);
+          selected(input);
+          publicationAddresses(editor.snapshot(), input, input.partIds);
+          await save(input); authority();
           await live!.preparePublication(input, authority); return;
         }
         if (method === 'live_import_locators') {

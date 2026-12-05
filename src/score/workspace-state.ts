@@ -10,6 +10,7 @@ export interface ScoreWorkspaceState {
   openingPitchView?: ScorePitchView;
   /** Author settings for set-layout and their display positions at this revision. */
   layouts?: ScoreLayoutRead[];
+  layoutPartChoices?: import('./types.js').ScoreLayoutPartChoice[];
   canUndo: boolean;
   canRedo: boolean;
   sourceId?: string;
@@ -24,6 +25,7 @@ export interface ScoreWorkspaceState {
 export function scoreWorkspaceState(
   editor: Pick<ScoreEditor, 'documentView' | 'canUndo' | 'canRedo'> & {
     readonly layouts?: ScoreWorkspaceState['layouts'];
+    readonly layoutPartChoices?: ScoreWorkspaceState['layoutPartChoices'];
     readonly projectSources?: ScoreWorkspaceState['sources'];
     readonly occurrences?: ScoreWorkspaceState['occurrences'];
     readonly timingGlyphs?: ScoreWorkspaceState['timingGlyphs'];
@@ -37,11 +39,13 @@ export function scoreWorkspaceState(
 ): ScoreWorkspaceState {
   const sources = editor.projectSources;
   const layouts = editor.layouts;
+  const choices = sourceId===undefined ? editor.layoutPartChoices : undefined;
   const anchors = sourceId === undefined ? editor.sectionAnchorBeats : undefined;
   const timing = sourceId === undefined ? editor.timing : undefined;
   const timingGlyphs = timing ? editor.timingGlyphs : undefined;
   return {
     ...(layouts ? {layouts} : {}),
+    ...(choices && {layoutPartChoices:choices}),
     ...(anchors && Object.keys(anchors).length ? { sectionAnchorBeats: { ...anchors } } : {}),
     ...(sources
       ? {

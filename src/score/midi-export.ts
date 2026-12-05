@@ -1,4 +1,6 @@
 import { yieldPlayback } from './playback-steps.js';
+import { layoutNoteSelected } from './layout-selection.js';
+import { clipsPlaybackSpan, playbackControlProjection, selectedPlaybackSpans, type PlaybackMember } from './layout-selection-playback.js';
 import { namedScoreLayout } from './layouts.js';
 import {instrument,routedInstrument,partInstruments,boundPartChannels,instrumentPort,playbackInteger as integer} from './playback-instruments.js';
 import { Buffer } from 'node:buffer';
@@ -7,7 +9,7 @@ import { hasPlaybackPitch, isSoundingPlaybackNote, playbackDynamicValue, playbac
 import { joinPlaybackTies } from './playback-ties.js';
 import { automaticMidiChannel } from './mixed-part-route.js';
 import { readNotePlayback } from './note-playback.js';
-import { indexPlaybackTies, tieNumber } from './ties.js';
+import { indexPlaybackTies, soundTieAtPass, tieNumber } from './ties.js';
 import { allocatePlaybackLanes, declaredInstrumentChannels } from './playback-routing.js';
 import { soundInstruction, unsupportedPlayback } from './playback-diagnostic.js';
 import { notationMidiTickGrid } from './midi-tick-grid.js';
@@ -20,7 +22,7 @@ import { MAX_STANDARD_MIDI_EVENTS } from '../attachments/midi.js';
 import { throwIfAborted, yieldToHost } from '../runtime/host.js';
 import { indexMusicXml, type IndexedScoreMeasure, type IndexedScoreNote } from './index.js';
 import { parseMusicXml, child, childElements, childText, XML_NAMESPACE } from './xml.js';
-import { ScoreError, type ScoreDocument } from './types.js';
+import { ScoreError, type ScoreDocument, type ScoreLayout } from './types.js';
 import { playbackItinerarySteps, playbackContains } from './playback-itinerary.js';
 import { measureTimeline, type MeasureTimeline } from './measure-timeline.js';
 import { offsetPlaybackNote, notePositionInRun, occurrenceEdges, playbackRuns, playbackHasTail, playbackContext, playbackNoteOccurrences, restoredPlaybackMaps, type PlaybackRun } from './playback-clock.js';
@@ -141,9 +143,14 @@ function playbackTieKey(note: Pick<PlayedNote, 'part' | 'source' | 'port' | 'cha
   return JSON.stringify([note.part, note.source.view.voice, tieNumber(note.source, edge), note.port, note.channel, note.pitch, note.traversal]);
 }
 
-function mergeTies(notes: PlayedNote[], unavailable?: Set<string>): PlayedNote[] {
+function mergeTies(notes: PlayedNote[], unavailable?: Set<string>, members?: Map<PlayedNote, PlaybackMember[]>): PlayedNote[] {
   return joinPlaybackTies(notes.filter(isSoundingPlaybackNote), playbackTieKey,
     (attack, release) => {
+      if (members) {
+        const segments = members.get(attack) ?? [{note:attack.source,at:attack.start}];
+        segments.push({note:release.source,at:release.start});
+        members.set(attack,segments);
+      }
       attack.release = release.release;
       attack.performedMembers = (attack.performedMembers ?? 1) + (release.performedMembers ?? 1);
       if (release.cropped) attack.cropped = true;
@@ -161,15 +168,15 @@ function mergeTies(notes: PlayedNote[], unavailable?: Set<string>): PlayedNote[]
 export async function exportScoreMidi(document: import('./project.js').ScoreOwnerDocument, options: { signal?: AbortSignal; layoutId?: string } = {}): Promise<Uint8Array> {
   const { signal } = options;
   throwIfAborted(signal);
-  const partIds = namedScoreLayout(document.layouts, options.layoutId).partIds;
-  const playback = { ...(signal ? { signal } : {}), ...(partIds ? { parts: new Set(partIds) } : {}) };
+  const {partIds,partSelections} = namedScoreLayout(document.layouts, options.layoutId);
+  const playback = { ...(signal ? { signal } : {}), ...(partIds ? { parts: new Set(partIds) } : {}), ...(partSelections ? {partSelections} : {}) };
   if (document.version === 3) return exportProjectMidi(document, playback);
   if (document.groups.length) return exportMixedScoreMidi(document, playback);
   return exportXmlScoreMidi(document, playback);
 }
 
-interface MixedXmlContext { excluded: ReadonlySet<string> }
-export interface ScorePlaybackOptions { readbackOrigins?: boolean; signal?: AbortSignal; parts?: ReadonlySet<string>; authoredRestTail?: boolean; projectMeter?: 'primary' | 'omit'; omitTempo?:boolean }
+interface MixedXmlContext { excluded: ReadonlySet<string>; omittedPressureKeys?:ReadonlyMap<string,ReadonlySet<number>> }
+export interface ScorePlaybackOptions { readbackOrigins?: boolean; signal?: AbortSignal; parts?: ReadonlySet<string>; partSelections?: ScoreLayout['partSelections']; authoredRestTail?: boolean; projectMeter?: 'primary' | 'omit'; omitTempo?:boolean }
 type ReleaseInspection = {index: ReturnType<typeof indexMusicXml>; unavailable: Set<string>};
 function* prepareXmlPlayback(document: ScoreDocument, options: ScorePlaybackOptions, mixed: boolean, projection = false, inspection?: ReleaseInspection) {
   const { signal } = options;
@@ -240,6 +247,9 @@ export function* xmlPlaybackSteps(document: ScoreDocument, options: ScorePlaybac
   const unavailableReleases = inspection?.unavailable;
   const { signal } = options;
   const { index, instruments, eventsByPart, partList, itinerary, clock, maps } = yield* prepareXmlPlayback(document, options, !!mixed, projection, inspection);
+  const hiddenByLayout = new Set<string>();
+  if (options.partSelections) for (const {view} of index.notes.values())
+    if (!layoutNoteSelected({partSelections:options.partSelections},view.partId,view.staff,view.voice)) hiddenByLayout.add(view.id);
   const bindings = indexPlaybackBindings(document.bindings, index);
   const playbackNotes = [...index.notes.values()].filter(note => !note.alternate && (!note.view.grace || !note.view.cue));
   const notesByPart = new Map<string, IndexedScoreNote[]>(index.view.parts.map(part => [part.id, []]));
@@ -256,17 +266,18 @@ export function* xmlPlaybackSteps(document: ScoreDocument, options: ScorePlaybac
   const timelineKey = (part: string, run: PlaybackRun, events: readonly SourceEvent[]) =>
     JSON.stringify([part, run.start.toFraction(), run.firstInterval, run.from.order,
       events.filter(event => event.pass).map(event => eventApplies(run, event))]);
-  function* timelineFor(part: string, run: PlaybackRun, hidden?: Instrument[]) {
+  const projectControl = options.partSelections && playbackControlProjection(index,options.partSelections);
+  const includeControl = projectControl && ((source:SourceEvent) => projectControl(source)!==undefined);
+  function* timelineFor(part: string, run: PlaybackRun, hidden?: Instrument[], sourceNotes=notesByPart.get(part)!) {
     const sourceEvents = eventsByPart.get(part)!.filter(event => !event.event || !['setTempo', 'timeSignature'].includes(event.event.type) || maps.includes(event));
     const key = timelineKey(part, run, sourceEvents);
     let cached = timelines.get(key);
     if (cached === undefined) {
-      const sourceNotes = notesByPart.get(part)!;
       stateWork += sourceNotes.length + sourceEvents.length;
       if (stateWork > 400000) fail('Playback state resolution exceeds the 400000-step MIDI processing budget.');
       try {
         cached = yield* sourceTimelineSteps(sourceEvents, sourceNotes, hidden ?? instruments.get(part)!, event => eventApplies(run, event),
-          inspection || hidden ? routedInstrument : instrument, instrumentEvents, note => notePositionInRun(clock, note, run), atEvent);
+          inspection || hidden ? routedInstrument : instrument, instrumentEvents, note => notePositionInRun(clock, note, run), atEvent,{includeControl,hidden:!!hidden});
       } catch (error) {
         if (!hidden || !(error instanceof ScoreError)) throw error;
         // Unplayable routing in an omitted part cannot block the selected MIDI.
@@ -354,7 +365,7 @@ export function* xmlPlaybackSteps(document: ScoreDocument, options: ScorePlaybac
       }
       const timeline=(yield* timelineFor(part.id,run))!;
       const context = yield* contextFor(part.id, run, timeline);
-      const immediate=new Set(timeline.controls.filter(value=>value.event&&atEntry(value)).map(value=>JSON.stringify([value.instrumentId,midiStateField(value.event!)])));
+      const immediate=new Set(timeline.controls.filter(value=>value.event&&atEntry(value)&&(!includeControl || includeControl(value))).map(value=>JSON.stringify([value.instrumentId,midiStateField(value.event!)])));
       for(const restored of runIndex ? timeline.restore(run.from) : [])if(!immediate.has(JSON.stringify([restored.instrumentId,midiStateField(restored.event)])))appendPlaybackControl(timed, {traversal:runIndex,intervalIndex:run.firstInterval,at:cursor,event:restored.event,part:part.id,order:0,instrumentId:restored.instrumentId,restored:true,...(restored.sourceControl?{sourceControl:restored.sourceControl}:{initial:true})});
       for(const event of timeline.controls)if(event.event&&contains(event)&&(!projection||event.event.type!=='timeSignature'))appendPlaybackControl(timed, {traversal:runIndex,intervalIndex:event.intervalIndex??run.lastInterval,at:cursor.add(event.at.sub(run.start)),event:event.event,part:part.id,order:0,sourceControl:event,...(event.instrumentId?{instrumentId:event.instrumentId}:{})});
       for(const occurrence of (occurrences.get(runIndex)??[]).filter(value=>value.part===part.id)) {
@@ -394,6 +405,7 @@ export function* xmlPlaybackSteps(document: ScoreDocument, options: ScorePlaybac
   if (!inspection) yield* playbackMapChecks(timed.filter(value => value.sourceControl && ['setTempo', 'timeSignature'].includes(value.event.type)), signal, clock);
   const controlParts = new Set([...controlEnds.values()].map(end => end.source.part));
   const hiddenWrittenParts = new Set<string>(), hiddenBoundNotes = new Set<string>();
+  const omittedWritten:Pick<PlayedNote,'part'|'sourceAt'|'instrument'|'pitch'>[]=[];
   const hiddenEnds: (GraceTimingNote & { traversal: number; pass: number; tieStart?: boolean; tieStop?: boolean; muted?: boolean; route?: PlaybackNoteContext })[] = [];
   const hiddenDynamics = new Map<string, Map<string, number>>();
   const dynamicsByVisit = new Map<string, Map<string, number>>();
@@ -440,8 +452,16 @@ export function* xmlPlaybackSteps(document: ScoreDocument, options: ScorePlaybac
     const endingVoices = new Set(adjustedEnds.filter(({part}) => hiddenRouteParts.has(part)).map(({source}) => voice(source)));
     const hiddenDefinitions = new Map<string, Instrument[]>(), hiddenRunTimelines = new Map<string, SourceTimeline | null>();
     const declarations = new Map(childElements(partList, 'score-part').map(part => [part.getAttribute('id')!, part]));
+    const pressureCandidates=new Map<IndexedScoreNote,ReadonlySet<number>>(), pressureNotes=new Map<string,IndexedScoreNote[]>();
+    for (const [part,keys] of mixed?.omittedPressureKeys ?? []) {
+      const notes=notesByPart.get(part)!.filter(source=>!mixed?.excluded.has(source.view.id) && hasPlaybackPitch(source) &&
+        (source.view.kind==='unpitched' || keys.has(source.view.midiPitch!)));
+      if (!notes.length) continue;
+      for (const note of notes) pressureCandidates.set(note,keys);
+      if (!hiddenRouteParts.has(part)) pressureNotes.set(part,notes);
+    }
     const readableParts = new Set<string>();
-    for (const part of hiddenRouteParts) {
+    for (const part of new Set([...hiddenRouteParts,...pressureNotes.keys()])) {
       try { instrumentPort(declarations.get(part)!); readableParts.add(part); }
       catch (error) { if (!(error instanceof ScoreError)) throw error; }
     }
@@ -449,6 +469,26 @@ export function* xmlPlaybackSteps(document: ScoreDocument, options: ScorePlaybac
     for (const part of readableParts) {
       try { hiddenDefinitions.set(part, partInstruments(declarations.get(part)!, channels, routedInstrument)); }
       catch (error) { if (!(error instanceof ScoreError)) throw error; }
+    }
+    function* hiddenState(source:IndexedScoreNote,runIndex:number) {
+      const part=source.view.partId, definitions=hiddenDefinitions.get(part);
+      if (!definitions) return;
+      const runKey=JSON.stringify([part,runIndex]);
+      if (!hiddenRunTimelines.has(runKey)) hiddenRunTimelines.set(runKey,yield* timelineFor(part,runs[runIndex]!,definitions,pressureNotes.get(part)??notesByPart.get(part)!));
+      return hiddenRunTimelines.get(runKey)?.notes.get(source.view.id);
+    }
+    function* collectPressureReceiver(source:IndexedScoreNote, runIndex:number, pass:number, keys:ReadonlySet<number>) {
+      const state=yield* hiddenState(source,runIndex);
+      if (!state) return;
+      const {pitch,velocity,instrument}=playbackNoteContext(source,state), part=source.view.partId;
+      if (pitch===undefined || !keys.has(pitch) ||
+          velocity===undefined || velocity<=0 || readNotePlayback(source.element).muted) return;
+      const run=runs[runIndex]!, written=atNote(source).at;
+      const edges=occurrenceEdges(source,written,run,runIndex,playbackHasTail(itinerary,run),false);
+      try {
+        if (edges.tieStop ?? soundTieAtPass(source,'stop',pass)) return;
+      } catch (error) { if (error instanceof ScoreError) return; throw error; }
+      omittedWritten.push({part, sourceAt:written.compare(run.start)<0 ? run.start : written, instrument, pitch});
     }
     const boundParts = new Set(performed.filter(({source}) => timingLanes.has(lane(source)) && mixed?.excluded.has(source.view.id)).map(visit => visit.part));
     for (const [i,visit] of performed.entries()) {
@@ -460,6 +500,8 @@ export function* xmlPlaybackSteps(document: ScoreDocument, options: ScorePlaybac
       const needsExpression = bound && (projection || boundParts.has(part));
       const needsRoute = !projection && mixed && !bound && hasPlaybackPitch(source) &&
         controlParts.has(part) && !hiddenWrittenParts.has(part);
+      const keys=pressureCandidates.get(source);
+      if (keys) yield* collectPressureReceiver(source,runIndex,pass,keys);
       if (!timed && !needsExpression && !needsRoute) continue;
       const run = runs[runIndex]!, point = atNote(source);
       const writtenVelocity = source.element.hasAttribute('dynamics') ? readDynamic(source.element.getAttribute('dynamics')!) : undefined;
@@ -475,11 +517,7 @@ export function* xmlPlaybackSteps(document: ScoreDocument, options: ScorePlaybac
       const measure = clock.measureMap.get(JSON.stringify([part,source.view.measureIndex]))!;
       const written = clock.at(measure,new Fraction(source.view.at));
       const {attack,release,...ties} = occurrenceEdges(source,written,run,runIndex,playbackHasTail(itinerary,run),!projection);
-      const definitions = !bound && audible ? hiddenDefinitions.get(part) : undefined;
-      const runKey = JSON.stringify([part, runIndex]);
-      if (definitions && !hiddenRunTimelines.has(runKey))
-        hiddenRunTimelines.set(runKey, yield* timelineFor(part, run, definitions));
-      const state = hiddenRunTimelines.get(runKey)?.notes.get(source.view.id);
+      const state = !bound && audible ? yield* hiddenState(source,runIndex) : undefined;
       const note = {source,part,start,end:runIndex === runs.length-1 ? fine?.ends.get(source.view.id) ?? end : end,
         traversal:runIndex, pass, ...ties, ...readNotePlayback(source.element),
         ...(state ? { route: playbackNoteContext(source, state) } : {})};
@@ -520,7 +558,18 @@ export function* xmlPlaybackSteps(document: ScoreDocument, options: ScorePlaybac
   cursor = mapTime(fine?.terminal ?? itinerary.terminal.cursor, true);
   if (cursor.compare(100000) > 0) fail('Expanded MIDI playback exceeds 100000 quarter notes.');
   // Recorded notes keep their own binding identities through simultaneous unisons.
-  const notes = mergeTies(played.filter(note => !mixed?.excluded.has(note.source.view.id) && !unavailableReleases?.has(note.source.view.id)), unavailableReleases);
+  const members = hiddenByLayout.size ? new Map<PlayedNote, PlaybackMember[]>() : undefined;
+  const completeNotes = mergeTies(played.filter(note => !mixed?.excluded.has(note.source.view.id) && !unavailableReleases?.has(note.source.view.id)), unavailableReleases,members);
+  const notes = members ? completeNotes.flatMap(note => {
+    if ((projection || !note.muted) && note.end.compare(releaseTail)>0) releaseTail=note.end;
+    const segments = members.get(note);
+    if (!segments && !hiddenByLayout.has(note.source.view.id)) return [note];
+    const spans=segments ? selectedPlaybackSpans(note,segments.map(({at,note})=>({at,visible:!hiddenByLayout.has(note.view.id)}))) : [];
+    if (!spans.length) hiddenWrittenParts.add(note.part);
+    if (!note.muted && clipsPlaybackSpan(spans,note.start,note.end)) omittedWritten.push(note);
+    return spans.map(span =>
+      span.start.equals(note.start) && span.end.equals(note.end) ? note : {...note,...span,cropped:true as const});
+  }) : completeNotes;
   if (!projection && notes.filter(note => !note.muted).length > 4096) fail('MIDI performance may contain at most 4096 notes.');
   for (const note of notes) if (note.start.compare(0)<0 || note.end.compare(note.start)<=0) {
     if (!inspection) fail('MIDI note attack, release or grace timing produces an invalid endpoint.');
@@ -528,7 +577,15 @@ export function* xmlPlaybackSteps(document: ScoreDocument, options: ScorePlaybac
   }
   const boundGraceTiming=!!mixed && played.some(note=>note.source.view.grace) && played.some(note=>!note.source.view.cue && mixed.excluded.has(note.source.view.id));
   const hiddenControls = [...controlEnds.values()].map(end => ({...end, at:mapTime(end.at,true)})).filter(end => !fine || end.at.compare(cursor)<=0);
-  return { bindings, notes, releaseTail, hiddenBoundNotes, hiddenControls, hiddenWrittenParts, timed: fine ? timed.filter(event=>event.at.compare(cursor)<=0) : timed, cursor, expressions, index, partList, clock, itinerary, runs, mapTime, instruments, maps, boundGraceTiming };
+  const controls = timed.filter(value => {
+    if (fine && value.at.compare(cursor)>0) return false;
+    if (!projectControl || !value.sourceControl) return true;
+    const source=projectControl(value.sourceControl);
+    if (source) { value.sourceControl=source; return true; }
+    hiddenControls.push({source:value.sourceControl,at:value.at});
+    return false;
+  });
+  return { bindings, notes, omittedWritten, releaseTail, hiddenByLayout, hiddenBoundNotes, hiddenControls, hiddenWrittenParts, timed:controls, cursor, expressions, index, partList, clock, itinerary, runs, mapTime, instruments, maps, boundGraceTiming };
 }
 
 /** Generated XML voices for captured Clip writeback; bound grace donors require the complete forward projection. */

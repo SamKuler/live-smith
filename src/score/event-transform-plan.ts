@@ -1,3 +1,5 @@
+import { checkEditScope, type EditScope } from './layout-edit-scope.js';
+import { layoutNoteSelected } from './layout-selection.js';
 import Fraction from 'fraction.js';
 import { measureTimeline, type MeasureTimeline } from './measure-timeline.js';
 import type { Element } from '@xmldom/xmldom';
@@ -12,6 +14,7 @@ import type { Change } from './rhythm-edit.js';
 
 export interface SharedNoteSpan { start: Fraction; end: Fraction }
 export type RoutedTransform = ScoreEventTransform & {
+  layoutScope?: EditScope;
   visibleSustainOffsets?: {noteId:string;offset:string}[];
   /** Native sustain destinations resolved on the shared score clock. */
   sharedSpans?: ReadonlyMap<string, SharedNoteSpan>;
@@ -78,6 +81,20 @@ export function resolveTransformSelection(index: ReturnType<typeof indexMusicXml
   return { selected, events, anchor, tuplets };
 }
 
+export function assertLayoutEventMembers(layout:RoutedTransform['layoutScope'],index:ReturnType<typeof indexMusicXml>,members:Iterable<string>) {
+  if (!layout) return;
+  const lanes=new Map<string,ScoreEventLane>();
+  for (const id of members) {
+    const {partId,staff,voice}=index.notes.get(id)!.view, lane={partId,staff,voice};
+    lanes.set(laneKey(lane),lane);
+  }
+  checkEditScope(layout,scope=>{
+    for (const {partId,staff,voice} of lanes.values()) if (!layoutNoteSelected(scope,partId,staff,voice))
+      throw new ScoreError('invalid-edit',uiMessage('Open the full score to use the complete event in {part}, staff {staff}, voice {voice}.',
+        {part:partId,staff,voice}));
+  });
+}
+
 /** Resolve a command position without conflating a part endpoint and the following shared anchor. */
 export function transformTargetTime(index:ReturnType<typeof indexMusicXml>,target:ScoreTransformTarget):Fraction {
   const clock=measureTimeline(index),measures=index.measures.filter(measure=>measure.partId===target.partId),last=measures.at(-1);
@@ -101,6 +118,7 @@ export function resolveEventTransform(index: ReturnType<typeof indexMusicXml>, e
 /** Plan source events against the destination score without mixing their identities. */
 export function planEventTransform(sourceIndex: ReturnType<typeof indexMusicXml>, index: ReturnType<typeof indexMusicXml>, edit: RoutedTransform, sourcePeers?: (id: string) => readonly string[] | undefined, sourceTuplets?: ReadonlyMap<string, RhythmTuplet>, preserveInstruments = false): Change[] {
   const { selected, events, anchor, tuplets } = resolveTransformSelection(sourceIndex, edit.noteIds, edit.anchorNoteId, sourcePeers, sourceTuplets);
+  assertLayoutEventMembers(edit.layoutScope,sourceIndex,selected);
   const lookup = (id: string) => sourceIndex.notes.get(id)!;
   const clock=measureTimeline(index),sourceClock=sourceIndex===index?clock:measureTimeline(sourceIndex);
   const sharedAt=(note:IndexedScoreNote)=>sourceClock.at(sourceClock.measureMap.get(JSON.stringify([note.view.partId,note.view.measureIndex]))!,new Fraction(note.view.at));

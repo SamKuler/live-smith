@@ -1,3 +1,4 @@
+import { layoutSelectionValidator } from './layout-selection-state.js';
 import { lazyLayoutResolver, nativeLayoutResolver } from './layout-position.js';
 import { measureTimeline } from './measure-timeline.js';
 import { admitReviewReferences,detachReviewComments, mergeSourceComments, reviewProjection, snapshotReviewComments } from './review-comments.js';
@@ -102,8 +103,8 @@ export function snapshotScoreOwner(value: unknown): ScoreOwnerDocument {
   Object.assign(project,projectReviewReferences(project));
   if (value.layouts !== undefined) {
     const projection=projectNotation(project,'native-pitch');
-    const layouts=snapshotLayouts(value.layouts,layoutPartMeasures(parseMusicXml(projection.view.xml,true).documentElement!),layoutWordLookup(projection),t=>projection.layoutResolver().partFor(t));
-    if (layouts.length) project.layouts=layouts;
+    const layouts=snapshotLayouts(value.layouts,layoutPartMeasures(parseMusicXml(projection.view.xml,true).documentElement!),layoutWordLookup(projection),t=>projection.layoutResolver().partFor(t),layoutSelectionValidator(project,projection));
+    if (layouts.length) { project.layouts=layouts; validateExtractedLayouts(project,projection); }
   }
   return project;
 }
@@ -242,6 +243,7 @@ export function projectFromLeaf(document: ScoreDocument, options: AppendScoreSou
     const lanePart=(id:string)=>projection.displayId(project.occurrences[0]!.id,id)!;
     project.layouts=document.layouts.map(layout=>mapLayoutTargets({...cloneJsonValue(layout),
       ...(layout.partIds?{partIds:layout.partIds.map(lanePart)}:{}),
+      ...(layout.partSelections && {partSelections:layout.partSelections.map(part=>({...part,partId:lanePart(part.partId)}))}),
       ...(layout.hiddenWords?{hiddenWords:layout.hiddenWords.map(ref=>({...ref,sourceId:source.id}))}:{})},
       ({partId,at,zero})=>({kind:'occurrence',occurrenceId:project.occurrences[0]!.id,partId,at,...(zero && {zero})})));
   }
@@ -307,8 +309,8 @@ export function scoreLayoutReads(owner:ScoreOwnerDocument,prepared?:ReturnType<t
 }
 
 /** Engrave the visible parts after the arrangement and print layout have established the target. */
-export function scoreLayoutContext(owner:ScoreOwnerDocument,layoutId?:string,pitchView?:ScorePitchView,restBaseline?:RestStyleBaseline[]) {
-  const project=owner.version===3?projectNotation(owner,'native-pitch'):undefined;
+export function scoreLayoutContext(owner:ScoreOwnerDocument,layoutId?:string,pitchView?:ScorePitchView,restBaseline?:RestStyleBaseline[],nativeProject?:ReturnType<typeof projectNotation>) {
+  const project=owner.version===3 ? nativeProject??projectNotation(owner,'native-pitch') : undefined;
   const base=project?.view??scoreOwnerView(owner);
   const stored=namedScoreLayout(owner.layouts,layoutId);
   const printed=printScoreLayout(readScoreLayout(stored,scoreLayoutResolver(owner,project)));
@@ -317,6 +319,13 @@ export function scoreLayoutContext(owner:ScoreOwnerDocument,layoutId?:string,pit
   const requested=pitchView??(nativeFull?base.pitchView:undefined);
   const visible=projectVisiblePitch(layout.xml,project?.pitchContext,requested);
   return {project,view:{...layout,...visible}};
+}
+
+export function validateExtractedLayouts(owner:ScoreOwnerDocument,project?:ReturnType<typeof projectNotation>) {
+  for (const layout of owner.layouts??[]) if (layout.partSelections) {
+    if (owner.version===3) project??=projectNotation(owner,'native-pitch');
+    scoreLayoutContext(owner,layout.id,undefined,undefined,project);
+  }
 }
 
 export function scoreLayoutView(owner:ScoreOwnerDocument,layoutId?:string,pitchView?:ScorePitchView) {
@@ -418,7 +427,7 @@ function restorePortableScore(leaf:ScoreDocument,root:Element,pitchView:ScorePit
       const metadata:unknown=JSON.parse(layoutFields[0]!);
       if (!isPlainJsonObject(metadata)) throw Error('Invalid layout metadata.');
       const resolver=scoreLayoutResolver(visible);
-      const layouts=snapshotLayouts(metadata.layouts,layoutPartMeasures(root),layoutWordLookup(()=>indexMusicXml(root.ownerDocument!)));
+      const layouts=snapshotLayouts(metadata.layouts,layoutPartMeasures(root),layoutWordLookup(()=>indexMusicXml(root.ownerDocument!)),undefined,layoutSelectionValidator(visible));
       const full=layouts.find(layout=>layout.id===FULL_SCORE_LAYOUT_ID);
       const standalone=metadata.standalone!==undefined && layouts.length===1 && layouts[0]!.id===metadata.standalone ? layouts[0]:undefined;
       const active=standalone??full;
@@ -452,7 +461,10 @@ function restorePortableScore(leaf:ScoreDocument,root:Element,pitchView:ScorePit
           delete full.breaks;
         }
       }
-      if (layouts.length) visible.layouts=layouts;
+      if (layouts.length) {
+        validateExtractedLayouts({...visible,layouts});
+        visible.layouts=layouts;
+      }
     } catch { /* External notation stays readable when application metadata is damaged. */ }
   }
   function readOwner(owner:Record<string,unknown>) {

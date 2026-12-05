@@ -17,7 +17,7 @@ test('sounding search follows published readback through split heads and keeps t
   const sourceId=host.window.snapshot().workspace.sources![0]!.id;
   const partId=indexScoreView(host.window.snapshot().workspace.document,true).view.parts[0]!.id;
   await host.call('edit',{edits:[{type:'set-layout',layout:{id:'solo',name:'Clarinet',partIds:[partId]}}]});
-  await host.call('live_publish_prepare',{partIds:[partId],startBeat:16,syncTempo:false});await host.confirm();
+  await host.call('live_publish_prepare',{layoutId: 'full-score', partIds:[partId],startBeat:16,syncTempo:false});await host.confirm();
   const target=(await host.ledger())!.targets[0]!,writes={...host.writes};
   await host.call('edit',{sourceId,edits:[{type:'set-note-velocity',noteId:'held',velocity:111}]});
   const commands:ScoreOwnerEdit[][]=[];

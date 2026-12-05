@@ -65,7 +65,7 @@ async function fixture(t: test.TestContext, xml = repeated) {
   const call=(method:string,extra={})=>window.trustedOperate(method,{...params(),...extra});
   const choices=async()=> (await call('live_publish_slots')).publicationSlots!;
   const token=async()=> (await choices()).find(choice=>host.song.tracks[choice.trackIndex]!.handle.id===track.handle.id)!.token;
-  const prepare=(token:string,extra={})=>call('live_publish_prepare',{partIds:['P2'],destination:{kind:'session',token},...extra});
+  const prepare=(token:string,extra={})=>call('live_publish_prepare',{...('sourceId' in extra ? {} : { layoutId: 'full-score' }), partIds:['P2'],destination:{kind:'session',token},...extra});
   const publish=async()=>prepare(await token());
   const confirm=()=>call('live_confirm_project',{token:window.snapshot().live!.preview!.token});
   const recheck=()=>window.trustedOperate('live_recheck',{draftId:params().draftId});

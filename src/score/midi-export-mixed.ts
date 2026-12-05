@@ -1,4 +1,5 @@
 import { finishPlayback, yieldPlayback } from './playback-steps.js';
+import { clipsPlaybackSpan } from './layout-selection-playback.js';
 import { projectsInstrumentField } from './playback-control-specs.js';
 import { recordedPartSelection } from './midi-export-parts.js';
 import { laneDisplayPrefix } from './project-notation.js';
@@ -27,8 +28,8 @@ import type { PlayedNote } from './midi-export-grace.js';
 import { xmlPlaybackSteps, instrumentControlField, hasExplicitInitialControl, type Instrument, type ScorePlaybackOptions, type TimedEvent } from './midi-export.js';
 import { midiTickGrid, preferredMidiDivision, sectionTickGrid, sampledTempoGrid } from './midi-tick-grid.js';
 import { activeDefaultClipGroups, midiPartRoute, mixedRouteAllocation, reservePartRecordings, type PlaybackRoute as Route } from './mixed-part-route.js';
-import { retainPitchDependencies } from './recorded-pitch-dependencies.js';
-import { isMidiKeyPressure, materializeMidiPorts, performanceNotes, writeMidiPerformance, type MidiPerformanceEvent, type MidiPerformanceState } from './midi-performance.js';
+import { pressureReceiverScope, retainPitchDependencies, retainSelectedKeyPressure } from './recorded-pitch-dependencies.js';
+import { isMidiKeyPressure, materializeMidiPorts, performanceNotes, writeMidiPerformance, type MidiPerformanceNote, type MidiPerformanceEvent, type MidiPerformanceState } from './midi-performance.js';
 import type { ScoreProjectV3 } from './project.js';
 import { snapshotScoreDocument } from './snapshot.js';
 import { measureTimeline } from './measure-timeline.js';
@@ -36,7 +37,7 @@ import { indexMusicXml } from './index.js';
 import { playbackControlMembers, receivesPlaybackControl, playbackBindingKey } from './playback-bindings.js';
 import { playbackLocation } from './playback-diagnostic.js';
 import { child, childElements, parseMusicXml } from './xml.js';
-import { ScoreError, type ScoreDocument } from './types.js';
+import { ScoreError, type ScoreDocument, type ScorePerformanceGroup, type MidiPerformanceGroup } from './types.js';
 import { authorMidiEvent, comparePlaybackEvents, isEnd, playbackStateKey, sourceTrackSteps, rawPlaybackTracks, sourceNoteProjector, recordedReleaseReader, recordedVisitPlays, linkedSourceAttack, type PlaybackEvent, type PlaybackNote, type PlaybackTrack } from './source-playback.js';
 
 export { performanceTempoBpm };
@@ -55,10 +56,44 @@ function* scorePerformanceSteps(document: ScoreDocument, options: ScorePlaybackO
   const projectionKind = output === 'notes' || output === 'linked' ? output : undefined;
   const projection = projectionKind !== undefined;
   const score = snapshotScoreDocument(document), excluded = new Set(score.bindings.map(value => value.noteId));
-  const xml = yield* xmlPlaybackSteps(score, options, { excluded }, projection);
+  const restrictedParts = new Set(options.partSelections?.map(selection=>selection.partId));
+  const defaultGroups = new Map(score.defaults.map(value => [value.partId,value.groupId]));
+  const pressureGroups=new Map<string,MidiPerformanceGroup>(), pressureTracks=new Map<string,string>();
+  const omittedPressureKeys=new Map<string,ReadonlySet<number>>(), pressureScope=pressureReceiverScope();
+  if (!projection && (options.parts || restrictedParts.size)) for (const group of score.groups) {
+    if (group.kind!=='midi' || group.routing || !group.parts.some(part=>options.parts && !options.parts.has(part.partId) || restrictedParts.has(part.partId))) continue;
+    const keys=new Set<number>();
+    for (const track of group.performance.tracks) for (const e of track.events)
+      if (e.kind==='channel' && isMidiKeyPressure(e)) keys.add(e.data[0]!);
+    if (!keys.size) continue;
+    pressureGroups.set(group.id,group);
+    for (const track of group.performance.tracks) pressureTracks.set(group.id+':'+track.id,group.id);
+    for (const {partId} of group.parts) if (defaultGroups.get(partId)===group.id && options.parts && !options.parts.has(partId))
+      omittedPressureKeys.set(partId,keys);
+  }
+  const xml = yield* xmlPlaybackSteps(score, options, { excluded, omittedPressureKeys }, projection);
+  const visibleParts = options.parts ?? new Set(xml.index.view.parts.map(part=>part.id));
   const rawNotes = new Map(score.groups.flatMap(group => group.kind === 'midi' ? [[group.id, performanceNotes(group.performance)] as const] : []));
   const tracks = new Map<string, PlaybackTrack>(), used = new Set<string>();
   const { bindings } = xml, projectNote = sourceNoteProjector(xml, projection ? options.parts : undefined);
+  const bindingHasVisibleMembers = new Map<string,boolean>();
+  if (xml.hiddenByLayout.size) for (const [key,{notes}] of bindings) {
+    if (notes.some(note=>xml.hiddenByLayout.has(note.view.id)))
+      bindingHasVisibleMembers.set(key,notes.some(note=>!xml.hiddenByLayout.has(note.view.id)));
+  }
+  const affectedParts = new Set<string>();
+  for (const id of xml.hiddenByLayout) {
+    const {view}=xml.index.notes.get(id)!;
+    if (view.kind!=='rest') affectedParts.add(view.partId);
+  }
+  function partPressureRoute(part:string,at:Fraction,instrument?:Instrument) {
+    const groupId=defaultGroups.get(part), group=groupId && pressureGroups.get(groupId);
+    return group ? midiPartRoute(group,part,at,instrument) : undefined;
+  }
+  if (pressureGroups.size) for (const note of xml.omittedWritten) {
+    const route=partPressureRoute(note.part,note.sourceAt,note.instrument);
+    if (route) pressureScope.observe(route.owner,route.port,route.channel,note.pitch!,'hidden');
+  }
   const recordedNotes = new Map<string,PlaybackTrack>();
   let recordedTail = new Fraction(0), extentWork = 0;
   function* playingVisits(binding: ReturnType<typeof bindings.get>, start: Fraction, stop: Fraction, recorded: ClipPlaybackExpression) {
@@ -79,17 +114,31 @@ function* scorePerformanceSteps(document: ScoreDocument, options: ScorePlaybackO
     }
     return played;
   }
-  function* hasPlayingVisit(groupId: string, sourceId: string, start: Fraction, stop: Fraction, recorded: ClipPlaybackExpression = {}) {
-    const binding = bindings.get(playbackBindingKey(groupId, sourceId));
+  function* hasPlayingVisit(group: ScorePerformanceGroup, sourceId: string, start: Fraction, stop: Fraction, pitch:number, recorded: ClipPlaybackExpression = {}, raw?:MidiPerformanceNote) {
+    const key = playbackBindingKey(group.id,sourceId), binding = bindings.get(key)!;
     if (binding?.cue || binding?.alternate) return false;
+    let plays = false;
+    const measureTail = bindingHasVisibleMembers.has(key);
+    const part=binding.notes[0]!.view.partId, omittedPart=!visibleParts.has(part);
+    let receiver: Pick<Route,'owner'|'port'|'channel'> | undefined;
+    if (pressureGroups.size && (measureTail || omittedPart)) {
+      if (group.routing) receiver=partPressureRoute(part,start);
+      else if (raw && pressureGroups.has(group.id)) receiver={owner:group.id,port:raw.port,channel:raw.channel-1};
+    }
     for (const visit of playingVisits(binding, start, stop, recorded)) {
       if (visit === undefined) { yield; continue; }
-      return true;
+      if (!measureTail && !(receiver && omittedPart)) return true;
+      if (measureTail && visit.off.compare(recordedTail)>0) recordedTail=visit.off;
+      const spans=visit.clippedSpans;
+      if (receiver && (omittedPart || spans && clipsPlaybackSpan(spans,visit.on,visit.off)))
+        pressureScope.observe(receiver.owner,receiver.port,visit.channel??receiver.channel,pitch,'hidden');
+      if (!visit.clippedSpans || visit.clippedSpans.length) plays=true;
     }
-    return false;
+    return plays;
   }
   const notePart = (groupId: string, sourceId: string) => bindings.get(playbackBindingKey(groupId, sourceId))?.notes[0]?.view.partId ?? '';
-  const selectedNote = (groupId: string, sourceId: string) => !options.parts || options.parts.has(notePart(groupId, sourceId));
+  const selectedNote = (groupId: string, sourceId: string) => visibleParts.has(notePart(groupId,sourceId)) &&
+    bindingHasVisibleMembers.get(playbackBindingKey(groupId,sourceId))!==false;
   const isCue = (groupId: string, sourceId: string) => bindings.get(playbackBindingKey(groupId, sourceId))?.cue === true;
   const isAlternate = (groupId: string, sourceId: string) => bindings.get(playbackBindingKey(groupId, sourceId))?.alternate === true;
   const clipSources = new Map(score.groups.flatMap(group => group.kind === 'clip'
@@ -98,19 +147,19 @@ function* scorePerformanceSteps(document: ScoreDocument, options: ScorePlaybackO
   for (const group of score.groups) {
     if (group.kind === 'midi') {
       for (const note of rawNotes.get(group.id)!) {
-        if (yield* hasPlayingVisit(group.id, note.id, new Fraction(note.startTick, group.performance.ticksPerQuarterNote), new Fraction(note.endTick, group.performance.ticksPerQuarterNote)))
+        if (yield* hasPlayingVisit(group, note.id, new Fraction(note.startTick, group.performance.ticksPerQuarterNote), new Fraction(note.endTick, group.performance.ticksPerQuarterNote),
+            note.pitch,{},note))
           audibleRecordings.add(playbackBindingKey(group.id, note.id));
       }
     } else {
       for (const note of orderedClipNotes({ ...group, sources: clipSources.get(group.id)! }, true)) {
-        if (yield* hasPlayingVisit(group.id, note.source.id, note.start, note.end, note.source))
+        if (yield* hasPlayingVisit(group, note.source.id, note.start, note.end, note.source.pitch,note.source))
           audibleRecordings.add(playbackBindingKey(group.id, note.source.id));
       }
     }
   }
   const recordingPlays = (groupId: string, sourceId: string) => audibleRecordings.has(playbackBindingKey(groupId, sourceId));
   const trackFor = (id: string) => { let track = tracks.get(id); if (!track) { track = { id, events: [], notes: [] }; tracks.set(id, track); } return track; };
-  const defaultGroups = new Map(score.defaults.map(value => [value.partId,value.groupId]));
   const writtenDestinations = new Map<PlayedNote,Route>();
   const rawRoutes = new Set<string>();
   const selections: ReturnType<typeof recordedPartSelection>[] = [];
@@ -119,10 +168,11 @@ function* scorePerformanceSteps(document: ScoreDocument, options: ScorePlaybackO
     if (options.readbackOrigins) retainPitchDependencies(raw);
     for (const track of raw) for (const note of track.notes) note.partId = notePart(group.id, note.sourceId);
     let sourceTracks = raw;
-    if (options.parts && (!group.parts.length || group.parts.some(part => !options.parts!.has(part.partId)))) {
-      const selection = recordedPartSelection(raw,group.id,group.parts,options.parts);
+    if (group.parts.some(part => restrictedParts.has(part.partId)) ||
+        options.parts && (!group.parts.length || group.parts.some(part => !visibleParts.has(part.partId)))) {
+      const selection = recordedPartSelection(raw,group.id,group.parts,visibleParts,restrictedParts);
       for (const track of raw) {
-        const notes = track.notes.filter(note => options.parts!.has(note.partId));
+        const notes = track.notes.filter(note => selectedNote(group.id,note.sourceId));
         if (!notes.length) continue;
         const take = yield* sourceTrackSteps({id:track.id,events:[],notes},xml,options.signal,projectNote,projectionKind,options.readbackOrigins);
         selection.retainNotes(take); recordedNotes.set(track.id,take);
@@ -156,8 +206,8 @@ function* scorePerformanceSteps(document: ScoreDocument, options: ScorePlaybackO
   };
   let controlMembersByPart: ReturnType<typeof playbackControlMembers> | undefined;
   const controlSelections = new Map<string, { sourceIds: string[]; hasCue: boolean; hasOrdinary: boolean }>();
-  const controlBindings = (groupId:string, part:string, staff?:number, instrumentId?:string) => {
-    const scope = JSON.stringify([groupId, part, staff, instrumentId]);
+  const controlBindings = (groupId:string, part:string, staff?:number, instrumentId?:string, includeHidden = false) => {
+    const scope = JSON.stringify([groupId, part, staff, instrumentId, includeHidden]);
     const cached = controlSelections.get(scope);
     if (cached) return cached;
     if (!controlMembersByPart) {
@@ -169,7 +219,7 @@ function* scorePerformanceSteps(document: ScoreDocument, options: ScorePlaybackO
     countRoutingWork(members.length);
     const selection = { sourceIds: [] as string[], hasCue: false, hasOrdinary: false };
     for (const { note, sourceId } of members) {
-      if (!receivesPlaybackControl(note, { partId: part, staff, instrumentId })) continue;
+      if (!includeHidden && xml.hiddenByLayout.has(note.view.id) || !receivesPlaybackControl(note, { partId: part, staff, instrumentId })) continue;
       selection.sourceIds.push(sourceId);
       if (isCue(groupId, sourceId)) selection.hasCue = true;
       else selection.hasOrdinary = true;
@@ -224,7 +274,7 @@ function* scorePerformanceSteps(document: ScoreDocument, options: ScorePlaybackO
     for (const group of score.groups) {
       const hiddenBinding = (id: string) => {
         const key = playbackBindingKey(group.id, id), binding = bindings.get(key);
-        const hidden = projection ? !selectedNote(group.id, id) : hiddenSources.has(key);
+        const hidden = projection ? !visibleParts.has(notePart(group.id,id)) : hiddenSources.has(key);
         return hidden && binding && !binding.cue && !binding.alternate ? binding : undefined;
       };
       if (group.kind === 'midi') {
@@ -434,7 +484,7 @@ function* scorePerformanceSteps(document: ScoreDocument, options: ScorePlaybackO
     while (low < high) { const middle = (low + high) >>> 1; if (values[middle]!.at.compare(note.on.at) <= 0) low = middle + 1; else high = middle; }
     const value = values[low - 1]; if (!value || note.on.event.kind !== 'channel') continue;
     const bound = bindings.get(playbackBindingKey(note.groupId, note.sourceId))?.notes ?? [];
-    if (!bound.some(source => (value.sourceControl?.staff === undefined || value.sourceControl.staff === source.view.staff) && (!value.instrumentId || !child(source.element, 'instrument') || child(source.element, 'instrument')!.getAttribute('id') === value.instrumentId))) continue;
+    if (!bound.some(source => !xml.hiddenByLayout.has(source.view.id) && (value.sourceControl?.staff === undefined || value.sourceControl.staff === source.view.staff) && (!value.instrumentId || !child(source.element, 'instrument') || child(source.element, 'instrument')!.getAttribute('id') === value.instrumentId))) continue;
     const route = { port: note.on.port, channel: note.on.event.status & 15, track: track.id, owner: note.groupId };
     const event = authorMidiEvent({ ...value.event, channel: route.channel } as typeof value.event, 'inherited'), key = playbackStateKey(event, route.port);
     const history = routeHistories.get(track)!.get(key!) ?? [];
@@ -489,9 +539,16 @@ function* scorePerformanceSteps(document: ScoreDocument, options: ScorePlaybackO
     retainPitchDependencies([...tracks.values()]);
     if (projection) for (const track of tracks.values()) track.events = track.events.filter(point=>!isMidiKeyPressure(point.event));
   }
+  if (pressureTracks.size) {
+    for (const [id,source] of pressureTracks) for (const note of tracks.get(id)!.notes) {
+      if (note.on.event.kind!=='channel') continue;
+      pressureScope.observe(source,note.on.port,note.on.event.status&15,note.on.event.data[0]!,affectedParts.has(note.partId) ? 'selected' : 'complete');
+    }
+    retainSelectedKeyPressure([...tracks.values()],pressureScope);
+  }
   let result = [...tracks.values()].filter(track => track.events.length);
   let end = result.flatMap(track => track.events).reduce((end, value) => value.at.compare(end) > 0 ? value.at : end, new Fraction(0));
-  if (options.parts) {
+  if (options.parts || options.partSelections) {
     if (xml.releaseTail.compare(end)>0) end = xml.releaseTail;
     if (recordedTail.compare(end)>0) end = recordedTail;
     if (projection) {
@@ -502,8 +559,8 @@ function* scorePerformanceSteps(document: ScoreDocument, options: ScorePlaybackO
     } else {
       for (const {source, at} of xml.hiddenControls) {
         if (at.compare(end)<=0) continue;
-        const routed = xml.hiddenWrittenParts.has(source.part) || alternateParts.has(source.part) ||
-          score.groups.some(group => controlBindings(group.id, source.part, source.staff, source.instrumentId)?.sourceIds.length);
+        const routed = writtenParts.has(source.part) || xml.hiddenWrittenParts.has(source.part) || alternateParts.has(source.part) ||
+          score.groups.some(group => controlBindings(group.id, source.part, source.staff, source.instrumentId,true)?.sourceIds.length);
         if (routed) end = at;
       }
     }
@@ -593,7 +650,7 @@ export async function exportMixedScoreMidi(document: ScoreDocument, options: Sco
   const projection = await projectScorePerformance(document, options);
   const { tracks, end, score } = projection;
   const original = score.groups.length === 1 && score.groups[0]?.kind === 'midi' && !score.groups[0].routing ? score.groups[0].performance : undefined;
-  return encodeTracks(tracks, end, options, original, options.parts ? original?.ticksPerQuarterNote : undefined);
+  return encodeTracks(tracks, end, options, original, options.parts || options.partSelections ? original?.ticksPerQuarterNote : undefined);
 }
 
 function isMapEvent(point: PlaybackEvent, type: number) { return point.event.kind === 'meta' && point.event.metaType === type; }
@@ -635,7 +692,9 @@ function projectConductor(project: ScoreProjectV3, options: ScorePlaybackOptions
   function* performanceFor(id: string, lane = representativeLane.get(id)!) {
     const prefix = laneDisplayPrefix(lane);
     const local = options.parts && [...options.parts].filter(part => part.startsWith(prefix)).map(part => part.slice(prefix.length));
-    const key = local ? JSON.stringify([id, local]) : id;
+    const partSelections = options.partSelections?.filter(part=>part.partId.startsWith(prefix))
+      .map(part=>({...part,partId:part.partId.slice(prefix.length)}));
+    const key = local || partSelections?.length ? JSON.stringify([id, local, partSelections]) : id;
     let result = cache.get(key);
     if (!result) {
       const backing = sources.get(id)!.document,
@@ -644,6 +703,7 @@ function projectConductor(project: ScoreProjectV3, options: ScorePlaybackOptions
         { ...backing, xml: notation.xml },
         {
           ...(options.readbackOrigins ? {readbackOrigins:true} : {}), ...(options.signal ? { signal: options.signal } : {}), ...(local ? { parts: new Set(local) } : {}),
+          ...(partSelections?.length ? {partSelections} : {}),
           authoredRestTail: notation.authoredRestTail,
           projectMeter: !project.timing?.meter && id === reference.id ? 'primary' : 'omit',
           omitTempo: !!project.timing?.tempo,
@@ -853,7 +913,7 @@ function* projectPerformanceSteps(project: ScoreProjectV3, options: ScorePlaybac
   const events = [...meter, ...tempo].sort(comparePlaybackEvents);
   const tracks: PlaybackTrack[] = [], destinations = new Map<string, PlaybackTrack>();
   const projected = new Map<string, Awaited<ReturnType<typeof projectScorePerformance>>>();
-  const placementKey = (sourceId: string, lane: string) => options.parts ? JSON.stringify([sourceId,lane]) : sourceId;
+  const placementKey = (sourceId: string, lane: string) => options.parts || options.partSelections ? JSON.stringify([sourceId,lane]) : sourceId;
   for (const occurrence of project.occurrences) {
     const lane = occurrence.laneId ?? occurrence.id, key = placementKey(occurrence.sourceId, lane);
     if (!projected.has(key)) projected.set(key, yield* performanceFor(occurrence.sourceId,lane));
@@ -924,7 +984,7 @@ function* projectPerformanceSteps(project: ScoreProjectV3, options: ScorePlaybac
   const sections = project.sections ?? [];
   if (sections.some(section=>rational(section.at).compare(end)>=0)) fail('Choose a section beat within the project.');
   const global = events.filter(point => point.at.compare(end) <= 0);
-  if (global.length || !tracks.length || sections.length || options.parts && !tracks.some(track => track.events.some(point => point.at.equals(end)))) {
+  if (global.length || !tracks.length || sections.length || (options.parts || options.partSelections) && !tracks.some(track => track.events.some(point => point.at.equals(end)))) {
     global.push({ at: end, exact: false, port: 0, order: Number.MAX_SAFE_INTEGER, traversal: 0, intervalIndex: 0, source: 'project:end',
       event: { kind: 'meta', id: 'end', tick: 0, metaType: 0x2f, dataBase64: '' } });
     tracks.unshift({ id: 'conductor', events: global, notes: [] });

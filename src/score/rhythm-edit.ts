@@ -31,7 +31,8 @@ import { assertCompleteSourceTies, tiedNotes } from './ties.js';
 import { decimalText, durationBeats, onWrittenGrid, rational, spellDuration } from './rhythm-time.js';
 import { movement, measureDivisions, normalizeMeasureDivisions, restoreInheritedDivisions } from './rhythm-xml.js';
 import { resolveEventTransform, transformedSource, writeTransformTarget, transformError, assignTransformTabs } from './event-transform.js';
-import { planEventTransform, transformTargetTime, type RoutedTransform } from './event-transform-plan.js';
+import type { EditScope, DurationMemberScopes } from './layout-edit-scope.js';
+import { assertLayoutEventMembers, planEventTransform, transformTargetTime, type RoutedTransform } from './event-transform-plan.js';
 import { prepareTransformXml, type OverwriteMarkPosition } from './event-transform-xml.js';
 import { assignedTupletStartId, markedTuplets, reflectedTupletMarks, retainReflectedTupletValues, writeGroupCounts, timeModificationRatio, entryRhythm, tupletAt, memberTuplets, ratioFor, retiredOverwriteTupletMembers, tupletRatio, tupletTemplate, planTupletTransforms, type RhythmTuplet } from './rhythm-tuplets.js';
 import { NOTE_VALUES, ScoreError, type ScoreEdit, type ScoreEditFeedback, type ScoreEventLane, type ScoreEventLaneMapping, type ScoreEventTransform, type ScorePosition, type WrittenDuration } from './types.js';
@@ -174,9 +175,10 @@ interface ExternalRhythmSource {
   tuplets?: ReadonlyMap<string, RhythmTuplet>;
   peersFor?: (id: string) => readonly string[] | undefined;
   clearEnvelope?: ClipboardClearEnvelope;
+  destinationScope?: EditScope;
 }
 
-export function applyRhythmEdit(document: Document, edit: RhythmEdit, targetPeers?: (id: string) => readonly string[] | undefined,
+export function applyRhythmEdit(document: Document, edit: RhythmEdit & {layoutScope?:EditScope;durationScopes?:DurationMemberScopes}, targetPeers?: (id: string) => readonly string[] | undefined,
   externalSource?: ExternalRhythmSource, pitchView?: import('./types.js').ScorePitchView, playbackGroups: readonly import('./types.js').ScorePerformanceGroup[] = [], onRetained?: RetainedNotesObserver, recordedPlayback?: (id:string)=>import('./source-sync.js').RecordedPlayback | undefined, defaults:ReadonlyMap<string,string>=new Map(), currentPerformance?:import('./rhythm-scale-routes.js').RoutingSnapshot): RhythmEffect {
   const sharedSpans = edit.type === 'transform-events' ? (edit as RoutedTransform).sharedSpans : undefined;
   const retrograde = edit.type === 'retrograde-events';
@@ -198,6 +200,7 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, targetPeer
   let creationParent: RhythmTuplet | undefined;
   let bracketNumber=1;
   const changes: Change[] = [], selected = new Set<string>(), sourceSegments:MeasureSegment[]=[];
+  const chordScopes=edit.durationScopes && new Map<string,Set<EditScope>>();
   const originalPeers = targetPeers;
   const expandedPeers = (id: string) => {
     let originalId = id;
@@ -213,6 +216,8 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, targetPeer
   };
   const tupletEdit=edit.type==='edit-tuplet' ? planTupletEdit(document,index,edit,targetPeers) : undefined;
   if (tupletEdit && 'visible' in tupletEdit) {
+    const carrier=tupletEdit.group.start.parentElement!.parentElement!;
+    assertLayoutEventMembers(edit.layoutScope,index,[carrier.getAttribute('id')!]);
     tupletEdit.group.start.setAttribute('bracket',tupletEdit.visible ? 'yes' : 'no');
     return {removedNoteIds:[],sustains:[],selection:[],tupletSelection:tupletEdit.group.view.id};
   }
@@ -277,6 +282,7 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, targetPeer
     changes.push(...reshape.changes);
     for (const id of reshape.selected) selected.add(id);
     for(const {view} of index.annotations.annotations)if(view.kind==='grace' && view.noteId && selected.has(view.noteId))selected.add(view.graceNoteId);
+    assertLayoutEventMembers(edit.layoutScope,index,selected);
   } else if (edit.type === 'create-tuplet') {
     const { position, actual, normal, unit } = edit;
     const offset = rational(position.offset);
@@ -325,10 +331,20 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, targetPeer
     if (edit.content.kind === 'chord' && (!edit.content.notes.length || edit.content.notes.length > 128)) throw new ScoreError('invalid-edit', 'Choose one or more chord pitches.');
     changes.push({ originals: [], source: 'create', after: { start, end }, ...(!exactBeats ? {written:edit.duration} : {}), partId: position.partId, voice: position.voice, staff: position.staff, kind: edit.content.kind === 'rest' ? 'rest' : edit.content.notes[0]?.kind === 'unpitched' ? 'unpitched' : 'pitched', input: edit.content, ratio, ...(tuplet ? { tuplet } : {}) });
   } else if (edit.type === 'set-duration' || edit.type === 'split-event') for (const id of edit.type === 'set-duration' ? edit.noteIds : [edit.noteId]) {
-    if (selected.has(id)) continue;
+    const memberScope=edit.durationScopes?.get(id);
+    if (selected.has(id) && !memberScope) continue;
     const source = lookup(id);
     if (source.view.grace) throw new ScoreError('unsupported-musicxml', 'Choose a note or rest with measured duration.');
     const peers = source.view.kind === 'rest' ? [source] : targetPeers?.(id)?.map(lookup) ?? tiedNotes(source, notes);
+    const scope=memberScope ?? edit.layoutScope;
+    if (scope) {
+      assertLayoutEventMembers(scope,index,peers.map(note=>note.view.id));
+      if (chordScopes) for (const peer of peers) {
+        const scopes=chordScopes.get(peer.chordLeaderId) ?? new Set<EditScope>();
+        scopes.add(scope); chordScopes.set(peer.chordLeaderId,scopes);
+      }
+    }
+    if (selected.has(id)) continue;
     peers.sort((a, b) => new Fraction(a.view.at).compare(b.view.at)); peers.forEach(note => selected.add(note.view.id));
     if (source.view.kind === 'unpitched') assertCompleteSourceTies(peers);
     const root = peers[0]!, start = new Fraction(root.view.at), beforeEnd = endOf(peers.at(-1)!);
@@ -915,7 +931,13 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, targetPeer
   for (const [element, survivingEnd] of discarded) checkRemovable(element, survivingEnd);
   playbackReferences.protectDeletion([...discarded.keys()].flatMap(note => childElements(note, 'play')));
   if(edit.type === 'scale-rhythm') for (const plan of written) scaleTupletUnits(plan.element, edit.factor);
-  for (const measure of touched) rewriteMeasure(measure, plans.filter(plan => plan.measure === measure), removed, common, notes);
+  const destinationScope=externalSource ? externalSource.destinationScope : edit.layoutScope;
+  const checkCarrier=(destinationScope || chordScopes) && ((group:string,id:string)=>{
+    if (!index.notes.has(id)) return;
+    assertLayoutEventMembers(destinationScope,index,[id]);
+    for (const scope of chordScopes?.get(group) ?? []) assertLayoutEventMembers(scope,index,[id]);
+  });
+  for (const measure of touched) rewriteMeasure(measure, plans.filter(plan => plan.measure === measure), removed, common, notes,checkCarrier);
   playbackReferences.restore();
   if (externalSource) reconcileOverwriteSpans(document, noteSpans);
   transformXml?.finish(fixedAddresses);
@@ -966,12 +988,15 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, targetPeer
     cursor, ...(checkPassagePlayback ? {verifyPlayback:()=>checkPassagePlayback(after,written)} : {}), ...(tupletSelection ? {tupletSelection} : {}), ...(byOriginalNote.size ? { byOriginalNote } : {}) };
 }
 
-export function rewriteMeasure(measure: IndexedScoreMeasure, plans: PlannedNote[], removed: Set<string>, divisions: Fraction, originals: IndexedScoreNote[]): void {
+export function rewriteMeasure(measure: IndexedScoreMeasure, plans: PlannedNote[], removed: Set<string>, divisions: Fraction, originals: IndexedScoreNote[], checkCarrier?:(group:string,id:string)=>void): void {
   const buckets = new Map<string, PlannedNote[]>();
   for (const plan of plans) { const key = `${plan.voice}:${plan.group}:${plan.at.toFraction()}`; const values = buckets.get(key) ?? []; values.push(plan); buckets.set(key, values); }
   const anchored = new Map<Node, PlannedNote[][]>(), trailing: PlannedNote[][] = [];
   for (const group of buckets.values()) {
     const ordered = [...group].sort((a, b) => b.duration.compare(a.duration) || Number(b.leader) - Number(a.leader));
+    if (checkCarrier) for (const [i,plan] of ordered.entries()) {
+      if (plan.leader !== (i===0)) checkCarrier(plan.group,plan.element.getAttribute('id')!);
+    }
     const carrier = group.find(plan => plan.anchor && measure.entries.some(entry => entry.node === plan.anchor));
     const following = originals.filter(note => note.view.partId === measure.partId && note.view.measureIndex === measure.measureIndex && note.view.voice === group[0]!.voice && !note.view.chord && new Fraction(note.view.at).compare(group[0]!.at) >= 0).sort((a, b) => new Fraction(a.view.at).compare(b.view.at))[0]?.element;
     const anchor = carrier?.anchor ?? following;

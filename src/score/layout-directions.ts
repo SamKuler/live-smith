@@ -10,6 +10,11 @@ import { measureKey, measureTimeline } from './measure-timeline.js';
 import { ensureInitialAttributes, measureDivisions, movement, normalizeMeasureDivisions, restoreInheritedDivisions } from './rhythm-xml.js';
 import { child, childElements, orderedChild, replaceText } from './xml.js';
 
+/** A numeric Fine belongs to its final event. Its destination still owns the global stop. */
+export function retainFineStop(sound:Element) {
+  if (/^\+?(?:\d+(?:\.\d*)?|\.\d+)$/u.test(sound.getAttribute('fine')?.trim()??'')) sound.setAttribute('fine','yes');
+}
+
 /** Retain score-wide playback while leaving part controls on their original instrument. */
 function globalSound(element: Element): Element | undefined {
   if (!element.hasAttribute('tempo') && !navigationSoundAttributes.some(attribute=>element.hasAttribute(attribute))) return;
@@ -17,11 +22,15 @@ function globalSound(element: Element): Element | undefined {
   for (const attr of Array.from(copy.attributes)) {
     if (!['tempo', 'time-only', 'id', ...navigationSoundAttributes].includes(attr.name)) copy.removeAttribute(attr.name);
   }
-  // A numeric Fine changes only its owning part's final event. The shared stop survives that part.
-  if (copy.hasAttribute('fine') && /^\+?(?:\d+(?:\.\d*)?|\.\d+)$/u.test(copy.getAttribute('fine')!.trim())) copy.setAttribute('fine','yes');
+  retainFineStop(copy);
   const offset = child(element, 'offset');
   if (offset) copy.appendChild(offset.cloneNode(true));
   return copy;
+}
+
+export function globalDirectionMark(mark:Element, direction:Element) {
+  return mark.namespaceURI === direction.namespaceURI &&
+    (['metronome','rehearsal','segno','coda'].includes(mark.localName!) || !!readNavigation(mark,direction));
 }
 
 function globalDirection(element: Element): Element | undefined {
@@ -32,8 +41,7 @@ function globalDirection(element: Element): Element | undefined {
   const types = childElements(element, 'direction-type');
   const localSound = child(element, 'sound');
   const tempo = localSound && globalSound(localSound);
-  const sharedMark = (mark: Element) => mark.namespaceURI === element.namespaceURI &&
-    (['metronome','rehearsal','segno','coda'].includes(mark.localName!) || !!readNavigation(mark,element));
+  const sharedMark = (mark:Element) => globalDirectionMark(mark,element);
   if (!tempo && !systemWide && !types.some(type => childElements(type).some(sharedMark))) return;
   const copy = element.cloneNode(false) as Element;
   for (const type of types) {
