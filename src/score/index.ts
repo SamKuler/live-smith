@@ -14,6 +14,7 @@ import { readStaffCapo, resetsStaffTuning } from './staff-tuning.js';
 import { pitchToMidi, shiftedPitch, soundingPitchFraction } from './pitch-arithmetic.js';
 
 import { readPartRange } from './part-range.js';
+import { pitchedInstrumentChoices, readPitchedInstrument } from './pitched-input-instrument.js';
 import { instrumentRangeClassifier } from './instrument-range.js';
 export { midiToPitch, pitchToMidi, soundingPitchFraction } from './pitch-arithmetic.js';
 export { GUITAR_OPEN_PITCHES as STANDARD_GUITAR_TUNING } from './guitar.js';
@@ -212,7 +213,7 @@ export function indexMusicXml(document: Document, tuningSnapshots?: ReadonlyMap<
     const percussionIds = new Set(percussion.map(instrument => instrument.id));
     const definitions = childElements(declaration,'score-instrument');
     const implicitDrum = definitions.length === 1 ? definitions[0]!.getAttribute('id') ?? undefined : undefined;
-    const result: ScoreIndex['parts'][number] = { id, ...(range ? {range} : {}), ...(percussion.length ? {percussion} : {}), name: name ? directText(name) : '', abbreviation: abbreviation ? directText(abbreviation) : null, nameDisplay: !!child(declaration, 'part-name-display'), abbreviationDisplay: !!child(declaration, 'part-abbreviation-display'), measures: [] }; view.parts.push(result);
+    const result: ScoreIndex['parts'][number] = { id, ...pitchedInstrumentChoices(declaration, definitions), ...(range ? {range} : {}), ...(percussion.length ? {percussion} : {}), name: name ? directText(name) : '', abbreviation: abbreviation ? directText(abbreviation) : null, nameDisplay: !!child(declaration, 'part-name-display'), abbreviationDisplay: !!child(declaration, 'part-abbreviation-display'), measures: [] }; view.parts.push(result);
     let divisions = new Fraction(1), start = new Fraction(0), meter: ScoreMeter | null = null;
     let meterGroups: ScoreMeter[] | null = null, staffCount = 1;
     const staffSetups = new Map<number, StaffSetup>(), transpositions = new Map<number, InstrumentTransposition>();
@@ -283,6 +284,8 @@ export function indexMusicXml(document: Document, tuningSnapshots?: ReadonlyMap<
             string: integer(stringValue, 1, 'TAB string'), fret: integer(fretValue, 0, 'TAB fret', 0),
           } } : {}),
         };
+        const instrumentId = (pitch || rest) && readPitchedInstrument(entry);
+        if (instrumentId) note.instrumentId = instrumentId;
         if (unpitched) {
           const input = readPercussionInput(entry, percussionIds, implicitDrum);
           if (input) note.percussion = input;

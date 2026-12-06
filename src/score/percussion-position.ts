@@ -2,7 +2,7 @@ import Fraction from 'fraction.js';
 import type { Element } from '@xmldom/xmldom';
 import type { indexMusicXml, IndexedScoreNote } from './index.js';
 import { measureKey, measureTimeline } from './measure-timeline.js';
-import { declaredInstrumentChannels, instrument, partInstruments } from './playback-instruments.js';
+import { declaredInstrumentChannels, routedInstrument, partInstruments } from './playback-instruments.js';
 import { playbackItinerary, playbackContains } from './playback-traversal.js';
 import { playbackContext, playbackRuns, playbackHasTail } from './playback-clock.js';
 import { finishPlayback } from './finish-playback.js';
@@ -23,12 +23,12 @@ function createPositionResolver(index: Index, part: ScorePart, catalog: Catalog)
   const list = child(measure.element.ownerDocument!.documentElement!,'part-list')!;
   const declaration = childElements(list,'score-part').find(element => element.getAttribute('id') === part.id)!;
   const channels = declaredInstrumentChannels(list,new Map(),false,new Set([part.id])).channels;
-  const initial = partInstruments(declaration,channels);
+  const initial = partInstruments(declaration,channels,routedInstrument);
   const path = changes.some(event => event.pass) ? playbackItinerary(clock) : undefined;
   const runs = path && playbackRuns(path);
   const points = path && new Map(changes.map(event => [event,path.point(clock.measureMap.get(measureKey(part.id,event.measure))!,event.at,event.element)]));
-  let last: {location:string; result:Catalog} | undefined;
-  return (position: Position, note?:Element): Catalog => {
+  let last: {location:string; result:ScorePart} | undefined;
+  return (position: Position, note?:Element): ScorePart => {
     const location = JSON.stringify([position.measureIndex,position.offset,note?.getAttribute('id')]);
     if (last?.location === location) return last.result;
     const bar = clock.measureMap.get(measureKey(part.id,Math.min(position.measureIndex,part.measures.length-1)))!;
@@ -52,32 +52,43 @@ function createPositionResolver(index: Index, part: ScorePart, catalog: Catalog)
       }
     }
     const states = [...masks.values()].map(active => {
-      const cursor = sourceStateCursor(changes,initial,event => !event.pass || active.has(event),instrument);
+      const cursor = sourceStateCursor(changes,initial,event => !event.pass || active.has(event),routedInstrument);
       finishPlayback(cursor.advance({at,intervalIndex:interval}));
       return cursor.instruments;
     });
-    const result = catalog.flatMap(({id,name,defaultAppearance}) => {
+    const percussion = catalog.flatMap(({id,name,defaultAppearance}) => {
       const values = states.map(state => state.get(id));
       if (!values.length || values.some(value => value?.unpitched === undefined)) return [];
       const keys = [...new Set(values.map(value => value!.unpitched!))];
       return [{id,name,...(defaultAppearance ? {defaultAppearance} : {}),gmChannel:values.every(value => value!.channel === 9),...(keys.length === 1 ? {key:keys[0]!} : {keys})}];
     });
+    const pitchedInstruments = part.pitchedInstruments?.filter(({id}) =>
+      states.every(state => state.get(id)?.unpitched === undefined));
+    const result = { ...part, percussion, ...(pitchedInstruments && { pitchedInstruments }) };
     last = {location,result};
     return result;
   };
 }
 
 const resolvers = new WeakMap<ScorePart, ReturnType<typeof createPositionResolver>>();
-export function percussionAt(index:Index,position:Position,note?:Element): Catalog | undefined {
-  const part = index.view.parts.find(part => part.id === position.partId), catalog = part?.percussion;
-  if (!part || !catalog?.some(item => item.keys)) return catalog;
+export function instrumentPartAt(index:Index,position:Position,note?:Element): ScorePart {
+  const part = index.view.parts.find(part => part.id === position.partId)!, catalog = part.percussion;
+  if (!catalog?.some(item => item.keys)) return part;
   let resolve = resolvers.get(part);
   if (!resolve) { resolve = createPositionResolver(index,part,catalog); resolvers.set(part,resolve); }
   return resolve(position,note);
 }
 
-export function percussionAtNote(index:Index,note:IndexedScoreNote) {
+export function instrumentPartAtNote(index:Index,note:IndexedScoreNote) {
   const {partId,measureIndex,at} = note.view;
   const bar = index.view.parts.find(part => part.id === partId)!.measures[measureIndex]!;
-  return percussionAt(index,{partId,measureIndex,offset:new Fraction(at).sub(bar.at).toFraction()},note.element);
+  return instrumentPartAt(index,{partId,measureIndex,offset:new Fraction(at).sub(bar.at).toFraction()},note.element);
+}
+
+export function percussionAt(index:Index,position:Position,note?:Element): Catalog | undefined {
+  return instrumentPartAt(index,position,note).percussion;
+}
+
+export function percussionAtNote(index:Index,note:IndexedScoreNote) {
+  return instrumentPartAtNote(index,note).percussion;
 }

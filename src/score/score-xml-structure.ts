@@ -1,3 +1,4 @@
+import { isNativeInstrumentRouteMarker } from './native-instrument-route.js';
 import { hasBeamFlag, isBeamFlag, setBeamFlag } from './beam-flags.js';
 import type { Element, Node } from '@xmldom/xmldom';
 import { hasUnsupportedNotePlay, NOTE_PLAYBACK_FIELDS, readNotePlayback, writeNotePlayback } from './note-playback.js';
@@ -225,7 +226,7 @@ export function checkDiscardedContent(note: Element): void {
   const pending: Node[] = [note];
   while (pending.length) {
     const node = pending.pop()!;
-    if (isBeamFlag(node) && node.parentNode?.nodeName === 'note') continue;
+    if (isNativeInstrumentRouteMarker(node) || isBeamFlag(node) && node.parentNode?.nodeName === 'note') continue;
     if (node.nodeType === 8 || node.nodeType === 7) throw new ScoreError('unsupported-musicxml', 'An ending segment carries a comment or processing instruction that needs an explicit destination.');
     if (node.nodeType === 1) {
       const element = node as Element;

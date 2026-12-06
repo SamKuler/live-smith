@@ -166,6 +166,7 @@ export interface ScoreNote {
   grace: boolean;
   cue: boolean;
   pitch?: WrittenPitch;
+  instrumentId?: string;
   percussion?: Pick<ScorePercussionInput, 'kind' | 'instrumentId'> & Partial<Pick<ScorePercussionInput, 'displayStep' | 'displayOctave' | 'notehead'>>;
   midiPitch?: number;
   rangeStatus?: InstrumentRangeStatus;
@@ -180,6 +181,8 @@ export interface ScoreMeasure {
 export interface ScorePart {
   id: string; name: string; abbreviation: string | null; nameDisplay: boolean; abbreviationDisplay: boolean; measures: ScoreMeasure[];
   range?: InstrumentRange;
+  pitchedInstruments?: { id: string; name: string }[];
+  requiresNoteInstrument?: true;
   percussion?: { id: string; name: string; key?: number; keys?: number[]; gmChannel: boolean; defaultAppearance?: DrumAppearance }[];
 }
 export interface ScoreIndex { declarations: ScoreDeclaration[]; title: string; parts: ScorePart[]; notes: ScoreNote[]; annotations: ScoreAnnotation[]; directions: ScoreDirection[] }
@@ -190,8 +193,8 @@ export interface ScorePercussionInput { kind:'unpitched'; instrumentId:string; d
 export type ScorePercussionChange = Pick<ScorePercussionInput,'kind'> & Partial<Omit<ScorePercussionInput,'kind'>>;
 export type ScoreNoteInput =
   | ScorePercussionInput
-  | { kind: 'pitched'; pitch: WrittenPitch; string?: number }
-  | { kind: 'tab'; string: number; fret: number };
+  | { kind: 'pitched'; pitch: WrittenPitch; string?: number; instrumentId?: string }
+  | { kind: 'tab'; string: number; fret: number; instrumentId?: string };
 export const NOTE_VALUES = ['maxima', 'long', 'breve', 'whole', 'half', 'quarter', 'eighth', '16th', '32nd', '64th', '128th', '256th', '512th', '1024th'] as const;
 export type NoteValue = typeof NOTE_VALUES[number];
 export interface WrittenDuration { value: NoteValue; dots: number }
@@ -264,11 +267,11 @@ export type ScoreEdit = ScoreNotePerformanceEdit | ScoreRhythmScale | LyricFlowE
   | { type: 'insert-event'; insertion?: ScoreInsertion; placement?: 'empty' | 'overwrite'; position: ScorePosition; duration: WrittenDuration; content: { kind: 'rest' } | { kind: 'chord'; notes: ScoreNoteInput[] } }
   | { type: 'split-event'; noteId: string; offset: string }
   | { type: 'set-unpitched'; noteId:string; input:ScorePercussionChange }
-  | { type: 'set-pitch'; noteId: string; pitch: WrittenPitch }
+  | { type: 'set-pitch'; noteId: string; pitch: WrittenPitch; instrumentId?: string }
   | { type: 'set-cue'; noteId: string; enabled: boolean }
   | { type: 'add-chord-note'; noteId: string; input: ScoreNoteInput }
   | { type: 'delete-note'; noteId: string }
-  | { type: 'set-tab'; noteId: string; string: number; fret: number }
+  | { type: 'set-tab'; noteId: string; string: number; fret: number; instrumentId?: string }
   | { type: 'set-lyric'; noteId: string; verse: string; text: string }
   | { type: 'set-articulation'; noteId: string; articulation: ScoreArticulation; enabled: boolean };
 
