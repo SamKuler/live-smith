@@ -10,6 +10,8 @@ export interface GraceTimingNote {
   source: IndexedScoreNote; start: Fraction; end: Fraction; part: string;
 }
 export interface PlayedNote extends GraceTimingNote, ResolvedPlaybackNote {
+  /** A local timing failure follows its receiver during recording checks without emitting invalid endpoints. */
+  timingIssue?: {at: Fraction; issue: ScoreError};
   logicalId: string;
   /** Native note whose release expression produced the performed endpoint. */
   releaseNoteId?: string;

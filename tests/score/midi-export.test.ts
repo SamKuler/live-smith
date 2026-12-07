@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { parseMidi, writeMidi, type MidiEvent } from 'midi-file';
 import Fraction from 'fraction.js';
 import { validatePlaybackMaps } from '../../src/score/midi-export-maps.js';
+import { MidiOutputLimitation } from '../../src/score/midi-output-limitation.js';
 import type { TimedEvent } from '../../src/score/midi-export.js';
 import { exportScoreMidi } from '../../src/score/midi-export.js';
 import { importScoreDocument, createScoreDocument } from '../../src/score/document.js';
@@ -169,13 +170,98 @@ test('preserves explicit device ports across parts and one global tempo on repla
   assert.equal(result.events.filter(event=>event.type==='setTempo'&&event.microsecondsPerBeat===666667).length,2);
   const maps=result.events.filter(event=>event.type==='setTempo'); assert.ok(maps.at(-1)?.type==='setTempo'&&maps.at(-1)?.microsecondsPerBeat===666667);
 });
+test('shared program failures follow the physical owners and their transition values across display-name changes', async () => {
+  const conflict = async (label: string, program: number) => {
+    const parts = [['A',label,12],['B','Gallery',program]] as const;
+    const declarations = parts.map(([id,name,value]) => `<score-part id="${id}"><part-name>${name}</part-name><midi-instrument id="${id}-i"><midi-channel>7</midi-channel><midi-program>${value}</midi-program></midi-instrument></score-part>`).join('');
+    const bodies = parts.map(([id]) => `<part id="${id}">${measure(attributes+note())}</part>`).join('');
+    const document = importScoreDocument(`<score-partwise><part-list>${declarations}</part-list>${bodies}</score-partwise>`);
+    return exportScoreMidi(document).then(() => assert.fail('Conflicting programs exported'), (error: unknown) => {
+      assert.ok(error instanceof MidiOutputLimitation);
+      return error;
+    });
+  };
+  const initial = await conflict('South',14), renamed = await conflict('North',14), changed = await conflict('North',15);
+  assert.equal(initial.address,'0:6');
+  assert.notEqual(initial.message,renamed.message);
+  assert.equal(renamed.message,changed.message);
+  assert.ok(initial.matches(renamed));
+  assert.equal(renamed.matches(changed),false);
+});
 test('preserves cumulative playback instrument changes and unpitched mapping', async () => {
   const declaration='<midi-instrument id="I1"><midi-channel>10</midi-channel><midi-program>1</midi-program><midi-unpitched>39</midi-unpitched></midi-instrument>';
   const unpitched='<note><unpitched><display-step>C</display-step><display-octave>4</display-octave></unpitched><duration>12</duration><type>quarter</type></note>';
   const body=attributes+unpitched+'<sound><midi-instrument id="I1"><midi-program>42</midi-program></midi-instrument></sound>'+unpitched+'<sound><midi-instrument id="I1"><volume>50</volume></midi-instrument></sound>'+unpitched;
   const result=decode(await exportScoreMidi(score(measure(body),declaration)));
   assert.deepEqual(result.notes.map(note=>[note.pitch,note.start,note.end,note.channel]),[[38,0,1,9],[38,1,2,9],[38,2,3,9]]);
-  assert.deepEqual(result.events.filter(event=>event.type==='programChange').map(event=>[event.q,event.programNumber]),[[0,0],[1,41],[2,41]]);
+  assert.deepEqual(result.events.filter(event=>event.type==='programChange').map(event=>[event.q,event.programNumber]),[[0,0],[1,41]]);
+  assert.deepEqual(result.events.flatMap(event=>event.type==='controller' && event.controllerType===7 ? [[event.q,event.value]] : []),[[2,64]]);
+});
+function patchesAtAttacks(result: ReturnType<typeof decode>) {
+  const channels = new Map<number,{high:number; low:number; active:number; program:number}>();
+  const attacks = [];
+  for (const event of result.events) {
+    if (!('channel' in event)) continue;
+    const state = channels.get(event.channel) ?? {high:0, low:0, active:0, program:0};
+    if (event.type === 'controller' && event.controllerType === 0) state.high = event.value;
+    if (event.type === 'controller' && event.controllerType === 32) state.low = event.value;
+    const pending = state.high * 128 + state.low;
+    if (event.type === 'programChange') { state.active = pending; state.program = event.programNumber; }
+    if (event.type === 'noteOn') attacks.push([event.noteNumber, state.active, state.program, pending]);
+    channels.set(event.channel,state);
+  }
+  return attacks;
+}
+
+for (const channel of ['automatic', 'explicit']) test(`a repeat restores the active patch on an ${channel} channel before the pending bank`, async () => {
+  const declaration = `<midi-instrument id="I1">${channel === 'explicit' ? '<midi-channel>1</midi-channel>' : ''}<midi-bank>130</midi-bank><midi-program>42</midi-program></midi-instrument>`;
+  const change = (patch: string) => `<sound><midi-instrument id="I1">${patch}</midi-instrument></sound>`;
+  const first = measure(attributes + note() + change('<midi-bank>259</midi-bank>') + note('D'));
+  const repeated = '<measure number="2"><barline location="left"><repeat direction="forward"/></barline>' +
+    change('<volume>50</volume>') + note('E') + change('<midi-program>74</midi-program>') + note('F') +
+    '<barline location="right"><repeat direction="backward"/></barline></measure>';
+  const result = decode(await exportScoreMidi(score(first + repeated,declaration)));
+  assert.deepEqual(patchesAtAttacks(result), [
+    [60,129,41,129],[62,129,41,258],
+    [64,129,41,258],[65,258,73,258],
+    [64,129,41,258],[65,258,73,258],
+  ]);
+});
+
+test('moving an instrument to a new channel carries its active patch and the next bank separately', async () => {
+  const declaration = '<midi-instrument id="I1"><midi-channel>1</midi-channel><midi-bank>130</midi-bank><midi-program>42</midi-program></midi-instrument>';
+  const change = (patch: string) => `<sound><midi-instrument id="I1">${patch}</midi-instrument></sound>`;
+  const body = attributes + note() + change('<midi-bank>259</midi-bank>') + note('D') +
+    change('<midi-channel>5</midi-channel>') + note('E') + change('<midi-program>74</midi-program>') + note('F');
+  const result = decode(await exportScoreMidi(score(measure(body),declaration)));
+  assert.deepEqual(result.notes.map(note => note.channel),[0,0,4,4]);
+  assert.deepEqual(patchesAtAttacks(result), [[60,129,41,129],[62,129,41,258],[64,129,41,258],[65,258,73,258]]);
+});
+
+test('a program at the repeat entry reads the prior bank before a same-beat bank change', async () => {
+  const declaration = '<midi-instrument id="I1"><midi-channel>1</midi-channel><midi-bank>131</midi-bank><midi-program>1</midi-program></midi-instrument>';
+  const body = attributes + '<barline location="left"><repeat direction="forward"/></barline>' +
+    '<sound><midi-instrument id="I1"><midi-program>20</midi-program></midi-instrument></sound>' +
+    '<sound><midi-instrument id="I1"><midi-bank>259</midi-bank></midi-instrument></sound>' +
+    note() + '<barline location="right"><repeat direction="backward"/></barline>';
+  const result = decode(await exportScoreMidi(score(measure(body),declaration)));
+  assert.deepEqual(patchesAtAttacks(result), [[60,130,19,258],[60,130,19,258]]);
+});
+
+test('shared MIDI receivers reject equal program numbers that select different banks at the same beat', async () => {
+  const ids = ['A','B'];
+  const declarations = ids.map(id => `<score-part id="${id}"><part-name>${id}</part-name><midi-instrument id="${id}-i"><midi-channel>1</midi-channel><midi-program>1</midi-program></midi-instrument></score-part>`).join('');
+  const commands = (id:string,reverse:boolean) => {
+    const messages = ['<midi-bank>130</midi-bank>','<midi-program>9</midi-program>'];
+    if (reverse) messages.reverse();
+    return messages.map(data => `<sound><midi-instrument id="${id}-i">${data}</midi-instrument></sound>`).join('');
+  };
+  const source = (reverse:boolean) => {
+    const parts = ids.map(id => `<part id="${id}">${measure(attributes + note() + commands(id,reverse && id==='B') + note(id==='A'?'D':'E'))}</part>`).join('');
+    return importScoreDocument(`<score-partwise><part-list>${declarations}</part-list>${parts}</score-partwise>`);
+  };
+  assert.equal(decode(await exportScoreMidi(source(false))).notes.length,4);
+  await assert.rejects(exportScoreMidi(source(true)),/shared MIDI channel state/u);
 });
 test('rejects track overflow and preserves document state on export failure', async () => {
   const declarations=Array.from({length:32},(_,i)=>`<score-part id="P${i}"><part-name>Piano</part-name><midi-device port="1">Port</midi-device><midi-instrument id="I${i}"><midi-channel>1</midi-channel></midi-instrument></score-part>`).join('');

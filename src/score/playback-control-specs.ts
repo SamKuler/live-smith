@@ -1,4 +1,5 @@
 import type { Element } from '@xmldom/xmldom';
+import type { MidiEvent } from 'midi-file';
 import { playbackInteger, playbackNumber } from './playback-instruments.js';
 import { performancePosition } from './annotation-time.js';
 import { contextAt, type IndexedScoreMeasure } from './index.js';
@@ -90,8 +91,22 @@ export function soundingPlaybackPoints(measure: IndexedScoreMeasure, entry: Inde
     .filter(point => !alternateControlStaff(clock,measure,clock.at(measure,point.at),point.direction));
 }
 
-/** Only an authored instrument field or a channel change projects that field onto a backing route. */
+export function hasDeclaredInstrumentControl(definition: Element): boolean {
+  return ['midi-bank', 'midi-program', 'volume', 'pan'].some(field => !!child(definition, field));
+}
+
+/** A channel change sends the full current patch, other changes send only the written fields. */
 export function projectsInstrumentField(patch: Element, field?: string): boolean {
   if (child(patch, 'midi-channel')) return true;
-  return field ? !!child(patch, field) : ['midi-bank','midi-program','volume','pan'].some(key => !!child(patch,key));
+  return field ? !!child(patch, field) : hasDeclaredInstrumentControl(patch);
+}
+
+export function instrumentControlField(event: MidiEvent): string | undefined {
+  if (event.type === 'programChange') return 'midi-program';
+  if (event.type !== 'controller') return undefined;
+  switch (event.controllerType) {
+    case 0: case 32: return 'midi-bank';
+    case 7: return 'volume';
+    case 10: return 'pan';
+  }
 }

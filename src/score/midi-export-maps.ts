@@ -1,4 +1,5 @@
 import { playbackMapConflicts } from './playback-map-conflicts.js';
+import { MidiOutputLimitation } from './midi-output-limitation.js';
 import { ScoreError } from './types.js';
 import { throwIfAborted, yieldToHost } from '../runtime/host.js';
 import { uiMessage } from '../i18n/ui-message.js';
@@ -16,15 +17,17 @@ export function* playbackMapChecks(maps: readonly PlaybackMap[], signal?: AbortS
   for (const map of maps) {
     const prior=conflict(map.event.type,map.at,map.phase??0,map.traversal??0,JSON.stringify(map.event),map);
     if (prior) {
+      const conflictInputs = [prior,map].map(({at,phase,traversal,event,sourceControl}) =>
+        [at.toFraction(),phase,traversal,event,sourceControl?.part,sourceControl?.measure,sourceControl?.at.toFraction()]);
       if (clock && prior.sourceControl && map.sourceControl) {
         const controls = [prior.sourceControl, map.sourceControl].sort((a, b) => a.part.localeCompare(b.part) || a.measure - b.measure || a.at.compare(b.at));
         const describe = (control: typeof controls[number]) => {
           const measure = clock.measureMap.get(JSON.stringify([control.part, control.measure]))!;
           return uiMessage('Part {part}, measure {measure}, beat offset {beat}', { ...playbackLocation(measure), beat: control.at.sub(clock.start(measure)).toFraction() });
         };
-        throw new ScoreError('unsupported-musicxml', uiMessage('Parts contain conflicting simultaneous tempo or meter changes between {first} and {second}.', { first: describe(controls[0]!), second: describe(controls[1]!) }));
+        throw MidiOutputLimitation.conductor(uiMessage('Parts contain conflicting simultaneous tempo or meter changes between {first} and {second}.', { first: describe(controls[0]!), second: describe(controls[1]!) }), conflictInputs);
       }
-      throw new ScoreError('unsupported-musicxml', 'Parts contain conflicting simultaneous tempo or meter changes.');
+      throw MidiOutputLimitation.conductor('Parts contain conflicting simultaneous tempo or meter changes.', conflictInputs);
     }
     if (++work > 400000) throw new ScoreError('unsupported-musicxml', 'Playback map validation exceeds the 400000-step MIDI processing budget.');
     if (work % 256 === 0) yield;

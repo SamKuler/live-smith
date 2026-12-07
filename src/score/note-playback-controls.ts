@@ -1,7 +1,7 @@
 import Fraction from 'fraction.js';
 import {ScoreError,type ScorePerformanceGroup} from './types.js';
 import { finishPlayback } from './finish-playback.js';
-import { instrument, routedInstrument,declaredInstrumentChannels,boundPartChannels,partInstruments } from './playback-instruments.js';
+import { instrument, logicalPartChannels, routedInstrument, boundPartChannels, partInstruments } from './playback-instruments.js';
 import { sourceStateCursor, sourceTimelineSteps,type SourceNoteState } from './midi-export-state.js';
 import { notePositionInRun, playbackContext, playbackRuns, type PlaybackRun, type playbackNoteOccurrences } from './playback-clock.js';
 import type { PlaybackItinerary } from './playback-traversal.js';
@@ -42,7 +42,7 @@ export function notePlaybackControls(measures: readonly IndexedScoreMeasure[], c
 
 /** Resolve only the instruments and staff dynamics that these occurrences actually read. */
 export function scopedNoteStates(index:ReturnType<typeof indexMusicXml>,clock:MeasureTimeline,path:PlaybackItinerary,runs:PlaybackRun[],
-  selected:ReturnType<typeof playbackNoteOccurrences>,groups:readonly ScorePerformanceGroup[]) {
+  selected:ReturnType<typeof playbackNoteOccurrences>,groups:readonly ScorePerformanceGroup[], logicalPort?: number) {
   const byPart = new Map<string, typeof selected>(), states = new Map<typeof selected[number], SourceNoteState>();
   for (const visit of selected) {
     const visits = byPart.get(visit.part) ?? []; visits.push(visit); byPart.set(visit.part, visits);
@@ -50,7 +50,7 @@ export function scopedNoteStates(index:ReturnType<typeof indexMusicXml>,clock:Me
   const boundChannels = boundPartChannels(groups);
   for (const [part, visits] of byPart) {
     const declaration = visits[0]!.source.partDeclaration;
-    const { channels } = declaredInstrumentChannels(declaration.parentNode as Element, boundChannels, false, new Set([part]));
+    const channels = logicalPartChannels(declaration,boundChannels.get(part));
     const through = visits.reduce((latest, visit) => {
       const attack = visit.start.sub(runs[visit.runIndex]!.cursor).add(runs[visit.runIndex]!.start);
       return attack.compare(latest) > 0 ? attack : latest;
@@ -62,7 +62,7 @@ export function scopedNoteStates(index:ReturnType<typeof indexMusicXml>,clock:Me
       if (definitions.length>1) throw new ScoreError('invalid-edit','A part with multiple playback instruments requires explicit note instrument IDs.');
       return definitions[0]?.getAttribute('id')??part;
     }));
-    const instruments=partInstruments(declaration,channels,routedInstrument,required);
+    const instruments=partInstruments(declaration,channels,routedInstrument,required,logicalPort);
     const controls=notePlaybackControls(index.measures,clock,{part,dynamics:true,through,staves:new Set(visits.map(v=>v.source.view.staff))})
       .filter(event=>!event.instrumentPatch || required.has(event.instrumentPatch.getAttribute('id')!));
     const byRun = new Map<number, typeof selected>();
@@ -138,8 +138,7 @@ export function noteStatesInRun(clock: MeasureTimeline, path: PlaybackItinerary,
 export function sourceTieContexts(index: ReturnType<typeof indexMusicXml>, clock: MeasureTimeline, path: PlaybackItinerary,
   notes: readonly IndexedScoreNote[], inheritedChannel: number | undefined) {
   const { partDeclaration, view: { partId } } = notes[0]!;
-  const fallback = inheritedChannel === undefined ? undefined : new Map([[partId, inheritedChannel]]);
-  const {channels} = declaredInstrumentChannels(partDeclaration.parentNode as Element, fallback, false, new Set([partId]));
+  const channels = logicalPartChannels(partDeclaration,inheritedChannel);
   const instruments = partInstruments(partDeclaration, channels, routedInstrument);
   const changes = notePlaybackControls(index.measures, clock, { part: partId, dynamics: true, staves: new Set(notes.map(note => note.view.staff)) });
   const points = notes.map(note => {

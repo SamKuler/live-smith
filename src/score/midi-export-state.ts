@@ -1,3 +1,5 @@
+import { midiPatchNumber, MidiChannelState, type AuthoredChannelControl } from './midi-channel-state.js';
+import { MidiOutputLimitation } from './midi-output-limitation.js';
 import Fraction from 'fraction.js';
 import type { Element } from '@xmldom/xmldom';
 import type { MidiEvent } from 'midi-file';
@@ -10,39 +12,65 @@ import { uiMessage } from '../i18n/ui-message.js';
 import { comparePlaybackPoints, type PlaybackPoint } from './playback-traversal.js';
 
 const fail = (message: string): never => { throw new ScoreError('unsupported-musicxml', message); };
-export interface SourceNoteState { instrument: Instrument; velocity: number; explicitVelocity: boolean; routeOrigin?:SourceEvent }
+export interface SourceNoteState { instrument: Instrument; programBank: number; velocity: number; explicitVelocity: boolean; routeOrigin?:SourceEvent }
+export interface RecordingInstrumentState { instrument: Instrument; staff?: number | undefined }
+interface SourceInstrumentChange { sourceControl: SourceEvent; instrument: Instrument }
+type InstrumentControls = (value: Instrument, patch?: Element, programBank?: number) => MidiEvent[];
+interface RestoredControl { event: AuthoredChannelControl; instrumentId: string; sourceControl?: SourceEvent }
 export interface SourceTimeline {
   notes: Map<string, SourceNoteState>;
   controls: SourceEvent[];
-  restore(point: PlaybackPoint): { event: MidiEvent; instrumentId: string; sourceControl?: SourceEvent }[];
+  recordingChanges: SourceInstrumentChange[];
+  limits: (SourceInstrumentChange & {issue:ScoreError})[];
+  instrumentBefore(instrument: Instrument, point: PlaybackPoint): RecordingInstrumentState;
+  restore(entryControls: readonly SourceEvent[]): RestoredControl[];
 }
-export function midiStateField(event: MidiEvent): string | undefined {
+function midiStateField(event: MidiEvent): string | undefined {
   return event.type === 'programChange' ? `program:${event.channel}` : event.type === 'controller' ? `cc:${event.channel}:${event.controllerType}` : undefined;
 }
-function initialEvent(key: string): MidiEvent {
+function initialEvent(key: string): AuthoredChannelControl {
   const [kind, channelText, ccText] = key.split(':'), channel = Number(channelText), controllerType = Number(ccText);
   return kind === 'program' ? { type: 'programChange', deltaTime: 0, channel, programNumber: 0 }
     : { type: 'controller', deltaTime: 0, channel, controllerType, value: controllerType === 7 ? 100 : controllerType === 10 ? 64 : 0 };
 }
 /** Advance the same ordered source controls for an authored position or a played note. */
 export function sourceStateCursor(events: SourceEvent[], declarations: Instrument[], applies: (event: SourceEvent) => boolean,
-  applyInstrument: (element:Element, prior:Instrument) => Instrument, instrumentEvents: (value:Instrument) => MidiEvent[] = () => []) {
+  applyInstrument: (element:Element, prior:Instrument) => Instrument, instrumentEvents: InstrumentControls = () => []) {
   const current = new Map(declarations.map(value => [value.id, value]));
+  const programBanks = new Map(declarations.map(value => [value.id, value.bank ?? 0]));
   const controls: SourceEvent[] = [], routeOrigins = new Map<string,SourceEvent>();
   let sequence = 0, globalDynamic: { value: number; sequence: number } = { value: DEFAULT_SCORE_VELOCITY, sequence: -1 };
   const staffDynamics = new Map<number, { value: number; sequence: number }>();
+  const recordingChanges: SourceInstrumentChange[] = [];
+  const limits: SourceTimeline['limits'] = [];
   const applicable = events.filter(applies);
   let next = 0, work = 0;
+  function addControl(source: SourceEvent, instrument: Instrument, midi: MidiEvent) {
+    const issue = instrument.recordingIssues?.values().next().value;
+    controls.push({...source, event:midi, instrumentId:instrument.id, ...(issue ? {recordingIssue:issue} : {})});
+  }
   const consume = (event: SourceEvent): void => {
     if (event.instrumentPatch) {
       const id = event.instrumentPatch.getAttribute('id')!, prior = current.get(id);
-      if (!prior) fail('A playback instrument change references an unknown instrument.');
-      const value = applyInstrument(event.instrumentPatch, prior!); current.set(id, value);
-      if (value.port !== prior!.port || value.channel !== prior!.channel || value.unpitched !== prior!.unpitched) routeOrigins.set(id,event);
-      for (const midi of instrumentEvents(value)) controls.push({ ...event, event: midi, instrumentId: value.id });
+      if (!prior) return fail('A playback instrument change references an unknown instrument.');
+      const value = applyInstrument(event.instrumentPatch,prior);
+      current.set(id,value);
+      const routeChanged = value.port !== prior.port || value.channel !== prior.channel;
+      if (routeChanged || value.unpitched !== prior.unpitched) routeOrigins.set(id,event);
+      if (value.recordingIssues || prior.recordingIssues) {
+        // The field decoder preserves each inherited error, and creates one for each failed write.
+        const written = value.recordingIssues && [...value.recordingIssues].find(([field,error]) => prior.recordingIssues?.get(field) !== error);
+        if (written) limits.push({sourceControl:event,instrument:value,issue:written[1]});
+        if (written || value.recordingIssues?.size !== prior.recordingIssues?.size || routeChanged || value.explicit !== prior.explicit)
+          recordingChanges.push({sourceControl:event,instrument:value});
+      }
+      if (child(event.instrumentPatch, 'midi-program')) programBanks.set(id, value.bank ?? 0);
+      for (const midi of instrumentEvents(value, event.instrumentPatch, programBanks.get(id))) addControl(event,value,midi);
+    } else if (event.recordingIssue) {
+      for (const instrument of current.values()) limits.push({sourceControl:event,instrument,issue:event.recordingIssue});
     } else if (event.pedal) {
       for (const value of current.values()) {
-        controls.push({ ...event, instrumentId: value.id, event: { type: 'controller', deltaTime: 0, channel: value.channel, controllerType: event.pedal.controller, value: event.pedal.value } });
+        addControl(event,value,{ type: 'controller', deltaTime: 0, channel: value.channel, controllerType: event.pedal.controller, value: event.pedal.value });
       }
     } else if (event.dynamics !== undefined) {
       const state = { value: event.dynamics, sequence: sequence++ };
@@ -65,19 +93,20 @@ export function sourceStateCursor(events: SourceEvent[], declarations: Instrumen
     const id = !note.view.cue && child(note.element, 'instrument')?.getAttribute('id');
     if (!id && !note.view.cue && note.view.kind !== 'rest' && current.size > 1) fail('A part with multiple playback instruments requires explicit note instrument IDs.');
     const value = id ? current.get(id) : current.values().next().value;
-    if (!value) fail('A note references an unknown playback instrument.');
+    if (!value) return fail('A note references an unknown playback instrument.');
     const dynamic = dynamicForStaff(note.view.staff);
-    const routeOrigin = routeOrigins.get(value!.id);
-    return { instrument: value!, velocity: dynamic.value, explicitVelocity: dynamic.sequence >= 0, ...(routeOrigin ? {routeOrigin} : {}) };
+    const routeOrigin = routeOrigins.get(value.id);
+    return { instrument: value, programBank: programBanks.get(value.id)!, velocity: dynamic.value,
+      explicitVelocity: dynamic.sequence >= 0, ...(routeOrigin ? {routeOrigin} : {}) };
   }
-  return {advance, forNote, dynamicForStaff, instruments:current, controls};
+  return {advance, forNote, dynamicForStaff, instruments:current, controls, recordingChanges, limits};
 }
 
 /** Each effective condition set walks the sorted source once. Notes, emitted controls and
  * jump snapshots share this resolved state rather than rescanning controls. */
 export function* sourceTimelineSteps(events: SourceEvent[], notes: IndexedScoreNote[], declarations: Instrument[], applies: (event: SourceEvent) => boolean,
-  applyInstrument: (element: Element, prior: Instrument) => Instrument, instrumentEvents: (value: Instrument) => MidiEvent[], notePosition: (note: IndexedScoreNote) => {at:Fraction;intervalIndex:number}, eventPosition: (event: SourceEvent) => PlaybackPoint,
-  {includeControl,hidden}: {includeControl?:((event:SourceEvent)=>boolean)|undefined; hidden?:boolean} = {}): Generator<void, SourceTimeline> {
+  applyInstrument: (element: Element, prior: Instrument) => Instrument, instrumentEvents: InstrumentControls, notePosition: (note: IndexedScoreNote) => {at:Fraction;intervalIndex:number}, eventPosition: (event: SourceEvent) => PlaybackPoint,
+  {includeControl,hidden,entry}: {entry?:PlaybackPoint | undefined; includeControl?:((event:SourceEvent)=>boolean)|undefined; hidden?:boolean} = {}): Generator<void, SourceTimeline> {
   const cursor = sourceStateCursor(events,declarations,applies,applyInstrument,instrumentEvents);
   const controls = cursor.controls, resolved = new Map<string,SourceNoteState>();
   const ordered = notes.map(note => ({note,...notePosition(note)})).sort((a,b) => a.at.compare(b.at) || a.intervalIndex-b.intervalIndex);
@@ -92,27 +121,65 @@ export function* sourceTimelineSteps(events: SourceEvent[], notes: IndexedScoreN
     if (++work % 256 === 0) yield;
   }
   yield* cursor.advance();
-  // Histories retain the exact author point and source of each effective state change.
-  const histories = new Map<string, { field: string; instrumentId: string; initial?: MidiEvent; values: { point: PlaybackPoint; event: MidiEvent; sourceControl: SourceEvent }[] }>();
-  const add = (event: MidiEvent, instrumentId?: string, sourceControl?: SourceEvent) => {
-    const field = midiStateField(event); if (!field || !instrumentId) return;
-    const key = JSON.stringify([instrumentId, field]), history = histories.get(key) ?? { field, instrumentId, values: [] };
-    if (sourceControl) history.values.push({ point: eventPosition(sourceControl), event, sourceControl }); else history.initial = event;
-    histories.set(key, history);
-  };
-  for (const declaration of declarations) for (const event of instrumentEvents(declaration)) add(event, declaration.id);
-  for (const value of controls) { if (value.event && (!includeControl || includeControl(value))) add(value.event, value.instrumentId, value); if (++work % 256 === 0) yield; }
-  for (const history of histories.values()) history.values.sort((a, b) => comparePlaybackPoints(a.point, b.point));
-  return { notes: resolved, controls, restore(point) {
-    const result: { event: MidiEvent; instrumentId: string; sourceControl?: SourceEvent }[] = [];
-    for (const { field, instrumentId, initial, values } of histories.values()) {
-      let low = 0, high = values.length;
-      while (low < high) { const middle = Math.floor((low + high) / 2); if (comparePlaybackPoints(values[middle]!.point, point) < 0) low = middle + 1; else high = middle; }
-      const prior = values[low - 1];
-      result.push({ event: prior?.event ?? initial ?? initialEvent(field), instrumentId, ...(prior ? { sourceControl: prior.sourceControl } : {}) });
+  const entryStates = new Map<string,MidiChannelState<RestoredControl>>();
+  if (entry) {
+    const defaults = new Map<string,RestoredControl>();
+    const writes: {point:PlaybackPoint; control:RestoredControl}[] = [];
+    const add = (event: MidiEvent, instrumentId?: string, sourceControl?: SourceEvent) => {
+      if (!instrumentId || (event.type !== 'controller' && event.type !== 'programChange')) return;
+      const field = midiStateField(event)!, key = JSON.stringify([instrumentId,field]);
+      if (!sourceControl) defaults.set(key,{event,instrumentId});
+      else {
+        if (!defaults.has(key)) defaults.set(key,{event:initialEvent(field),instrumentId});
+        const point = eventPosition(sourceControl);
+        if (comparePlaybackPoints(point,entry) < 0) writes.push({point,control:{event,instrumentId,sourceControl}});
+      }
+    };
+    for (const declaration of declarations) for (const event of instrumentEvents(declaration)) add(event,declaration.id);
+    for (const value of controls) { if (value.event && (!includeControl || includeControl(value))) add(value.event,value.instrumentId,value); if (++work % 256 === 0) yield; }
+    function write(control: RestoredControl) {
+      const key = JSON.stringify([control.instrumentId,control.event.channel]);
+      let state = entryStates.get(key);
+      if (!state) { state = new MidiChannelState(); entryStates.set(key,state); }
+      state.writeAuthored(control.event,control);
     }
-    return result;
-  } };
+    // A returning receiver selects its initial program after restoring its initial bank.
+    for (const control of defaults.values()) if (control.event.type !== 'programChange') write(control);
+    for (const control of defaults.values()) if (control.event.type === 'programChange') write(control);
+    writes.sort((a,b) => comparePlaybackPoints(a.point,b.point));
+    for (const {control} of writes) { write(control); if (++work % 256 === 0) yield; }
+  }
+  // Include MusicXML field corrections when restoring the instrument state at a navigation entry.
+  const instrumentChanges = new Map<string,(RecordingInstrumentState & {point:PlaybackPoint})[]>();
+  for (const change of cursor.recordingChanges) {
+    const changes = instrumentChanges.get(change.instrument.id) ?? [];
+    changes.push({point:eventPosition(change.sourceControl),instrument:change.instrument,staff:change.sourceControl.staff});
+    instrumentChanges.set(change.instrument.id,changes);
+  }
+  for (const changes of instrumentChanges.values()) changes.sort((a,b) => comparePlaybackPoints(a.point,b.point));
+  function before<T extends {point:PlaybackPoint}>(values: readonly T[], point: PlaybackPoint) {
+    let low = 0, high = values.length;
+    while (low < high) { const middle = (low + high) >> 1; if (comparePlaybackPoints(values[middle]!.point,point) < 0) low=middle+1; else high=middle; }
+    return values[low-1];
+  }
+  return { notes: resolved, controls, recordingChanges:cursor.recordingChanges, limits:cursor.limits,
+    instrumentBefore(instrument,point) {
+      return before(instrumentChanges.get(instrument.id) ?? [],point) ?? {instrument};
+    },
+    restore(entryControls) {
+      const replaced = new Set<string>();
+      for (const {event, instrumentId} of entryControls) {
+        if (!event || !instrumentId) continue;
+        // A Program Change at the jump reads the prior bank before a later selection at the same beat.
+        if (event.type === 'controller' && (event.controllerType === 0 || event.controllerType === 32) &&
+            replaced.has(JSON.stringify([instrumentId, `program:${event.channel}`]))) continue;
+        replaced.add(JSON.stringify([instrumentId, midiStateField(event)]));
+      }
+      const needed = (value: RestoredControl) => !replaced.has(JSON.stringify([value.instrumentId, midiStateField(value.event)]));
+      return [...entryStates.values()].flatMap(state => state.controls(!!state.program && needed(state.program),
+        (control, forProgram) => forProgram || needed(control)));
+    },
+  };
 }
 
 /** Track boundaries do not isolate channel state. Shared routes must express
@@ -145,25 +212,30 @@ export function* sharedChannelChecks(timed: TimedEvent[], declarations: Map<stri
       const route = `${value.port ?? ports.get(value.part)}:${event.channel}`, parts = states.get(route);
       if (parts) {
         const owner = JSON.stringify([value.part, value.instrumentId]);
-        const field = event.type === 'programChange' ? 'program' : `cc:${event.controllerType}`, amount = event.type === 'programChange' ? event.programNumber : event.value;
+        const current = parts.get(owner)!;
+        const field = event.type === 'programChange' ? 'program' : `cc:${event.controllerType}`;
+        const amount = event.type === 'programChange'
+          ? midiPatchNumber(current.get('cc:0')!, current.get('cc:32')!, event.programNumber)
+          : event.value;
         let fields = transitions.get(route); if (!fields) { fields = new Map(); transitions.set(route, fields); }
         let paths = fields.get(field);
         if (!paths) { paths = new Map([...parts].map(([part, state]) => [part, [state.get(field) ?? 0]])); fields.set(field, paths); }
         const path = paths.get(owner)!; if (path.at(-1) !== amount) path.push(amount);
-        parts.get(owner)!.set(field, amount); changed.add(route);
+        current.set(field, amount); changed.add(route);
       }
       if (++work % 256 === 0) yield;
     }
     for (const route of changed) {
-      for (const paths of transitions.get(route)!.values()) {
+      for (const [field,paths] of transitions.get(route)!) {
         const signatures = new Set([...paths.values()].map(path => JSON.stringify(path)));
-        if (signatures.size > 1) throw new ScoreError('unsupported-musicxml', uiMessage('Parts {parts} have conflicting shared MIDI channel state transitions on port {port}, channel {channel}, at beat {beat}.', {
+        if (signatures.size > 1) MidiOutputLimitation.channel('shared-transitions',uiMessage('Parts {parts} have conflicting shared MIDI channel state transitions on port {port}, channel {channel}, at beat {beat}.', {
           parts: [...new Set([...paths.keys()].map(owner => { const [part, instrument] = JSON.parse(owner) as [string, string]; return `${partLabel(part)} (${part}, ${instrument})`; }))].join(', '),
           port: Number(route.split(':')[0]) + 1, channel: Number(route.split(':')[1]) + 1, beat: events[first]!.at.toFraction(),
-        }));
+        }),route,[field,events[first]!.at.toFraction(),events[first]!.traversal,events[first]!.phase,[...paths]]);
       }
       const parts = [...states.get(route)!.values()], reference = parts[0]!;
-      if (parts.slice(1).some(state => new Set([...reference.keys(), ...state.keys()]).size !== reference.size || [...reference].some(([key, value]) => state.get(key) !== value))) fail('Playback instruments sharing a MIDI routing have conflicting shared MIDI channel state.');
+      if (parts.slice(1).some(state => new Set([...reference.keys(), ...state.keys()]).size !== reference.size || [...reference].some(([key, value]) => state.get(key) !== value))) MidiOutputLimitation.channel('shared-state','Playback instruments sharing a MIDI routing have conflicting shared MIDI channel state.',route,
+        [events[first]!.at.toFraction(),events[first]!.traversal,events[first]!.phase,[...states.get(route)!].map(([owner,fields]) => [owner,[...fields]])]);
     }
     first = last;
   }

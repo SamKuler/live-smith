@@ -16,6 +16,7 @@ export interface PlaybackNoteContext {
   authoredVelocity?: number;
 }
 export interface ResolvedPlaybackNote extends PlaybackNoteContext, ClipPlaybackExpression {
+  recordingIssue?: ScoreError;
   velocity: number; release: number;
   authoredRelease?: number;
 }

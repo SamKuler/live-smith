@@ -7,7 +7,7 @@ import { throwIfAborted } from '../runtime/host.js';
 import { uiMessage } from '../i18n/ui-message.js';
 import { carriesChannelAssociation, isMidiKeyPressure, eventPorts, performanceNotes, type MidiPerformanceEvent, type MidiPerformanceState } from './midi-performance.js';
 import type { IndexedScoreNote } from './index.js';
-import type { deriveXmlPlayback } from './midi-export.js';
+import type { deriveXmlPlayback, TimedEvent } from './midi-export.js';
 import { playbackBindingKey, type PlaybackBinding } from './playback-bindings.js';
 import type { PlayedNote } from './midi-export-grace.js';
 import { notePlaybackPasses, playbackContext, playbackHasTail } from './playback-clock.js';
@@ -28,6 +28,13 @@ export interface PlaybackEvent {
   intervalIndex: number;
   source: string;
   controlOwner?: string;
+  /** This projected control immediately precedes this recorded attack on its track. */
+  beforeAttack?: PlaybackEvent | undefined;
+  /** The allocated channel carries its notes and copies of the source receiver's controls in send order. */
+  laneStream?: symbol | undefined;
+  copiedControl?: {trackId:string; point:PlaybackEvent} | undefined;
+  /** Private to recording admission; follows the event through window clipping and entry-state restoration. */
+  recordingCheck?: {issue?: ScoreError | undefined; instrumentIssue?: ScoreError | undefined; authored?: Pick<TimedEvent,'part' | 'instrumentId' | 'phase'>; placement?: string};
   writtenPedal?: {part:string; instrument:string; traversal:number; origin:'written'|'jump'|'entry'|'exit'};
   /** Original FF20 association of a metadata or device event, before tracks are sliced and merged. */
   association?: { channel: number | null; track: string; tick: number };
@@ -62,8 +69,10 @@ export interface PlaybackNote extends PitchDependencies, ClipPlaybackExpression 
   origin?: PlaybackNoteOrigin;
   clipped?: true;
   recordedSpan?: {start:Fraction; end:Fraction};
+  reassignedRecording?: true;
 }
-export interface PlaybackTrack { id: string; events: PlaybackEvent[]; notes: PlaybackNote[] }
+interface RecordingLimit { at: Fraction; port: number; channel: number; issue: ScoreError }
+export interface PlaybackTrack { id: string; events: PlaybackEvent[]; notes: PlaybackNote[]; recordingLimits?: RecordingLimit[] }
 const fail = (message: string): never => { throw new ScoreError('unsupported-musicxml', message); };
 export const isEnd = (event: MidiPerformanceEvent) => event.kind === 'meta' && event.metaType === 0x2f;
 export function playbackStateKey(event: MidiPerformanceEvent, port: number): string | undefined {
