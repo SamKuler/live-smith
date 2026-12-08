@@ -1,3 +1,4 @@
+import { hasNativeInstrumentRoute } from './native-instrument-route.js';
 import Fraction from 'fraction.js';
 import { rhythmPositionError } from './position-label.js';
 import type { indexMusicXml, IndexedScoreNote } from './index.js';
@@ -76,6 +77,7 @@ function rhythmVisits(index: Index, members: RhythmMembers, readRecording: ReadR
   const states = scopedNoteStates(index, clock, path, runs, selected, groups);
   const groupById = new Map(groups.map(g => [g.id, g]));
   const auto = groups.length > 0 && [...spans.keys()].some(change => {
+    if (hasNativeInstrumentRoute(index.notes.get(change)!.element)) return true;
     const capture = recorded.get(change), source = capture && groupById.get(capture.groupId);
     if (source && !source.routing) return source.kind === 'clip';
     const address = defaults.get(index.notes.get(change)!.view.partId), owner = address && groupById.get(address);
@@ -119,7 +121,7 @@ function rhythmVisits(index: Index, members: RhythmMembers, readRecording: ReadR
     const { instrument, pitch, muted } = event.state;
     if (muted) continue;
     if (validate && (event.start.compare(0) < 0 || event.end.compare(event.start) <= 0)) rhythmPositionError(index, event.source, invalid);
-    const address = routes.partRoute(event.source.view.partId, event.routeAt, instrument.id, instrument);
+    const address = routes.partRoute(event.source.view.partId, event.routeAt, instrument.id, instrument, hasNativeInstrumentRoute(event.source.element));
     const route = JSON.stringify([address.track, address.owner, address.port, address.channel, instrument.id, instrument.program, instrument.bank, pitch]);
     append(event.change, event.runIndex, event.pass, event.left, event.right, event.attackOffset, event.releaseOffset, route);
   }

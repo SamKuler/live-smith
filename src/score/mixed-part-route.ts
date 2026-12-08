@@ -1,3 +1,4 @@
+import { hasNativeInstrumentRoute } from './native-instrument-route.js';
 import Fraction from 'fraction.js';
 import type { IndexedScoreNote } from './index.js';
 import type { Instrument } from './midi-export.js';
@@ -18,14 +19,20 @@ export function automaticMidiChannel(port: number, used: ReadonlySet<string>): n
   return Array.from({length:16}, (_, channel) => channel).find(channel => channel !== 9 && !used.has(`${port}:${channel}`));
 }
 
-export function midiPartRoute(group: MidiGroup, partId: string, at: Fraction, instrument?: Instrument): PlaybackRoute | undefined {
-  const part = group.parts.find(item => item.partId === partId);
-  return part && midiRoute(group, part, at, instrument);
+export function usesMidiRecordingPort(native: boolean, declaration?: Instrument): boolean {
+  return !native || declaration?.explicit === true;
 }
 
-function midiRoute(group: MidiGroup, part: MidiPart, at: Fraction, instrument?: Instrument): PlaybackRoute {
+export function midiPartRoute(group: MidiGroup, partId: string, at: Fraction, instrument?: Instrument, before = false): PlaybackRoute | undefined {
+  const part = group.parts.find(item => item.partId === partId);
+  return part && midiRoute(group, part, at, instrument,before);
+}
+
+function midiRoute(group: MidiGroup, part: MidiPart, at: Fraction, instrument?: Instrument, before = false): PlaybackRoute {
   const track = group.performance.tracks.find(item => item.id === part.trackId)!;
-  const port = midiTrackPortAt(track.events, at.mul(group.performance.ticksPerQuarterNote).floor().valueOf());
+  const position = at.mul(group.performance.ticksPerQuarterNote);
+  const tick = before ? position.ceil().valueOf()-1 : position.floor().valueOf();
+  const port = midiTrackPortAt(track.events,tick);
   return { owner: group.id, track: nativeTrack(group, part), port, channel: instrument?.explicit ? instrument.channel : part.channel - 1 };
 }
 
@@ -53,7 +60,7 @@ export function mixedRouteAllocation(groups: readonly ScorePerformanceGroup[], d
     }
     return route;
   }
-  return { ...mixedPartRoutes(groups, defaults, id => clipRoutes.get(id), xmlRoute), xmlRoute, clipRoutes };
+  return { ...mixedPartRoutes(groups, defaults, id => clipRoutes.get(id), xmlRoute, declaration), xmlRoute, clipRoutes };
 }
 
 /** A native Clip can receive authored controls even when its recordings make no audible attacks. */
@@ -101,7 +108,8 @@ export function reservePartRecordings(groups: readonly ScorePerformanceGroup[],
 /** Part-routed sources use the receiving part's default recording or its native instrument. */
 export function mixedPartRoutes(groups: readonly ScorePerformanceGroup[], defaults: ReadonlyMap<string, string>,
   clipRoute: (groupId: string) => PlaybackRoute | undefined,
-  xmlRoute: (partId: string, instrumentId?: string, resolved?: Instrument) => PlaybackRoute) {
+  xmlRoute: (partId: string, instrumentId?: string, resolved?: Instrument) => PlaybackRoute,
+  declaration: (partId: string, instrumentId?: string) => Instrument | undefined) {
   const byId = new Map(groups.map(group => [group.id, group]));
   function partDestination(partId: string) {
     const id = defaults.get(partId), owner = id && byId.get(id);
@@ -116,14 +124,19 @@ export function mixedPartRoutes(groups: readonly ScorePerformanceGroup[], defaul
     }
     return {kind: 'xml' as const, track: writtenTrack(partId)};
   }
-  function partRoute(partId: string, at: Fraction, instrumentId?: string, resolved?: Instrument) {
+  function partRoute(partId: string, at: Fraction, instrumentId?: string, resolved?: Instrument, native = false, before = false) {
     const destination = partDestination(partId);
-    if (destination.kind === 'midi') return midiRoute(destination.group, destination.part, at, resolved);
-    if (destination.kind === 'clip') return resolved?.explicit ? {...destination.route, channel: resolved.channel} : destination.route;
+    if (destination.kind === 'midi' && usesMidiRecordingPort(native, native ? declaration(partId, instrumentId) : undefined))
+      return midiRoute(destination.group, destination.part, at, resolved,before);
+    if (destination.kind === 'clip' && !native) return resolved?.explicit ? {...destination.route, channel: resolved.channel} : destination.route;
     return xmlRoute(partId, instrumentId, resolved);
   }
-  function boundPartRoute(notes: readonly IndexedScoreNote[], at: Fraction) {
-    const values = notes.map(note => partRoute(note.view.partId, at, child(note.element, 'instrument')?.getAttribute('id') ?? undefined));
+  function boundPartRoute(notes: readonly IndexedScoreNote[], at: Fraction, before = false) {
+    const values = notes.map(note => {
+      const id = child(note.element, 'instrument')?.getAttribute('id') ?? undefined;
+      const native = hasNativeInstrumentRoute(note.element);
+      return partRoute(note.view.partId, at, id, native ? declaration(note.view.partId, id) : undefined, native,before);
+    });
     if (!values.length || values.some(v => v.owner !== values[0]!.owner || v.track !== values[0]!.track ||
       v.port !== values[0]!.port || v.channel !== values[0]!.channel)) throw new ScoreError('unsupported-musicxml', 'A sustained note needs one destination instrument.');
     return { route: values[0]!, partId: notes[0]!.view.partId };

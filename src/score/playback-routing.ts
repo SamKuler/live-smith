@@ -1,7 +1,8 @@
 import Fraction from 'fraction.js';
 import { throwIfAborted } from '../runtime/host.js';
 import { ScoreError } from './types.js';
-import { comparePlaybackEvents, type PlaybackTrack } from './source-playback.js';
+import type { PlaybackTrack } from './source-playback.js';
+import { orderedPlaybackSends } from './playback-send-order.js';
 
 export { declaredInstrumentChannels } from './playback-instruments.js';
 
@@ -55,8 +56,7 @@ export function allocatePlaybackLanes(notes: PlaybackLaneNote[], occupied: Set<s
 
 /** Copy the complete physical control stream after author and recording state have been resolved. */
 export function allocateTrackLanes(tracks: PlaybackTrack[], occupied = new Set<string>(), signal?: AbortSignal): void {
-  const original=tracks.flatMap(track=>track.events).sort(comparePlaybackEvents);
-  for (const point of original) if(point.event.kind==='channel') occupied.add(`${point.port}:${point.event.status&15}`);
+  for (const track of tracks) for (const point of track.events) if(point.event.kind==='channel') occupied.add(`${point.port}:${point.event.status&15}`);
   const entries=tracks.flatMap(track=>track.notes.flatMap(note=>note.on.event.kind==='channel' ? [{
     track,note,start:note.on.at,end:note.off.at,pitch:note.on.event.data[0]!,port:note.on.port,channel:note.on.event.status&15,
     fixed:!note.xml,percussion:note.xml?.source.view.kind==='unpitched',
@@ -65,13 +65,22 @@ export function allocateTrackLanes(tracks: PlaybackTrack[], occupied = new Set<s
   for (const entry of entries) for(const point of [entry.note.on,entry.note.off]) if(point.event.kind==='channel') {
     point.event={...point.event,status:(point.event.status&0xf0)|entry.channel};
   }
+  if (!lanes.length) return;
+  const original = [...orderedPlaybackSends(tracks)];
   for (const lane of lanes) {
-    if(original.some(point=>point.port===lane.port && point.event.kind==='sysex')) throw new ScoreError('unsupported-musicxml','Independent unison playback cannot duplicate device-specific MIDI state on this port.');
+    if(original.some(({point})=>point.port===lane.port && point.event.kind==='sysex')) throw new ScoreError('unsupported-musicxml','Independent unison playback cannot duplicate device-specific MIDI state on this port.');
     const output=entries.find(entry=>entry.port===lane.port && entry.channel===lane.channel)!.track;
-    for (const point of original) if(point.port===lane.port && point.event.kind==='channel' &&
-        (point.event.status&15)===lane.sourceChannel && ![0x80,0x90].includes(point.event.status&0xf0)) {
-      output.events.push({...point,source:`lane:${lane.port}:${lane.channel}:${point.source}`,
-        event:{...point.event,status:(point.event.status&0xf0)|lane.channel}});
+    const stream = Symbol(), notes = new Set(entries.filter(entry=>entry.port===lane.port && entry.channel===lane.channel)
+      .flatMap(entry=>[entry.note.on,entry.note.off]));
+    for (const [order,send] of original.entries()) {
+      const {point} = send;
+      if (notes.has(point)) {
+        point.laneStream = stream; point.order = order;
+      } else if (point.port===lane.port && point.event.kind==='channel' &&
+          (point.event.status&15)===lane.sourceChannel && ![0x80,0x90].includes(point.event.status&0xf0)) {
+        output.events.push({...point,beforeAttack:undefined,laneStream:stream,order,copiedControl:point.copiedControl ?? {trackId:send.track.id,point},
+          event:{...point.event,status:(point.event.status&0xf0)|lane.channel}});
+      }
     }
   }
 }

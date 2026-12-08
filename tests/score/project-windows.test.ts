@@ -367,3 +367,180 @@ test('a hidden recorded grace donor retains its native release residual after bo
   assert.equal(solo.end*480,2991);
   assert.deepEqual(solo.tracks.flat().flatMap(e=>e.type==='noteOn'?[e.noteNumber]:[]),[64]);
 });
+
+for (const controlsFirst of [true,false]) test('a window needs a definite attack patch across simultaneous tracks, controls first '+controlsFirst,async () => {
+  const notes: MidiEvent[] = [{type:'noteOn',channel:4,noteNumber:60,velocity:80,deltaTime:480},
+    {type:'noteOff',channel:4,noteNumber:60,velocity:25,deltaTime:960},{type:'endOfTrack',deltaTime:0}];
+  for (const programNumber of [55,0]) {
+    const control: MidiEvent[] = [{type:'programChange',channel:4,deltaTime:480,programNumber},{type:'endOfTrack',deltaTime:0}];
+    const tracks = controlsFirst ? [control,notes] : [notes,control];
+    const bytes = Uint8Array.from(writeMidi({header:{format:1,ticksPerBeat:480,numTracks:2},tracks}));
+    const {document} = await importMidiScore(bytes,{title:'Shared device',grid:'1/16'});
+    const window = project(document,{id:'crop',sourceId:'take',sourceStart:'3/2',sourceEnd:'5/2'});
+    if (programNumber) await assert.rejects(() => exportScoreMidi(window),/program change while notes still sound/);
+    else assert.deepEqual(attacks(await exportScoreMidi(window)),[['noteOn',0,80],['noteOff',1,25]]);
+  }
+});
+
+for (const bankFirst of [true,false]) test('a later Program can resolve simultaneous bank selection on independent tracks, bank first '+bankFirst,async () => {
+  for (const resolve of [true,false]) {
+    const bank: MidiEvent[] = [{type:'controller',channel:4,controllerType:32,value:12,deltaTime:480},{type:'endOfTrack',deltaTime:0}];
+    const notes: MidiEvent[] = [{type:'programChange',programNumber:38,channel:4,deltaTime:480},
+      ...(resolve ? [{type:'programChange' as const,programNumber:38,channel:4,deltaTime:240}] : []),
+      {type:'noteOn',channel:4,noteNumber:60,velocity:80,deltaTime:resolve?240:480},
+      {type:'noteOff',channel:4,noteNumber:60,velocity:25,deltaTime:960},{type:'endOfTrack',deltaTime:0}];
+    const tracks = bankFirst ? [bank,notes] : [notes,bank];
+    const {document} = await importMidiScore(Uint8Array.from(writeMidi({header:{format:1,ticksPerBeat:480,numTracks:2},tracks})),
+      {title:'Shared bank selection',grid:'1/16'});
+    const window = project(document,{id:'crop',sourceId:'take',sourceStart:'5/2',sourceEnd:'7/2'});
+    if (!resolve) await assert.rejects(() => exportScoreMidi(window),/share channel state/);
+    else {
+      const output = decode(await exportScoreMidi(window)).tracks.flat();
+      assert.deepEqual(output.flatMap(e=>e.type==='controller' ? [[e.controllerType,e.value]] : e.type==='programChange' ? [[e.programNumber]] : []),[[32,12],[38]]);
+    }
+  }
+});
+
+for (const controlFirst of [true,false]) test('simultaneous Programs confirm the bank written before the final Program, controls first '+controlFirst,async () => {
+  const pc: MidiEvent = {type:'programChange',channel:4,programNumber:38,deltaTime:0};
+  const bank: MidiEvent = {type:'controller',channel:4,controllerType:32,value:12,deltaTime:480};
+  const end: MidiEvent = {type:'endOfTrack',deltaTime:0};
+  for (const deltaTime of [0,480]) {
+    const notes: MidiEvent[] = [bank,pc,{type:'noteOn',channel:4,noteNumber:60,velocity:80,deltaTime},
+      {type:'noteOff',channel:4,noteNumber:60,velocity:25,deltaTime:960},end];
+    const controls: MidiEvent[] = [{...pc,deltaTime:480},end];
+    const {document} = await importMidiScore(Uint8Array.from(writeMidi({header:{format:1,ticksPerBeat:480,numTracks:2},
+      tracks:controlFirst ? [controls,notes] : [notes,controls]})),{title:'Confirmed bank',grid:'1/16'});
+    const window = project(document,{id:'window',sourceId:'take',sourceStart:deltaTime?'5/2':'3/2',sourceEnd:deltaTime?'7/2':'5/2'});
+    const output = decode(await exportScoreMidi(window)).tracks.flat();
+    assert.deepEqual(output.flatMap(e=>e.type==='controller' ? [[e.controllerType,e.value]] : e.type==='programChange' ? [[e.programNumber]] : []),[[32,12],[38]]);
+    assert.deepEqual(output.filter(e=>e.type==='noteOn'||e.type==='noteOff').map(e=>[e.at,e.velocity]),[[0,80],[1,25]]);
+  }
+});
+
+for (const repeat of ['placement', 'barline']) test('a '+repeat+' repeat restores the active bank when the pending bank already matches', async () => {
+  const on: MidiEvent = {type:'noteOn',channel:5,noteNumber:60,velocity:80,deltaTime:0};
+  const off: MidiEvent = {type:'noteOff',channel:5,noteNumber:60,velocity:30,deltaTime:480};
+  const bank: MidiEvent = {type:'controller',channel:5,controllerType:0,value:3,deltaTime:0};
+  const {document} = await importMidiScore(smf([
+    on,off,bank,{type:'programChange',channel:5,programNumber:0,deltaTime:0},{...bank,value:0},on,off,
+    {type:'endOfTrack',deltaTime:960},
+  ]),{title:'Program zero in another bank',grid:'1/16'});
+  const owner = repeat==='placement' ? project(document,{id:'first',sourceId:'take'},{id:'second',sourceId:'take',laneId:'first',at:'4'})
+    : {...document,xml:document.xml.replace('</measure>', '<barline location="right"><repeat direction="backward"/></barline></measure>')};
+  const played = decode(await exportScoreMidi(owner)).tracks.flat();
+  let pending = 0, active = 0;
+  const patches = [];
+  for (const event of played) {
+    if (event.type==='controller' && event.controllerType===0) pending = event.value;
+    if (event.type==='programChange') active = pending;
+    if (event.type==='noteOn') patches.push([event.at,active,pending]);
+  }
+  assert.deepEqual(patches,[[0,0,0],[1,3,0],[4,0,0],[5,3,0]]);
+});
+
+for (const reverse of [false,true]) test('a barline return restores one shared patch and volume across tracks, reversed '+reverse, async () => {
+  const banks: MidiEvent[] = [
+    {type:'controller',channel:0,controllerType:0,value:1,deltaTime:1},
+    {type:'controller',channel:0,controllerType:7,value:40,deltaTime:0},
+    {type:'controller',channel:0,controllerType:0,value:2,deltaTime:23},
+    {type:'endOfTrack',deltaTime:8},
+  ];
+  const melody: MidiEvent[] = [
+    {type:'programChange',channel:0,programNumber:38,deltaTime:2},
+    {type:'noteOn',channel:0,noteNumber:67,velocity:90,deltaTime:14},
+    {type:'noteOff',channel:0,noteNumber:67,velocity:30,deltaTime:4},
+    {type:'programChange',channel:0,programNumber:38,deltaTime:6},
+    {type:'controller',channel:0,controllerType:7,value:80,deltaTime:0},
+    {type:'noteOn',channel:0,noteNumber:67,velocity:82,deltaTime:2},
+    {type:'noteOff',channel:0,noteNumber:67,velocity:28,deltaTime:4},
+    {type:'endOfTrack',deltaTime:0},
+  ];
+  const {document} = await importMidiScore(Uint8Array.from(writeMidi({header:{format:1,ticksPerBeat:4,numTracks:2},
+    tracks:reverse ? [melody,banks] : [banks,melody]})),{title:'Shared receiver',grid:'1/16'});
+  const score = {...document,xml:document.xml.replace('<measure number="2">',
+    '<measure number="2"><barline location="left"><repeat direction="forward"/></barline>')
+    .replace('</measure></part>','<barline location="right"><repeat direction="backward"/></barline></measure></part>')};
+  const {tracks} = decode(await exportScoreMidi(score));
+  const attacks = tracks.find(track => track.some(e => e.type==='noteOn'))!;
+  const entry = attacks.filter(e=>e.at===8);
+  const attack = entry.findIndex(e=>e.type==='noteOn');
+  assert.deepEqual(entry.slice(0,attack).flatMap(e=>e.type==='controller' && e.controllerType===7 ? [e.value] : []),[40]);
+  assert.deepEqual(entry.flatMap<(string|number)[]>(e=>e.type==='controller' && e.controllerType===0 ? [[e.type,e.controllerType,e.value]]
+    : e.type==='programChange' ? [[e.type,e.programNumber]] : e.type==='noteOn' ? [[e.type,e.noteNumber]] : []),
+    [['controller',0,1],['programChange',38],['noteOn',67]]);
+});
+
+for (const reverse of [false,true]) test('a cropped shared receiver needs one final value per controller, reversed '+reverse, async () => {
+  for (const resolve of [false,true]) {
+    const volume: MidiEvent = {type:'controller',channel:0,controllerType:7,value:100,deltaTime:1};
+    const controls: MidiEvent[] = [volume,{type:'endOfTrack',deltaTime:15}];
+    const melody: MidiEvent[] = [
+      {...volume,value:40},...(resolve ? [{...volume,value:73}] : []),
+      {type:'noteOn',channel:0,noteNumber:67,velocity:90,deltaTime:resolve ? 6 : 7},
+      {type:'noteOff',channel:0,noteNumber:67,velocity:30,deltaTime:4},{type:'endOfTrack',deltaTime:4},
+    ];
+    const {document} = await importMidiScore(Uint8Array.from(writeMidi({header:{format:1,ticksPerBeat:4,numTracks:2},
+      tracks:reverse ? [melody,controls] : [controls,melody]})),{title:'Volume',grid:'1/16'});
+    const crop = project(document,{id:'crop',sourceId:'take',sourceStart:'3/2',sourceEnd:'4'});
+    if (!resolve) await assert.rejects(exportScoreMidi(crop),/share channel state/);
+    else assert.deepEqual(decode(await exportScoreMidi(crop)).tracks.flat().flatMap(e=>e.type==='controller' ? [[e.at,e.controllerType,e.value]] : []),[[0,7,73]]);
+  }
+});
+
+test('cropping skips empty receiving tracks and retains the end of a silent last placement',async () => {
+  const take = (channel:number,offset:number):MidiEvent[] => [
+    {type:'noteOn',channel,noteNumber:61,velocity:85,deltaTime:offset},
+    {type:'noteOff',channel,noteNumber:61,velocity:32,deltaTime:480},
+    {type:'endOfTrack',deltaTime:1440-offset},
+  ];
+  const {document} = await importMidiScore(Uint8Array.from(writeMidi({header:{format:1,ticksPerBeat:480,numTracks:2},
+    tracks:[take(1,0),take(2,960)]})),{title:'Two tracks',grid:'1/16'});
+  const first = {id:'first',sourceId:'take',sourceStart:'0',sourceEnd:'1'};
+  const crop = decode(await exportScoreMidi(project(document,first)));
+  assert.equal(crop.tracks.filter(track=>track.every(e=>e.type==='endOfTrack')).length,0);
+  assert.equal(crop.end,1);
+  const withSilence = await exportScoreMidi(project(document,first,
+    {id:'tail',laneId:'first',sourceId:'take',at:'4',sourceStart:'3',sourceEnd:'4'}));
+  assert.deepEqual(attacks(withSilence),[['noteOn',0,85],['noteOff',1,32]]);
+  assert.equal(decode(withSilence).end,5);
+});
+
+for (const mode of ['barline','placement','pending bank']) test('simultaneous attacks on separate tracks share a deterministic '+mode+' entry',async () => {
+  const channel = 0, placed = mode==='placement';
+  const bank: MidiEvent = {type:'controller',channel,controllerType:0,value:1,deltaTime:2};
+  const volume: MidiEvent = {type:'controller',channel,controllerType:7,value:40,deltaTime:0};
+  const program: MidiEvent = {type:'programChange',channel,programNumber:38,deltaTime:0};
+  const end: MidiEvent = {type:'endOfTrack',deltaTime:0};
+  const controls: MidiEvent[] = [
+    bank,program,volume,...(mode==='pending bank' ? [{...bank,value:3,deltaTime:0}] : []),
+    {...bank,value:2,deltaTime:24},{...program,programNumber:41},{...volume,value:80},{...end,deltaTime:6},
+  ];
+  const melody = (noteNumber:number): MidiEvent[] => [
+    {type:'noteOn',channel,noteNumber,velocity:90,deltaTime:placed ? 0 : 16},
+    {type:'noteOff',channel,noteNumber,velocity:30,deltaTime:4},
+    {type:'noteOn',channel,noteNumber,velocity:82,deltaTime:placed ? 24 : 8},
+    {type:'noteOff',channel,noteNumber,velocity:28,deltaTime:4},end,
+  ];
+  const {document} = await importMidiScore(Uint8Array.from(writeMidi({header:{format:1,ticksPerBeat:4,numTracks:3},
+    tracks:[controls,melody(67),melody(65)]})),{title:'Shared entry',grid:'1/16'});
+  const score = placed ? project(document,{id:'intro',sourceId:'take'},{id:'again',sourceId:'take',laneId:'intro',at:'8'})
+    : {...document,xml:document.xml.replaceAll('<measure number="2">','<measure number="2"><barline location="left"><repeat direction="forward"/></barline>')
+      .replaceAll('</measure></part>','<barline location="right"><repeat direction="backward"/></barline></measure></part>')};
+  if (mode==='pending bank') {
+    await assert.rejects(exportScoreMidi(score),/cannot restore MIDI state/);
+    return;
+  }
+  const {tracks} = decode(await exportScoreMidi(score));
+  for (const order of [tracks,[...tracks].reverse()]) {
+    let bank = 0, selected = 0, program = 0, volume = 100;
+    const entries = order.flat().sort((a,b)=>a.at-b.at).flatMap(event=>{
+      if (event.type==='controller' && event.controllerType===0) bank = event.value;
+      if (event.type==='controller' && event.controllerType===7) volume = event.value;
+      if (event.type==='programChange') { selected = bank; program = event.programNumber; }
+      return event.type==='noteOn' && event.at===8 ? [[event.noteNumber,selected,program,volume]] : [];
+    });
+    const patch = placed ? [0,0,100] : [1,38,40];
+    assert.deepEqual(entries.sort(),[[65,...patch],[67,...patch]]);
+  }
+});

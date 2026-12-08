@@ -12,7 +12,7 @@ import { recordedVisitVelocities, scopedNoteStates } from './note-playback-contr
 import { playbackNoteContext, hasPlaybackPitch } from './playback-note.js';
 import { child, childElements, childText } from './xml.js';
 import type { indexMusicXml, IndexedScoreNote } from './index.js';
-import { boundPartChannels, declaredInstrumentChannels, instrumentPort, partInstruments, routedInstrument } from './playback-instruments.js';
+import { boundPartChannels, declaredDevicePorts, instrumentDevicePorts, logicalPartChannels, partInstruments, routedInstrument } from './playback-instruments.js';
 import { clipNoteInterval, type ClipPlaybackExpression } from './clip-midi-export.js';
 import { clipRational } from './clip-time.js';
 import { readNotePlayback } from './note-playback.js';
@@ -34,18 +34,27 @@ export function rhythmRouteTable(index: ReturnType<typeof indexMusicXml>, groups
   const list = childElements(first.ownerDocument!.documentElement!, 'part-list')[0]!;
   const declarations = new Map(childElements(list, 'score-part').map(part => [part.getAttribute('id')!, part]));
   const channels = boundPartChannels(groups);
+  const devices = new Map<string, ReturnType<typeof declaredDevicePorts>>();
+  function ports(partId: string, id: string | null) {
+    let assignments = devices.get(partId);
+    if (!assignments) {
+      assignments = declaredDevicePorts(declarations.get(partId)!);
+      devices.set(partId, assignments);
+    }
+    return instrumentDevicePorts(assignments, id);
+  }
   function declared(partId: string, id?: string) {
     const part = declarations.get(partId)!, defs = childElements(part, 'midi-instrument');
     if (!id && defs.length > 1) return;
     const wanted = id ?? defs[0]?.getAttribute('id') ?? partId;
-    const assignments = declaredInstrumentChannels(list, channels, false, new Set([partId]));
-    return partInstruments(part, assignments.channels, routedInstrument, new Set([wanted]))[0];
+    return partInstruments(part, logicalPartChannels(part, channels.get(partId)), routedInstrument,
+      new Set([wanted]), instrumentId => ports(partId, instrumentId)[0]!)[0];
   }
   if (!auto || !current) {
     const { partRoute, boundPartRoute } = mixedPartRoutes(groups, defaults, () => undefined, (part, id, resolved) => {
       const instrument = resolved ?? declared(part, id)!;
       return { owner: 'xml:' + part, track: 'xml:' + part, port: instrument.port, channel: instrument.channel };
-    });
+    }, declared);
     return {
       partRoute, recorded: (_id: string, routed: boolean, notes: readonly IndexedScoreNote[], at: Fraction, raw: PlaybackRoute | undefined) =>
         routed ? boundPartRoute(notes, at).route : raw!, peers: new Map<string, RoutedPeer>()
@@ -62,6 +71,9 @@ export function rhythmRouteTable(index: ReturnType<typeof indexMusicXml>, groups
     return routingMembersFor(playbackBindingKey(groupId, sourceId));
   }
   const used = new Set<string>(), fixed = new Set<string>();
+  function reserve(partId: string, id: string | null, channel: number) {
+    for (const port of ports(partId, id)) fixed.add(port + ':' + channel);
+  }
   const receiving = new Set<string>(), clipRows = new Map<string, ClipScoreSource[]>();
   const writtenControls = index.measures.flatMap(measure => measure.entries.flatMap(entry =>
     soundingPlaybackPoints(measure, entry, clock).flatMap(point =>
@@ -119,15 +131,16 @@ export function rhythmRouteTable(index: ReturnType<typeof indexMusicXml>, groups
       if (channel === undefined) continue;
       const address = Number(channel) - 1;
       explicit.set(instrumentId, address);
-      if (controls) fixed.add(instrumentPort(part) + ':' + address);
+      if (controls) reserve(partId, instrumentId, address);
     }
     if (explicit.size) explicitByPart.set(partId, explicit);
   }
   for (const key of receiving) for (const note of routingMembersFor(key)) {
     const explicit = explicitByPart.get(note.view.partId), id = child(note.element, 'instrument')?.getAttribute('id');
     const definitions = childElements(note.partDeclaration, 'midi-instrument');
-    const channel = explicit?.get(id ?? (definitions.length === 1 ? definitions[0]!.getAttribute('id')! : ''));
-    if (channel !== undefined) fixed.add(instrumentPort(note.partDeclaration) + ':' + channel);
+    const instrumentId = id ?? (definitions.length === 1 ? definitions[0]!.getAttribute('id')! : '');
+    const channel = explicit?.get(instrumentId);
+    if (channel !== undefined) reserve(note.view.partId, instrumentId, channel);
   }
 
   // Explicit channel changes carry MIDI state; initial channel declarations need a playing note or independent control.
@@ -135,7 +148,6 @@ export function rhythmRouteTable(index: ReturnType<typeof indexMusicXml>, groups
   for (const {measure, at, sound, direction, pass, specs} of writtenControls) {
     const patches = specs.instruments.filter(patch => projectsInstrumentField(patch));
     if (!patches.length && !specs.pedals.length) continue;
-    const declaration = declarations.get(measure.partId)!;
     const sourceBeat = clock.at(measure, at), point = path.point(measure, sourceBeat, direction ?? sound);
     const applies = playbackPasses(pass, false);
     const played = runs.some(run =>
@@ -152,12 +164,12 @@ export function rhythmRouteTable(index: ReturnType<typeof indexMusicXml>, groups
       const channel = raw === undefined ? explicit?.get(id) : Number(raw) - 1;
       if (played) {
         independentControls.push({ partId: control.partId, instrumentId: id });
-        if (channel !== undefined) fixed.add(instrumentPort(declaration) + ':' + channel);
+        if (channel !== undefined) reserve(measure.partId, id, channel);
       }
     }
     if (played && specs.pedals.length) {
       independentControls.push(control);
-      if (explicit) for (const channel of explicit.values()) fixed.add(instrumentPort(declaration) + ':' + channel);
+      if (explicit) for (const [id, channel] of explicit) reserve(measure.partId, id, channel);
     }
   }
 
@@ -168,7 +180,7 @@ export function rhythmRouteTable(index: ReturnType<typeof indexMusicXml>, groups
     return id ? base?.has(id) || patches?.has(id) : base?.size || patches?.size;
   });
   if (candidates.length) {
-    const visits = playbackNoteOccurrences(index, clock, path, candidates), states = scopedNoteStates(index, clock, path, runs, visits, groups);
+    const visits = playbackNoteOccurrences(index, clock, path, candidates), states = scopedNoteStates(index, clock, path, runs, visits, groups, 0);
     const timed = visits.flatMap(visit => {
       const {source, runIndex} = visit, run = runs[runIndex]!;
       const {instrument, velocity, pitch} = playbackNoteContext(source, states.get(visit)!);
@@ -179,7 +191,7 @@ export function rhythmRouteTable(index: ReturnType<typeof indexMusicXml>, groups
     const joined = joinPlaybackTies(timed, (note, edge) => JSON.stringify([note.part, note.source.view.voice, tieNumber(note.source, edge),
       note.instrument.port, note.instrument.channel, note.pitch, note.runIndex]), () => {}, undefined, () => {});
     for (const {source, instrument} of joined)
-      if (instrument.explicit && !readNotePlayback(source.element).muted) fixed.add(instrument.port + ':' + instrument.channel);
+      if (instrument.explicit && !readNotePlayback(source.element).muted) reserve(source.view.partId, instrument.id, instrument.channel);
   }
   let controlMembers: ReturnType<typeof playbackControlMembers> | undefined;
   const activeClip = finishPlayback(activeDefaultClipGroups(snapshot.groups, id => clipRows.get(id)!,

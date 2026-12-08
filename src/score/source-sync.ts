@@ -47,6 +47,13 @@ export interface SourceOperations<Source> extends ArticulationOperations<Source>
   shiftEndpoints(source: Source, delta: SourceSpan, before: SourceSpan, after: SourceSpan, controlsMove?:boolean): void;
 }
 type PerformanceTimeChange = {boundaryBeat:string;durationBeats:string;endBeat?:string};
+export interface RecordingRouteImpact {
+  beforeParts: Set<string>;
+  afterParts: Set<string>;
+  sources: Set<string>;
+  writtenNoteIds?: Set<string>;
+}
+
 interface SourceHandle { groupId: string; value: unknown }
 interface FinishedSource { group: ScorePerformanceGroup; bindings: ScoreDocument['bindings'] }
 interface SourceBackend extends ArticulationOperations<SourceHandle> {

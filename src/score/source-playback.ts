@@ -1,4 +1,6 @@
 import { selectedPlaybackSpans } from './layout-selection-playback.js';
+import { authoredChannelControl, channelStateField, MidiChannelState } from './midi-channel-state.js';
+import { MidiOutputLimitation } from './midi-output-limitation.js';
 import { Buffer } from 'node:buffer';
 import Fraction from 'fraction.js';
 import type { MidiEvent } from 'midi-file';
@@ -79,13 +81,12 @@ export function playbackStateKey(event: MidiPerformanceEvent, port: number): str
   if (event.kind === 'meta') return event.metaType === 0x51 || event.metaType === 0x58 ? `map:${event.metaType}` : undefined;
   if (event.kind !== 'channel') return undefined;
   const kind = event.status & 0xf0;
-  return [0xb0, 0xc0, 0xd0, 0xe0].includes(kind) ? `${port}:${event.status}:${kind === 0xb0 ? event.data[0] : ''}` : undefined;
+  return channelStateField(event) !== undefined ? `${port}:${event.status}:${kind === 0xb0 ? event.data[0] : ''}` : undefined;
 }
 /** Convert already interpreted author events without a MIDI encode/parse round trip. */
 export function authorMidiEvent(event: MidiEvent, id: string): MidiPerformanceEvent {
   const base = { id, tick: 0 };
-  if (event.type === 'controller') return { ...base, kind: 'channel', status: 0xb0 | event.channel, data: [event.controllerType, event.value] };
-  if (event.type === 'programChange') return { ...base, kind: 'channel', status: 0xc0 | event.channel, data: [event.programNumber] };
+  if (event.type === 'controller' || event.type === 'programChange') return {...base,...authoredChannelControl(event)};
   if (event.type === 'noteOn' || event.type === 'noteOff') return { ...base, kind: 'channel', status: (event.type === 'noteOn' ? 0x90 : 0x80) | event.channel, data: [event.noteNumber, event.velocity] };
   let metaType: number, bytes: Buffer;
   if (event.type === 'setTempo') { metaType = 0x51; bytes = Buffer.alloc(3); bytes.writeUIntBE(event.microsecondsPerBeat, 0, 3); }
@@ -105,7 +106,34 @@ export function initialPlaybackState(value: PlaybackEvent): PlaybackEvent | unde
   return data ? { ...value, event: { ...event, data } } : undefined;
 }
 
-type SourcePlaybackContext = Pick<XmlPlayback, 'bindings' | 'clock' | 'runs' | 'itinerary' | 'expressions' | 'mapTime'>;
+export function playbackPatchField(point: PlaybackEvent) {
+  if (point.event.kind !== 'channel') return;
+  const field = channelStateField(point.event);
+  if (field === 0 || field === 32 || field === 0xc0) return field;
+}
+
+/** Select the bank that was active at the destination Program, then reinstate pending Bank Select writes. */
+export function restorePlaybackPatch(previous: MidiChannelState<PlaybackEvent>, destination: MidiChannelState<PlaybackEvent>,
+  immediate?: ReadonlySet<number>) {
+  const amount = (point?: PlaybackEvent) => point?.event.kind === 'channel' ? point.event.data.at(-1)! : 0;
+  const prior = previous.bankAtProgram(), next = destination.bankAtProgram();
+  const program = !immediate?.has(0xc0) && previous.activePatch !== destination.activePatch;
+  const writes: PlaybackEvent[] = [];
+  const pending = prior.map(bank => bank.pending);
+  function select(i: number, target: PlaybackEvent | undefined) {
+    if (amount(pending[i]) === amount(target)) return;
+    writes.push(target ?? initialPlaybackState(pending[i]!)!);
+    pending[i] = target;
+  }
+  if (program) {
+    next.forEach((bank,i) => select(i,bank.active));
+    writes.push(destination.program ?? initialPlaybackState(previous.program!)!);
+  }
+  next.forEach((bank,i) => { if (!immediate?.has(bank.field)) select(i,bank.pending); });
+  return writes;
+}
+
+type SourcePlaybackContext = Pick<XmlPlayback, 'bindings' | 'clock' | 'runs' | 'itinerary' | 'expressions' | 'mapTime' | 'inspectRecording'>;
 type SourceAttack = { note: IndexedScoreNote; at: Fraction };
 function attackAt<T extends SourceAttack>(positions: T[], start: Fraction) {
   const ordered = positions.sort((a, b) => a.at.compare(b.at));
@@ -157,14 +185,21 @@ export function sourceNoteProjector(xml: Omit<SourcePlaybackContext,'bindings'> 
     const last = applicable.findLastIndex(entry => entry.at.compare(end)<0);
     const terminal = applicable[last]?.expression;
     const releaseNoteId = last >= 0 && !applicable[last - 1]?.at.equals(applicable[last]!.at) ? terminal?.note.view.id : undefined;
-    const on = xml.mapTime(run.cursor.add(start.sub(run.start))).add(expression?.startOffset ?? 0);
-    const off = xml.mapTime(run.cursor.add(end.sub(run.start)), true).add(terminal?.endOffset ?? 0);
+    const startBeat = xml.mapTime(run.cursor.add(start.sub(run.start)));
+    const endBeat = xml.mapTime(run.cursor.add(end.sub(run.start)),true);
+    const adjustedOn = startBeat.add(expression?.startOffset ?? 0), adjustedOff = endBeat.add(terminal?.endOffset ?? 0);
+    const invalidTiming = adjustedOn.compare(0) < 0 || adjustedOff.compare(adjustedOn) <= 0
+      ? {on:adjustedOn,off:adjustedOff} : undefined;
+    // A failed endpoint keeps its source span for window and receiver selection during admission.
+    const on = xml.inspectRecording && invalidTiming ? startBeat : adjustedOn;
+    const off = xml.inspectRecording && invalidTiming ? endBeat : adjustedOff;
     const hidden = xml.hiddenByLayout;
     const clippedSpans = hidden?.size && members.some(({note})=>hidden.has(note.view.id))
       ? selectedPlaybackSpans({start:on,end:off},members.sort((a,b)=>a.at.compare(b.at)).map(({note,at,plays})=>({
           at:xml.mapTime(run.cursor.add(at.sub(run.start))), visible:plays && !hidden.has(note.view.id),
         }))) : undefined;
-    return {start, end, on, off, clippedSpans, complete: start.equals(sourceStart) && end.equals(sourceEnd) && active.length === (binding?.notes.length ?? 0), attackNote:attack.value?.note, attackNoteId:attack.id, velocity:expression?.velocity, channel:expression?.channel, release:terminal?.release, releaseNoteId};
+    return {start, end, on, off, clippedSpans, complete: start.equals(sourceStart) && end.equals(sourceEnd) && active.length === (binding?.notes.length ?? 0), attackNote:attack.value?.note, attackNoteId:attack.id, velocity:expression?.velocity, channel:expression?.channel, release:terminal?.release, releaseNoteId,
+      recordingCheck:expression?.recordingCheck, terminalCheck:terminal?.recordingCheck, invalidTiming};
   };
 }
 
@@ -190,7 +225,8 @@ export function* sourceTrackSteps(track: PlaybackTrack, xml: SourcePlaybackConte
   const result: PlaybackTrack = { id: track.id, events: [], notes: [] };
   const paired = new Set(track.notes.flatMap(note => [note.on, note.off]));
   const controls = track.events.filter(value => !paired.has(value) && (!projection || readbackOrigins && isMidiKeyPressure(value.event) || isEnd(value.event) || value.event.kind==='meta' && value.event.metaType===0x51));
-  const chronological = controls.filter(value => !isEnd(value.event)).sort(comparePlaybackEvents);
+  // Physical channel state is restored after the visible tracks have been combined.
+  const chronological = controls.filter(value => !isEnd(value.event) && value.event.kind !== 'channel').sort(comparePlaybackEvents);
   const state = new Map<string, PlaybackEvent>();
   let count = 0;
   const checkpoint = () => { if (++count > 400000) fail('Playback state resolution exceeds the 400000-step MIDI processing budget.'); return count % 256 === 0; };
@@ -232,13 +268,20 @@ export function* sourceTrackSteps(track: PlaybackTrack, xml: SourcePlaybackConte
       if (projection !== 'notes' && playback.muted) continue;
       const {channel, velocity, release} = visit, on = copy(note.on), off = copy(note.off);
       on.at = visit.on; off.at = visit.off;
-      if (on.at.compare(0) < 0 || off.at.compare(on.at) <= 0) fail('MIDI note attack, release or grace timing produces an invalid endpoint.');
+      if (visit.recordingCheck) on.recordingCheck = visit.recordingCheck;
+      if (visit.terminalCheck) off.recordingCheck = visit.terminalCheck;
       if (channel !== undefined) {
         if (on.event.kind === 'channel') on.event = { ...on.event, status: (on.event.status & 0xf0) | channel };
         if (off.event.kind === 'channel') off.event = { ...off.event, status: (off.event.status & 0xf0) | channel };
       }
       if (on.event.kind === 'channel' && velocity !== undefined) on.event = { ...on.event, data: [on.event.data[0]!, velocity] };
       if (off.event.kind === 'channel' && release !== undefined) off.event = { ...off.event, status: 0x80 | (off.event.status & 15), data: [off.event.data[0]!, release] };
+      if (visit.invalidTiming) {
+        const issue = MidiOutputLimitation.endpointError('invalid-timing','MIDI note attack, release or grace timing produces an invalid endpoint.',
+          {...note,on:{...on,at:visit.invalidTiming.on},off:{...off,at:visit.invalidTiming.off}},undefined);
+        if (!xml.inspectRecording) throw issue;
+        on.recordingCheck = off.recordingCheck = {issue};
+      }
       if (on.event.kind === 'channel' && on.event.data[1] === 0) continue;
       for (const span of visit.clippedSpans ?? [{start:on.at,end:off.at}]) {
         const attack = span.start.equals(on.at) ? on : {...on,at:span.start,exact:false};
@@ -255,7 +298,9 @@ export function* sourceTrackSteps(track: PlaybackTrack, xml: SourcePlaybackConte
       if (!contains(value) && !(isEnd(value.event) && final && value.at.compare(run.start) >= 0)) continue;
       if (isEnd(value.event) && !final) continue;
       const emitted = copy(value); result.events.push(emitted);
-      const key = playbackStateKey(value.event, value.port); if (key) state.set(key, value);
+      if (xml.runs.length > 1 && value.event.kind !== 'channel') {
+        const key = playbackStateKey(value.event,value.port); if (key) state.set(key,value);
+      }
     }
     if (result.events.length > MAX_STANDARD_MIDI_EVENTS) fail('Expanded score exceeds the MIDI event processing budget.');
   }
