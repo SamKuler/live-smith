@@ -1,6 +1,7 @@
 import { assertLayoutEventMembers } from './event-transform-plan.js';
 import type { EditScope } from './layout-edit-scope.js';
-import { percussionAtNote } from './percussion-position.js';
+import { instrumentPartAtNote, percussionAtNote } from './percussion-position.js';
+import { requirePitchedInputInstrument, writePitchedInputInstrument } from './pitched-input-instrument.js';
 import { requirePercussionInstrument, writePercussionInput } from './percussion.js';
 import { nativePitchView, sustainPitch, viewTransposition } from './layout-pitch-interval.js';
 import { writeAccidental, writeNotationPitch } from './pitch-notation.js';
@@ -137,6 +138,8 @@ export function applyScoreEdit(document: Document, edit: Exclude<Extract<ScoreSo
         numberSustain(insertedNoteIds);
         return {removedNoteIds:[], insertedNoteIds};
       }
+      const part = instrumentPartAtNote(index, entry);
+      const instrumentId = requirePitchedInputInstrument(part, [entry.view], input.instrumentId);
       const midi = noteInputSoundingPitch(entry, input);
       const group = peers(), tabPeers = group.filter(peer => peer.clef === 'TAB');
       const requestedString = input.string;
@@ -154,7 +157,7 @@ export function applyScoreEdit(document: Document, edit: Exclude<Extract<ScoreSo
           tab = tabPositionForPitch(peer, midi, string!);
           assertTabStringAvailable(peer, index.notes.values(), tab.string);
         }
-        insertedNoteIds.push(addChordNote(peer, pitch, index.notes.values(), tab));
+        insertedNoteIds.push(addChordNote(peer, pitch, index.notes.values(), tab, instrumentId));
       }
       return { removedNoteIds: [], insertedNoteIds };
     }
@@ -174,7 +177,12 @@ export function applyScoreEdit(document: Document, edit: Exclude<Extract<ScoreSo
     }
     case 'set-pitch':
     case 'set-tab': {
-
+      const fromRest = entry.view.kind === 'rest';
+      if (edit.instrumentId !== undefined && !fromRest)
+        throw new ScoreError('invalid-edit', 'Choose a rest to assign an instrument during pitch entry.');
+      const instrumentId = fromRest
+        ? requirePitchedInputInstrument(instrumentPartAtNote(index, entry), [entry.view], edit.instrumentId)
+        : undefined;
       const requestedString = edit.type === 'set-tab' ? edit.string : edit.requestedTabString;
       const midi = editSoundingPitch(entry, edit);
       const group = peers();
@@ -211,6 +219,7 @@ export function applyScoreEdit(document: Document, edit: Exclude<Extract<ScoreSo
       });
       for (const { peer, pitch, tab } of positions) {
         setPitch(peer.element, pitch);
+        if (fromRest) writePitchedInputInstrument(peer.element, instrumentId);
         if (tab) setTab(peer.element, tab.string, tab.fret);
       }
       return retained;

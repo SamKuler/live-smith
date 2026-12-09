@@ -1,5 +1,11 @@
+import type { PlaybackRoute } from './mixed-part-route.js';
 import { boundPartChannels } from './playback-instruments.js';
-import { noteVelocityValue } from './playback-note.js';
+import { authoredAttackVelocity, noteVelocityValue } from './playback-note.js';
+import { readNotePlayback } from './note-playback.js';
+import { recordedVisitVelocities } from './note-playback-controls.js';
+import { measureTimeline } from './measure-timeline.js';
+import { playbackItinerary } from './playback-traversal.js';
+import { playbackNoteOccurrences, playbackRuns } from './playback-clock.js';
 import { child } from './xml.js';
 import { uiMessage } from '../i18n/ui-message.js';
 import type { IndexedScoreNote, indexMusicXml } from './index.js';
@@ -22,6 +28,71 @@ export function linkedAttackVelocity(binding: PlaybackBinding): number | undefin
   return typeof value === 'number' && value > 0 ? value : undefined;
 }
 export type PlaybackBindings = ReadonlyMap<string, PlaybackBinding>;
+
+export function audibleHead(note: IndexedScoreNote, muted = false) {
+  return note.view.kind === 'pitched' && !note.alternate && !note.view.cue &&
+    !(readNotePlayback(note.element).muted ?? muted) && authoredAttackVelocity(note, undefined) !== 0;
+}
+
+/** Compare the same written heads on each played pass, including staff-local and inherited dynamics. */
+export function activatedHeads(before: ReturnType<typeof indexMusicXml>, after: ReturnType<typeof indexMusicXml>,
+  changes: ReadonlyMap<string, boolean>) {
+  function playing(index: ReturnType<typeof indexMusicXml>) {
+    const notes = [...changes].flatMap(([id, muted]) => {
+      const note = index.notes.get(id);
+      return note && audibleHead(note, muted) ? [note] : [];
+    });
+    const heard = new Map<string, Set<number>>();
+    if (!notes.length) return heard;
+    const clock = measureTimeline(index), path = playbackItinerary(clock), runs = playbackRuns(path);
+    const visits = playbackNoteOccurrences(index, clock, path, notes);
+    for (const {note, traversal, velocity} of recordedVisitVelocities(index, clock, path, runs, visits)) {
+      if (velocity === 0) continue;
+      const passes = heard.get(note.view.id) ?? new Set<number>();
+      passes.add(traversal);
+      heard.set(note.view.id, passes);
+    }
+    return heard;
+  }
+  const activated = new Set<string>();
+  if (!changes.size) return activated;
+  const original = playing(before);
+  for (const [id, passes] of playing(after)) {
+    if ([...passes].some(pass => !original.get(id)?.has(pass))) activated.add(id);
+  }
+  return activated;
+}
+
+type RecordingRoute = Pick<PlaybackRoute, 'owner'> & Partial<Pick<PlaybackRoute, 'track' | 'channel'>>;
+
+/** A written head proves the instrument of a default capture through its actual source binding. */
+export function recordedPartInstrumentIds(index: ReturnType<typeof indexMusicXml>, groups: readonly ScorePerformanceGroup[],
+  defaults: ReadonlyMap<string, string>, routeForNote: (id: string) => RecordingRoute | undefined) {
+  const byId = new Map(groups.map(group => [group.id, group]));
+  const routes = new Map<string, { preferred: RecordingRoute; instrumentIds: Set<string> }>();
+  for (const part of index.view.parts) {
+    const group = byId.get(defaults.get(part.id) ?? '');
+    if (!part.requiresNoteInstrument || !group || group.routing) continue;
+    if (group.kind === 'clip') {
+      routes.set(part.id, { preferred: { owner: group.id }, instrumentIds: new Set() });
+    } else {
+      const recordedPart = group.parts.find(recorded => recorded.partId === part.id);
+      if (recordedPart) routes.set(part.id, {
+        preferred: { owner: group.id, track: group.id + ':' + recordedPart.trackId, channel: recordedPart.channel - 1 },
+        instrumentIds: new Set(),
+      });
+    }
+  }
+  if (!routes.size) return routes;
+  for (const { view, alternate } of index.notes.values()) {
+    const target = routes.get(view.partId), instrumentId = view.instrumentId;
+    if (!target || !instrumentId || view.kind !== 'pitched' || alternate || view.cue || target.instrumentIds.has(instrumentId)) continue;
+    const recorded = routeForNote(view.id), {preferred} = target;
+    if (recorded?.owner === preferred.owner && (preferred.track === undefined ||
+        recorded.track === preferred.track && recorded.channel === preferred.channel)) target.instrumentIds.add(instrumentId);
+  }
+  return routes;
+}
 
 export const playbackBindingKey = (groupId: string, sourceId: string): string => JSON.stringify([groupId, sourceId]);
 

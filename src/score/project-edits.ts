@@ -116,8 +116,10 @@ function assignedFields(command: ScoreEdit, note: IndexedScoreNote|undefined): [
     case 'set-pitch': case 'set-tab': {
       if (!note) throw new ScoreError('missing-note', 'The selected note is no longer in this score.');
       const sounding = editSoundingPitch(note, command);
-      return [['sounding-pitch', sounding], command.type === 'set-tab' ? ['string', command.string]
+      const pitchFields: [string, unknown][] = [['sounding-pitch', sounding], command.type === 'set-tab' ? ['string', command.string]
         : ['spelling:' + note.transpose, [command.pitch.step, command.pitch.alter ?? 0, command.pitch.octave]]];
+      if (command.instrumentId !== undefined) pitchFields.push(['instrument', command.instrumentId]);
+      return pitchFields;
     }
     case 'set-unpitched': return Object.entries(command.input).filter(([name]) => name !== 'kind').map(([name,value]) => ['percussion:'+name,value]);
     case 'set-note-release-velocity': return [['releaseVelocity', command.releaseVelocity]];
@@ -553,7 +555,7 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly P
     if (segment && tab) {
       const fret = fragmentAttackFret(segment, tab.string, tab.fret) ?? invalidFingering();
       if (command.type === 'set-tab') command = {...command, fret};
-      else if (command.type === 'add-chord-note') command = {...command, input: {kind:'tab', string:tab.string, fret}};
+      else if (command.type === 'add-chord-note' && command.input.kind === 'tab') command = {...command, input: {...command.input, fret}};
     }
     if (offset && !offset.equals(0) && (command.type==='set-pitch' || command.type==='add-chord-note' && command.input.kind==='pitched')) {
       const sourceEdit:RoutedPitchEdit={...command,sourcePitchOffset:offset.toFraction()};
@@ -570,7 +572,7 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly P
     // Written markings belong to a segment. Note properties and chord edits can own the complete sustain.
     const sustained = ['set-cue', 'set-unpitched', 'set-pitch', 'set-tab', 'add-chord-note', 'delete-note', 'split-event', 'set-duration'].includes(command.type);
     const declarationKey = isDeclarationEdit(nativeCommand) ? claimDeclaration(nativeCommand,primary) : undefined;
-    const operands = command.type === 'set-unpitched' || command.type === 'add-chord-note' || command.type === 'insert-event' ? [primary] : refs;
+    const operands = command.type === 'set-unpitched' || command.type === 'set-pitch' || command.type === 'set-tab' || command.type === 'add-chord-note' || command.type === 'insert-event' ? [primary] : refs;
     const targets = isScoreNotePerformanceEdit(command) && source ? [source.velocityMembers(command.noteId, command.type)[0]!.view.id] : command.type==='set-time-signature' ? [declarationKey!] : operands.map(ref => sustained ? ref.sustainId ?? ref.localId : memberId(ref));
     if (command.type==='update-annotation' || command.type==='delete-annotation') assign(primary,targets[0]!,[['present',command.type==='update-annotation']]);
     const fields = assignedFields(nativeCommand, nativeNote);
@@ -586,7 +588,7 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly P
           if (input.kind === 'unpitched') return input;
           context ??= pitchPosition(nativeIndex,native.position,true);
           const {sounding,pitch} = entryNotePitch(context,input);
-          return {sounding,string:input.string,spelling:[pitch.step,pitch.alter ?? 0,pitch.octave]};
+          return {sounding,string:input.string,instrumentId:input.instrumentId,spelling:[pitch.step,pitch.alter ?? 0,pitch.octave]};
         });
         value = {...nativeCommand,content:{...native.content,notes}};
       }
@@ -605,7 +607,7 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly P
     let chordSpelling: readonly (string | number)[] | undefined;
     if (nativeCommand.type === 'add-chord-note' && nativeNote) {
       const input = nativeCommand.input;
-      value = input.kind === 'unpitched' ? input : { string: input.string, sounding: noteInputSoundingPitch(nativeNote, input) };
+      value = input.kind === 'unpitched' ? input : { string: input.string, instrumentId: input.instrumentId, sounding: noteInputSoundingPitch(nativeNote, input) };
       if (input.kind === 'pitched') chordSpelling = [input.pitch.step, input.pitch.alter ?? 0, input.pitch.octave];
     }
     let insertOrdinal: number | undefined;

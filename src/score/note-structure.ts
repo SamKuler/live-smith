@@ -7,6 +7,7 @@ import type { Element } from '@xmldom/xmldom';
 import { soundingPitchFraction, type IndexedScoreNote } from './index.js';
 import { requireUniqueDrum, writePercussionInput } from './percussion.js';
 import type { ScorePercussionInput } from './types.js';
+import { writePitchedInputInstrument } from './pitched-input-instrument.js';
 import { writeNotationPitch } from './pitch-notation.js';
 import { clearNotePlaybackAttributes } from './score-xml-structure.js';
 import { appendElement, child, childElements } from './xml.js';
@@ -58,7 +59,7 @@ export function requireAvailableDrum(source: IndexedScoreNote, instrumentId:stri
   requireUniqueDrum(occupied,instrumentId);
 }
 
-export function addChordNote(source: IndexedScoreNote, pitch: WrittenPitch | ScorePercussionInput, notes: Iterable<IndexedScoreNote>, tab?: ScoreNote['tab']): string {
+export function addChordNote(source: IndexedScoreNote, pitch: WrittenPitch | ScorePercussionInput, notes: Iterable<IndexedScoreNote>, tab?: ScoreNote['tab'], instrumentId?: string): string {
   const percussion = 'kind' in pitch ? pitch : undefined;
   const midi = 'step' in pitch ? soundingPitchFraction(pitch, source.transpose) : undefined;
   if (source.view.kind !== (percussion ? 'unpitched' : 'pitched'))
@@ -80,11 +81,13 @@ export function addChordNote(source: IndexedScoreNote, pitch: WrittenPitch | Sco
   for (const name of ['grace', 'cue']) for (const value of childElements(source.element, name)) added.appendChild(cloneStructure(value));
   appendElement(added, 'chord');
   for (const name of ['duration', 'tie', 'instrument', 'voice', 'type', 'dot', 'time-modification', 'staff']) {
-    if (percussion && name === 'instrument') continue;
+    if (name === 'instrument' && (percussion || instrumentId !== undefined)) continue;
     for (const value of childElements(source.element, name)) added.appendChild(cloneStructure(value));
   }
-  if ('step' in pitch) writeNotationPitch(appendOrderedNoteChild(added, 'pitch'), pitch);
-  else writePercussionInput(added, pitch);
+  if ('step' in pitch) {
+    writeNotationPitch(appendOrderedNoteChild(added, 'pitch'), pitch);
+    if (instrumentId !== undefined) writePitchedInputInstrument(added, instrumentId);
+  } else writePercussionInput(added, pitch);
   for (const container of childElements(source.element, 'notations')) {
     const marks = childElements(container, 'tied');
     if (!marks.length) continue;

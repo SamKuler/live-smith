@@ -19,9 +19,11 @@ const string: Schema = { type: 'integer', minimum: 1 }, fret: Schema = { type: '
 const unpitched: Schema = {type:'object', additionalProperties:false, required:['kind','instrumentId','displayStep','displayOctave','notehead'],
   properties:{kind:{const:'unpitched'}, instrumentId:{...noteId,description:'ID of a mapped percussion instrument declared in the selected part.'},
     displayStep:{enum:[...WRITTEN_PITCH_STEPS]}, displayOctave:{type:'integer',minimum:0,maximum:9}, notehead:{enum:[...SCORE_NOTEHEADS]}}};
+const pitchedInstrumentId: Schema = { ...noteId, description: 'Use a pitchedInstruments ID from the destination part in the same view. Set it when there is more than one possible instrument and no note to inherit from.' };
+const restInstrumentId: Schema = { ...noteId, description: 'Choose an ID from the part’s pitchedInstruments only when converting a rest.' };
 const input: Schema = { oneOf: [unpitched,
-  { type: 'object', additionalProperties: false, required: ['kind', 'pitch'], properties: { kind: { const: 'pitched' }, pitch, string: { ...string, description: 'Use this tablature string for the written pitch.' } } },
-  { type: 'object', additionalProperties: false, required: ['kind', 'string', 'fret'], properties: { kind: { const: 'tab' }, string, fret } },
+  { type: 'object', additionalProperties: false, required: ['kind', 'pitch'], properties: { kind: { const: 'pitched' }, pitch, string: { ...string, description: 'Use this tablature string for the written pitch.' }, instrumentId: pitchedInstrumentId } },
+  { type: 'object', additionalProperties: false, required: ['kind', 'string', 'fret'], properties: { kind: { const: 'tab' }, string, fret, instrumentId: pitchedInstrumentId } },
 ] };
 const rational: Schema = { type: 'string', minLength: 1, maxLength: 128, pattern: '^[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:/[0-9]+)?$' };
 const duration: Schema = { type: 'object', additionalProperties: false, required: ['value', 'dots'], properties: { value: { enum: [...NOTE_VALUES] }, dots: { type: 'integer', minimum: 0, maximum: 3 } } };
@@ -145,13 +147,13 @@ const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type'] | 's
     { type: 'object', additionalProperties: false, required: ['kind', 'notes'], properties: { kind: { const: 'chord' }, notes: { type: 'array', minItems: 1, maxItems: 128, items: input } } },
   ] } },
   'set-unpitched': {noteId,input:{...unpitched,required:['kind'],minProperties:2}},
-  'set-pitch': { noteId, pitch },
+  'set-pitch': { noteId, pitch, instrumentId: restInstrumentId },
   'set-note-velocity': { noteId, velocity: { type: ['integer', 'null'], minimum: 1, maximum: 127, description: 'Attack velocity of the whole sounding note. Use null to inherit score dynamics or recorded velocity.' } },
   'set-note-release-velocity': { noteId, releaseVelocity: { type: ['integer', 'null'], minimum: 0, maximum: 127, description: 'Note Off velocity at the sounding release. Use null to inherit the recorded or default release.' } },
   'set-cue': { noteId, enabled: { type: 'boolean', description: 'Set the complete sustained note to a silent MusicXML cue.' } },
   'add-chord-note': { noteId, input },
   'delete-note': { noteId },
-  'set-tab': { noteId, string, fret },
+  'set-tab': { noteId, string, fret, instrumentId: restInstrumentId },
   'flow-lyrics': {
     target: { oneOf: [
       { type: 'object', additionalProperties: false, required: ['kind','position'], properties: { kind: { const: 'voice' }, position } },
@@ -179,7 +181,7 @@ function scoreEditsSchema(includePrivatePresets:boolean): Schema {
     properties: { type: { const: 'add-part' }, partId: noteId, presetId: { enum: [...SCORE_INSTRUMENT_PRESET_IDS] },
       name: { type: 'string' }, referencePartId: noteId, referenceStaff: { type: 'integer', minimum: 1 } },
   }, ...Object.entries(fields).map(([type, properties]) => ({
-    type: 'object' as const, additionalProperties: false, required: ['type', ...Object.keys(properties).filter(name => name !== 'insertion' && !(type === 'add-staff' && name === 'clef') && !(type==='update-review-comment' && name!=='commentId') && !(type === 'flow-lyrics' && name === 'conflicts') && !(['set-project-tempo','set-project-meter'].includes(type) && (['eventId','ramp','pickup','firstBarLength','symbol'].includes(name))) && !(type === 'insert-event' && name === 'placement') && !(type === 'set-time-signature' && ['declarationId','pickup','symbol'].includes(name)) && !(type === 'set-clef' && ['octaveChange','declarationId'].includes(name)) && !(type === 'set-key-signature' && name === 'declarationId') && !(type === 'place-occurrence' && ['laneId', 'sourceStart', 'sourceEnd', 'repeatFrom', 'playLength'].includes(name)) && !(type === 'insert-measures' && ['count', 'durationBeats', 'voice', 'beforeMeasureIndex'].includes(name)) && !(['transform-events', 'set-part-name', 'set-part-abbreviation'].includes(type) && ['lanes', 'pitch', 'resetDisplay'].includes(name)))],
+    type: 'object' as const, additionalProperties: false, required: ['type', ...Object.keys(properties).filter(name => name !== 'insertion' && !((type === 'set-pitch' || type === 'set-tab') && name === 'instrumentId') && !(type === 'add-staff' && name === 'clef') && !(type==='update-review-comment' && name!=='commentId') && !(type === 'flow-lyrics' && name === 'conflicts') && !(['set-project-tempo','set-project-meter'].includes(type) && (['eventId','ramp','pickup','firstBarLength','symbol'].includes(name))) && !(type === 'insert-event' && name === 'placement') && !(type === 'set-time-signature' && ['declarationId','pickup','symbol'].includes(name)) && !(type === 'set-clef' && ['octaveChange','declarationId'].includes(name)) && !(type === 'set-key-signature' && name === 'declarationId') && !(type === 'place-occurrence' && ['laneId', 'sourceStart', 'sourceEnd', 'repeatFrom', 'playLength'].includes(name)) && !(type === 'insert-measures' && ['count', 'durationBeats', 'voice', 'beforeMeasureIndex'].includes(name)) && !(['transform-events', 'set-part-name', 'set-part-abbreviation'].includes(type) && ['lanes', 'pitch', 'resetDisplay'].includes(name)))],
     properties: { type: { const: type }, ...properties },
     ...(type === 'update-review-comment' ? {anyOf:[{required:['text']},{required:['target']},{required:['resolution']}]} : {}),
     ...(type === 'set-project-meter' ? { not: {required:['pickup','firstBarLength']} } : {}),

@@ -1,5 +1,5 @@
 import { rational } from './rhythm-time.js';
-import type { ScoreEdit, ScoreNoteInput, ScorePercussionChange, ScoreTransformTarget } from './types.js';
+import type { ScoreEdit, ScoreTransformTarget } from './types.js';
 
 type PartPosition=<T extends {partId:string}>(display:T)=>T;
 type MeasurePosition=<T extends {partId:string;measureIndex:number;offset:string}>(display:T)=>T;
@@ -8,7 +8,7 @@ type MeasurePosition=<T extends {partId:string;measureIndex:number;offset:string
 export function mapNotationEdit(edit:ScoreEdit,local:(id:string)=>string,position:PartPosition,
   declaration:MeasurePosition=position, transformTarget:(target:ScoreTransformTarget)=>ScoreTransformTarget=position,
   splitOffset:(offset:string)=>string=offset=>offset):ScoreEdit {
-  const input = <T extends ScoreNoteInput | ScorePercussionChange>(item:T):T => item.kind === 'unpitched' && item.instrumentId !== undefined ? {...item,instrumentId:local(item.instrumentId)} : item;
+  const instrument = <T extends {instrumentId?:string}>(item:T):T => item.instrumentId !== undefined ? {...item,instrumentId:local(item.instrumentId)} : item;
   switch (edit.type) {
     case 'swap-voices': return { ...edit, range: {
       start: declaration(edit.range.start), end: declaration(edit.range.end),
@@ -33,15 +33,16 @@ export function mapNotationEdit(edit:ScoreEdit,local:(id:string)=>string,positio
       ? { ...edit.change, beforeNoteId: local(edit.change.beforeNoteId) } : edit.change };
     case 'retrograde-events': case 'scale-rhythm': case 'set-duration': return { ...edit, noteIds: edit.noteIds.map(id => local(id)) };
     case 'edit-tuplet': return { ...edit, tupletId:local(edit.tupletId) };
-    case 'set-unpitched': return {...edit,noteId:local(edit.noteId),input:input(edit.input)};
-    case 'add-chord-note': return {...edit,noteId:local(edit.noteId),input:input(edit.input)};
-    case 'insert-event': return {...edit,position:position(edit.position),content:edit.content.kind === 'rest' ? edit.content : {...edit.content,notes:edit.content.notes.map(input)}};
+    case 'set-pitch': case 'set-tab': return instrument({ ...edit, noteId:local(edit.noteId) });
+    case 'set-unpitched': return {...edit,noteId:local(edit.noteId),input:instrument(edit.input)};
+    case 'add-chord-note': return {...edit,noteId:local(edit.noteId),input:instrument(edit.input)};
+    case 'insert-event': return {...edit,position:position(edit.position),content:edit.content.kind === 'rest' ? edit.content : {...edit.content,notes:edit.content.notes.map(instrument)}};
     case 'create-tuplet': return { ...edit, position: position(edit.position) };
     case 'transform-events': {
       const noteIds = [...new Set(edit.noteIds.map(id => local(id)))], anchorNoteId = local(edit.anchorNoteId);
       const target = transformTarget(edit.target);
       return { ...edit, noteIds, anchorNoteId, target,
-        ...(edit.lanes ? { lanes: edit.lanes.map(({ from, to }) => ({ from: position(from), to: { ...position(to), ...(to.instrumentId ? { instrumentId: local(to.instrumentId) } : {}) } })) } : {}) };
+        ...(edit.lanes ? { lanes: edit.lanes.map(({ from, to }) => ({ from: position(from), to: instrument(position(to)) })) } : {}) };
     }
     case 'split-event': return { ...edit, noteId:local(edit.noteId), offset:splitOffset(edit.offset) };
     case 'insert-annotation': {
