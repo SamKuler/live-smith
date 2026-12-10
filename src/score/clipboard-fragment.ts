@@ -13,7 +13,7 @@ import { child, childElements, childText, orderedChild, parseMusicXml, replaceTe
 import { appendOrderedNoteChild } from './operations.js';
 import { drumAppearances } from './drum-appearance.js';
 import type { DrumAppearance } from './instrument-definition.js';
-import { clipboardDrumRoutes } from './clipboard-percussion.js';
+import { clipboardInstrumentRoutes, type ClipboardInstrumentFields } from './clipboard-instrument-routes.js';
 import { encodeScoreClipboard } from './clipboard-codec.js';
 import { ScoreError, type ScoreDocument } from './types.js';
 
@@ -51,7 +51,7 @@ export function captureScorePassage(document: ScoreDocument, noteIds: readonly s
 function captureSelection({ source, xml, index, selection, bound }: ReturnType<typeof selectScoreClipboard>, noteIds: readonly string[], anchorNoteId: string) {
   const clock=measureTimeline(index);
   const sharedAt=(note:typeof selection.anchor)=>clock.at(clock.measureMap.get(JSON.stringify([note.view.partId,note.view.measureIndex]))!,new Fraction(note.view.at));
-  const drumRoutes = clipboardDrumRoutes(index,clock,selection.events,source.groups);
+  const {routes,selectedInstrument} = clipboardInstrumentRoutes(index,clock,selection.events,source.groups);
   const prepared = prepareTransformXml(xml, index, selection.selected, 'copy');
   // Keep admission-assigned starts recognizable while the fragment is a temporary source document.
   for (const [original,copy] of prepared.elementCopies) {
@@ -69,18 +69,21 @@ function captureSelection({ source, xml, index, selection, bound }: ReturnType<t
     const instrumentDefs = childElements(declaration).filter(value => ['score-instrument', 'midi-instrument'].includes(value.localName!));
     const declaredMidi = new Map(childElements(declaration,'midi-instrument').map(item => [item.getAttribute('id'),item]));
     const playerDefs = childElements(declaration, 'player');
-    const mappedInstruments = new Map<string,{original:string; id:string; route?:{key:number;channel:number}}>();
+    const mappedInstruments = new Map<string,{original:string; id:string; route?:ClipboardInstrumentFields}>();
     const playerIds = new Map<string, string>();
     const selected = [...selection.selected].map(noteId => index.notes.get(noteId)!).filter(note => note.view.partId === sourcePart);
     function instrument(original:string, note:typeof selected[number]) {
-      const played = original === note.view.percussion?.instrumentId ? drumRoutes.get(note.view.id) : undefined;
+      const played = original === selectedInstrument(note) ? routes.get(note.view.id) : undefined;
       const midi = declaredMidi.get(original);
-      const route = played && midi && (Number(childText(midi,'midi-unpitched')) !== played.key + 1 ||
-        Number(childText(midi,'midi-channel')) !== played.channel + 1) ? played : undefined;
-      const key = JSON.stringify([original,route?.key,route?.channel]);
+      const route = played && midi ? Object.fromEntries(Object.entries(played)
+        .filter(([field,value]) => {
+          const declared = childText(midi,field) ?? (field === 'midi-bank' || field === 'midi-program' ? '1' : undefined);
+          return declared !== value;
+        })) : {};
+      const key = JSON.stringify([original,route]);
       let entry = mappedInstruments.get(key);
       if (!entry) {
-        entry = {original,id:`instrument-${parts.length + 1}-${mappedInstruments.size + 1}`,...(route ? {route} : {})};
+        entry = {original,id:`instrument-${parts.length + 1}-${mappedInstruments.size + 1}`,...(Object.keys(route).length ? {route} : {})};
         mappedInstruments.set(key,entry);
       }
       return entry.id;
@@ -89,6 +92,10 @@ function captureSelection({ source, xml, index, selection, bound }: ReturnType<t
     for (const note of selected) {
       const clone = prepared.noteCopies.get(note.view.id)!;
       const explicit = childElements(clone, 'instrument');
+      if (!explicit.length && note.view.kind === 'pitched') {
+        const id = selectedInstrument(note);
+        if (id) appendOrderedNoteChild(clone,'instrument').setAttribute('id',id);
+      }
       if (!explicit.length && note.view.kind === 'unpitched') {
         const defaults = childElements(declaration, 'score-instrument');
         if (defaults.length === 1) appendOrderedNoteChild(clone, 'instrument').setAttribute('id', defaults[0]!.getAttribute('id')!);
@@ -108,8 +115,7 @@ function captureSelection({ source, xml, index, selection, bound }: ReturnType<t
         clone.setAttribute('id',id);
         if (route && clone.localName === 'midi-instrument') {
           const order = ['midi-channel','midi-name','midi-bank','midi-program','midi-unpitched','volume','pan','elevation'];
-          replaceText(orderedChild(clone,'midi-channel',order),String(route.channel + 1));
-          replaceText(orderedChild(clone,'midi-unpitched',order),String(route.key + 1));
+          for (const [field,value] of Object.entries(route)) replaceText(orderedChild(clone,field,order),value);
         }
         return serializer.serializeToString(clone);
       });

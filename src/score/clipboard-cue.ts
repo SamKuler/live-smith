@@ -1,3 +1,5 @@
+import { compatibleInstrumentIds } from './instrument-choices.js';
+import { instrumentPartAt } from './percussion-position.js';
 import { randomUUID } from 'node:crypto';
 import type { Document } from '@xmldom/xmldom';
 import { hasUnsupportedNotePlay } from './note-playback.js';
@@ -73,7 +75,11 @@ export function prepareCuePaste(document: Document, fragment: ScoreClipboardFrag
   while (occupied.has(String(number))) number++;
   const voice = String(number);
   const declaration = childElements(child(document.documentElement!, 'part-list')!, 'score-part').find(part => part.getAttribute('id') === target.partId)!;
-  const instruments = childElements(declaration, 'score-instrument').map(value => value.getAttribute('id')!);
+  const declared = childElements(declaration, 'score-instrument').map(value => value.getAttribute('id')!);
+  const first = bars[0]!;
+  const part = instrumentPartAt(index, {partId:target.partId, measureIndex:first.measureIndex, offset:start.sub(clock.start(first)).toFraction()});
+  const instruments = compatibleInstrumentIds(part, declared, ['pitched']);
+  if (declared.length && !instruments.length) return fail('Choose a native pitched destination staff for the cue.');
   if (cue.instrumentId && !instruments.includes(cue.instrumentId)) return fail('Choose an instrument declared by the destination part.');
   const instrumentId = cue.instrumentId ?? (instruments.length === 1 ? instruments[0] : undefined);
   const tupletFor = memberTuplets([...source.index.notes.values()], source.tuplets, 'outer');
@@ -90,7 +96,7 @@ export function prepareCuePaste(document: Document, fragment: ScoreClipboardFrag
     }
   }
   const mapping = { lane: lane.id, to: { partId: target.partId, voice, staff: target.staff, ...(instrumentId ? { instrumentId } : {}) } };
-  return { mapping, lane, label, partName, bars, emptyStaff, index, instrumentRequired: instruments.length > 1 && !instrumentId };
+  return { mapping, lane, label, partName, bars, emptyStaff, index, instruments, instrumentRequired: instruments.length > 1 && !instrumentId };
 }
 
 export function writeCuePrincipalRests(plan: ReturnType<typeof prepareCuePaste>, target: ScorePasteTarget) {
@@ -98,7 +104,7 @@ export function writeCuePrincipalRests(plan: ReturnType<typeof prepareCuePaste>,
 }
 
 export function markPastedCue(document: Document, index: ReturnType<typeof indexMusicXml>, effect: RhythmEffect, plan: ReturnType<typeof prepareCuePaste>) {
-  const starts = effect.sustains.filter(sustain => sustain.source.kind === 'copy').map(sustain => {
+  const starts = effect.sustains.filter(sustain => sustain.source.kind === 'paste').map(sustain => {
     const peers = sustain.segmentIds.map(id => index.notes.get(id)!);
     setCue(peers, true);
     return peers[0]!.view;

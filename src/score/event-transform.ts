@@ -1,3 +1,6 @@
+import { compatibleInstrumentIds } from './instrument-choices.js';
+import { instrumentPartAt } from './percussion-position.js';
+import type { ScoreNote, ScorePart } from './types.js';
 import { assignStrings } from './string-assignment.js';
 import { contextViewInterval, mapViewPitch, nativePitchView, viewTransposition, fragmentViewInterval } from './layout-pitch-interval.js';
 import { fretForPitch } from './note-input-pitch.js';
@@ -18,15 +21,21 @@ export function transformedSource(change: Change, at: Fraction): IndexedScoreNot
   const sourceAt = at.sub(change.after.start).add(change.before!.start);
   return change.originals.findLast(n => change.retime ? change.retime(new Fraction(n.view.at)).compare(at) <= 0 : new Fraction(n.view.at).compare(sourceAt) <= 0) ?? change.originals[0];
 }
-export function transformInstrument(instruments: readonly string[], refs: readonly string[], sourcePart: string, targetPart: string, preserve: boolean, requested?: string, rest = false): { instrument?: string; required: boolean } {
+
+export function transformInstrument(part: ScorePart, declared: readonly string[], refs: readonly string[],
+  source: Pick<ScoreNote, 'partId' | 'kind'>, preserve: boolean, requested?: string): { instrument?: string; required: boolean } {
+  const instruments = compatibleInstrumentIds(part, declared, [source.kind]);
   if (requested && !instruments.includes(requested)) transformError('Choose an instrument declared by the destination part.');
-  if (rest && refs.length === 0) return { required: false };
-  const preserved = preserve && !requested && refs.length > 0 && refs.every(ref => instruments.includes(ref));
-  if (sourcePart !== targetPart && !requested && !preserved) {
-    if (instruments.length > 1 || refs.length > 0 && instruments.length !== 1) return { required: true };
-    return instruments[0] ? { instrument: instruments[0], required: false } : { required: false };
+  if (source.kind === 'rest' && !refs.length) return { required: false };
+  if (requested) return { instrument: requested, required: false };
+  if (preserve && refs.length || !preserve && source.partId === part.id) {
+    if (refs.some(ref => declared.includes(ref) && !instruments.includes(ref)))
+      transformError('Choose an instrument declared by the destination part.');
+    return { required: false };
   }
-  return requested ? { instrument: requested, required: false } : { required: false };
+  if (declared.length && !instruments.length) transformError('Choose an instrument declared by the destination part.');
+  if (instruments.length > 1 || refs.length && !instruments.length) return { required: true };
+  return instruments[0] ? { instrument: instruments[0], required: false } : { required: false };
 }
 
 export function writeTransformTarget(element: Element, change: Change, original: IndexedScoreNote, context: ReturnType<typeof contextAt>, index: ReturnType<typeof indexMusicXml>): number | undefined {
@@ -35,7 +44,11 @@ export function writeTransformTarget(element: Element, change: Change, original:
   const instruments = childElements(part, 'score-instrument').map(n => n.getAttribute('id')!);
   if (!transform.preserveInstruments && (lane.partId !== original.view.partId || lane.instrumentId) && new Set(childElements(element, 'instrument').map(e => e.getAttribute('id'))).size > 1) transformError('These notes use multiple instruments. Keep their part, or select notes assigned to one instrument.');
   const refs = childElements(element, 'instrument').concat(childElements(element, 'play').filter(n => n.hasAttribute('id')));
-  const decision = transformInstrument(instruments, refs.map(ref => ref.getAttribute('id')!), original.view.partId, lane.partId, !!transform.preserveInstruments, lane.instrumentId, original.view.kind === 'rest');
+  const rootDestination = transform.lanes.get(root.view.id)!;
+  const rootMeasure = index.measures.find(m => m.partId === rootDestination.partId && change.after.start.compare(m.start) >= 0 && change.after.start.compare(m.start.add(m.span)) < 0)!;
+  const offset = change.after.start.sub(rootMeasure.start);
+  const destination = instrumentPartAt(index, { partId: lane.partId, measureIndex: rootMeasure.measureIndex, offset: offset.toFraction() }, element);
+  const decision = transformInstrument(destination, instruments, refs.map(ref => ref.getAttribute('id')!), original.view, !!transform.preserveInstruments, lane.instrumentId);
   if (decision.required) transformError('Choose a destination instrument in the lane fields.');
   const instrument = decision.instrument;
   if (instrument) {
@@ -43,9 +56,7 @@ export function writeTransformTarget(element: Element, change: Change, original:
     for (const ref of refs) ref.setAttribute('id', instrument);
   }
   if (root.view.kind !== 'pitched') return;
-  const rootDestination = transform.lanes.get(root.view.id)!;
-  const rootMeasure = index.measures.find(m => m.partId === rootDestination.partId && change.after.start.compare(m.start) >= 0 && change.after.start.compare(m.start.add(m.span)) < 0)!;
-  const rootContext = contextAt(rootMeasure, change.after.start.sub(rootMeasure.start), rootDestination.staff);
+  const rootContext = contextAt(rootMeasure, offset, rootDestination.staff);
   const native=nativePitchView(root.element.ownerDocument!.documentElement!), view=transform.pitchView??native,anchor=transform.visibleAnchor;
   if (view!==native || anchor) {
     const shownContext=(ctx:ReturnType<typeof contextAt>)=>{

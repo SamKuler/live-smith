@@ -670,7 +670,7 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit & {layoutSc
         effects.push({ segmentIds: ids, ...(passage || sharedSpans ? {preserveRoute:true as const} : {}),
           after: { start: change.after.start.toFraction(), end: change.after.end.toFraction() },
           ...(change.source === 'create' ? { source: { kind: 'create' as const, ...(instrumentOrigin ? { instrumentOrigin } : {}) } }
-            : { source: { kind: change.source, segmentIds: change.originals.map(note => note.view.id) },
+            : { source: { kind: externalSource ? 'paste' as const : change.source, segmentIds: change.originals.map(note => note.view.id) },
                 before: { start: change.before!.start.toFraction(), end: change.before!.end.toFraction() } }),
         });
       }

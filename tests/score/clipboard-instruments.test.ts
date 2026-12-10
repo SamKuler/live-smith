@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseMidi } from 'midi-file';
-import { importScoreDocument } from '../../src/score/document.js';
+import { importScoreDocument, inspectScoreDocument } from '../../src/score/document.js';
 import { createScoreEditor } from '../../src/score/editor.js';
 import { inspectScoreClipboard } from '../../src/score/clipboard-inspect.js';
 import { exportScoreMidi } from '../../src/score/midi-export.js';
@@ -39,4 +39,31 @@ for (const override of [false, true]) test(`all lanes share a prepared destinati
   const notes = await midiPrograms(result.document);
   assert.equal(notes.find(note => note.pitch === 60)!.program, 0);
   assert.equal(notes.find(note => note.pitch === 64)!.program, override ? 0 : 24);
+});
+
+test('a pasted instrument ignores declaration indentation but retains distinct names, attributes and extension payload', async () => {
+  const score = (id:string, declaration:string) => importScoreDocument(
+    '<score-partwise><part-list><score-part id="P"><part-name>Lead</part-name>' + declaration +
+    '</score-part></part-list><part id="P"><measure>' + attributes + pitch('start','C','<instrument id="' + id + '"/>') +
+    '<note><rest/><duration>3</duration><voice>1</voice></note></measure></part></score-partwise>');
+  const instrument = sourceInstrument.replace('</instrument-name>', '</instrument-name><x:style xmlns:x="urn:style"> </x:style>');
+  const source = await createScoreEditor(score('g',instrument));
+  const text = source.prepareClipboard(['start'],'start',0).text;
+  const position = {partId:'P', measureIndex:0, offset:'1', voice:'1', staff:1};
+  const formatted = instrument.replaceAll('id="g"', 'id="dst"').replace('><instrument-name>', '>\n <instrument-name>')
+    .replace('><midi-channel>', '>\n  <midi-channel>').replace('><midi-program>', '>\n <midi-program>');
+  const editor = await createScoreEditor(score('dst',formatted));
+  const pasted = await editor.pasteClipboard(text,position,undefined,0);
+  assert.deepEqual(inspectScoreDocument(pasted.document).parts[0]!.pitchedInstruments, [{id:'dst',name:'Guitar'}]);
+  const continued = await editor.apply([{type:'insert-event',position:{...position,offset:'2'}, duration:{value:'quarter',dots:0},
+    content:{kind:'chord',notes:[{kind:'pitched',pitch:{step:'F',octave:4}}]}}],1);
+  const midi = parseMidi(await exportScoreMidi(continued.document));
+  assert.deepEqual(midi.tracks.flat().flatMap(event => event.type === 'noteOn' ? [[event.channel,event.noteNumber]] : []), [[3,60],[3,60],[3,65]]);
+
+  for (const different of [formatted.replace('Guitar','Guitar II'), formatted.replace('<instrument-name>','<instrument-name print-object="no">'),
+    formatted.replace('> </x:style>', '>  </x:style>')]) {
+    const other = await createScoreEditor(score('dst',different));
+    const {document} = await other.pasteClipboard(text,position,undefined,0);
+    assert.equal(inspectScoreDocument(document).parts[0]!.pitchedInstruments?.length, 2);
+  }
 });

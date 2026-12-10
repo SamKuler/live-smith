@@ -554,7 +554,7 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
         const result = mapped.checkCue(inspectScoreClipboard(leaf(sourceId), text, position, lanes, cue));
         return { ...result, cue: { ...result.cue!, source: { sourceId: sourceId!, position } } };
       }
-      return mapped.checkCue(inspectScoreClipboard(leaf(scope.sourceId), text, target, lanes, cue));
+      return mapped.checkCue(inspectScoreClipboard(leaf(scope.sourceId), text, target, lanes, cue, editLayout(scope)));
     },
     async pasteClipboard(text: string, target: ScorePasteTarget, lanes: readonly ClipboardLaneMapping[] | undefined, revision: number, work: ScoreEditorWork & { layoutId?: string } = {}, cue?: ScorePasteCue) {
       assertWorkCurrent(work); current(revision);

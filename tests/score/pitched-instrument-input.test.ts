@@ -233,3 +233,75 @@ test('a later percussion assignment cannot change an earlier chord or accept a p
   const after = await editor.apply([entry('1')], 1);
   assert.deepEqual((await routedPitchedMidi(after.document)).notes.filter(note => note[0] === 1), [[1,0,74]]);
 });
+
+const kick = '<score-instrument id="Kick"><instrument-name>Kick</instrument-name></score-instrument>' +
+  '<midi-instrument id="Kick"><midi-channel>10</midi-channel><midi-unpitched>37</midi-unpitched></midi-instrument>';
+const kit = '<score-partwise><part-list><score-part id="Kit"><part-name>Kit</part-name>' + kick +
+  '</score-part></part-list><part id="Kit"><measure number="1"><attributes><divisions>1</divisions></attributes>' +
+  '<note id="hit"><unpitched><display-step>C</display-step><display-octave>4</display-octave></unpitched>' +
+  '<duration>1</duration><instrument id="Kick"/><voice>1</voice><type>quarter</type></note><forward><duration>3</duration></forward>' +
+  '</measure></part></score-partwise>';
+
+test('transform and paste restrict overrides to compatible instruments and find the sole compatible target', async () => {
+  const score = importScoreDocument(routedPitchedXml.replace('<midi-instrument id="Keys">', kick + '<midi-instrument id="Keys">'));
+  const editor = await createScoreEditor(score), target = {partId:'Q', staff:1, voice:'1', measureIndex:0, offset:'0'};
+  const melody = editor.prepareClipboard(['other-voice'],'other-voice',0).text;
+  const drum = await createScoreEditor(importScoreDocument(kit)), rhythm = drum.prepareClipboard(['hit'],'hit',0).text;
+  for (const [text, invalid] of [[melody,'Kick'],[rhythm,'Keys']] as const) {
+    const lane = editor.inspectClipboard(text,target,undefined,0).anchorLane;
+    const mapping = [{lane,to:{...target, instrumentId:invalid}}];
+    assert.throws(() => editor.inspectClipboard(text, target, mapping, 0), {code:'invalid-edit'});
+    await assert.rejects(editor.pasteClipboard(text,target,mapping,0), {code:'invalid-edit'});
+  }
+  const move = (instrumentId?:string): ScoreEdit => ({type:'transform-events', mode:'copy',
+    noteIds:['other-voice'], anchorNoteId:'other-voice', target:{partId:'Q',measureIndex:0,offset:'0'},
+    lanes:[{from:{partId:'P',staff:1,voice:'2'},to:{partId:'Q',staff:1,voice:'1',...(instrumentId && {instrumentId})}}]});
+  await assert.rejects(editor.apply([move('Kick')], 0), {code:'invalid-edit'});
+  assert.deepEqual(editor.snapshot(), score);
+  const copy = await editor.apply([move()], 0);
+  const copied = inspectScoreDocument(copy.document).notes.find(note => note.id === copy.selection![0]);
+  assert.equal(copied?.instrumentId, 'Keys');
+  assert.deepEqual((await routedPitchedMidi(copy.document)).notes.filter(note => note[1] === 3), [[0,3,67]]);
+});
+
+test('a filtered paste keeps hidden implicit notes untouched and lets the user choose the existing instrument', async () => {
+  const source = await createScoreEditor(importScoreDocument(routedPitchedXml));
+  const text = source.prepareClipboard(['other-voice'],'other-voice',0).text;
+  const target = importScoreDocument('<score-partwise><part-list><score-part id="D"><part-name>Piano</part-name>' +
+    '<score-instrument id="Keys"><instrument-name>Piano</instrument-name></score-instrument>' +
+    '<midi-instrument id="Keys"><midi-program>1</midi-program></midi-instrument></score-part></part-list>' +
+    '<part id="D"><measure number="1"><attributes><divisions>1</divisions><staves>2</staves></attributes>' +
+    '<note id="upper"><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><voice>u</voice><type>whole</type><staff>1</staff></note>' +
+    '<backup><duration>4</duration></backup><note id="lower"><rest measure="yes"/><duration>4</duration><voice>l</voice><staff>2</staff></note>' +
+    '</measure></part></score-partwise>');
+  const editor = await createScoreOwnerEditor(target), scope = {layoutId:'lower'};
+  await editor.apply([{type:'set-layout',layout:{id:scope.layoutId,name:'Lower',partSelections:[{partId:'D',staves:[{staff:2}]}]}}],0);
+  const where = {partId:'D',staff:1,voice:'l',measureIndex:0,offset:'0'};
+  const problem = editor.inspectClipboard(text,where,undefined,1,scope);
+  assert.equal(problem.lanes[0]!.instrumentRequired, true);
+  assert.deepEqual(problem.lanes[0]!.instrumentIds, ['Keys']);
+  await assert.rejects(editor.pasteClipboard(text,where,undefined,1,scope), {code:'invalid-edit'});
+  const lanes = [{lane:problem.anchorLane,to:{...where,instrumentId:'Keys'}}];
+  assert.equal(editor.inspectClipboard(text,where,lanes,1,scope).lanes[0]!.instrumentRequired, false);
+  const pasted = await editor.pasteClipboard(text,where,lanes,1,scope);
+  const notes = inspectScoreDocument(editor.leaf()).notes.filter(note => note.kind === 'pitched');
+  assert.deepEqual(notes.map(note => [note.staff,note.instrumentId]), [[1,undefined],[2,'Keys']]);
+  assert.deepEqual((await routedPitchedMidi(pasted.document)).notes, [[0,0,60],[0,0,67]]);
+});
+
+test('a mapped clipboard lane offers only routes that stay pitched at all of its attacks', async () => {
+  const phrase = importScoreDocument('<score-partwise><part-list><score-part id="M"><part-name>Music</part-name></score-part></part-list>' +
+    '<part id="M"><measure number="1"><attributes><divisions>1</divisions></attributes>' +
+    ['C','D'].map(step => '<note id="' + step + '"><pitch><step>' + step + '</step><octave>5</octave></pitch><duration>1</duration><voice>1</voice></note>').join('') +
+    '</measure></part></score-partwise>');
+  const text = (await createScoreEditor(phrase)).prepareClipboard(['C','D'], 'C', 0).text;
+  const xml = routedPitchedXml.replace('<midi-program>75</midi-program>', '<midi-unpitched>39</midi-unpitched>');
+  const editor = await createScoreEditor(importScoreDocument(xml));
+  const target = {partId:'P',measureIndex:0,offset:'0',voice:'3',staff:2};
+  const inspection = editor.inspectClipboard(text, target, undefined, 0);
+  assert.deepEqual(inspection.lanes[0]!.instrumentIds, ['Cl']);
+  const choose = (instrumentId:string) => [{lane:inspection.anchorLane, to:{...target,instrumentId}}];
+  await assert.rejects(editor.pasteClipboard(text, target, choose('Fl'), 0), {code:'invalid-edit'});
+  const pasted = await editor.pasteClipboard(text, target, choose('Cl'), 0);
+  assert.deepEqual((await routedPitchedMidi(pasted.document)).notes.filter(note => note[2] >= 72), [[0,0,72],[1,0,74]]);
+});

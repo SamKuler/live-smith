@@ -1,3 +1,4 @@
+import { clearNativeInstrumentRoute } from './native-instrument-route.js';
 import { pitchDecimalText } from './pitch-arithmetic.js';
 import Fraction from 'fraction.js';
 import { DOMParser, type Element } from '@xmldom/xmldom';
@@ -61,6 +62,7 @@ export function clipboardSourceDocument(fragment: ScoreClipboardFragment) {
         const sourceDivisions = rational(segment.divisions);
         const attr = appendElement(measure, 'attributes'); appendElement(attr, 'divisions', decimalText(sourceDivisions)); divisions = sourceDivisions;
         const note = importElement(segment.xml), chord = child(note, 'chord');
+        clearNativeInstrumentRoute(note);
         if (chord) note.removeChild(chord);
         if (i) appendOrderedNoteChild(note, 'chord');
         measure.appendChild(note);

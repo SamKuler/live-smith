@@ -40,14 +40,16 @@ export function pasteScoreFragment(document: Document, working: ScoreDocument, t
     mappings = [{ lane: fragment.lanes[0]!.id, to: { partId: target.partId, voice: target.voice, staff: target.staff } }];
   } else mappings = lanes.map(value => ({ lane: value.lane, to: { ...value.to } }));
   if (mappings.length !== fragment.lanes.length || new Set(mappings.map(value => value.lane)).size !== mappings.length || mappings.some(value => !sourceLanes.has(value.lane))) return fail('Map each source lane to a destination.');
-  const transformLanes = cuePlan ? [{ from: { partId: cuePlan.lane.part, voice: cuePlan.lane.voice, staff: cuePlan.lane.staff }, to: cuePlan.mapping.to }]
-    : prepareClipboardLanes(document, fragment, source, mappings, target).lanes;
+  const prepared = cuePlan ? { lanes: [{ from: { partId: cuePlan.lane.part, voice: cuePlan.lane.voice, staff: cuePlan.lane.staff }, to: cuePlan.mapping.to }] }
+    : prepareClipboardLanes(document, fragment, source, mappings, target, layout);
+  if ('required' in prepared && prepared.required.size) return fail('Choose a destination instrument in the lane fields.');
   const eventPeers = new Map(fragment.events.flatMap(event => event.segments.map(segment => [segment.id, event.segments.map(value => value.id)] as const)));
   const backends=working.groups.map(group=>{
     const bindings=localGroupBindings(working.bindings,group.id);
     return group.kind==='midi'?createMidiScoreTransaction(group,bindings,document):createClipScoreTransaction(group,bindings);
   });
-  const transaction=createSourceScoreTransaction(backends,new Map(),working.meterProjections,undefined,working.groups,review,layoutTime);
+  const defaults = new Map(working.defaults.map(value => [value.partId, value.groupId]));
+  const transaction = createSourceScoreTransaction(backends, defaults, working.meterProjections, undefined, working.groups, review, layoutTime);
   let clearEnvelope: ClipboardClearEnvelope | undefined;
   const insertion=target.insertion;
   if(insertion!==undefined) {
@@ -74,15 +76,15 @@ export function pasteScoreFragment(document: Document, working: ScoreDocument, t
   transaction.rhythm(document, targetPeers => {
     effect = applyRhythmEdit(document, {
       type: 'transform-events', mode: 'copy', noteIds: fragment.events.map(event => event.segments[0]!.id),
-      anchorNoteId: fragment.anchor, target, lanes: transformLanes,
+      anchorNoteId: fragment.anchor, target, lanes: prepared.lanes,
     }, targetPeers, { ...source, peersFor: id => eventPeers.get(id), ...(clearEnvelope && {clearEnvelope}),
       ...(layout && {destinationScope:layout}) }, undefined,working.groups,review?.retained);
-    return { ...effect, sustains: effect.sustains.filter(sustain => sustain.source.kind !== 'copy') };
+    return effect;
   });
   Object.assign(working,transaction.finish());
   const after = indexMusicXml(document),clock=measureTimeline(after);
   const eventBySegment = new Map(fragment.events.flatMap(event => event.segments.map(segment => [segment.id, event] as const)));
-  const sourceEffects = new Map(effect.sustains.flatMap(sustain => sustain.source.kind === 'copy' ? [[eventBySegment.get(sustain.source.segmentIds[0]!)!, sustain] as const] : []));
+  const sourceEffects = new Map(effect.sustains.flatMap(sustain => sustain.source.kind === 'paste' ? [[eventBySegment.get(sustain.source.segmentIds[0]!)!, sustain] as const] : []));
   for (const group of fragment.groups) {
     const entries = fragment.events.filter(event => event.source?.group === group.id).map(event => {
       const sustain = sourceEffects.get(event); if (!sustain) return fail('A pasted source has no resulting score event.');
