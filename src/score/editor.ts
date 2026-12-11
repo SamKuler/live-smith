@@ -3,6 +3,9 @@ import { layoutNoteSelected } from './layout-selection.js';
 import { layoutEditAddresses, layoutEditFeedback } from './layout-selection-edits.js';
 import { layoutSelectionValidator, migrateLayoutStaves, projectLayoutPartChoices, visitLayoutScope } from './layout-selection-state.js';
 import { projectLayoutTime } from './layout-time.js';
+import { recordingAdmissionSteps, type OwnerRecordingImpact } from './midi-export-mixed.js';
+import { yieldPlayback } from './playback-steps.js';
+import type { RecordingRouteImpact } from './source-sync.js';
 import { reviewProjection, applyReviewComments, nativeReviewChanges, reviewAnchorIdentity } from './review-comments.js';
 import { isReviewCommentEdit } from './types.js';
 import type { InstrumentDefinitions } from './instrument-definition.js';
@@ -59,6 +62,10 @@ export type ScoreEditorWork = {
 function assertWorkCurrent(work: ScoreEditorWork) {
   work.assertCurrent?.();
   throwIfAborted(work.signal);
+}
+
+function collectRouteImpact(impacts: OwnerRecordingImpact[], sourceId?: string) {
+  return (impact: RecordingRouteImpact) => impacts.push(sourceId === undefined ? impact : {...impact, sourceId});
 }
 
 function comparable(document: ScoreDocument) {
@@ -231,7 +238,12 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
       work.revisionAccepted(score.revision,!documentInfoOnly && !isDeepStrictEqual(sourceContent(previous),sourceContent(score)));
     }
   }
-  async function commit<D extends ScoreOwnerDocument>(candidate: D, expectedRevision: number, work: ScoreEditorWork, options: { save?: (document: D, accept: () => void) => Promise<void>; inspect?: (view: ReturnType<typeof prepare>, owner:D) => void; documentInfoOnly?: true } = {}) {
+  async function commit<D extends ScoreOwnerDocument>(candidate: D, expectedRevision: number, work: ScoreEditorWork, options: {
+    save?: (document: D, accept: () => void) => Promise<void>;
+    inspect?: (view: ReturnType<typeof prepare>, owner:D) => void;
+    documentInfoOnly?: true;
+    impacts?: OwnerRecordingImpact[];
+  } = {}) {
     candidate = { ...candidate, revision: nextRevision() };
     const candidateView = await Promise.resolve(prepare(candidate,work));
     if(candidate.version===3 && candidate.reviewComments && 'sourceNode' in candidateView && (score.version!==3||score.sources!==candidate.sources))
@@ -250,6 +262,10 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
     }
     if (layoutContentChanged) validateExtractedLayouts(candidate);
     options.inspect?.(candidateView,candidate);
+    if (options.impacts?.length) {
+      assertWorkCurrent(work); current(expectedRevision);
+      await yieldPlayback(recordingAdmissionSteps(score, candidate, options.impacts, work.signal), work.signal);
+    }
     assertWorkCurrent(work); current(expectedRevision);
     const previous = score;
     function accept() {
@@ -285,7 +301,13 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
     return nativeReviewChanges(comments, laneSources);
   }
   async function edit<Result extends ScoreEditResult>(old: ScoreDocument, result: Result, revision: number, work: ScoreEditorWork,
-    options: { alwaysChanged?: true; save?: SavePartEdit; reviews?:ReturnType<typeof nativeReviewChanges>; layoutTime?:ReturnType<typeof projectLayoutTime> } = {}) {
+    options: {
+      alwaysChanged?: true;
+      save?: SavePartEdit;
+      reviews?: ReturnType<typeof nativeReviewChanges>;
+      layoutTime?: ReturnType<typeof projectLayoutTime>;
+      impacts?: OwnerRecordingImpact[];
+    } = {}) {
     const changed = options.alwaysChanged || !isDeepStrictEqual(comparable(old), comparable(result.document));
     let layouts=options.layoutTime?.layouts??score.layouts;
     if (score.version===3 && layouts && result.staffChanges?.length && 'sourceNode' in prepared) {
@@ -304,6 +326,7 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
       await commit(candidate, revision, work, {
         inspect:(_view,owner)=>{projected=feedbackInView(result,work,owner);},
         ...(save && {save:(document,accept)=>save(document,accept,projected)}),
+        ...(options.impacts && {impacts:options.impacts}),
       });
     } else {
       await Promise.resolve(); assertWorkCurrent(work); current(revision);
@@ -398,6 +421,7 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
     const operandMap=addresses(work);
     if (operandMap) work={...work,pitchView:operandMap.pitchView};
     const notation = commands.filter(edit => !isReviewCommentEdit(edit) && edit.type !== 'set-document-info' && !isArrangementEdit(edit) && !isLayoutEdit(edit)).map(edit=>operandMap?operandMap.edit(edit):edit);
+    const impacts: OwnerRecordingImpact[] = [];
     const reviews = reviewSourceChanges(notation.some(edit => edit.type === 'add-staff' || edit.type === 'delete-staff'));
     const layoutTime = score.version === 3 ? projectLayoutTime(score) : undefined;
     if (score.version === 3 && work.sourceId === undefined && 'resolve' in prepared) {
@@ -423,7 +447,7 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
       const sources = score.sources.map(source => {
         const leaf = leaves.get(source.id);
         if (!leaf) return source;
-        const result = leaf.finish();
+        const result = leaf.finish(collectRouteImpact(impacts, source.id));
         if (isDeepStrictEqual(source.document, result.document)) return source;
         changed = true;
         return { ...source, document: result.document };
@@ -431,7 +455,7 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
       let feedback:Partial<ScoreEditFeedback>;
       const candidate=musicCandidate(changed?{...score,sources,...(layoutTime && {layouts:layoutTime.layouts})}:score,reviews?.comments);
       if (candidate!==score) {
-        await commit(candidate,revision,work,{ inspect(view,owner) {
+        await commit(candidate,revision,work,{ impacts, inspect(view,owner) {
           if ('resolve' in view) feedback=feedbackInView(projectedFeedback(view,routed,leaves),work,owner);
         } });
       } else {
@@ -464,7 +488,9 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
       save = await work.preparePartEdit(partIds);
       assertWorkCurrent(work); current(revision);
     }
-    return edit(document, applyLeafScoreEdits(document, notation,work.pitchView,work.instrumentDefinitions,reviews?.forSource(work.sourceId),layoutTime?.forSource(work.sourceId)), revision, work, {...(save?{save}:{}),reviews,layoutTime});
+    const result = applyLeafScoreEdits(document, notation, work.pitchView, work.instrumentDefinitions,
+      reviews?.forSource(work.sourceId), layoutTime?.forSource(work.sourceId), collectRouteImpact(impacts, work.sourceId));
+    return edit(document, result, revision, work, {...(save && {save}), reviews, layoutTime, impacts});
   }
   return {
     snapshot, apply, leaf, assertEditScope,
@@ -563,7 +589,10 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
       target=mapped.target; lanes=mapped.lanes;
       if (cue && work.layoutId) mapped.checkCue(inspectScoreClipboard(document,text,target,lanes,cue));
       const reviews = reviewSourceChanges(), layoutTime=score.version===3 ? projectLayoutTime(score):undefined;
-      return edit(document, pasteLeafScoreClipboard(document, text, target, lanes, cue,reviews?.forSource(work.sourceId),layoutTime?.forSource(work.sourceId),editLayout(work)), revision, work, {alwaysChanged: true,reviews,layoutTime});
+      const impacts: OwnerRecordingImpact[] = [];
+      const result = pasteLeafScoreClipboard(document, text, target, lanes, cue, reviews?.forSource(work.sourceId),
+        layoutTime?.forSource(work.sourceId), editLayout(work), collectRouteImpact(impacts, work.sourceId));
+      return edit(document, result, revision, work, {alwaysChanged: true, reviews, layoutTime, impacts});
     },
     async cutClipboard(noteIds: readonly string[], anchorNoteId: string, revision: number, work: ScoreEditorWork = {}, insertion?:import('./types.js').ScoreInsertion) {
       assertWorkCurrent(work); current(revision);

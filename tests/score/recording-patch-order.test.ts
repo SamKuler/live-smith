@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createHostAbortController } from '../../src/runtime/host.js';
+import { MidiChannelState } from '../../src/score/midi-channel-state.js';
+import type { PlaybackEvent } from '../../src/score/source-playback.js';
 import { appendElement, child, parseMusicXml, serializeMusicXml } from '../../src/score/xml.js';
 import { createScoreOwnerEditor } from '../../src/score/editor.js';
 import { exportScoreMidi } from '../../src/score/midi-export.js';
@@ -332,4 +335,32 @@ for (const reverse of [false,true]) test('an independent bank returns to its fir
   owner.layouts=[galleryLayout];
   await assert.rejects(() => exportScoreMidi(owner),/independent control state/);
   assert.deepEqual(receiverAttacks(await channelEvents(owner,'gallery')),[[130,38,258]]);
+});
+
+test('cancellation interrupts physical receiver commits within a single dense beat',async t => {
+  const {owner,head} = await gridCapture(1,false,false);
+  const controllers = Array.from({length:4096},()=>event(0,0xb6,11,73)).flat();
+  await returningRecording(owner,'Gallery',12,gallerySource,{tail:[...controllers,...event(1,0xb6,10,45)]});
+  const editor = await createScoreOwnerEditor(owner), before = editor.snapshot(), bytes = await exportScoreMidi(before);
+  const controller = createHostAbortController(), local = new Set<PlaybackEvent>();
+  const original = MidiChannelState.prototype.write;
+  let inherited = false, commits = 0, delivered = 0;
+  const observation = t.mock.method(MidiChannelState.prototype,'write',function(this:MidiChannelState<PlaybackEvent>,
+    event:Parameters<typeof original>[0], point:PlaybackEvent) {
+    const value = original.call(this,event,point);
+    if (point.beforeAttack && point.port===8) inherited=true;
+    if (inherited && point.port===8 && event.kind==='channel' && event.status===0xb6 && event.data[0]===11 && event.data[1]===73) {
+      if (local.has(point)) {
+        if (++commits===1) queueMicrotask(()=>{delivered=commits; controller.abort();});
+      } else local.add(point);
+    }
+    return value;
+  });
+  try {
+    await assert.rejects(editor.apply([copyToFl(head,'3')],before.revision,{signal:controller.signal}),/abort|cancel/i);
+  } finally { observation.mock.restore(); }
+  assert.equal(local.size,4096); assert.ok(delivered>=1 && delivered<=256, 'commits before cancellation: '+delivered);
+  assert.deepEqual(editor.snapshot(),before);
+  assert.equal(editor.canUndo,false); assert.equal(editor.canRedo,false);
+  assert.deepEqual(await exportScoreMidi(editor.snapshot()),bytes);
 });

@@ -134,7 +134,22 @@ test('clipboard preserves simultaneous shared origins and rebases untouched dest
   const document=backedScore(await fixture('aligned'),'clip'),editor=await createScoreEditor(document);
   const text=editor.prepareClipboard(['P1n1','P2n1'],'P1n1',0).text,fragment=parseScoreClipboard(text);
   assert.deepEqual(fragment.events.map(event=>event.segments[0]!.at),['0','0']);
-  const result=(await editor.pasteClipboard(text,{partId:'P1',sharedAt:'0',voice:'2',staff:1},fragment.lanes.map((lane,i)=>({lane:lane.id,to:{partId:i===0?'P1':'P2',voice:'2',staff:1}})),0)).document;
+  const initial = await exportScoreMidi(document);
+  const paste = (passage:string) => editor.pasteClipboard(passage, {partId:'P1',sharedAt:'0',voice:'2',staff:1},
+    parseScoreClipboard(passage).lanes.map((lane,i)=>({lane:lane.id,to:{partId:i===0?'P1':'P2',voice:'2',staff:1}})), 0);
+  await assert.rejects(paste(text), /same-pitch note identities/);
+  assert.deepEqual(editor.snapshot(), document);
+  assert.equal(editor.canUndo, false);
+  assert.deepEqual(await exportScoreMidi(editor.snapshot()), initial);
+
+  const source = await createScoreEditor(document);
+  await source.apply([{type:'set-pitch',noteId:'P1n1',pitch:{step:'E',octave:4}},
+    {type:'set-pitch',noteId:'P2n1',pitch:{step:'F',octave:4}}], 0);
+  const result = (await paste(source.prepareClipboard(['P1n1','P2n1'], 'P1n1', 1).text)).document;
+  const midi = parseMidiPerformance(await exportScoreMidi(result));
+  const pasted = performanceNotes(midi).filter(note => note.pitch === 64 || note.pitch === 65).sort((a,b) => a.pitch-b.pitch);
+  assert.deepEqual(pasted.map(n => [n.pitch,n.startTick/midi.ticksPerQuarterNote,n.endTick/midi.ticksPerQuarterNote]),
+    [[64,.01,4.02], [65,.01,4.02]]);
   if(result.groups[0]!.kind!=='clip'||document.groups[0]!.kind!=='clip'||result.groups[1]!.kind!=='clip')throw Error();
   assert.deepEqual(result.groups[0]!.sources,document.groups[0]!.sources);
   assert.deepEqual(result.groups[1]!.sources.map(note=>[note.startTime,note.duration]),[[.01,4.01],[.01,4.01]]);

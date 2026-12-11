@@ -3,16 +3,17 @@ import test from 'node:test';
 import Fraction from 'fraction.js';
 import { parseMidi, writeMidi, type MidiEvent } from 'midi-file';
 import { importClipScore } from '../../src/score/clip-source.js';
-import { importScoreDocument } from '../../src/score/document.js';
+import { importScoreDocument, inspectScoreDocument } from '../../src/score/document.js';
 import { createScoreOwnerEditor } from '../../src/score/editor.js';
 import { indexMusicXml } from '../../src/score/index.js';
 import { measureKey, measureTimeline } from '../../src/score/measure-timeline.js';
 import { exportScoreMidi } from '../../src/score/midi-export.js';
 import { importMidiScore } from '../../src/score/midi.js';
 import { performanceNotes } from '../../src/score/midi-performance.js';
-import { exportScoreOwnerXml, importPortableScore, scoreOwnerView, type ScoreProjectV3 } from '../../src/score/project.js';
+import { appendScoreSource, exportScoreOwnerXml, importPortableScore, scoreOwnerView, type ScoreProjectV3 } from '../../src/score/project.js';
 import type { ScoreDocument } from '../../src/score/types.js';
 import { midiGroup } from './support/performance.js';
+import { routedClipPitchedScore, routedPitchedMidi } from './support/pitched-instrument-input.js';
 import { childElements, parseMusicXml, serializeMusicXml } from '../../src/score/xml.js';
 
 function smf(events: MidiEvent[]) {
@@ -505,6 +506,40 @@ test('cropping skips empty receiving tracks and retains the end of a silent last
   assert.deepEqual(attacks(withSilence),[['noteOn',0,85],['noteOff',1,32]]);
   assert.equal(decode(withSilence).end,5);
 });
+
+test('a bad recorded attack restricts only a reassignment to its own project receiver', async () => {
+  const winds = await routedClipPitchedScore();
+  winds.xml = winds.xml.replace('<midi-instrument id="Cl">','<midi-instrument id="Cl"><midi-channel>1</midi-channel>')
+    .replace('<midi-instrument id="Fl">','<midi-instrument id="Fl"><midi-channel>2</midi-channel>');
+  const head = inspectScoreDocument(winds).notes.find(note=>note.kind==='pitched')!;
+  const lane = {partId:head.partId,voice:head.voice,staff:head.staff};
+  for (const channel of [1,5]) {
+    const {document} = await importMidiScore(smf([
+      {type:'programChange',channel,programNumber:73,deltaTime:0},
+      {type:'noteOn',channel,noteNumber:65,velocity:80,deltaTime:0},
+      {type:'noteOff',channel,noteNumber:65,velocity:34,deltaTime:480},
+      {type:'endOfTrack',deltaTime:1440},
+    ]),{title:'Offset',grid:'1/16'});
+    const invalid = {...document,xml:document.xml.replace('<note id=', '<note attack="-1" id=')};
+    const owner = appendScoreSource(project(winds),invalid);
+    await assert.rejects(exportScoreMidi(owner),/invalid endpoint/);
+    const editor = await createScoreOwnerEditor(owner), before = editor.snapshot();
+    const result = editor.apply([{type:'transform-events',mode:'copy',noteIds:[head.id],anchorNoteId:head.id,
+      target:{partId:head.partId,measureIndex:0,offset:'2'},lanes:[{from:lane,to:{...lane,instrumentId:'Fl'}}]}],
+      owner.revision,{sourceId:'take'});
+    if (channel===1) {
+      await assert.rejects(result,/invalid endpoint/);
+      assert.deepEqual(editor.snapshot(),before);
+      assert.equal(editor.canUndo,false);
+    } else {
+      const {document:changed} = await result;
+      await assert.rejects(exportScoreMidi(changed),/invalid endpoint/);
+      assert.deepEqual((await routedPitchedMidi(editor.leaf('take'))).notes,[[0,0,60],[2,1,60]]);
+      assert.deepEqual(await editor.undo(changed.revision),{...before,revision:changed.revision+1});
+    }
+  }
+});
+
 
 for (const mode of ['barline','placement','pending bank']) test('simultaneous attacks on separate tracks share a deterministic '+mode+' entry',async () => {
   const channel = 0, placed = mode==='placement';

@@ -40,7 +40,10 @@ import { createClipScoreTransaction } from './clip-sync.js';
 import { cloneJsonValue } from '../model/json-clone.js';
 import type { RhythmEffect, LeafEditFeedback } from './rhythm-edit.js';
 import { markedTuplets } from './rhythm-tuplets.js';
-import { createSourceScoreTransaction } from './source-sync.js';
+import { addWrittenRoute, createSourceScoreTransaction, type RecordingRouteImpact } from './source-sync.js';
+import { playbackBindingKey } from './playback-bindings.js';
+import { finishPlayback } from './finish-playback.js';
+import { recordingAdmissionSteps } from './midi-export-mixed.js';
 import { localGroupBindings } from './performance-groups.js';
 import { createMidiScoreTransaction } from './midi-sync.js';
 import { snapshotScoreDocument } from './snapshot.js';
@@ -49,8 +52,16 @@ import { parseMusicXml, serializeMusicXml } from './xml.js';
 import { NOTE_PLAYBACK_FIELDS, writeNotePlayback, type NotePlaybackPatch } from './note-playback.js';
 import { isScoreNotePerformanceEdit, ScoreError, type ScoreNotePerformanceEdit, type ScoreVelocityEdit } from './types.js';
 import { scoreReleaseTargets } from './note-release-velocity.js';
-import { noteVelocityValue, velocityToSoundDynamics } from './playback-note.js';
+import { noteVelocityValue, playbackDynamicValue, velocityToSoundDynamics } from './playback-note.js';
 import type { ScoreDocument, ScoreEdit, ScoreEditResult, ScoreEditResultWithFeedback, ScorePasteTarget, ScoreStructureEdit } from './types.js';
+
+type RecordingObserver = (impact: RecordingRouteImpact) => void;
+
+/** Project edits are checked by their owner after placement, filtering and time-window projection. */
+function checkRecordingRoutes(document: ScoreDocument, candidate: ScoreDocument, impact: RecordingRouteImpact, onImpact?: RecordingObserver) {
+  if (onImpact) onImpact(impact);
+  else finishPlayback(recordingAdmissionSteps(document, candidate, [impact]));
+}
 
 /** Keep the notation and all performance backends in one unpublished transaction. */
 export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePitchView, changes?: { retained: RetainedNotesObserver; rebar(): void }, definitions?: InstrumentDefinitions, externalReview?:NativeReviewChange,layoutTime?:LayoutTimeChange) {
@@ -84,6 +95,14 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
   }
   let velocityTargets: ReturnType<typeof sourceTransaction.velocityTargets> | undefined;
   const attacks = new Map<import('@xmldom/xmldom').Element, number | null>();
+  let hasSilentDynamics: boolean | undefined;
+  function canReviveAttack(note: import('./index.js').IndexedScoreNote, value: number | null) {
+    const raw = note.element.getAttribute('dynamics');
+    if (raw !== null) return playbackDynamicValue(raw) === 0;
+    if (value === null) return false;
+    return hasSilentDynamics ??= Array.from(next.getElementsByTagNameNS(next.documentElement!.namespaceURI, 'sound'))
+      .some(sound => sound.hasAttribute('dynamics') && playbackDynamicValue(sound.getAttribute('dynamics')!) === 0);
+  }
   let releaseTargets: ReturnType<typeof scoreReleaseTargets> | undefined;
   const releases = new Map<import('@xmldom/xmldom').Element, number | null>();
   const playbackClaims = new Map<import('@xmldom/xmldom').Element, NotePlaybackPatch>();
@@ -261,7 +280,7 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
     } else retainedSelection.clear();
     for (const id of effect.removedNoteIds) removedNoteIds.add(id);
   }
-  function finish() {
+  function finish(onImpact?: RecordingObserver) {
     const finalIndex = indexMusicXml(next);
     if (authoredNumerals.size) for (const {view,element} of finalIndex.annotations.annotations) {
       const indices = authoredNumerals.get(view.id);
@@ -277,6 +296,8 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
       working.layouts=pruneLayouts(working.layouts,measures,layoutWordLookup(()=>finalIndex));
     }
     const candidate = snapshotScoreDocument({ ...working, xml: serializeMusicXml(next), groups, bindings });
+    const impact = sourceTransaction.recordingRouteImpact(finalIndex, bindings, () => indexMusicXml(parseMusicXml(document.xml)));
+    if (impact) checkRecordingRoutes(document, candidate, impact, onImpact);
     const tupletSelection = effect.tupletSelection && markedTuplets(finalIndex.notes.values()).get(effect.tupletSelection)?.view.id;
     return {
       document: candidate,
@@ -298,6 +319,8 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
         const fields = NOTE_PLAYBACK_FIELDS.filter(field => edit[field] !== undefined);
         if (!fields.length) throw new ScoreError('invalid-edit', 'Choose at least one note playback field.');
         const {type: _type, noteId: _id, ...patch} = edit;
+        if (patch.muted === false || patch.muted === null)
+          for (const member of members) sourceTransaction.trackActivation(member.view.id);
         for (const {element} of members) {
           const previous = playbackClaims.get(element);
           if (previous && fields.some(field => previous[field] !== undefined && previous[field] !== edit[field]))
@@ -330,6 +353,9 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
       claims.set(element, value);
     }
     if (edit.type === 'set-note-velocity') {
+      if (working.groups.length) for (const member of members) {
+        if (canReviveAttack(member, value)) sourceTransaction.trackActivation(member.view.id);
+      }
       velocityTargets!.write(members, value);
       releaseTargets = undefined;
     } else if (noteVelocityValue(members, 'end-dynamics') !== value) {
@@ -343,28 +369,46 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
 }
 
 export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Exclude<ScoreEdit, ScoreStructureEdit>[]): ScoreEditResultWithFeedback;
-export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly ScoreEdit[], pitchView?: ScorePitchView, definitions?: InstrumentDefinitions, review?:NativeReviewChange,layoutTime?:LayoutTimeChange): ScoreEditResult;
-export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly ScoreEdit[], pitchView?: ScorePitchView, definitions?: InstrumentDefinitions, review?:NativeReviewChange,layoutTime?:LayoutTimeChange): ScoreEditResult {
+export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly ScoreEdit[], pitchView?: ScorePitchView, definitions?: InstrumentDefinitions, review?:NativeReviewChange,layoutTime?:LayoutTimeChange,onImpact?:RecordingObserver): ScoreEditResult;
+export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly ScoreEdit[], pitchView?: ScorePitchView, definitions?: InstrumentDefinitions, review?:NativeReviewChange,layoutTime?:LayoutTimeChange,onImpact?:RecordingObserver): ScoreEditResult {
   if (!edits.length) return { document: cloneJsonValue(document), selection: [] };
   const transaction = beginLeafScoreEdits(document, pitchView, undefined, definitions,review,layoutTime);
   for (const edit of edits) transaction.applyOne(edit);
-  return transaction.finish();
+  return transaction.finish(onImpact);
 }
 
-export function pasteLeafScoreClipboard(document: ScoreDocument, text: string, target: ScorePasteTarget, lanes: readonly ClipboardLaneMapping[] | undefined, cue?: ScorePasteCue,externalReview?:NativeReviewChange,layoutTime?:LayoutTimeChange,layout?:LayoutScope): ScoreEditResultWithFeedback {
+export function pasteLeafScoreClipboard(document: ScoreDocument, text: string, target: ScorePasteTarget, lanes: readonly ClipboardLaneMapping[] | undefined, cue?: ScorePasteCue,externalReview?:NativeReviewChange,layoutTime?:LayoutTimeChange,layout?:LayoutScope,onImpact?:RecordingObserver): ScoreEditResultWithFeedback {
   const next = parseMusicXml(document.xml), working = cloneJsonValue(document);
   const verifyReferences = preserveOverwriteReferences(next), inspectMarks = captureOverwriteMarks(indexMusicXml(next));
   const ownReview=nativeReviewChanges(working.reviewComments),review=externalReview??ownReview?.forSource();
   const feedback = pasteScoreFragment(next, working, text, target, lanes, cue,review,leafLayoutTime(working,layoutTime),layout);
   verifyReferences();
-  if (inspectMarks || working.layouts || review) {
+  const added = new Set(working.groups.slice(document.groups.length).map(group => group.id));
+  const checkPaste = !cue && (added.size || working.defaults.length);
+  let impact: RecordingRouteImpact | undefined;
+  if (inspectMarks || working.layouts || review || checkPaste) {
     const finalIndex=indexMusicXml(next);
+    if (checkPaste) {
+      const affected: RecordingRouteImpact = {beforeParts:new Set(), afterParts:new Set(), sources:new Set()};
+      const captured = new Set<string>();
+      for (const {noteId, source} of working.bindings) if (added.has(source.groupId)) {
+        captured.add(noteId);
+        const note = finalIndex.notes.get(noteId)!;
+        if (note.alternate || note.view.cue) continue;
+        affected.afterParts.add(note.view.partId);
+        affected.sources.add(playbackBindingKey(source.groupId, source.sourceId));
+      }
+      for (const id of feedback.selection) if (!captured.has(id)) addWrittenRoute(affected, finalIndex.notes.get(id)!);
+      if (affected.afterParts.size) impact = affected;
+    }
     review?.reconcile(finalIndex);
     if (ownReview) working.reviewComments=ownReview.comments;
     inspectMarks?.(finalIndex);
     if (working.layouts) working.layouts=pruneLayouts(working.layouts,layoutPartMeasures(next.documentElement!),layoutWordLookup(()=>finalIndex));
   }
-  return { document: snapshotScoreDocument({ ...working, xml: serializeMusicXml(next) }), ...feedback };
+  const candidate = snapshotScoreDocument({ ...working, xml: serializeMusicXml(next) });
+  if (impact) checkRecordingRoutes(document, candidate, impact, onImpact);
+  return { document: candidate, ...feedback };
 }
 
 export function cutLeafScoreClipboard(document: ScoreDocument, noteIds: readonly string[], anchorNoteId: string, insertion?:import('./types.js').ScoreInsertion,review?:NativeReviewChange,layoutTime?:LayoutTimeChange,layout?:Pick<import('./types.js').ScoreLayout,'partSelections'|'partIds'>): ScoreEditResultWithFeedback {
