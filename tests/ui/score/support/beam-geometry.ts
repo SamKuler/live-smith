@@ -5,12 +5,28 @@ export function beamFixture(name: string): string {
   return readFileSync(new URL('./cross-staff/' + name + '.musicxml', import.meta.url), 'utf8');
 }
 
+// Read VexFlow's rendered paths and apply their nested SVG matrices in local page units.
+export function pageCoordinates(shape: Element) {
+  const values = shape.getAttribute('d')!.match(/-?[\d.]+/g)!.map(Number);
+  for (let node: Element | null = shape; node && node.localName !== 'svg'; node = node.parentElement) {
+    const transform = node.getAttribute('transform');
+    if (!transform?.startsWith('matrix(')) continue;
+    const matrix = transform.slice(7, -1).trim().split(/[ ,]+/).map(Number);
+    for (let i = 0; i < values.length; i += 2) {
+      const x = values[i]!, y = values[i + 1]!;
+      values[i] = x * matrix[0]! + y * matrix[2]! + matrix[4]!;
+      values[i + 1] = x * matrix[1]! + y * matrix[3]! + matrix[5]!;
+    }
+  }
+  return values;
+}
+
 /** All coordinates come from the paths drawn by the SVG backend, including the stem ends. */
 export function assertBeamGeometry(root: ParentNode, stemCount: number, beamCount: number) {
   function coordinates(selector: string) {
     return Array.from(root.querySelectorAll(selector), glyph => {
       const path = glyph.matches('path') ? glyph : glyph.querySelector('path');
-      return path!.getAttribute('d')!.match(/-?[\d.]+/g)!.map(Number);
+      return pageCoordinates(path!);
     });
   }
   const stems = coordinates('.vf-stem'), beams = coordinates('.vf-beam');

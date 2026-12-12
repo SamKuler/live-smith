@@ -1,3 +1,4 @@
+import { engraveStaffSizes, prepareStaffSizes, reserveEnlargedStaff } from './staff-engraving.js';
 import { applyWrittenBeamLevels, beamMarkAddress, includeMeasuredCueBeamNotes, installWrittenCrossStaffBeams, type WrittenBeamStems } from './beam-engraving.js';
 import { applyClefVisibility, clefEngraver } from '../notation/clef-engraving.js';
 import { installHarmonySymbols, installHarmonySpacing, installHarmonyDividers, minimumHarmonyWidth, withHarmonyLabels } from './harmony-engraving.js';
@@ -90,6 +91,11 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
       this.bindWords = undefined;
       const source = getSource?.();
       if (source) {
+        // The system connector is created before per-staff barlines are drawn.
+        if (source.sliced) for (const [column, measure] of this.Sheet.SourceMeasures.entries()) {
+          if (!source.index.parts.some(part => source.barlines.has(JSON.stringify([part.id, column]))))
+            measure.endingBarStyleEnum = library.SystemLinesEnum.None;
+        }
         applyClefVisibility(library, this.Sheet, source.clefVisibility);
         installHarmonySymbols(this.Sheet, source, this.EngravingRules, library);
       }
@@ -112,10 +118,19 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
         prepareMetronomePlacement(measure: VexFlowMeasure, expression: InstantaneousTempoExpression, modifier: StaveModifier, index: number, x: number, y: number): void;
         calculateMeasureNumberPlacement(system: MusicSystem): void;
         calculateMeasureNumberSkyline(system: MusicSystem): void;
+        updateStaffLineBorders(line: StaffLine): void;
       };
       const engine = this, restore: (() => void)[] = [];
       expressions.length = 0;
       const source = getSource?.();
+      if (source && [...source.staffScales.values()].some(scale => scale > 1)) {
+        const update = calculator.updateStaffLineBorders;
+        calculator.updateStaffLineBorders = function(line) {
+          reserveEnlargedStaff(line, source.staffScales, library.unitInPixels);
+          update.call(this, line);
+        };
+        restore.push(() => { calculator.updateStaffLineBorders = update; });
+      }
       if (source?.renderIndex.annotations.some(mark => mark.kind === 'harmony')) restore.push(installHarmonySpacing(this, library.unitInPixels));
       if (source?.lyricStops.size) restore.push(installLyricExtends(this,source,library.unitInPixels));
       if (source?.beamMarks.size) for (const row of this.GraphicSheet.MeasureList) for (const measure of row) {
@@ -374,7 +389,11 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
               capture(tuplet,'tuplet',tuplet.getNotes().map(note=>({note,index:0})));
             }
           }
-          return drawSheet.call(this, sheet);
+          const scales = getSource?.()?.staffScales;
+          if (scales?.size) prepareStaffSizes(sheet, scales, restore);
+          const result = drawSheet.call(this, sheet);
+          if (scales?.size) engraveStaffSizes(sheet, scales, library.unitInPixels);
+          return result;
         } catch (error) { glyphs.length = 0; declarations.length = 0; throw error; }
         finally { for (const reset of restore) reset(); drawer.drawSheet = drawSheet; }
       };

@@ -1,5 +1,5 @@
 import { authorCrossStaffCues } from '../../score/support/cross-staff-cues.js';
-import { assertBeamGeometry, beamFixture } from './support/beam-geometry.js';
+import { assertBeamGeometry, beamFixture, pageCoordinates } from './support/beam-geometry.js';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { inflateSync } from 'node:zlib';
@@ -778,6 +778,89 @@ test('edited identification reaches paginated engraving, SVG and PDF including b
   const pdf = await api.createMusicXmlScoreFile(view.xml, 'pdf', 'Revised Title');
   assert.equal(new TextDecoder().decode(pdf.bytes.slice(0, 5)), '%PDF-');
   assert.deepEqual(pdfPaint, lines(drawing).filter(Boolean));
+});
+
+test('a tie or slur crossing imported staff sizes follows the head at each end', async t => {
+  const { window, api } = harness(t);
+  const canvas = api.createScoreCanvas(() => {});
+  window.document.body.append(canvas.element); t.after(() => canvas.dispose());
+  const body = (kind: string, start: number, end: number) => {
+    const bars = [start, end].map((size, i) => `<measure number="${i + 1}"><attributes>
+      ${i ? '' : '<divisions>1</divisions><time><beats>1</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef>'}
+      <staff-details><staff-size>${size}</staff-size></staff-details></attributes>
+      <note id="n${i}"><pitch><step>C</step><octave>3</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type>
+      <notations><${kind} type="${i ? 'stop' : 'start'}" placement="below"/></notations></note></measure>`).join('');
+    return importScoreDocument(`<score-partwise><part-list><score-part id="P"><part-name>Strings</part-name></score-part></part-list><part id="P">${bars}</part></score-partwise>`);
+  };
+  for (const [kind, start, end] of [['slur', 125, 40], ['tied', 40, 125]] as const) {
+    const source = body(kind, start, end);
+    await canvas.update(source, []);
+    const file = await api.createMusicXmlScoreFile(source.xml, 'svg', 'Strings');
+    const output = new window.DOMParser().parseFromString(new TextDecoder().decode(file.bytes), 'image/svg+xml');
+    for (const page of [canvas.element, output]) {
+      const path = pageCoordinates(page.querySelector(kind === 'slur' ? '.osmd-slur path' : '.vf-stavetie path')!);
+      const ends = [path[1]!, path[kind === 'slur' ? 7 : 5]!];
+      const [a, b] = Array.from(page.querySelectorAll('.vf-notehead'), (shape, i) => {
+        const scale = (i ? end : start) / 100;
+        const ys = pageCoordinates(shape).filter((_, j) => j % 2);
+        const center = (Math.max(...ys) + Math.min(...ys)) / 2;
+        return { height: (Math.max(...ys) - Math.min(...ys)) / scale, gap: (ends[i]! - center) / scale };
+      });
+      assert.ok(Math.abs(a!.height - b!.height) < .1);
+      assert.ok(a!.gap > a!.height / 2 && a!.gap < a!.height);
+      assert.ok(Math.abs(a!.gap - b!.gap) < .1);
+    }
+  }
+});
+
+test('page view, SVG and PDF scale only the ossia and connect its stems to the piano beam across pages', async t => {
+  const { window, api } = harness(t);
+  const first = beamFixture('alternating'), measure = first.match(/<measure\b[\s\S]*?<\/measure>/)![0];
+  const second = measure.replace('number="1"', 'number="2"').replace(/id="n(\d+)"/g, 'id="m$1"');
+  const xml = first.replace(measure, measure.replace('</attributes>', '<staff-details number="2"><staff-type>ossia</staff-type></staff-details></attributes>') + second);
+  const layout: ScoreLayout = { id: 'piano', name: 'Piano', partIds: ['P'], breaks: [{ partId: 'P', measureIndex: 1, kind: 'page' }] };
+  const view = importScoreDocument(layoutXml(xml, layout));
+  const canvas = api.createScoreCanvas();
+  window.document.body.append(canvas.element); t.after(() => canvas.dispose());
+  await canvas.update(view, [], { pageView: true });
+
+  function pageHeights(page: Element) {
+    const heights = Array.from(page.querySelectorAll('.osmd-staffline'), line => {
+      const heights = Array.from(line.querySelectorAll('.vf-stave'), staff => {
+        const lines = Array.from(staff.querySelectorAll('path'), pageCoordinates);
+        return lines.at(-1)![1]! - lines[0]![1]!;
+      });
+      assert.equal(new Set(heights).size, 1, 'courtesy signatures continue on the same staff lines');
+      return heights[0]!;
+    });
+    assertBeamGeometry(page, 4, 3);
+    const stems = Array.from(page.querySelectorAll('.vf-stem'), pageCoordinates);
+    const heads = Array.from(page.querySelectorAll('.vf-notehead'), shape => {
+      const path = pageCoordinates(shape);
+      const xs = path.filter((_, i) => i % 2 === 0), ys = path.filter((_, i) => i % 2);
+      return { left: Math.min(...xs), right: Math.max(...xs), center: (Math.min(...ys) + Math.max(...ys)) / 2 };
+    });
+    for (const [x, start] of stems) {
+      assert.ok(heads.some(head => head.left <= x! && x! <= head.right && Math.abs(head.center - start!) < .1));
+    }
+    return heights;
+  }
+  const screen = Array.from(canvas.element.querySelectorAll('svg'), pageHeights);
+  assert.deepEqual(screen, [[40, 30], [40, 30]]);
+  const file = await api.createMusicXmlScoreFile(view.xml, 'svg', 'Piano');
+  const svg = new window.DOMParser().parseFromString(new TextDecoder().decode(file.bytes), 'image/svg+xml');
+  assert.deepEqual(Array.from(svg.querySelectorAll('svg > svg'), pageHeights), screen);
+  Object.defineProperty(window.SVGElement.prototype, 'getBBox', { value(this: SVGElement) {
+    return { x: 0, y: 0, width: (this.textContent ?? '').length * 8, height: 12 };
+  } });
+  let print: number[][] | undefined;
+  Object.defineProperty(window.document, 'fonts', { value: { get ready() {
+    const host = window.document.querySelector('body > div[aria-hidden=true]')!;
+    print = Array.from(host.querySelectorAll('svg'), pageHeights);
+    return Promise.resolve();
+  } } });
+  await api.createMusicXmlScoreFile(view.xml, 'pdf', 'Piano');
+  assert.deepEqual(print, screen);
 });
 
 test('two pages and two score instances keep independent cross-staff selections during SVG export', async t => {

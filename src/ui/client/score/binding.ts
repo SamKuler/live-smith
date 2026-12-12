@@ -1,5 +1,6 @@
+import { staffScales, staffSizeChanges } from './staff-engraving.js';
 import { separatePassageBeamGaps } from './passage-beam-gaps.js';
-import { clefSpacingAnchors } from './clef-anchors.js';
+import { clefSpacingAnchors, omitUnchangedInstrumentClefs } from './clef-anchors.js';
 import { lyricExtensions, lyricVerse } from '../../../score/lyric-relations.js';
 import { lyricAddressKey, type LyricAddress } from './lyric-engraving.js';
 import { readScoreDocumentInfo } from '../../../score/document-info.js';
@@ -45,6 +46,7 @@ export interface ScoreEngravingSource {
   repeatColumns: Set<number>;
   measureNumbers: Map<string, string>;
   measureColumns: Map<string, { left: number; right: number }>;
+  staffScales: Map<string, number>;
   timeSignatures: Map<string, EngravingTimeSignature | null>;
   clefVisibility: Map<string, boolean>;
   internalTimeColumns: Set<number>;
@@ -62,12 +64,17 @@ export function prepareScoreEngraving(xml: string, expandRests=false, preserveGa
   const brackets=markedTuplets(canonical.notes.values()),entryGrid=tupletEntryGrid(canonical.notes.values(),brackets.values());
   const measures = new Set(working.measures.map(measure => measure.element)), originalByElement = new Map(working.measures.map(measure => [measure.element, measure]));
   const timeCuts = new Map<number, Map<string, Fraction>>(), internalTimes: { at: Fraction; groupIndex: number }[] = [];
-  for (const measure of canonical.measures) for (const entry of measure.entries) {
-    if (entry.node.nodeType !== 1 || (entry.node as XmlElement).localName !== 'attributes' || !childElements(entry.node, 'time').length) continue;
-    const at = timeline.start(measure).add(entry.before), groupIndex = timeline.groupIndex(measure), group = timeline.groups[groupIndex]!;
-    if (at.compare(group.start) <= 0 || at.compare(group.end) >= 0) continue;
-    const cuts = timeCuts.get(groupIndex) ?? new Map<string, Fraction>(); cuts.set(at.toFraction(), at); timeCuts.set(groupIndex, cuts);
-    if (entry.before.compare(0) > 0 && entry.before.compare(measure.span) < 0) internalTimes.push({ at, groupIndex });
+  for (const measure of canonical.measures) {
+    const addCut = (offset: Fraction, meter: boolean) => {
+      const at = timeline.start(measure).add(offset), groupIndex = timeline.groupIndex(measure), group = timeline.groups[groupIndex]!;
+      if (at.compare(group.start) <= 0 || at.compare(group.end) >= 0) return;
+      const cuts = timeCuts.get(groupIndex) ?? new Map<string, Fraction>(); cuts.set(at.toFraction(), at); timeCuts.set(groupIndex, cuts);
+      if (meter && offset.compare(0) > 0 && offset.compare(measure.span) < 0) internalTimes.push({ at, groupIndex });
+    };
+    for (const entry of measure.entries) {
+      if (entry.node.nodeType === 1 && (entry.node as XmlElement).localName === 'attributes' && childElements(entry.node, 'time').length) addCut(entry.before, true);
+    }
+    for (const offset of staffSizeChanges(measure)) addCut(offset, false);
   }
   const orderedTimeCuts = new Map([...timeCuts].map(([group, values]) => [group, [...values.values()].sort((a, b) => a.compare(b))]));
   function lowerBound(values: readonly Fraction[], at: Fraction) { let left = 0, right = values.length; while (left < right) { const mid = (left + right) >>> 1; if (values[mid]!.compare(at) < 0) left = mid + 1; else right = mid; } return left; }
@@ -205,6 +212,7 @@ export function prepareScoreEngraving(xml: string, expandRests=false, preserveGa
     }
     parent.removeChild(element);
   }
+  omitUnchangedInstrumentClefs(rendered);
   rendered = indexMusicXml(document); renderTimeline = measureTimeline(rendered);
   const renderIndex = rendered.view;
   const beamMarks: ScoreEngravingSource['beamMarks'] = new Map();
@@ -352,7 +360,7 @@ export function prepareScoreEngraving(xml: string, expandRests=false, preserveGa
   addScoreSpacingAnchors(document, spacingIndex, anchors);
   if(preserveGaps) separatePassageBeamGaps(anchors.length ? indexMusicXml(document) : spacingIndex, voices);
   const documentInfo = readScoreDocumentInfo(nativeDocument.documentElement!);
-  return { canonical, documentInfo, lyricStops, restRanges, index, beamMarks, crossStaffBeams, ordinaryCueSizeVoices, entryGrid, tuplets:[...brackets.values()].map(group=>group.view), xml: serializeMusicXml(document), voices, renderIndex, rehearsalMarks, fragments, intervals, barlines, leftRepeats, repeatColumns, measureNumbers, measureColumns, timeSignatures, clefVisibility, internalTimeColumns, sliced, separateNumbers, timeline };
+  return { canonical, documentInfo, staffScales: staffScales(spacingIndex.measures), lyricStops, restRanges, index, beamMarks, crossStaffBeams, ordinaryCueSizeVoices, entryGrid, tuplets:[...brackets.values()].map(group=>group.view), xml: serializeMusicXml(document), voices, renderIndex, rehearsalMarks, fragments, intervals, barlines, leftRepeats, repeatColumns, measureNumbers, measureColumns, timeSignatures, clefVisibility, internalTimeColumns, sliced, separateNumbers, timeline };
 }
 
 export function writtenCueClass(source: ScoreEngravingSource, note: Note): boolean {

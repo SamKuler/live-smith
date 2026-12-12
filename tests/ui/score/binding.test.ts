@@ -26,6 +26,21 @@ test('engraving anchors leave canonical measure elements and indexed notes consi
   assert.deepEqual(await exportScoreMidi({ ...document, xml: prepared.xml }), await exportScoreMidi(original));
 });
 
+test('instrument changes keep their setup for re-entry and engrave only actual clef changes', async () => {
+  const note = '<note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice><type>quarter</type></note>';
+  const editor = await createScoreEditor(score(note.repeat(4)));
+  const position = { partId: 'P', staff: 1, measureIndex: 0 };
+  const result = await editor.apply([
+    { type: 'set-instrument-change', position: { ...position, offset: '1' }, presetId: 'clarinet-bb' },
+    { type: 'set-instrument-change', position: { ...position, offset: '2' }, presetId: 'cello' },
+  ], 0);
+  const prepared = prepareScoreEngraving(result.document.xml), engraved = indexMusicXml(parseMusicXml(prepared.xml));
+  const clefs = (index: typeof prepared.index) => index.declarations.flatMap(d => d.kind === 'clef' ? [[d.offset, d.value?.clef]] : []);
+  assert.deepEqual(clefs(prepared.index), [['0', 'treble'], ['1', 'treble'], ['2', 'bass']]);
+  assert.deepEqual(clefs(engraved.view), [['0', 'treble'], ['2', 'bass']]);
+  assert.deepEqual(clefs(prepared.renderIndex), clefs(engraved.view));
+});
+
 test('canonical voices and silent bars survive normalization and materialization on the engraving copy', () => {
   const doc = score('<note id="held"><pitch><step>C</step><octave>4</octave></pitch><duration>16</duration><voice>melody</voice><type>whole</type></note></measure><measure number="2"><forward><duration>16</duration></forward>');
   const prepared = prepareScoreEngraving(doc.xml), native = prepared.canonical.measures[0]!.element.ownerDocument!;

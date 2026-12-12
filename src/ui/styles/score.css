@@ -360,8 +360,8 @@
 .score-file-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-2); }
 
 .score-fingering-reference { display: inline-flex; align-items: center; gap: var(--spacing-1); max-width: 100%; font-size: var(--text-label); }
-.score-workspace-toolbar .icon-button, .score-find-actions .icon-button, .score-fingering-reference .icon-button, .score-tuning-field .icon-button, .score-staff-role-properties .icon-button, .score-shortcut-header .icon-button { flex: 0 0 auto; }
-.score-workspace-toolbar .icon-button svg, .score-find-actions .icon-button svg, .score-fingering-reference .icon-button svg, .score-tuning-field .icon-button svg, .score-staff-role-properties .icon-button svg, .score-shortcut-dialog .icon-button svg, .score-midi-dialog .icon-button svg, .score-lyric-rows .icon-button svg, .score-review-comments .icon-button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.score-workspace-toolbar .icon-button, .score-find-actions .icon-button, .score-fingering-reference .icon-button, .score-tuning-field .icon-button, :is(.score-staff-role-properties, .score-instrument-change-properties) .icon-button, .score-shortcut-header .icon-button { flex: 0 0 auto; }
+.score-workspace-toolbar .icon-button svg, .score-find-actions .icon-button svg, .score-fingering-reference .icon-button svg, .score-tuning-field .icon-button svg, :is(.score-staff-role-properties, .score-instrument-change-properties) .icon-button svg, .score-shortcut-dialog .icon-button svg, .score-midi-dialog .icon-button svg, .score-lyric-rows .icon-button svg, .score-review-comments .icon-button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .score-note-properties.score-review-comments {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -408,7 +408,6 @@
 .score-review-position :is(input, select) { width: 100%; }
 .score-review-actions { flex-wrap: wrap; }
 .score-review-actions .primary { margin-inline-start: auto; }
-.score-export-menu .score-menu-icon { display: flex; align-items: center; gap: var(--spacing-2); }
 .score-property-group { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--spacing-2); min-width: 0; }
 .score-property-group + .score-property-group { margin-inline-start: var(--spacing-2); }
 .score-velocity-actions { flex-wrap: nowrap; align-self: flex-end; }
@@ -453,7 +452,6 @@
 .score-export > button[aria-disabled='true'] { opacity: 0.45; cursor: default; }
 .score-export > button[aria-disabled='true']:hover { background: var(--color-pane-raised); }
 .score-export-menu > [role='separator'] { border-top: 1px solid var(--color-border); margin-block: var(--spacing-1); }
-.score-export-menu > .score-command:not([hidden]) { display: flex; align-items: baseline; justify-content: space-between; gap: var(--spacing-3); }
 .score-export-menu > :is([role='menuitemcheckbox'], [role='menuitemradio']) { position: relative; padding-inline-end: calc(var(--spacing-3) + 1em); }
 .score-export-menu > :is([role='menuitemcheckbox'], [role='menuitemradio'])[aria-checked]:not([aria-checked='false'])::after {
   content: ''; position: absolute; inset-inline-end: var(--spacing-2); top: 50%; width: .65em; border-bottom: 2px solid currentColor;
@@ -462,8 +460,13 @@
   height: .28em; border-inline-start: 2px solid currentColor; transform: translateY(-70%) rotate(-45deg);
 }
 .score-export-menu .score-command-shortcut { color: var(--color-muted); font: inherit; font-size: var(--text-label); white-space: nowrap; }
-.score-export-menu > button[data-score-command='findCommands'] { align-items: center; }
-.score-export-menu > :is(button[data-score-command='findCommands'], .score-menu-icon) > svg {
+.score-export-menu > :is(.score-command, button:has(> svg)):not([hidden]) {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--spacing-2);
+}
+.score-export-menu > button > svg {
   width: 1em;
   height: 1em;
   flex: none;
@@ -471,8 +474,9 @@
   stroke: currentColor;
   stroke-width: 1.7;
   stroke-linecap: round;
+  stroke-linejoin: round;
 }
-.score-export-menu > button[data-score-command='findCommands'] > kbd { margin-inline-start: auto; }
+.score-export-menu > button > kbd { margin-inline-start: auto; }
 .score-command-search {
   position: fixed;
   right: auto;

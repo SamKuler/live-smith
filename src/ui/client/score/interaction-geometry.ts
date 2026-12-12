@@ -5,10 +5,11 @@ import { entryNotePitch, fretForPitch } from '../../../score/note-input-pitch.js
 import type { WrittenPitch, ScoreNoteInput, ScorePosition } from '../../../score/types.js';
 import type { ScoreEngravingSource, ScoreHeadBinding } from './binding.js';
 import type { ScoreEntryControls, ScoreEntryTarget, ScoreTransformDrop, ScoreTransformPreview, ScoreTransformTicket } from './workspace.js';
+import { scaleStaffLayer, staffFrame, staffY } from './staff-engraving.js';
 import { octaveLineOffset } from './octave-context.js';
 
 type Library = typeof import('opensheetmusicdisplay');
-type Row = { svg: SVGSVGElement; measure: VexFlowMeasure; line: StaffLine; partId: string; staff: number; measureIndex: number; left: number; right: number; top: number; bottom: number; entryTop: number; entryBottom: number };
+type Row = { frame: ReturnType<typeof staffFrame>; svg: SVGSVGElement; measure: VexFlowMeasure; line: StaffLine; partId: string; staff: number; measureIndex: number; left: number; right: number; top: number; bottom: number; entryTop: number; entryBottom: number };
 type TimeAnchor = { time: Fraction; x: number };
 type EntryAnchor = TimeAnchor & { voices: Set<string> };
 type EntryPreview = { row: Row; target: ScoreEntryTarget; x: number; y: number; fret?: number };
@@ -49,8 +50,12 @@ export function createScoreInteractionGeometry(renderer: OpenSheetMusicDisplay, 
         const measureIndex = measure.parentSourceMeasure.measureListIndex;
         if (!source.intervals[measureIndex]) continue;
         const box = measure.PositionAndShape, x = box.AbsolutePosition.x;
-        rows.push({ svg, measure, line, partId: measure.ParentStaff.ParentInstrument.IdString, staff: measure.ParentStaff.Id, measureIndex, left: x + box.BorderLeft, right: x + box.BorderRight, top, bottom,
-          entryTop: Math.max(upperLimit, Math.min(top, y - 2.25)), entryBottom: Math.min(lowerLimit, Math.max(bottom, coreBottom + 2.25)),
+        const frame = staffFrame(measure, source.staffScales);
+        const y1 = staffY(frame, y * library.unitInPixels) / library.unitInPixels;
+        const y2 = staffY(frame, coreBottom * library.unitInPixels) / library.unitInPixels;
+        rows.push({ frame, svg, measure, line, partId: measure.ParentStaff.ParentInstrument.IdString, staff: measure.ParentStaff.Id, measureIndex, left: x + box.BorderLeft, right: x + box.BorderRight,
+          top: Math.max(upperLimit, Math.min(top, y1 - .5)), bottom: Math.min(lowerLimit, Math.max(bottom, y2 + .5)),
+          entryTop: Math.max(upperLimit, Math.min(top, y1 - 2.25)), entryBottom: Math.min(lowerLimit, Math.max(bottom, y2 + 2.25)),
         });
       }
     }
@@ -160,12 +165,16 @@ export function createScoreInteractionGeometry(renderer: OpenSheetMusicDisplay, 
     const place = source.timeline.locate(row.partId, time), owner = place.kind === 'measure' ? place.measure : place.before;
     return owner && octaveLineOffset(source.index, { partId: row.partId, staff: row.staff, measureIndex: owner.measureIndex, offset: time.sub(source.timeline.start(owner)).toFraction() });
   }
+  function staffSpaceY(row: Row, y: number) {
+    const { origin, scale } = row.frame, pivot = origin / library.unitInPixels;
+    return pivot + (y - pivot) / scale;
+  }
   function written(row: Row, offset: Fraction, y: number, alter: number): WrittenPitch | undefined {
     const shift = octaveOffset(row, offset);
     if (row.measure.isTabMeasure || shift === undefined) return;
     const clef = activeClef(row, offset);
     if (!isPitchedClef(clef)) return;
-    const k = Math.round(2 * (clef.ReferenceCyPosition - (y - row.line.PositionAndShape.AbsolutePosition.y)));
+    const k = Math.round(2 * (clef.ReferenceCyPosition - (staffSpaceY(row, y) - row.line.PositionAndShape.AbsolutePosition.y)));
     const [letter, carry] = library.Pitch.lineShiftFromNoteEnum(library.NoteEnum.C, k % 7);
     const octave = clef.ClefPitch.Octave + library.Pitch.OctaveXmlDifference + Math.trunc(k / 7) + carry + shift;
     if (octave < 0 || octave > 9) return;
@@ -199,6 +208,7 @@ export function createScoreInteractionGeometry(renderer: OpenSheetMusicDisplay, 
     const row = rowFor(position.partId, position.staff, at, owner.measureIndex); if (!row) return;
     const x = xAt(row, at.sub(source.intervals[row.measureIndex]!.start)); if (x === undefined) return;
     caret = document.createElementNS(svgNamespace, 'g'); caret.classList.add('score-entry-cursor'); caret.setAttribute('aria-hidden', 'true'); caret.setAttribute('pointer-events', 'none');
+    scaleStaffLayer(caret, row.frame);
     caret.dataset.partId = position.partId; caret.dataset.staff = String(position.staff); caret.dataset.measure = String(position.measureIndex); caret.dataset.offset = position.offset; caret.dataset.voice = position.voice;
     const line = document.createElementNS(svgNamespace, 'line');
     line.setAttribute('x1', String(x * library.unitInPixels - 7)); line.setAttribute('x2', String(x * library.unitInPixels - 7));
@@ -215,6 +225,7 @@ export function createScoreInteractionGeometry(renderer: OpenSheetMusicDisplay, 
       const marker = document.createElementNS(layer.namespaceURI, y === undefined ? 'line' : 'ellipse');
       if (y === undefined) { marker.setAttribute('x1', String(x * library.unitInPixels)); marker.setAttribute('x2', String(x * library.unitInPixels)); marker.setAttribute('y1', String(row.line.PositionAndShape.AbsolutePosition.y * library.unitInPixels)); marker.setAttribute('y2', String((row.line.PositionAndShape.AbsolutePosition.y + row.line.StaffHeight) * library.unitInPixels)); }
       else { marker.setAttribute('cx', String(x * library.unitInPixels)); marker.setAttribute('cy', String(y * library.unitInPixels)); marker.setAttribute('rx', '6'); marker.setAttribute('ry', '4'); }
+      scaleStaffLayer(layer, row.frame, x * library.unitInPixels);
       layer.append(marker); row.svg.append(layer); layers.push(layer);
     }
     const target = preview.notes.find(note => note.position === preview.target) ?? preview.notes.find(note => note.sourceNoteId === activeAnchor);
@@ -228,6 +239,7 @@ export function createScoreInteractionGeometry(renderer: OpenSheetMusicDisplay, 
       const line = document.createElementNS(grid.namespaceURI, 'line'); line.setAttribute('x1', String(x * library.unitInPixels)); line.setAttribute('x2', String(x * library.unitInPixels)); line.setAttribute('y1', String(row.line.PositionAndShape.AbsolutePosition.y * library.unitInPixels)); line.setAttribute('y2', String((row.line.PositionAndShape.AbsolutePosition.y + row.line.StaffHeight) * library.unitInPixels));
       if (interval.start.add(offset).equals(at)) line.classList.add('score-transform-target'); grid.append(line);
     }
+    scaleStaffLayer(grid, row.frame);
     row.svg.append(grid); layers.push(grid);
   }
 
@@ -264,7 +276,7 @@ export function createScoreInteractionGeometry(renderer: OpenSheetMusicDisplay, 
       }
       if (row.measure.isTabMeasure) {
         const spacing = (stave.getYForLine(1) - stave.getYForLine(0)) / library.unitInPixels;
-        const string = Math.round((p.y - top) / spacing) + 1;
+        const string = Math.round((staffSpaceY(row, p.y) - top) / spacing) + 1;
         if (string < 1 || string > lines) continue;
         if (controls.input.kind === 'rest') return { row, target: { ...position, kind: 'rest' }, x: best.x, y: middle };
         const open = context.tuning?.[string - 1];
@@ -301,6 +313,7 @@ export function createScoreInteractionGeometry(renderer: OpenSheetMusicDisplay, 
     const x = preview.x * library.unitInPixels, y = preview.y * library.unitInPixels;
     const layer = document.createElementNS(svgNamespace, 'g');
     layer.classList.add('score-entry-preview');
+    scaleStaffLayer(layer, row.frame, x);
     layer.setAttribute('aria-hidden', 'true');
     layer.setAttribute('pointer-events', 'none');
     layer.setAttribute('fill', 'var(--color-accent)');
@@ -373,7 +386,7 @@ export function createScoreInteractionGeometry(renderer: OpenSheetMusicDisplay, 
       const left=from.compare(start)>0?from:start,right=to.compare(stop)<0?to:stop;
       if(left.compare(right)>=0)return [];
       const x1=xAt(row,left.sub(start)),x2=xAt(row,right.sub(start));
-      return x1===undefined||x2===undefined?[]:[{svg:row.svg,x1:x1*library.unitInPixels,x2:x2*library.unitInPixels,y:row.measure.getVFStave().getYForLine(0)-12}];
+      return x1===undefined||x2===undefined?[]:[{svg:row.svg,x1:x1*library.unitInPixels,x2:x2*library.unitInPixels,y:staffY(row.frame,row.measure.getVFStave().getYForLine(0))-12}];
     });
   }
   function reviewLocation(marker:import('../../../score/types.js').ReviewMarker) {
@@ -388,7 +401,7 @@ export function createScoreInteractionGeometry(renderer: OpenSheetMusicDisplay, 
       if(pos)return {svg:row.svg,x:pos.x*library.unitInPixels,y:pos.y*library.unitInPixels-13};
     }
     const x=xAt(row,at.sub(source.intervals[row.measureIndex]!.start));
-    if(x!==undefined)return {svg:row.svg,x:x*library.unitInPixels,y:row.measure.getVFStave().getYForLine(0)-12};
+    if(x!==undefined)return {svg:row.svg,x:x*library.unitInPixels,y:staffY(row.frame,row.measure.getVFStave().getYForLine(0))-12};
   }
   let activeSnap = '1', activeAnchor = '';
   return {

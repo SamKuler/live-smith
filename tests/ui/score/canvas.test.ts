@@ -1584,6 +1584,33 @@ function entryFixture(t: test.TestContext) {
   };
 }
 
+test('a mid-measure ossia changes the paper pitch grid and preserves the original beat and note identity', async t => {
+  const h = entryFixture(t);
+  const editor = await createScoreEditor(score(note('a', 'E') + note('b', 'E') + note('c', 'E') + note('d', 'E')));
+  const position = { partId: 'P1', staff: 1, measureIndex: 0, offset: '1' };
+  const { document } = await editor.apply([
+    { type: 'set-staff-role', position, role: 'ossia', size: 50 },
+    { type: 'set-staff-role', position: { ...position, offset: '3' }, role: 'regular' },
+  ], 0);
+  await h.update(document);
+  assert.equal(h.canvas.unresolvedNotes().length, 0);
+  const columns = h.engine().GraphicSheet.MeasureList;
+  assert.equal(columns.length, 3);
+  for (const [id, offset, column, height] of [['a','0',0,40], ['b','1',1,20], ['c','2',1,20], ['d','3',2,40]] as const) {
+    const measure = columns[column]![0]! as VexFlowMeasure;
+    const head = h.head(id), note = h.notes().find(note => note.getSVGGElement()?.contains(head))!;
+    const x = note.PositionAndShape.AbsolutePosition.x * 10;
+    const y = measure.getVFStave().getYForLine(0) + height;
+    h.fire('pointermove', head, x, y);
+    assert.ok(h.preview()?.querySelector('ellipse'));
+    h.fire('click', head, x, y);
+    assert.deepEqual(h.hits.at(-1), { ...position, offset, kind: 'pitched', pitch: { step: 'E', octave: 4 } });
+  }
+  h.setActive(false);
+  h.click('b');
+  assert.deepEqual(h.selections, [{ noteId: 'b', additive: false, range: false }]);
+});
+
 test('percussion paper clicks commit the chosen drum at the clicked beat and resolve its entered head', async t => {
   const h = entryFixture(t);
   const doc = createScoreDocument({title:'Kit',parts:[{id:'D',presetId:'drum-kit'}],measures:1,meter:{beats:4,beatType:4}});

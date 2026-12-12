@@ -69,7 +69,7 @@ test('staff playback reflects an imported role and uses the edit history to appl
   h.open(); await h.view.whenIdle();
   assert.equal(h.select().value, 'cue');
   assert.equal(h.select().selectedOptions[0]!.disabled, true);
-  assert.deepEqual([...h.select().options].filter(option => !option.disabled).map(option => option.value), ['regular', 'alternate']);
+  assert.deepEqual([...h.select().options].filter(option => !option.disabled).map(option => option.value), ['regular', 'alternate', 'ossia']);
   assert.equal(h.document.activeElement, h.select());
   assert.equal(h.button('Apply').disabled, true);
 
@@ -94,6 +94,42 @@ test('staff playback reflects an imported role and uses the edit history to appl
   h.button('应用').click(); await h.view.whenIdle();
   const inherited = h.editor.staffRoleAt(staffRolePosition);
   assert.deepEqual([inherited.role, inherited.declaredHere], ['cue', false]);
+});
+
+test('the first staff can become an ossia and change size locally at an inherited beat', async t => {
+  const h = await workspace(t, importScoreDocument(staffRoleXml.replace('<duration>4</duration>', '<duration>2</duration>')
+    .replace('<type>half</type><staff>1</staff></note>', '<type>quarter</type><staff>1</staff></note>' +
+      '<note id="answer"><pitch><step>D</step><octave>4</octave></pitch><duration>2</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>')));
+  const size = () => h.form()!.querySelector<HTMLInputElement>('[name=staff-role-size]')!;
+  function change(value: string) {
+    size().value = value;
+    size().dispatchEvent(new h.dom.window.Event('input', { bubbles: true }));
+  }
+  await h.clickNote('upper');
+  h.open(); await h.view.whenIdle();
+  assert.equal(size().disabled, true);
+  h.choose('ossia');
+  assert.equal(size().value, '75');
+  assert.equal(size().disabled, false);
+  for (const invalid of ['', '49', '81.2', '101']) {
+    change(invalid);
+    assert.equal(h.button('Apply').disabled, true);
+  }
+  change('68');
+  h.button('Apply').click(); await h.view.whenIdle();
+  const position = { ...staffRolePosition, staff: 1, offset: '0' };
+  assert.equal(h.editor.staffRoleAt(position).size, 68);
+  await h.clickNote('answer');
+  h.open(); await h.view.whenIdle();
+  assert.equal(size().value, '68');
+  assert.equal(h.button('Apply').disabled, true);
+  change('83');
+  h.button('Apply').click(); await h.view.whenIdle();
+  assert.deepEqual(h.edits[1], [[{ type: 'set-staff-role', position: { ...position, offset: '1' }, role: 'ossia', size: 83 }], 1, { pitchView: 'written' }]);
+  assert.equal(h.editor.staffRoleAt(position).size, 68);
+  assert.equal(h.editor.staffRoleAt({ ...position, offset: '1' }).size, 83);
+  await h.history('Undo');
+  assert.equal(h.editor.staffRoleAt({ ...position, offset: '1' }).size, 68);
 });
 
 test('project inspection opens the exact original staff and edits all of its occurrences', async t => {
