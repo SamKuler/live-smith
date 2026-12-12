@@ -3,6 +3,7 @@ import type { ReviewAnchor,ReviewCommentView } from '../../../score/types.js';
 import type { ScoreArtifactSummary } from '../../../storage/score-artifacts.js';
 import type { ReviewDiffComment } from '../../../score/review-version-diff.js';
 import { isScorePitchView, isReviewResolution, type ScoreDocumentView } from '../../../score/types.js';
+import { isScoreFrontMatter } from '../../../score/layouts.js';
 import { MAX_SCORE_XML_CHARACTERS } from '../../../score/xml.js';
 
 const object = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -29,7 +30,8 @@ export function isReviewComment(v:unknown):v is ReviewDiffComment{
 export function isScoreDocumentView(value: unknown): value is ScoreDocumentView {
   if (!object(value)) return false;
   const hasPitchView = Object.hasOwn(value, 'pitchView');
-  return Object.keys(value).every(k=>['format','version','revision','xml','pitchView','reviewCommentViews'].includes(k)) && (value.reviewCommentViews===undefined||Array.isArray(value.reviewCommentViews)&&value.reviewCommentViews.every(isReviewCommentView)) && (!hasPitchView || isScorePitchView(value.pitchView)) &&
+  if (Object.hasOwn(value, 'frontMatter') && !isScoreFrontMatter(value.frontMatter)) return false;
+  return Object.keys(value).every(k=>['format','version','revision','xml','pitchView','reviewCommentViews','frontMatter'].includes(k)) && (value.reviewCommentViews===undefined||Array.isArray(value.reviewCommentViews)&&value.reviewCommentViews.every(isReviewCommentView)) && (!hasPitchView || isScorePitchView(value.pitchView)) &&
     value.format === 'musicxml' && value.version === 1 &&
     integer(value.revision) && text(value.xml, MAX_SCORE_XML_CHARACTERS) && value.xml.length > 0;
 }

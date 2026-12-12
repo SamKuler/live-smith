@@ -128,7 +128,8 @@ test('a saved staff selection reopens from SQLite and preserves the imported fil
   const document=importScoreDocument(bytes.toString('utf8')), id='piano-draft';
   await createScoreDraft(h.directory,h.session.id,{id,document,original:{name:'piano.musicxml',mediaType:'application/xml',bytes},projectKey:'set'});
   const editor=await createScoreEditor(document);
-  const layout={id:'bass',name:'Bass',partSelections:[{partId:'P1',staves:[{staff:2,voices:['2']}]}]};
+  const layout={id:'bass',name:'Bass',frontMatter:{cover:true as const,blankPages:2},
+    partSelections:[{partId:'P1',staves:[{staff:2,voices:['2']}]}]};
   const saved=(await editor.apply([{type:'set-layout',layout}],0)).document;
   await saveScoreDraft(h.directory,h.session.id,id,{expectedRevision:0,document:saved});
   const version=await saveScoreArtifact(h.directory,h.session.id,{document:saved,label:'Bass',source:{kind:'editor'}});

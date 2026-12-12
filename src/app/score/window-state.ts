@@ -197,7 +197,7 @@ export async function createScoreWindowState(options: {
   id ??= createStorageId('score');
   let summary: ScoreDraftSummary = initial?.summary ?? provisionalSummary(id);
   let importNotice:{draftId:string;message:UiMessage}|undefined;
-  let opening: { draftId: string; pitchView: ScorePitchView } | undefined;
+  let opening: { draftId: string; pitchView: ScorePitchView; layoutId?: string } | undefined;
   let savedRevision = initial?.document.revision;
   let pendingCreation: Pick<CreateScoreDraftInput, 'document' | 'original'> | undefined = initial ? undefined : { document: editor.snapshot() };
   let unconfirmedNewScore: { id: string; previousDraftId: string; input: NewScoreOptions; ready: typeof editor } | undefined;
@@ -236,7 +236,11 @@ export async function createScoreWindowState(options: {
   function snapshot(sourceId?: string, pitchView?: ScorePitchView, layoutId?: string): ScoreWindowSnapshot {
     const workspace = scoreWorkspaceState(editor, sourceId, pitchView, layoutId);
     if(importNotice?.draftId===summary.id) workspace.document.diagnostics=[...workspace.document.diagnostics??[],importNotice.message];
-    if (opening?.draftId === summary.id) workspace.openingPitchView = opening.pitchView;
+    if (opening?.draftId === summary.id) {
+      workspace.openingPitchView = opening.pitchView;
+      const id = opening.layoutId;
+      if (id && workspace.layouts?.some(item => item.layout.id === id)) workspace.openingLayoutId = id;
+    }
     return { sequence, sessionId, draft: { ...draftView(summary), ...(summary.originalManifest ? { originals: files } : {}), revision: workspace.document.revision }, drafts: drafts.map(draftView), workspace,
       saveState: isSaved() ? 'saved' : 'unsaved', uiLanguage: language, shortcutPreferences, ...(live ? { live: live.view() } : {}) };
   }
@@ -364,12 +368,12 @@ export async function createScoreWindowState(options: {
     remember(receipt);
     await live?.attach(receipt.id, undefined);
   }
-  async function replace(document: ScoreOwnerDocument, original?: CreateScoreDraftInput['original'], work = editorWork(), openingPitchView?: ScorePitchView) {
+  async function replace(document: ScoreOwnerDocument, original?: CreateScoreDraftInput['original'], work = editorWork(), openingPitchView?: ScorePitchView, openingLayoutId?: string) {
     const ready = await createScoreOwnerEditor(document, work);
     work.assertCurrent?.(); throwIfAborted(work.signal);
     live?.stop();
     editor = ready; summary = provisionalSummary(createStorageId('score')); savedRevision = undefined; pendingSave = undefined; unsavedGesture = undefined;
-    opening = openingPitchView === undefined ? undefined : { draftId: summary.id, pitchView: openingPitchView };
+    opening = openingPitchView === undefined ? undefined : { draftId: summary.id, pitchView: openingPitchView, ...(openingLayoutId && {layoutId:openingLayoutId}) };
     pendingCreation = { document: editor.snapshot(), ...(original ? { original } : {}) };
     await save();
     await live?.attach(summary.id, undefined);
@@ -1040,13 +1044,13 @@ export async function createScoreWindowState(options: {
         await save(appendTo);
         const work = editorWork(assertConnection); work.assertCurrent?.();
         const extension = extname(name).toLowerCase(), midi = extension === '.mid' || extension === '.midi';
-        const imported: { document: ScoreOwnerDocument; openingPitchView?: ScorePitchView;warnings?:string[] } = midi
+        const imported: { document: ScoreOwnerDocument; openingPitchView?: ScorePitchView; openingLayoutId?: string; warnings?:string[] } = midi
           ? await importMidiScore(bytes, { title: basename(name, extension), signal: preparation.signal })
           : importPortableScoreWithView(importScoreFile(bytes, name));
         const { document, openingPitchView } = imported;
         const file = { name, bytes, mediaType: midi ? 'audio/midi' : extension === '.mxl' ? 'application/vnd.recordare.musicxml' : 'application/vnd.recordare.musicxml+xml' };
         function importedNotice() {importNotice=imported.warnings?.length?{draftId:summary.id,message:uiMessage(imported.warnings[0]!)}:undefined;}
-        if (!appendTo) { await replace(document, file, work, openingPitchView); importedNotice();return; }
+        if (!appendTo) { await replace(document, file, work, openingPitchView, imported.openingLayoutId); importedNotice();return; }
         if (document.version === 3) throw new ScoreError('invalid-edit', 'Open this score project with Import score.');
         const fileId = materialIdentity([summary.id, String(appendTo.expectedRevision), name, createHash('sha256').update(bytes).digest('hex')]);
         await live?.drain();

@@ -2,7 +2,7 @@ import Fraction from "fraction.js";
 import type { ScoreLayoutDiffValue, ScoreNotationDiffNativeAddress, ScoreNotationDiffRow } from "../../../score/notation-version-diff.js";
 import { isScoreDiffTarget } from "../../../score/version-diff-target.js";
 import { DYNAMIC_SYMBOLS } from "../../../score/annotation-types.js";
-import { NOTE_VALUES, type ScorePosition } from "../../../score/types.js";
+import { MAX_SCORE_BLANK_PAGES, NOTE_VALUES, type ScorePosition } from "../../../score/types.js";
 import { hasOnlyWireKeys, includes, isFiniteNumber, isSafeInteger, isWireRecord, isWireStorageId, isWireUiMessage } from "./primitives.js";
 
 const natural = (value: unknown): value is number => isSafeInteger(value) && value >= 0;
@@ -87,7 +87,9 @@ function isLayoutValue(field: keyof ScoreLayoutDiffValue, value: unknown) {
         natural(row.staff) && row.staff > 0 && (row.voices === undefined || Array.isArray(row.voices) &&
           row.voices.length > 0 && row.voices.every(address))));
     case "page":
+    case "cover":
     case "multi-measure-rests": return typeof value === "boolean";
+    case "blankPages": return natural(value) && value <= MAX_SCORE_BLANK_PAGES;
     case "paper": return value === null || includes(["a4", "a3", "letter", "legal"], value);
     case "orientation": return value === null || includes(["portrait", "landscape"], value);
     case "staffSize": return value === null || positive(value);
@@ -143,7 +145,7 @@ export function isScoreNotationDiffRow(value: unknown): value is ScoreNotationDi
         isWireRecord(value.before) && isWireRecord(value.after) && value.before.id === value.after.id);
     case "layout": {
       if (!includes(["layout", "name", "member-mode", "member", "part-selection", "page", "paper", "orientation", "top", "right", "bottom", "left", "staffSize",
-        "systemDistance", "break-mode", "break", "multi-measure-rests", "rest-split", "hidden-word"] as const, value.field) ||
+        "systemDistance", "cover", "blankPages", "break-mode", "break", "multi-measure-rests", "rest-split", "hidden-word"] as const, value.field) ||
         modified === (value.field === "layout") || !hasOnlyWireKeys(value, [...keys, "field"])) return false;
       const { field } = value;
       const hidden = (side: Record<string, unknown>) => isWireRecord(side.value) && side.value.hidden === true;

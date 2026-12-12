@@ -1471,3 +1471,47 @@ for(const library of [false,true])for(const language of ['en','zh-CN'] as const)
     assert.equal(s.libraryRequests.some(r=>r.action==='use'),false);assert.deepEqual(s.scoreCommands(),[]);assert.deepEqual(h.errors,[]);
   }finally{h.close();}
 });
+
+test('a full score cover change opens the actual pages on each side of a saved version comparison', async t => {
+  const desk = {id:'desk',name:'Full score'};
+  const before = { ...importScoreDocument(annotatedScore), layouts:[desk] };
+  const after = { ...before, revision: 1, layouts: [
+    {id:'full-score',name:'Full score',frontMatter:{cover:true as const,blankPages:1}},
+    {...desk,frontMatter:{cover:true as const}},
+  ] };
+  const s = await setup(), { h } = s, read = await installNotationDifferences(t, s, { before, after });
+  try {
+    s.open();
+    const canvas = await waitForPreview(h);
+    h.click('.artifact-diff > summary'); h.select(notationScope, notationScopeValue);
+    await waitForCondition(() => !!notationRow(h, /Cover page/u), 'Expected the full-score cover change');
+    const matches = [...h.document.querySelectorAll(notationSelector)].filter(row => row.textContent?.includes('Cover page'));
+    assert.equal(matches.length, 2);
+    const headings = matches.map(row => row.querySelector('strong')!.textContent);
+    assert.notEqual(headings[0], headings[1]);
+    const buttons = matches[0]!.querySelectorAll('button');
+    let musicPageCount = 0;
+    for (const [i, side] of ['before','after'].entries()) {
+      buttons[i]!.click();
+      await waitForCondition(() => read.locations.length === i+1, 'Expected a full-score read');
+      const location = read.locations[i]!;
+      assert.deepEqual([location.request.side,location.request.target], [side,{kind:'layout',layoutId:'full-score'}]);
+      location.finish();
+      await waitForCondition(() => canvas.classList.contains('score-page-view') &&
+        canvas.parentElement!.style.visibility === '' && !!canvas.querySelector('[data-note-id]'),
+      'Expected the saved pages to finish engraving');
+      const pages = canvas.querySelectorAll(':scope > div > svg');
+      if (!i) musicPageCount = pages.length;
+      assert.equal(pages.length, musicPageCount + 2 * i);
+      assert.ok(pages[2 * i]!.querySelector('[data-note-id]'));
+      if (i) {
+        assert.ok(pages[0]!.querySelector('text'));
+        assert.equal(pages[1]!.children.length, 0);
+      }
+      s.click('Return to score preview');
+      await waitForPreview(h);
+    }
+    assert.deepEqual(s.scoreCommands(), []);
+    assert.deepEqual(h.errors, []);
+  } finally { read.locations.forEach(location => location.finish()); h.close(); }
+});

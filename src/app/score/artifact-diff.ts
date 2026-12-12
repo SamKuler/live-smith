@@ -117,11 +117,11 @@ export async function readScoreArtifactDiff(input: ArtifactReadInput): Promise<S
 }
 
 function previewDocument(view: ScoreDocumentView): ScoreDocumentView {
-  const { format, version, revision, xml, pitchView } = view;
-  return { format, version, revision, xml, ...(pitchView === undefined ? {} : { pitchView }) };
+  const { format, version, revision, xml, pitchView, frontMatter } = view;
+  return { format, version, revision, xml, ...(pitchView === undefined ? {} : { pitchView }), ...(frontMatter && { frontMatter }) };
 }
 
-function notationLocation(owner: ScoreOwnerDocument, target: ScoreNotationDiffTarget) {
+function notationLocation(owner: ScoreOwnerDocument, target: ScoreNotationDiffTarget, other: ScoreOwnerDocument) {
   if (target.kind === 'annotation') {
     const position = readNativeScoreDiffAnnotation(owner, target);
     if (position) return { document: previewDocument(scoreOwnerView(owner, target.sourceId)), position };
@@ -143,8 +143,8 @@ function notationLocation(owner: ScoreOwnerDocument, target: ScoreNotationDiffTa
     const measure = index.measures.find(measure => measure.partId === partId && measure.measureIndex === measureIndex)!;
     return { document, position: comparisonCanvasPosition(measure, mark.position) };
   }
-  if (target.layoutId === FULL_SCORE_LAYOUT_ID) return;
-  if (!owner.layouts?.some(layout => layout.id === target.layoutId)) return;
+  if (!owner.layouts?.some(layout => layout.id === target.layoutId) &&
+      (target.layoutId !== FULL_SCORE_LAYOUT_ID || target.boundary || !other.layouts?.some(layout => layout.id === FULL_SCORE_LAYOUT_ID))) return;
   const { project, view } = scoreLayoutContext(owner, target.layoutId);
   const document = previewDocument(view);
   const { boundary } = target;
@@ -182,7 +182,7 @@ export async function readScoreArtifactDiffLocation(input: LocationReadInput): P
     return { ...pair, side, target, comment, document };
   }
   if (input.target) {
-    const result = notationLocation(owner, input.target);
+    const result = notationLocation(owner, input.target, side === 'before' ? after : before);
     throwIfAborted(signal);
     if (!result) throw new Error('This location is unavailable in the selected score version.');
     return { ...pair, side, target: input.target, ...result };

@@ -575,7 +575,7 @@
 .score-transform-grid .score-transform-target { stroke-opacity: .9; stroke-width: 2; }
 .score-transform-status { position: sticky; bottom: 0; display: block; width: fit-content; max-width: 100%; padding: var(--spacing-2); background: var(--color-canvas); color: var(--color-text); font-size: var(--text-label); overflow-wrap: anywhere; }
 
-.score-canvas-scroll[data-score-entry='true'] svg,
+.score-canvas-scroll[data-score-entry='true'] svg[role='group'],
 .score-canvas-scroll[data-score-entry='true'] :is([data-note-id], .score-note-hit-area) { cursor: crosshair; }
 .score-canvas [data-clef-part-id] { cursor: pointer; }
 .score-canvas [data-clef-part-id]:focus-visible { outline: 1px solid var(--color-focus); outline-offset: 3px; }

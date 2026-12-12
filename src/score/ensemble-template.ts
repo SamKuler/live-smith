@@ -241,6 +241,7 @@ function templateLayouts(layouts: readonly ScoreLayout<unknown>[], aliases: Read
     });
     return {id: layout.id === FULL_SCORE_LAYOUT_ID ? layout.id : fresh('layout'), name: layout.name,
       ...(partIds ? {partIds} : {}), ...(layout.page ? {page: layout.page} : {}),
+      ...(layout.frontMatter && {frontMatter:{...layout.frontMatter}}),
       ...(layout.multiMeasureRests ? {multiMeasureRests:{splitBefore:[]}} : {}),
     };
   });

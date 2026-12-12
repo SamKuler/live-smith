@@ -5,7 +5,7 @@ import Fraction from 'fraction.js';
 import { layoutTargetKey } from './layout-position.js';
 import { yieldToHost } from '../runtime/host.js';
 import { indexMusicXml } from './index.js';
-import { FULL_SCORE_LAYOUT_ID } from './layouts.js';
+import { FULL_SCORE_LAYOUT_ID, namedScoreLayout } from './layouts.js';
 import { layoutWordLookup, wordKey } from './layout-words.js';
 import type { ScoreLayoutDiffPosition, ScoreLayoutDiffMeasure, ScoreLayoutDiffPart, ScoreLayoutDiffSide, ScoreLayoutDiffValue, ScoreNotationDiffRow } from './notation-version-diff.js';
 import { projectNotation } from './project-notation.js';
@@ -165,8 +165,17 @@ export async function compareScoreLayouts(
     return counts;
   };
   const oldNames = names(old), nextNames = names(next);
+  const pairs = await pairAddresses(old, next, layout => layout.id, signal);
+  const priorFull = before.layouts?.find(layout => layout.id === FULL_SCORE_LAYOUT_ID);
+  const currentFull = after.layouts?.find(layout => layout.id === FULL_SCORE_LAYOUT_ID);
+  if (priorFull || currentFull) {
+    // The built-in layout has a fixed label and exists before its first saved setting.
+    const implicit: StoredScoreLayout = namedScoreLayout(undefined);
+    const full = (layout = implicit) => ({ ...layout, name: implicit.name });
+    pairs.unshift({ before: full(priorFull), after: full(currentFull) });
+  }
   const indexed = (layout: StoredScoreLayout) => !!(layout.partIds?.length || layout.partSelections?.length || layout.breaks?.length || layout.multiMeasureRests?.splitBefore.length);
-  const needScoreIndex = old.some(layout => nextOrder.has(layout.id) && indexed(layout)) || next.some(layout => oldOrder.has(layout.id) && indexed(layout));
+  const needScoreIndex = pairs.some(pair => pair.before && pair.after && (indexed(pair.before) || indexed(pair.after)));
   await yieldToHost(signal);
   const aScore = needScoreIndex ? layoutScoreIndex(before, beforeSources) : undefined;
   await yieldToHost(signal);
@@ -177,7 +186,7 @@ export async function compareScoreLayouts(
     .some(pair => pair.before?.index === 0 && pair.after?.index === 0);
   const aWord = layoutWordReader(beforeSources), bWord = layoutWordReader(afterSources);
   const pairedBefore = new Map([...wordPairs].map(([oldKey, newKey]) => [newKey, oldKey]));
-  for (const [layoutIndex, pair] of (await pairAddresses(old, next, layout => layout.id, signal)).entries()) {
+  for (const [layoutIndex, pair] of pairs.entries()) {
     await yieldToHost(signal);
     const a = pair.before, b = pair.after;
     let fieldIndex = 0;
@@ -186,7 +195,8 @@ export async function compareScoreLayouts(
     }
     function side(layout: StoredScoreLayout, baseline: boolean, boundary?: Boundary): ScoreLayoutDiffSide {
       return { target: { kind: 'layout', layoutId: layout.id, ...(boundary ? { boundary } : {}) },
-        layoutIndex: (baseline ? oldOrder : nextOrder).get(layout.id)!, name: layout.name, repeatedName: (baseline ? oldNames : nextNames).get(layout.name)! > 1 };
+        layoutIndex: layout.id === FULL_SCORE_LAYOUT_ID ? 0 : (baseline ? oldOrder : nextOrder).get(layout.id)!, name: layout.name,
+        repeatedName: layout.id !== FULL_SCORE_LAYOUT_ID && (baseline ? oldNames : nextNames).get(layout.name)! > 1 };
     }
     if (!a || !b) {
       if (a) emit('removed', () => ({ category: 'layout', field: 'layout', kind: 'removed', before: { ...side(a, true), value: null } }));
@@ -238,6 +248,10 @@ export async function compareScoreLayouts(
       const oldValue = pageField(a.page, field), newValue = pageField(b.page, field);
       if (oldValue !== newValue) modify(field, () => oldValue, () => newValue);
     }
+    if (a.frontMatter?.cover !== b.frontMatter?.cover)
+      modify('cover', () => !!a.frontMatter?.cover, () => !!b.frontMatter?.cover);
+    if (a.frontMatter?.blankPages !== b.frontMatter?.blankPages)
+      modify('blankPages', () => a.frontMatter?.blankPages ?? 0, () => b.frontMatter?.blankPages ?? 0);
     if (breakMode(a) !== breakMode(b)) modify('break-mode', () => breakMode(a), () => breakMode(b));
     const boundaryAlignment = {
       sharedAddressDomain,

@@ -133,7 +133,7 @@ export function createSavedScorePreview(document: ScoreDocumentView, title: stri
         if (format === 'mxl' || range) file = { name: scoreFileName(range ? excerptFileTitle(name,range) : name, format), format,
           bytes: format === 'mxl' ? compressMusicXml(file.bytes) : file.bytes };
       } else file = await createMusicXmlScoreFile(range ? measureExcerptXml(current.xml,range) : current.xml,
-        format, range ? excerptFileTitle(name,range) : name, controller.signal);
+        format, range ? excerptFileTitle(name,range) : name, controller.signal, undefined, range ? undefined : current.frontMatter);
       if (!disposed && !controller.signal.aborted) await saveScoreFile(file);
     } catch (reason) { if (!disposed && !controller.signal.aborted) error(reason); }
     finally { if (exporting === controller) exporting = undefined; if (!disposed) menu.update(Boolean(exporting)); }
@@ -206,7 +206,10 @@ export function createSavedScorePreview(document: ScoreDocumentView, title: stri
     const scope = target?.kind === 'annotation' ? ['native', target.sourceId] : target?.kind === 'project-tempo' ? ['project'] :
       layout === undefined ? ['native', note?.sourceId] : ['layout', layout];
     try {
-      await canvas.update(location.document, note ? [note.noteId] : [], { viewId: JSON.stringify([artifactId, ...scope]), pageView: layout !== undefined });
+      await canvas.update(location.document, note ? [note.noteId] : [], {
+        viewId: JSON.stringify([artifactId, ...scope]), pageView: layout !== undefined,
+        ...(location.document.frontMatter && { frontMatter: location.document.frontMatter }),
+      });
       if (!nav.current() || ticket !== generation) return;
       if (position) await canvas.unfoldPosition!(position);
       if (!nav.current() || ticket !== generation) return;

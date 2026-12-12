@@ -4,7 +4,7 @@ import { Decimal } from 'decimal.js';
 import { Validator, type Schema } from '@cfworker/json-schema';
 import type { Element } from '@xmldom/xmldom';
 import { cloneJsonValue } from '../model/json-clone.js';
-import { ScoreError, type ScoreLayout, type ScoreLayoutEdit, type ScoreLayoutPartSelection, type ScoreLayoutBreak, type ScoreLayoutInput, type ScoreLayoutMeasureRef, type ScoreLayoutRead, type ScoreLayoutRowPosition, type ScoreLayoutTarget, type StoredScoreLayout, type ScorePageSettings } from './types.js';
+import { MAX_SCORE_BLANK_PAGES, ScoreError, type ScoreFrontMatter, type ScoreLayout, type ScoreLayoutEdit, type ScoreLayoutPartSelection, type ScoreLayoutBreak, type ScoreLayoutInput, type ScoreLayoutMeasureRef, type ScoreLayoutRead, type ScoreLayoutRowPosition, type ScoreLayoutTarget, type StoredScoreLayout, type ScorePageSettings } from './types.js';
 import { wordKey, type layoutWordLookup } from './layout-words.js';
 import { childElements } from './xml.js';
 
@@ -44,6 +44,14 @@ export function validateScorePageGeometry(page:ScorePageGeometry) {
 const nonnegative:Schema = { type:'number', minimum:0 };
 const fields = (properties:Record<string,Schema>, required=Object.keys(properties)):Schema =>
   ({type:'object',additionalProperties:false,required,properties});
+const frontMatterSchema: Schema = {
+  ...fields({cover:{const:true},blankPages:{type:'integer',minimum:1,maximum:MAX_SCORE_BLANK_PAGES}},[]),
+  minProperties:1,
+};
+const frontMatterValidator = new Validator(frontMatterSchema);
+export function isScoreFrontMatter(value:unknown):value is ScoreFrontMatter {
+  return frontMatterValidator.validate(value).valid;
+}
 const partId:Schema = {type:'string',minLength:1};
 const measureRef = {partId,measureIndex:{type:'integer',minimum:0} as Schema};
 const positive:Schema={type:'integer',minimum:1,maximum:Number.MAX_SAFE_INTEGER};
@@ -66,6 +74,7 @@ function layoutSchema(stored:boolean):Schema {
     staves:{type:'array',minItems:1,uniqueItems:true,items:fields({staff:positive,
       voices:{type:'array',minItems:1,uniqueItems:true,items:{type:'string',minLength:1}}},['staff'])}})},
   hiddenWords:{type:'array',uniqueItems:true,items:fields({sourceId:partId,annotationId:partId},['annotationId'])},
+  frontMatter:frontMatterSchema,
   page:fields({paper:{enum:Object.keys(paperSizes)},orientation:{enum:['portrait','landscape']},
     margins:fields({top:nonnegative,right:nonnegative,bottom:nonnegative,left:nonnegative}),
     staffSize:{type:'number',exclusiveMinimum:0},systemDistance:nonnegative}),

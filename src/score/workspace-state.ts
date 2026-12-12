@@ -8,6 +8,8 @@ export interface ScoreWorkspaceState {
   document: ScoreDocumentView;
   /** The pitch representation declared by a file when first opened in this draft. */
   openingPitchView?: ScorePitchView;
+  /** Select the exported part's own layout on initial import. */
+  openingLayoutId?: string;
   /** Author settings for set-layout and their display positions at this revision. */
   layouts?: ScoreLayoutRead[];
   layoutPartChoices?: import('./types.js').ScoreLayoutPartChoice[];

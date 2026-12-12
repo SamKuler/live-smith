@@ -103,7 +103,7 @@ function writePage(root:Element,page:ScorePageSettings) {
 /** Keep the host's canonical IDs when projecting a whole-score view in the browser. */
 export function projectScoreLayout(view:ScoreDocumentView, layouts:readonly ScoreLayout[]|undefined, layoutId?:string,restBaseline?:RestStyleBaseline[], wordOrigin?:(id:string)=>ScoreLayoutWord | undefined) {
   const layout=namedScoreLayout(layouts,layoutId);
-  const {sourceFingerings, noteVelocities, noteReleaseVelocities, soundTieSources, rangeStatusOverrides, soundingPitchOverrides, generatedSymbolIds, ...fields} = view;
+  const {frontMatter:_frontMatter, sourceFingerings, noteVelocities, noteReleaseVelocities, soundTieSources, rangeStatusOverrides, soundingPitchOverrides, generatedSymbolIds, ...fields} = view;
   const xml = layoutXml(view.xml, layout, restBaseline, wordOrigin,splitBefore=>{layout.multiMeasureRests={splitBefore};});
   let tieSources = soundTieSources, velocities = noteVelocities, releases = noteReleaseVelocities, references = sourceFingerings, rangeOverrides = rangeStatusOverrides, pitches = soundingPitchOverrides, symbols = generatedSymbolIds;
   if ((references || rangeOverrides || pitches || velocities || releases || tieSources || symbols) && (layout.partIds || layout.partSelections)) {
@@ -124,7 +124,8 @@ export function projectScoreLayout(view:ScoreDocumentView, layouts:readonly Scor
       symbols = symbols.filter(id => ids.has(id));
     }
   }
-  return cloneJsonValue({...fields, xml, ...(symbols?.length ? {generatedSymbolIds:symbols} : {}), ...(tieSources ? {soundTieSources:tieSources} : {}), ...(velocities ? {noteVelocities:velocities} : {}), ...(releases ? {noteReleaseVelocities:releases} : {}), ...(pitches ? {soundingPitchOverrides:pitches} : {}), ...(rangeOverrides ? {rangeStatusOverrides:rangeOverrides} : {}), ...(references ? {sourceFingerings: references} : {}), layout, page:layout.page??DEFAULT_SCORE_PAGE});
+  return cloneJsonValue({...fields, xml, ...(layout.frontMatter && {frontMatter:layout.frontMatter}),
+    ...(symbols?.length ? {generatedSymbolIds:symbols} : {}), ...(tieSources ? {soundTieSources:tieSources} : {}), ...(velocities ? {noteVelocities:velocities} : {}), ...(releases ? {noteReleaseVelocities:releases} : {}), ...(pitches ? {soundingPitchOverrides:pitches} : {}), ...(rangeOverrides ? {rangeStatusOverrides:rangeOverrides} : {}), ...(references ? {sourceFingerings: references} : {}), layout, page:layout.page??DEFAULT_SCORE_PAGE});
 }
 
 function* measurePrints(parts:readonly Element[]) {

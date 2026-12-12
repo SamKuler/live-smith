@@ -19,7 +19,7 @@ import { FULL_SCORE_LAYOUT_ID, namedScoreLayout, printScoreLayout } from '../../
 import { hasAnnotationContent } from '../../../score/annotation-types.js';
 import { wordKey, layoutWordLookup } from '../../../score/layout-words.js';
 import { layoutXml, projectScoreLayout } from '../../../score/layout-xml.js';
-import type { HiddenLayoutWord, ScoreLayoutWord, ScoreLayoutEdit, ScoreLayoutRead, ScorePitchView } from '../../../score/types.js';
+import type { ScoreFrontMatter, HiddenLayoutWord, ScoreLayoutWord, ScoreLayoutEdit, ScoreLayoutRead, ScorePitchView } from '../../../score/types.js';
 import { sectionMarkId,sectionDirectionId } from '../../../score/section-mark.js';
 import { markedTuplets, tupletEntryGrid, type ScoreTupletGroup } from '../../../score/rhythm-tuplets.js';
 import { beamSelection } from '../../../score/manual-beaming.js';
@@ -92,7 +92,7 @@ import { createSymbolFindPanel, type SymbolFindAction } from './symbol-find-pane
 import { isScoreFocusTarget, watchScoreFocus } from './focus-ownership.js';
 
 export type ScoreCanvasSelection = { noteId: string; additive: boolean; range: boolean } | { annotationIds: readonly string[] } | { declarationIds: readonly string[] } | { tupletId:string };
-export interface ScoreCanvasDecoration { reviewComments?: readonly ReviewCommentView[]; showRangeWarnings?: boolean; viewId?: string; pageView?: boolean; tupletId?: string; annotationId?: string; annotationIds?: readonly string[]; declarationId?: string; projectSymbolIds?: readonly string[]; endpointNoteIds?: readonly string[]; revealAnnotation?: string }
+export interface ScoreCanvasDecoration { reviewComments?: readonly ReviewCommentView[]; showRangeWarnings?: boolean; viewId?: string; pageView?: boolean; frontMatter?: ScoreFrontMatter; tupletId?: string; annotationId?: string; annotationIds?: readonly string[]; declarationId?: string; projectSymbolIds?: readonly string[]; endpointNoteIds?: readonly string[]; revealAnnotation?: string }
 interface ScoreSelectionTicket { revision: number; xml: string; noteIds: readonly string[]; anchorNoteId: string }
 export interface ScoreTransformTicket extends ScoreSelectionTicket { mode: 'move' | 'copy'; snap: string; fragmentOffset?: string }
 export type ScoreTransformDrop = { partId: string; staff: number; writtenPitch?: WrittenPitch; pitchIntent: 'preserve' | 'written' } & ({ measureIndex: number; offset: string } | { sharedAt: string });
@@ -513,12 +513,13 @@ export function createScoreWorkspace(options: {
   let sourceReceipt: ScoreWorkspaceState | undefined;
   let queriedView: {layoutId: string | undefined; state: ScoreWorkspaceState} | undefined;
   const layoutPitches = new Map(options.pitchPreferences?.layouts), sourcePitches = new Map(options.pitchPreferences?.sources);
+  const openingLayout = options.initial.openingLayoutId ?? FULL_SCORE_LAYOUT_ID;
   if (!options.pitchPreferences && options.initial.openingPitchView)
-    layoutPitches.set(FULL_SCORE_LAYOUT_ID, options.initial.openingPitchView);
+    layoutPitches.set(openingLayout, options.initial.openingPitchView);
   let requestedPitch: ScorePitchView | undefined;
   let owner = identifiedPitchView(options.initial), displayedOwner = owner.document;
   let selectedSource: string | undefined, viewGeneration = 0, hostReadOnly = false;
-  let layoutId = FULL_SCORE_LAYOUT_ID, displayedLayout = layoutId, pageView = false;
+  let layoutId = openingLayout, displayedLayout = layoutId, pageView = false;
   function pitchViewForLayout(id = FULL_SCORE_LAYOUT_ID): ScorePitchView | undefined {
     return layoutPitches.get(id) ?? (id === FULL_SCORE_LAYOUT_ID ? owner.document.pitchView : undefined);
   }
@@ -1473,7 +1474,8 @@ export function createScoreWorkspace(options: {
         const renderedIndex = indexed;
         await canvas.update(state.document, [...selectedIds()], {
           ...(showComments&&state.document.reviewCommentViews?{reviewComments:state.document.reviewCommentViews}:{}),
-          viewId: JSON.stringify([layoutId, selectedSource]), ...(showRangeWarnings ? {showRangeWarnings} : {}), ...decorateSelection(), ...(pageView ? { pageView } : {}),
+          viewId: JSON.stringify([layoutId, selectedSource]), ...(showRangeWarnings ? {showRangeWarnings} : {}), ...decorateSelection(),
+          ...(pageView ? { pageView, ...(state.document.frontMatter && { frontMatter: state.document.frontMatter }) } : {}),
           ...(symbolForm && !symbolStale && 'preview' in symbolForm ? { endpointNoteIds: symbolForm.preview() } : {}),
           ...(revealAnnotation ? { revealAnnotation } : {}),
         });

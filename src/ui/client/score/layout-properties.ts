@@ -1,6 +1,7 @@
 import { uiMessage } from '../../../i18n/ui-message.js';
 import { scoreMeasureChoices } from './property-fields.js';
 import { DEFAULT_SCORE_PAGE, FULL_SCORE_LAYOUT_ID, scorePageDimensions } from '../../../score/layouts.js';
+import { MAX_SCORE_BLANK_PAGES } from '../../../score/types.js';
 import type { ScoreLayoutBreak, ScoreLayoutEdit, ScoreLayoutInput, ScoreLayoutPartChoice, ScoreLayoutPartSelection, ScoreLayoutRead, ScoreLayoutRowPosition, ScoreLayoutTarget, ScorePageSettings, ScorePart, StoredScoreLayout } from '../../../score/types.js';
 import { resolveScorePageGeometry } from '../notation/layout-rendering.js';
 import { isImeKeyboardEvent } from '../ime-keyboard.js';
@@ -9,7 +10,7 @@ import { disambiguateScoreLabels, formatScoreMessage, scorePartLabel } from './l
 
 const papers = ['a4', 'a3', 'letter', 'legal'] as const;
 const sides = ['top', 'right', 'bottom', 'left'] as const;
-const localFields = ['partIds', 'partSelections', 'breaks', 'multiMeasureRests'] as const;
+const localFields = ['partIds', 'partSelections', 'frontMatter', 'breaks', 'multiMeasureRests'] as const;
 type LocalLayoutValues = { [Key in (typeof localFields)[number] | 'name']: ScoreLayoutInput[Key] };
 const originalPosition = 'original-position';
 const t = (text: string) => window.LiveSmithI18n?.t(text) ?? text;
@@ -146,13 +147,14 @@ export function createLayoutProperties(options: {
   for (const value of papers) paper.append(option(value, value === 'letter' ? 'Letter' : value === 'legal' ? 'Legal' : value.toUpperCase()));
   label(page.fields, 'Paper', paper);
   const orientation = document.createElement('select'); orientation.name = 'layout-orientation'; orientation.append(option('portrait', 'Portrait'), option('landscape', 'Landscape')); label(page.fields, 'Orientation', orientation);
-  function length(key: string, caption: string) {
+  function numberField(key: string, caption: string) {
     const input = document.createElement('input'); input.type = 'number'; input.name = 'layout-' + key; input.min = '0'; input.step = 'any'; input.required = true;
     label(page.fields, caption, input); return input;
   }
   const marginLabels = { top: 'Top margin (mm)', right: 'Right margin (mm)', bottom: 'Bottom margin (mm)', left: 'Left margin (mm)' };
-  const margins = sides.map(side => length(side, marginLabels[side]));
-  const staffSize = length('staff-size', 'Staff size (mm)'), distance = length('system-distance', 'System distance (mm)');
+  const margins = sides.map(side => numberField(side, marginLabels[side]));
+  const staffSize = numberField('staff-size', 'Staff size (mm)'), distance = numberField('system-distance', 'System distance (mm)');
+  const geometryFields = [orientation, ...margins, staffSize, distance];
   let pageOverride = !!layout.page;
   function loadPage(saved?: ScorePageSettings) {
     const values = saved ?? geometry;
@@ -162,8 +164,17 @@ export function createLayoutProperties(options: {
   }
   loadPage(layout.page);
   const resetPage = action(page.fields, 'Use document page settings', () => { pageOverride = false; loadPage(); refresh(); });
-  function changePage() { pageOverride = paper.value !== 'custom'; if (!pageOverride) loadPage(); refresh(); }
-  page.fields.addEventListener('input', changePage); page.fields.addEventListener('change', changePage);
+  function changePage() { pageOverride = paper.value !== 'custom'; if (!pageOverride) loadPage(); }
+  for (const field of [paper, ...geometryFields]) {
+    field.addEventListener('input', changePage);
+    field.addEventListener('change', changePage);
+  }
+  const cover = document.createElement('input');
+  cover.type = 'checkbox'; cover.name = 'layout-cover'; cover.checked = !!layout.frontMatter?.cover;
+  label(page.fields, 'Cover page', cover);
+  const blankPages = numberField('blank-pages', 'Blank pages before music');
+  blankPages.step = '1'; blankPages.max = String(MAX_SCORE_BLANK_PAGES);
+  blankPages.value = String(layout.frontMatter?.blankPages ?? 0);
 
   const targets = options.targets.length > 1 ? group('Apply page settings to…') : undefined;
   targets?.fields.classList.add('score-layout-targets');
@@ -288,7 +299,10 @@ export function createLayoutProperties(options: {
       splitBefore: visibleRows(splitRows).map(row => boundaries.get(row)!.position()),
     } : undefined;
     const selections = partChecks.flatMap(part => part.selection() ?? []);
-    return { name: name.value, partIds, partSelections: selections.length ? selections : undefined, breaks, multiMeasureRests };
+    const count = blankPages.valueAsNumber;
+    const frontMatter: ScoreLayoutInput['frontMatter'] = cover.checked || count
+      ? { ...(cover.checked && { cover: true }), ...(count && { blankPages: count }) } : undefined;
+    return { name: name.value, partIds, partSelections: selections.length ? selections : undefined, frontMatter, breaks, multiMeasureRests };
   }
   const initialLocal = localValues();
   function value(pageSettings = pageOverride ? pageValue() : undefined): ScoreLayoutInput {
@@ -312,7 +326,7 @@ export function createLayoutProperties(options: {
   }
   function edits(otherLayouts: readonly StoredScoreLayout[]): ScoreLayoutEdit[] {
     const current = includesCurrent();
-    if (current && (!visible().length || !full && !name.value.trim())) return [];
+    if (current && (!visible().length || !full && !name.value.trim() || !blankPages.validity.valid)) return [];
     if (!otherLayouts.length) {
       if (!current) return [];
       const next = value();
@@ -327,7 +341,7 @@ export function createLayoutProperties(options: {
   }
   function refresh() {
     for (const control of element.querySelectorAll<HTMLButtonElement | HTMLSelectElement | HTMLInputElement>('button,input,select')) control.disabled = busy;
-    for (const control of [orientation, ...margins, staffSize, distance]) control.disabled ||= paper.value === 'custom';
+    for (const control of geometryFields) control.disabled ||= paper.value === 'custom';
     resetPage.disabled ||= !pageOverride;
     const hasVisibleParts = visible().length > 0;
     for (const [container, enabled, addBoundary] of [[rows, customBreaks.checked, add], [splitRows, autoRests.checked, addSplit]] as const) {
@@ -339,7 +353,7 @@ export function createLayoutProperties(options: {
       }
     }
     if (!includesCurrent()) {
-      name.disabled = true;
+      name.disabled = cover.disabled = blankPages.disabled = true;
       if (removeLayout) removeLayout.disabled = true;
       for (const group of [choices, breaks, rests]) {
         for (const control of group.fields.querySelectorAll<HTMLInputElement | HTMLButtonElement | HTMLSelectElement>('input,button,select')) control.disabled = true;

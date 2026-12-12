@@ -8,7 +8,8 @@ import { throwIfAborted, waitForPromiseWithSignal } from '../../../runtime/cance
 import { prepareScoreEngraving } from '../score/binding.js';
 import { selectionEngraver } from '../score/engraving-ownership.js';
 import { layoutXml } from '../../../score/layout-xml.js';
-import type { ScoreLayout } from '../../../score/types.js';
+import { prependScorePages } from './front-matter.js';
+import type { ScoreFrontMatter, ScoreLayout } from '../../../score/types.js';
 import { DEFAULT_SCORE_PAGE, scorePageDimensions } from '../../../score/layouts.js';
 import { configureScorePage, pageEngravingOptions, resolveScorePageGeometry } from './layout-rendering.js';
 import { preparePdfText } from './pdf-text.js';
@@ -30,11 +31,11 @@ export async function createScoreFile(data: MidiPianoRollData, options: ScoreExp
 }
 
 /** Export the complete canonical document, including its authored metadata and annotations. */
-export function createMusicXmlScoreFile(xml: string, format: ScoreExportOptions['format'], title: string, signal?: AbortSignal, layout?: ScoreLayout): Promise<ScoreFile> {
-  return exportDocument(async () => layout ? layoutXml(xml, layout) : xml, format, title, true, signal);
+export function createMusicXmlScoreFile(xml: string, format: ScoreExportOptions['format'], title: string, signal?: AbortSignal, layout?: ScoreLayout, frontMatter = layout?.frontMatter): Promise<ScoreFile> {
+  return exportDocument(async () => layout ? layoutXml(xml, layout) : xml, format, title, true, signal, frontMatter);
 }
 
-async function exportDocument(source: () => Promise<string>, format: ScoreExportOptions['format'], title: string, fullDocument: boolean, signal?: AbortSignal): Promise<ScoreFile> {
+async function exportDocument(source: () => Promise<string>, format: ScoreExportOptions['format'], title: string, fullDocument: boolean, signal?: AbortSignal, frontMatter?: ScoreFrontMatter): Promise<ScoreFile> {
   if (exporting) throw new StaffScoreError('A score export is already in progress.');
   exporting = true;
   const wait = <T>(operation: Promise<T>) => waitForPromiseWithSignal(operation, signal);
@@ -80,10 +81,11 @@ async function exportDocument(source: () => Promise<string>, format: ScoreExport
         engine.EngravingRules.MinSkyBottomDistBetweenSystems = 3;
         engine.EngravingRules.RenderXMeasuresPerLineAkaSystem = 4;
       }
-      await wait(engine.load(engraving?.xml ?? xml)); throwIfAborted(signal);
-      if (geometry) configureScorePage(engine,host,geometry,engraving!.documentInfo);
+      await wait(engine.load(engraving?.xml ?? xml, frontMatter?.cover ? '' : undefined)); throwIfAborted(signal);
+      if (geometry) configureScorePage(engine,host,geometry,engraving!.documentInfo, frontMatter);
       engine.render();
-      const documentTitle = engraving?.documentInfo.title || title;
+      if (geometry && frontMatter) prependScorePages(host, geometry, engine, frontMatter, engraving!.index.parts, title);
+      const documentTitle = (frontMatter?.cover ? engine.Sheet.TitleString : engraving?.documentInfo.title) || title;
       const pages = [...host.querySelectorAll<SVGSVGElement>('svg')];
       if (!pages.length) throw new StaffScoreError('The score could not be exported. Try again.');
       // SVG permits pt/em sizes; svg2pdf accepts px. Resolve using the browser's

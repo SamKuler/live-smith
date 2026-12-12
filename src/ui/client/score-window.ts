@@ -566,7 +566,8 @@ async function exportScore(choice: EditorExportChoice | OriginalChoice, selected
     }
     const bytes = new Uint8Array(await response.arrayBuffer()), baseTitle = scoreTitle(current.draft.title);
     const title = selected ? excerptFileTitle(baseTitle, selected.range) : baseTitle;
-    return engraved && format !== 'midi' ? createMusicXmlScoreFile(new window.TextDecoder().decode(bytes), format, title, signal)
+    const frontMatter = selected ? undefined : current.workspace.layouts?.find(item => item.layout.id === target.layoutId)?.layout.frontMatter;
+    return engraved && format !== 'midi' ? createMusicXmlScoreFile(new window.TextDecoder().decode(bytes), format, title, signal, undefined, frontMatter)
       : { name: scoreFileName(title, format), format, bytes };
   }
 }

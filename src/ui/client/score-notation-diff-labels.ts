@@ -1,4 +1,5 @@
 import Fraction from "fraction.js";
+import { FULL_SCORE_LAYOUT_ID } from "../../score/layouts.js";
 import type { ScoreNotationDiffTarget } from "../../score/version-diff-target.js";
 import type { ScoreLayoutDiffMeasure, ScoreLayoutDiffPart, ScoreLayoutDiffPosition, ScoreLayoutDiffSide, ScoreLayoutDiffValue, ScoreNotationDiffAnnotation,
   ScoreNotationDiffAnnotationField, ScoreNotationDiffAttachment, ScoreNotationDiffContent, ScoreNotationDiffNativeAddress,
@@ -10,7 +11,7 @@ import type { ScorePreviewHeading } from "./score/preview.js";
 const annotationLabels = { words: "Text marking", rehearsal: "Rehearsal mark", dynamics: "Dynamics", lyric: "Lyrics", tempo: "Notated tempo" };
 const layoutLabels: Record<keyof ScoreLayoutDiffValue, string> = {
   layout: "Named layout", name: "Layout name", "member-mode": "Visible parts", member: "Visible parts", "part-selection": "Visible staves and voices",
-  page: "Page settings", paper: "Paper", orientation: "Orientation", top: "Top margin (mm)", right: "Right margin (mm)",
+  cover: "Cover page", blankPages: "Blank pages before music", page: "Page settings", paper: "Paper", orientation: "Orientation", top: "Top margin (mm)", right: "Right margin (mm)",
   bottom: "Bottom margin (mm)", left: "Left margin (mm)", staffSize: "Staff size (mm)", systemDistance: "System distance (mm)",
   "break-mode": "System and page breaks", break: "Layout break", "multi-measure-rests": "Combine silent measures",
   "rest-split": "Split before measure", "hidden-word": "Text visibility",
@@ -92,7 +93,8 @@ export function notationDiffLabels(t: Translate) {
       ...(event.ramp ? [t("End beat") + " " + new Fraction(event.ramp.endAt).toFraction(true), `${event.ramp.endBpm} BPM`] : [])].join(" · ");
   }
   function layoutName(layout: ScoreLayoutDiffSide) {
-    return layout.repeatedName ? t("Layout {number} · {name}", { number: String(layout.layoutIndex + 1), name: layout.name }) : layout.name;
+    if (layout.target.layoutId === FULL_SCORE_LAYOUT_ID) return t("Full score");
+    return layout.repeatedName || layout.name === t("Full score") ? t("Layout {number} · {name}", { number: String(layout.layoutIndex + 1), name: layout.name }) : layout.name;
   }
   function part(value: ScoreLayoutDiffPart) {
     return t("Part {number} · {name}", { number: String(value.partIndex + 1), name: value.partName });
@@ -131,7 +133,8 @@ export function notationDiffLabels(t: Translate) {
         const value = row[side].value;
         return layoutPosition(value) + " · " + t(value.kind === null ? "No break" : value.kind === "system" ? "System break" : "Page break");
       }
-      case "multi-measure-rests": return t(row[side].value ? "On" : "Off");
+      case "blankPages": return String(row[side].value);
+      case "cover": case "multi-measure-rests": return t(row[side].value ? "On" : "Off");
       case "rest-split": return layoutPosition(row[side].value) + " · " + t(row[side].value.split ? "Split" : "No split");
       case "hidden-word": {
         const word = row[side].value;

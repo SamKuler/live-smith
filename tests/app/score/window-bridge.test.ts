@@ -1005,3 +1005,23 @@ test('an occupied Arrangement range returns its user diagnostic through the sock
   assert.deepEqual([first.arrangementClips.length,selectedTrack.arrangementClips.map(c=>c.startTime)],[0,[32,37,64]]);
   assert.deepEqual(host.writes,{create:changed.create+1,name:changed.name+1,notes:changed.notes+1});
 });
+
+test('full-score reads retain front matter and an imported part opens on its own layout', async t => {
+  const h = await scoreWindowFixture(t);
+  const score = createScoreDocument({ title: 'Piano and Flute', measures: 2, meter: {beats:4, beatType:4},
+    parts: [{id:'K', presetId:'piano'}, {id:'F', presetId:'flute'}] });
+  const full = {cover:true, blankPages:1} as const, solo = {blankPages:2} as const;
+  score.layouts = [{id:'full-score',name:'Full score',frontMatter:full},{id:'solo',name:'Flute',partIds:['F'],frontMatter:solo}];
+  const opened = await h.state.importFile('duo.musicxml', Buffer.from(exportScoreOwnerXml(score)));
+  const read = await h.state.trustedOperate('source_view', selected(opened));
+  assert.deepEqual(opened.workspace.document.frontMatter, full);
+  assert.deepEqual(read.workspace.document.frontMatter, full);
+  assert.equal(opened.workspace.openingLayoutId, undefined);
+  const part = await h.state.importFile('flute.musicxml', Buffer.from(exportScoreOwnerXml(score,'solo')));
+  assert.equal(part.workspace.openingLayoutId, 'solo');
+  const exported = await h.state.exportNotationView({ ...selected(part),layoutId:part.workspace.openingLayoutId },false);
+  assert.deepEqual(exported.workspace.document.frontMatter, solo);
+  const removed = await h.state.operate('edit',{...selected(part), edits:[{type:'remove-layout',layoutId:'solo'}]});
+  assert.equal(removed.workspace.openingLayoutId, undefined);
+  assert.equal(removed.workspace.document.frontMatter, undefined);
+});

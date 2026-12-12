@@ -3,6 +3,7 @@ import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { importScoreDocument } from '../../src/score/document.js';
 import { createScoreOwnerEditor } from '../../src/score/editor.js';
+import { DEFAULT_SCORE_PAGE, FULL_SCORE_LAYOUT_ID } from '../../src/score/layouts.js';
 import { compareScoreVersions } from '../../src/score/note-version-diff.js';
 import { compareScoreNotationVersions, readNativeScoreDiffAnnotation } from '../../src/score/notation-version-diff.js';
 import { appendScoreSource, arrangeScore, projectFromLeaf } from '../../src/score/project.js';
@@ -109,6 +110,45 @@ test('project speeds and each changed layout property occupy real, countable pag
   assert.equal(constant.total, 1);
   const row = constant.rows[0];
   assert.ok(row?.category === 'project-tempo' && row.kind === 'modified' && row.before.ramp && !row.after.ramp);
+});
+
+test('the built-in full score compares page and measure settings against its implicit layout in either direction', async () => {
+  const { before } = scoreNotationDiffLeafFixture();
+  const editor = await createScoreOwnerEditor(before);
+  const base = { id: FULL_SCORE_LAYOUT_ID, name: 'Conductor' };
+  await editor.apply([{type:'set-layout',layout:base}],before.revision);
+  assert.equal((await compareScoreNotationVersions(before,editor.snapshot())).total,0);
+  const boundary = {partId:'P1',measureIndex:1};
+  await editor.apply([{type:'set-layout',layout:{...base,page:DEFAULT_SCORE_PAGE,
+    frontMatter:{cover:true,blankPages:2},breaks:[{...boundary,kind:'page'}],multiMeasureRests:{splitBefore:[boundary]}}}],editor.revision);
+  const after = editor.snapshot();
+  const diff = await compareScoreNotationVersions(before,after);
+  const fields = ['page','paper','orientation','top','right','bottom','left','staffSize','systemDistance',
+    'cover','blankPages','break-mode','break','multi-measure-rests','rest-split'];
+  assert.deepEqual(diff.counts,{added:0,removed:0,modified:fields.length});
+  assert.deepEqual(diff.rows.map(row=>row.category==='layout' && row.field),fields);
+  const reverse = await compareScoreNotationVersions(after,before);
+  assert.deepEqual(reverse.rows,diff.rows.map(row=>row.kind==='modified' && {...row,before:row.after,after:row.before}));
+  const saved = after.layouts![0]!;
+  await editor.apply([{type:'set-layout',layout:{...saved,name:'Full score',page:{...DEFAULT_SCORE_PAGE,staffSize:8}}}],editor.revision);
+  const revised = await compareScoreNotationVersions(after,editor.snapshot());
+  assert.deepEqual(revised.rows.map(row=>row.category==='layout' && row.kind==='modified' &&
+    [row.field,row.before.value,row.after.value]),[['staffSize',7,8]]);
+});
+
+test('the built-in layout leaves named part numbering and duplicate names independent', async () => {
+  const { before } = scoreVersionDiffLeafFixture();
+  const parts = [{id:'keys',name:'Full score'}, {id:'lead',name:'Desk'}, {id:'bass',name:'Desk'}];
+  const prior = {...before,layouts:parts};
+  const editor = await createScoreOwnerEditor(prior);
+  await editor.apply([
+    {type:'set-layout',layout:{id:FULL_SCORE_LAYOUT_ID,name:'Desk',frontMatter:{blankPages:1}}},
+    ...parts.map(layout=>({type:'set-layout' as const,layout:{...layout,frontMatter:{cover:true as const}}})),
+  ],editor.revision);
+  const diff = await compareScoreNotationVersions(prior,editor.snapshot(),{offset:1,limit:3});
+  assert.deepEqual(diff.rows.map(row=>row.category==='layout' && row.field==='cover' &&
+    [row.after.target.layoutId,row.after.layoutIndex,row.after.repeatedName]),
+    [['keys',0,false],['lead',1,true],['bass',2,true]]);
 });
 
 test('layout sets align across promotions and explicit empty breaks differ from inherited breaks', async () => {

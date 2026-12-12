@@ -1,6 +1,7 @@
 import { selectsFocusedScoreItem } from '../../../score/shortcuts.js';
 import { isImeKeyboardEvent } from '../ime-keyboard.js';
 import { uiMessage, formatUiMessage } from '../../../i18n/ui-message.js';
+import { prependScorePages } from '../notation/front-matter.js';
 import { configureScorePage, pageEngravingOptions, resolveScorePageGeometry } from '../notation/layout-rendering.js';
 import { createScoreInteractionGeometry } from './interaction-geometry.js';
 import { displayedScorePitch } from './octave-context.js';
@@ -323,7 +324,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
         }
       }
     }
-    for (const svg of canvas.querySelectorAll('svg')) svg.setAttribute('role', 'group');
+    for (const svg of canvas.querySelectorAll('svg:not([role],[aria-hidden])')) svg.setAttribute('role', 'group');
     labelLanguage = undefined;
     setRoving(focusId ?? focusTargets.find(target => target.note && selected.has(target.note.note.id))?.key); paint(); options.onFallback?.(unresolved);
   }
@@ -519,7 +520,8 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       const theme = getComputedStyle(element), root = getComputedStyle(document.documentElement);
       const color = (name: string) => theme.getPropertyValue(name).trim() || root.getPropertyValue(name).trim();
       const pageView = !!decoration.pageView;
-      const key = JSON.stringify([pageView, element.clientWidth, color('--color-text'), color('--color-canvas'), color('--color-border-hover'), theme.fontFamily]);
+      const frontMatter = pageView ? decoration.frontMatter : undefined;
+      const key = JSON.stringify([pageView, frontMatter?.cover, frontMatter?.blankPages, element.clientWidth, color('--color-text'), color('--color-canvas'), color('--color-border-hover'), theme.fontFamily]);
       const reload = current.xml !== loadedXml || paginated !== pageView;
       if (!reload && key === layoutKey) { layoutReady = true; paint(); reveal(); refreshEntry(); return; }
       cancelInteraction(); layoutGeneration++; layoutReady = false;
@@ -549,19 +551,23 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
         engine.EngravingRules.AutoBeamTabs = true; engine.EngravingRules.TupletNumbersInTabs = true; engine.EngravingRules.TabTimeSignatureRendered = true;
         if (reload) {
           source = prepareScoreEngraving(current.xml,expandedRests,options.preserveGaps);
-          await engine.load(source.xml);
+          // An empty OSMD fallback preserves an authored title even when it
+          // matches the reader's own placeholder. Covers supply the part names.
+          await engine.load(source.xml, frontMatter?.cover ? '' : undefined);
           if (disposed) { engine.clear(); engine.dispose(); return; }
           if (ticket !== generation) return;
           loadedXml = current.xml;
         }
         if (pageView) {
           if (reload || !page) page = resolveScorePageGeometry(current.xml);
-          configureScorePage(engine,canvas,page,source!.documentInfo);
+          configureScorePage(engine,canvas,page,source!.documentInfo, frontMatter);
         } else canvas.style.width = '';
         engine.EngravingRules.RenderMeasureNumbers = true;
         const focusToRestore=matching(document.activeElement) ??
           (document.activeElement===document.body && savedFocus && !savedFocus.element.isConnected ? savedFocus : undefined);
-        restorePaint(); glyphs.length = 0; engine.render(); layoutKey = key; previousWidth = element.clientWidth; installBindings(library); layoutReady = true;
+        restorePaint(); glyphs.length = 0; engine.render();
+        if (frontMatter) prependScorePages(canvas, page!, engine, frontMatter, source!.index.parts, t('Score'));
+        layoutKey = key; previousWidth = element.clientWidth; installBindings(library); layoutReady = true;
         element.scrollTop = savedScroll.top; element.scrollLeft = savedScroll.left;
         if (focusToRestore && ticket===generation && ownsCanvasFocus()) {
           restoringFocus = true;
@@ -632,7 +638,10 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       if (disposed) return Promise.resolve();
       const viewChanged=nextDecoration.viewId!==decoration.viewId;
       if (viewChanged) {expandedRests=false;loadedXml=undefined;}
-      if (viewChanged || current?.xml !== document.xml || current.revision !== document.revision || !!decoration.pageView !== !!nextDecoration.pageView) { cancelFocusRequest(); cancelInteraction(); generation++; layoutGeneration++; layoutReady = false; }
+      const coverChanged = nextDecoration.pageView && nextDecoration.frontMatter?.cover !== decoration.frontMatter?.cover;
+      if (coverChanged) loadedXml = undefined;
+      const pagesChanged = coverChanged || nextDecoration.pageView && nextDecoration.frontMatter?.blankPages !== decoration.frontMatter?.blankPages;
+      if (viewChanged || pagesChanged || current?.xml !== document.xml || current.revision !== document.revision || !!decoration.pageView !== !!nextDecoration.pageView) { cancelFocusRequest(); cancelInteraction(); generation++; layoutGeneration++; layoutReady = false; }
       if (current?.sourceFingerings !== document.sourceFingerings || current?.rangeStatusOverrides !== document.rangeStatusOverrides || decoration.showRangeWarnings !== nextDecoration.showRangeWarnings) labelLanguage = undefined;
       current = document; selected = new Set(drag?.active ? drag.ticket.noteIds : ids); decoration = nextDecoration; return enqueue();
     },

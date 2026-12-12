@@ -223,6 +223,8 @@ await editor.saveVersion(state.workspace.document.revision);
 
 `set-instrument-change` 使用同一原谱 `position` 和乐器 `presetId`，可选 `label` 指定 1–120 个字符的谱面标记。命令的 `presetId` 枚举取自内置目录中带 MIDI 音色的单行有音高五线谱预设，如 `trumpet-bb`、`bass-clarinet-bb` 和 `baritone-saxophone`。删除时只传位置和 `presetId: null`。独立总谱或工程来源谱的单谱表分部可写入，程序会保留实音并更新书写音与演奏音色。通用文字和谱号操作保留切换标记的整组关联。
 
+布局的 `frontMatter` 独立于纸张设置。通过 `set-layout` 提交完整布局，附加 `frontMatter: { cover: true, blankPages: 1 }` 即可在封面后留一页空白。两个字段均可单独使用。`blankPages` 接受 1–8 的整数，移除对应字段即可取消设置，两个字段都移除时省略 `frontMatter`。分页预览和整份 PDF、SVG 使用选定布局。导出小节选区只保留正文。原生来源视图独立于布局。
+
 `set-beaming` 的 `noteIds` 可跨连续小节和谱表，须选齐同一分部、同一书写声部中的连续节奏位置和已有符杠组。`change.kind` 支持 `group`、`auto`、`split-primary` 和 `split-secondary`。断开主杠或次级杠时，用 `change.beforeNoteId` 指定新组首音，使用音符身份区分不同小节的相同拍位。
 
 `split-voices` 和 `merge-voices` 均使用 `noteIds`，选中一个音头即包含整个和弦。拆分时可传 `voices` 指定从高音到低音的声部名称，数量至少覆盖最大的同时起音组。合并时用 `voice` 指定目标声部，默认值为 `"1"`。返回的 `edit.selection` 包含编辑后的音符 ID，可继续用于下一次编辑。选区跨越裁切或反复位置时，在对应的 `sourceId` 下使用来源音符 ID。

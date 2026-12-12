@@ -4,7 +4,6 @@ import { throwIfAborted, yieldToHost } from '../runtime/host.js';
 import { hasAnnotationContent, type DirectionPosition, type Placement, type PointAnnotation } from './annotation-types.js';
 import { compareScoreDocumentInfo, type NativeScoreInfo, type ScoreDocumentInfoChangeGroup } from './document-info-version-diff.js';
 import { compareScoreLayouts, type LayoutDiffChange } from './layout-version-diff.js';
-import { FULL_SCORE_LAYOUT_ID } from './layouts.js';
 import { wordKey } from './layout-words.js';
 import { isScoreNotationDiffAnnotationKind, type ScoreNotationDiffAnnotationKind, type ScoreNotationDiffAnnotationTarget,
   type ScoreNotationDiffTarget } from './version-diff-target.js';
@@ -50,6 +49,8 @@ export interface ScoreLayoutDiffValue {
   left: number | null;
   staffSize: number | null;
   systemDistance: number | null;
+  cover: boolean;
+  blankPages: number;
   'break-mode': 'inherited' | 'custom';
   break: ScoreLayoutDiffPosition & { kind: ScoreLayoutBreak['kind'] | null };
   'multi-measure-rests': boolean;
@@ -270,8 +271,9 @@ export async function compareScoreNotationVersions(
   const count = (change: Change) => { counts[change.kind]++; page.add(change); };
   const information: { before: NativeScoreInfo; after: NativeScoreInfo } | undefined =
     page.offset === 0 ? { before: new Map(), after: new Map() } : undefined;
-  const compareLayouts = [beforeOwner, afterOwner].some(owner => owner.layouts?.some(layout => layout.id !== FULL_SCORE_LAYOUT_ID));
-  const wordPairs = compareLayouts ? new Map<string, string>() : undefined;
+  const compareLayouts = !!(beforeOwner.layouts?.length || afterOwner.layouts?.length);
+  const wordPairs = [beforeOwner, afterOwner].some(owner => owner.layouts?.some(layout => layout.hiddenWords?.length))
+    ? new Map<string, string>() : undefined;
   const beforeIndexes = new Map<string | undefined, VersionDiffSourceIndex>(), afterIndexes = new Map<string | undefined, VersionDiffSourceIndex>();
   for (const pair of pairVersionDiffSources(beforeOwner, afterOwner)) {
     await yieldToHost(signal);
@@ -295,7 +297,7 @@ export async function compareScoreNotationVersions(
     if (++work % 256 === 0) await yieldToHost(signal);
     count({ group: 2, kind: 'removed', anchor: event });
   }
-  if (wordPairs) await compareScoreLayouts(beforeOwner, afterOwner, beforeIndexes, afterIndexes, wordPairs, count, signal);
+  if (compareLayouts) await compareScoreLayouts(beforeOwner, afterOwner, beforeIndexes, afterIndexes, wordPairs ?? new Map(), count, signal);
   const documentInfoChanges = information
     ? await compareScoreDocumentInfo(beforeOwner, afterOwner, information.before, information.after, signal)
     : undefined;

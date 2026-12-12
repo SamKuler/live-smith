@@ -341,7 +341,8 @@ export function scoreLayoutView(owner:ScoreOwnerDocument,layoutId?:string,pitchV
 export function publishedScoreView(owner: ScoreOwnerDocument,sourceId?:string): ScoreDocumentView {
   const layout=sourceId===undefined?scoreLayoutContext(owner):undefined;
   const view=layout?.view??scoreOwnerView(owner,sourceId);
-  return {...scoreDocumentView(view),...(owner.reviewComments?{reviewCommentViews:reviewProjection(owner,view.xml,sourceId,layout?.project).list()}:{})};
+  return {...scoreDocumentView(view),...(view.frontMatter && {frontMatter:view.frontMatter}),
+    ...(owner.reviewComments?{reviewCommentViews:reviewProjection(owner,view.xml,sourceId,layout?.project).list()}:{})};
 }
 
 const maxUnpackedProjectBytes = 128 * 1024 * 1024;
@@ -414,16 +415,18 @@ export function exportScoreOwnerXml(owner: ScoreOwnerDocument, layoutId?:string,
 export function importPortableScoreWithView(leaf:ScoreDocument) {
   const root=parseMusicXml(leaf.xml,true).documentElement!;
   const openingPitchView=nativePitchView(root);
-  const warnings:string[]=[];
-  const document=restorePortableScore(leaf,root,openingPitchView,warnings);
-  return {document,openingPitchView,...(warnings.length?{warnings}:{})};
+  const opening: { warnings: string[]; layoutId?: string } = { warnings: [] };
+  const document = restorePortableScore(leaf, root, openingPitchView, opening);
+  return { document, openingPitchView, ...(opening.layoutId && { openingLayoutId: opening.layoutId }),
+    ...(opening.warnings.length && { warnings: opening.warnings }) };
 }
 
 export function importPortableScore(leaf: ScoreDocument): ScoreOwnerDocument {
   return importPortableScoreWithView(leaf).document;
 }
 
-function restorePortableScore(leaf:ScoreDocument,root:Element,pitchView:ScorePitchView,warnings:string[]):ScoreOwnerDocument {
+function restorePortableScore(leaf:ScoreDocument,root:Element,pitchView:ScorePitchView,opening:{ warnings: string[]; layoutId?: string }):ScoreOwnerDocument {
+  const { warnings } = opening;
   const layoutFields=takeScoreFields(root,LAYOUT_FIELD), fields=takeScoreFields(root,SCORE_PROJECT_FIELD), performanceFields=takeScoreFields(root,SCORE_PERFORMANCE_FIELD);
   const notationFields=takeScoreFields(root,SCORE_NOTATION_FIELD);
   if (!layoutFields.length && !fields.length && !performanceFields.length && !notationFields.length) return leaf;
@@ -470,6 +473,8 @@ function restorePortableScore(leaf:ScoreDocument,root:Element,pitchView:ScorePit
       if (layouts.length) {
         validateExtractedLayouts({...visible,layouts});
         visible.layouts=layouts;
+        if (standalone && !fields.length && !performanceFields.length && !notationFields.length)
+          opening.layoutId = standalone.id;
       }
     } catch { /* External notation stays readable when application metadata is damaged. */ }
   }

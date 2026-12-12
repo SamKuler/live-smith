@@ -1,3 +1,4 @@
+import { disambiguateScoreLabels } from './labels.js';
 import { FULL_SCORE_LAYOUT_ID } from '../../../score/layouts.js';
 import type { ScoreLayoutRead, ScorePart } from '../../../score/types.js';
 import { SCORE_SYMBOL_CATEGORIES, SCORE_SYMBOL_CHOICES, type ScoreSymbolCatalogChoice } from './symbol-catalog.js';
@@ -86,8 +87,9 @@ export function createScoreSidebar(options: {
     const key = JSON.stringify(choices.map(item => [item.id, item.name]));
     if (key !== layoutKey) {
       layoutKey = key;
-      layouts.replaceChildren(...choices.map(item => {
-        const control = button(item.name); delete control.dataset.label; control.textContent = item.name; control.dataset.layoutId = item.id;
+      const labels = disambiguateScoreLabels(choices.map(item => item.name));
+      layouts.replaceChildren(...choices.map((item, i) => {
+        const control = button(item.name); delete control.dataset.label; control.textContent = labels[i]!; control.dataset.layoutId = item.id;
         control.addEventListener('click', () => options.onLayout(item.id)); return control;
       }));
     }

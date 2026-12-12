@@ -223,7 +223,9 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
   }
   function documentView(sourceId?:string,pitchView?:ScorePitchView,layoutId?:string):ScoreDocumentView {
     const notation=notationView(sourceId,pitchView,layoutId);
-    const view={...notation,...viewPlayback(notation,sourceId,layoutId)};
+    const frontMatter = sourceId === undefined && layoutId === undefined
+      ? score.layouts?.find(layout => layout.id === FULL_SCORE_LAYOUT_ID)?.frontMatter : notation.frontMatter;
+    const view={...notation,...(frontMatter && { frontMatter }),...viewPlayback(notation,sourceId,layoutId)};
     return cloneJsonValue(!score.reviewComments?.length ? view :
       {...view,reviewCommentViews:reviewProjection(score,view.xml,sourceId,!sourceId && 'resolve' in prepared?prepared:undefined,layoutId?namedScoreLayout(score.layouts,layoutId):undefined).list()});
   }

@@ -280,6 +280,38 @@ test('saved notation locations resolve only the exact native, project or layout 
   assert.deepEqual(saved.document, after);
 });
 
+test('full-score layout differences open both versions, with boundaries only where saved', async t => {
+  const h = await fixture(t);
+  const source = createScoreDocument({ title: 'Book', parts: [{ id: 'P', presetId: 'flute' }],
+    measures: 5, meter: { beats: 4, beatType: 4 } });
+  const before = projectFromLeaf(source), editor = await createScoreOwnerEditor(before);
+  const partId = inspectScoreDocument(editor.documentView()).parts[0]!.id;
+  const frontMatter = { cover:true, blankPages:2 } as const;
+  await editor.apply([{type:'set-layout',layout:{id:'full-score',name:'Conductor',frontMatter,
+    breaks:[{partId,measureIndex:2,kind:'page'}],multiMeasureRests:{splitBefore:[{partId,measureIndex:3}]}}}],before.revision);
+  const after = editor.snapshot(), left = await h.save(before), right = await h.save(after,left.id);
+  const pair = { storageDirectory:h.storageDirectory,sessionId:h.sessionId,signal:h.signal,artifactRef:right.id,baseArtifactRef:left.id };
+  const diff = await readScoreArtifactDiff({...pair,scope:'markings-tempo-layouts'});
+  assert.ok(isScoreArtifactDiff(JSON.parse(JSON.stringify(diff))));
+  assert.deepEqual(diff.rows.map(row=>row.category==='layout' && row.field),
+    ['cover','blankPages','break-mode','break','multi-measure-rests','rest-split']);
+  for (const row of diff.rows) {
+    assert.ok(row.category==='layout' && row.kind==='modified');
+    for (const side of ['before','after'] as const) {
+      const target: ScoreLayoutDiffSide['target'] = row[side].target;
+      assert.equal(target.layoutId,'full-score');
+      const location = await readScoreArtifactDiffLocation({...pair,side,target});
+      assert.ok(isScoreArtifactDiffLocation(JSON.parse(JSON.stringify(location))));
+      assert.deepEqual(location.document.frontMatter,side==='after' ? frontMatter : undefined);
+      assert.equal(location.document.xml,scoreLayoutView(side==='after' ? after : before).xml);
+      assert.equal(location.position?.measureIndex,side==='after' && row.field==='break' ? 2 :
+        side==='after' && row.field==='rest-split' ? 3 : undefined);
+    }
+    if (row.after.target.boundary)
+      await assert.rejects(readScoreArtifactDiffLocation({...pair,side:'before',target:row.after.target}),/location is unavailable/u);
+  }
+});
+
 test('an unreachable project tempo returns its immutable full score without an approximate anchor', async t => {
   const h = await fixture(t);
   const source = importScoreDocument('<score-partwise><part-list><score-part id="P1"><part-name>Flute</part-name></score-part></part-list>' +

@@ -5,6 +5,8 @@ export const scoreMessages: Readonly<Record<string, string>> = {
   "Keep playback controls on their original staff.": "请将带有播放控制的标记保留在原谱表。",
   "Choose a destination without repeat shorthand.": "请选择未使用小节或拍重复简写的目标谱表。",
   "Moving this marking would change the dynamics of other notes.": "移动这处标记会改变其他音符的力度。",
+  "Cover page": "封面",
+  "Blank pages before music": "谱前空白页",
   "Select pitched notes from one part.": "请选择同一分部中有音高的音符。",
   "Choose the upper staff above the lower staff.": "上谱表应位于下谱表上方。",
   "Select notes on two or more staves in the same part.": "请在同一分部的至少两个谱表中选择音符。",
