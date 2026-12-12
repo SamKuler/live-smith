@@ -270,34 +270,40 @@ function projectPitchDocument(doc: Document, target: ScorePitchView, scope?: Pro
     if (native === target && !segment) continue;
     const bar = bars.get(JSON.stringify([view.partId, view.measureIndex]))!;
     const change = segment ? fragmentViewInterval(segment, native, target) : viewInterval(bar, new Fraction(view.at).sub(bar.start), view.staff, native, target);
-    if (!change.chromatic && !change.diatonic) continue;
-    const octave = Math.floor((stepIndex(view.pitch) + change.diatonic) / 7);
-    if (octave < 0 || octave > 9) throw new PitchViewError(uiMessage('Note {id} in part {part}, measure {measure}, falls outside MusicXML octaves 0–9.', { id: view.id, part: view.partId, measure: view.measureIndex + 1 }));
-    const pitch = mapViewPitch(view.pitch, change);
-    writeNotationPitch(child(element, 'pitch')!, pitch);
-    const accidental = child(element, 'accidental');
-    if (accidental && (pitch.alter ?? 0) !== (view.pitch.alter ?? 0)) writeAccidental(accidental, pitch.alter ?? 0, view.id);
-    for (const ornaments of notationChildren(element, 'ornaments')) {
-      let ornament: string | undefined;
-      for (const item of childElements(ornaments)) {
-        if (item.namespaceURI !== ornaments.namespaceURI) continue;
-        if (item.localName !== 'accidental-mark') { ornament = item.localName!; continue; }
-        const placement = item.getAttribute('placement');
-        const neighbor = placement === 'below' ? -1 : placement === 'above' ? 1 : ornament === 'mordent' ? -1 :
-          ornament === 'trill-mark' || ornament === 'inverted-mordent' ? 1 : undefined;
-        const alter = readAccidental(item);
-        if (neighbor === undefined || alter === undefined)
-          throw new PitchViewError(uiMessage('The ornament on {id} needs a specified neighboring pitch and accidental.', { id: view.id }));
-        const index = stepIndex(view.pitch) + neighbor;
-        const source = { step: WRITTEN_PITCH_STEPS[(index % 7 + 7) % 7]!, octave: Math.floor(index / 7), alter };
-        const moved = mapViewPitch(source, change);
-        if ((moved.alter ?? 0) !== alter) writeAccidental(item, moved.alter ?? 0, view.id);
-      }
-    }
+    transposeNotationPitch({ view, element }, change);
   }
   for (const apply of deferred) apply();
   setPitchViewHeader(root, target);
   return index;
+}
+
+/** Move the written note and the accidentals that describe its pitch and neighbors. */
+export function transposeNotationPitch({ view, element }: Pick<IndexedScoreNote, 'view' | 'element'>,
+  change: PitchViewInterval, updateAccidental = writeAccidental) {
+  if (!view.pitch || !change.chromatic && !change.diatonic) return;
+  const octave = Math.floor((stepIndex(view.pitch) + change.diatonic) / 7);
+  if (octave < 0 || octave > 9) throw new PitchViewError(uiMessage('Note {id} in part {part}, measure {measure}, falls outside MusicXML octaves 0–9.', { id: view.id, part: view.partId, measure: view.measureIndex + 1 }));
+  const pitch = mapViewPitch(view.pitch, change);
+  writeNotationPitch(child(element, 'pitch')!, pitch);
+  const accidental = child(element, 'accidental');
+  if (accidental && (pitch.alter ?? 0) !== (view.pitch.alter ?? 0)) updateAccidental(accidental, pitch.alter ?? 0, view.id);
+  for (const ornaments of notationChildren(element, 'ornaments')) {
+    let ornament: string | undefined;
+    for (const item of childElements(ornaments)) {
+      if (item.namespaceURI !== ornaments.namespaceURI) continue;
+      if (item.localName !== 'accidental-mark') { ornament = item.localName!; continue; }
+      const placement = item.getAttribute('placement');
+      const neighbor = placement === 'below' ? -1 : placement === 'above' ? 1 : ornament === 'mordent' ? -1 :
+        ornament === 'trill-mark' || ornament === 'inverted-mordent' ? 1 : undefined;
+      const alter = readAccidental(item);
+      if (neighbor === undefined || alter === undefined)
+        throw new PitchViewError(uiMessage('The ornament on {id} needs a specified neighboring pitch and accidental.', { id: view.id }));
+      const index = stepIndex(view.pitch) + neighbor;
+      const source = { step: WRITTEN_PITCH_STEPS[(index % 7 + 7) % 7]!, octave: Math.floor(index / 7), alter };
+      const moved = mapViewPitch(source, change);
+      if ((moved.alter ?? 0) !== alter) updateAccidental(item, moved.alter ?? 0, view.id);
+    }
+  }
 }
 
 function setPitchViewHeader(root: Element, target: ScorePitchView) {

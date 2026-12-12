@@ -1,3 +1,4 @@
+import { isInstrumentChangeElement } from './instrument-change-read.js';
 import { romanRoot } from './harmony-numeral.js';
 import { readNoteMark, gracePrincipal, barPosition, readNavigation } from './symbol-read.js';
 import { endpointGroup, spanKind, spanProperties, spanStart, spanStop } from './symbol-span-index.js';
@@ -212,6 +213,11 @@ export function indexAnnotations(document: Document, measures: IndexedScoreMeasu
     else return;
     if (!view.editableFields.length && view.kind !== 'endpoint' && !view.diagnostics.length) view.diagnostics.push(diagnostic('complex-symbol','This imported symbol retains its original notation.'));
     if (view.diagnostics.some(value => value.code === 'duplicate-id')) view.editableFields = [];
+    if (view.kind === 'words' && direction && isInstrumentChangeElement(direction)) {
+      // The printed label belongs to a staff. Its sound direction remains part-wide, including during ossias.
+      view.position = { ...position, staff: position.staff ?? 1 };
+      view.editableFields = [];
+    }
     const entry: IndexedAnnotation = { element, view, order: order.get(element)!, ...(direction ? { direction } : {}), ...(note ? { note } : {}) };
     if (view.kind === 'endpoint')
       endpoints.push(entry);

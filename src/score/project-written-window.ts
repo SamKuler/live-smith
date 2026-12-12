@@ -8,7 +8,7 @@ import type { WrittenPedalEdges } from './midi-export-mixed.js';
 import { clipNumberFraction, clipRational } from './clip-time.js';
 import { playbackPasses } from './global-controls.js';
 import { indexMusicXml, type IndexedScoreMeasure, type IndexedScoreNote, type StaffSetup } from './index.js';
-import { applyStaffSetup, bindInheritedSetup, localProjectAddress, prependMeasureSetup, projectXmlReferences, restoreStaffEntry, writtenStaffDetails } from './measure-declarations.js';
+import { applyStaffSetup, bindInheritedSetup, localProjectAddress, measureDeclarations, prependMeasureSetup, projectXmlReferences, restoreMeasureDefaults, restoreStaffEntry, writtenStaffDetails, writeMeasureSetup } from './measure-declarations.js';
 import { fingeringFields } from './project-tab.js';
 import { alignScoreBoundaries } from './measure-structure.js';
 import { measureKey, measureTimeline } from './measure-timeline.js';
@@ -32,6 +32,12 @@ export interface WrittenWindowMeasure {
 }
 interface WindowNote { localId: string; cropOffset: Fraction; traversal: number; phase: number }
 interface TimedSliceNote { note: IndexedScoreNote; start: Fraction; end: Fraction }
+interface SliceSetup {
+  opening: Element[];
+  tail: Map<number, StaffSetup>;
+  initial(): ReturnType<typeof measureDeclarations>;
+  end(): ReturnType<typeof measureDeclarations>;
+}
 interface WindowSlice {
   run:PlaybackRun;
   naturalEnd:boolean;
@@ -297,7 +303,7 @@ function cutWrittenSlice(xml: string, source: WrittenIndex, sourceClock: Clock, 
   const selected = new Map<string,Element[]>(), endings = new Map<string,WrittenControlsTail>();
   const retainedControls = new Map<string, WrittenControl[]>();
   const inheritedCopies: Element[] = [];
-  const staffBounds = new Map<string, { opening: Element[]; tail: Map<number, StaffSetup> }>();
+  const staffBounds = new Map<string, SliceSetup>();
   for (const part of aligned.view.parts) {
     const measures = aligned.measures.filter(measure => measure.partId === part.id);
     const kept: Element[] = [], real = new Map<string, { note: IndexedScoreNote; at: Fraction }[]>();
@@ -439,7 +445,11 @@ function cutWrittenSlice(xml: string, source: WrittenIndex, sourceClock: Clock, 
       history.push(...plan.enter(measure, start, opening, graceOnly ? new Fraction(0) : measure.span));
       if (opening) {
         inheritedCopies.push(...inherited.filter(node => measure.element.contains(node)));
-        staffBounds.set(part.id, { opening: writtenStaffDetails(measure, true), tail: new Map() });
+        staffBounds.set(part.id, {
+          opening: writtenStaffDetails(measure, true), tail: new Map(),
+          initial: () => measureDeclarations(measures,measure.measureIndex,true),
+          end: () => measureDeclarations(measures,bars.at(-1)!.measure.measureIndex+1),
+        });
       }
       applyStaffSetup(staffBounds.get(part.id)!.tail, writtenStaffDetails(measure));
       kept.push(measure.element);
@@ -504,7 +514,7 @@ export function writtenWindow(xml: string, score: ScoreDocument, start: Fraction
     const id = part.getAttribute('id')!;
     for (const measure of childElements(part,'measure')) part.removeChild(measure);
     if (leading.compare(0) > 0) appendSpace(part,leading);
-    let previous: { controls: WrittenControl[]; copies: Element[]; tail: WrittenControlsTail; staffSetup: ReadonlyMap<number, StaffSetup> | undefined } | undefined;
+    let previous: { controls: WrittenControl[]; copies: Element[]; tail: WrittenControlsTail; setup: SliceSetup | undefined } | undefined;
     for (const plan of slicePlans) {
       const measures = plan.selected.get(id)!;
       if (!measures.length) {
@@ -539,8 +549,13 @@ export function writtenWindow(xml: string, score: ScoreDocument, start: Fraction
       if (previous) repeatWrittenControls(part,copies[0]!,previous.copies,previous.tail,
         {previous:previous.controls, opening:controls, at:plan.slice.start, address:id => id, channelResets,performedPedals:!!pedalEdges});
       const bounds = plan.staffBounds.get(id);
-      if (previous?.staffSetup && bounds) restoreStaffEntry(childElements(copies[0]!, 'attributes')[0]!, previous.staffSetup, bounds.opening);
-      previous = { controls, copies, tail:plan.endings.get(id)!, staffSetup:bounds?.tail };
+      if (previous?.setup && bounds) {
+        const attrs = childElements(copies[0]!, 'attributes')[0]!;
+        restoreMeasureDefaults(attrs,previous.setup.end(),bounds.initial());
+        restoreStaffEntry(attrs,previous.setup.tail,bounds.opening);
+        writeMeasureSetup(attrs,childElements(attrs));
+      }
+      previous = { controls, copies, tail:plan.endings.get(id)!, setup:bounds };
     }
     if (slack.compare(0)>0 || !childElements(part,'measure').length) {
       const padding=appendSpace(part,slack.compare(0)>0 ? slack : end.sub(start));

@@ -47,28 +47,41 @@ export function voiceBoundaryError(index:Index, kind:string, notes:readonly Inde
   }));
 }
 
-/** Voice is the only sounding tie key changed by an exchange. Compare both label assignments on the same run. */
-export function verifyVoiceSoundTies(index: Index, clock: ReturnType<typeof measureTimeline>, changed: ReadonlySet<string>, voices: readonly string[], sourceOf: (note:IndexedScoreNote)=>SoundTieSource|undefined) {
+/** Compare both label assignments on the same run when voices can separate or join a tie. */
+export function verifyVoiceSoundTies(index: Index, clock: ReturnType<typeof measureTimeline>, assignments: ReadonlyMap<string, string>, sourceOf: (note:IndexedScoreNote)=>SoundTieSource|undefined) {
   const tied = (n:IndexedScoreNote) => !n.alternate && !n.view.cue && child(n.element,'tie');
-  const selected = [...changed].map(id => index.notes.get(id)!).filter(n => tied(n) && sourceOf(n) !== 'recorded');
+  const voiceOf = (n: IndexedScoreNote) => assignments.get(n.view.id) ?? n.view.voice;
+  const selected = [...assignments.keys()].map(id => index.notes.get(id)!)
+    .filter(n => tied(n) && voiceOf(n) !== n.view.voice && sourceOf(n) !== 'recorded');
   if (!selected.length) return;
   const parts = new Set(selected.map(n => n.view.partId));
+  const voices = new Set(selected.flatMap(n => [n.view.voice, voiceOf(n)]));
   const lanes = new Map<string, {inheritedChannel:number|undefined; notes:IndexedScoreNote[]}>();
   for (const note of index.notes.values()) {
-    if (!parts.has(note.view.partId) || !voices.includes(note.view.voice) || !tied(note)) continue;
+    if (!parts.has(note.view.partId) || !voices.has(note.view.voice) || !tied(note)) continue;
     const inheritedChannel = sourceOf(note);
     if (inheritedChannel === 'recorded') continue;
     const key = JSON.stringify([note.view.partId, inheritedChannel]);
     const lane = lanes.get(key) ?? {inheritedChannel, notes:[]};
     lane.notes.push(note); lanes.set(key, lane);
   }
-  const swapped = (n: IndexedScoreNote) => changed.has(n.view.id) ? voices[n.view.voice === voices[0] ? 1 : 0]! : n.view.voice;
   let path: ReturnType<typeof playbackItinerary> | undefined;
   for (const {notes,inheritedChannel} of lanes.values()) {
     const families = possibleSoundTieGroups(notes, note => writtenNoteBeat(clock, note));
     const members:IndexedScoreNote[]=[];
     for (const family of new Set(families.values())) {
-      if (family.some(n => changed.has(n.view.id)) && family.some(n => !changed.has(n.view.id))) members.push(...family);
+      if (family.length < 2) continue;
+      // A one-to-one renaming leaves every potential pair in the same relation.
+      const forward = new Map<string, string>(), reverse = new Map<string, string>();
+      for (const n of family) {
+        const from = n.view.voice, to = voiceOf(n);
+        if (forward.has(from) && forward.get(from) !== to || reverse.has(to) && reverse.get(to) !== from) {
+          members.push(...family);
+          break;
+        }
+        forward.set(from, to);
+        reverse.set(to, from);
+      }
     }
     if (!members.length) continue;
     path ??= playbackItinerary(clock);
@@ -78,7 +91,7 @@ export function verifyVoiceSoundTies(index: Index, clock: ReturnType<typeof meas
         const {start,end} = pointByNote.get(note)!;
         return {...playbackNoteContext(note, states.get(note.view.id)!), start, end};
       });
-      const before = indexPlaybackTies(events, applies), after = indexPlaybackTies(events, applies, swapped);
+      const before = indexPlaybackTies(events, applies), after = indexPlaybackTies(events, applies, voiceOf);
       for (const family of new Set(before.groups.values())) {
         const first = family[0]!.view.id, next = after.groups.get(first)!;
         if (family.length !== next.length || next.some(n => before.groups.get(n.view.id) !== family) ||
@@ -115,8 +128,8 @@ function performedTiming(index:Index, parts:ReadonlySet<string>, failed?: (kind:
     notes:new Map(visits.filter(v=>!omitted.has(v)&&v.source.view.kind!=='rest'&&!v.source.view.cue).map(v=>[keys.get(v)!,{value:JSON.stringify([v.start.toFraction(),v.end.toFraction()]),note:v.source}]))};
 }
 
-/** Compare the identity of the connections after the simultaneous permutation. */
-export function captureVoiceRelations(original:Index, originalDirections:ReturnType<typeof voiceDirectionContext>, parts:ReadonlySet<string>) {
+/** Only deliberately regrouped chords may change their membership. */
+export function captureVoiceRelations(original:Index, originalDirections:ReturnType<typeof voiceDirectionContext>, parts:ReadonlySet<string>, regrouped?:ReadonlySet<string>) {
   const identities=new Map<Element,number>();
   const id=(element:Element)=>{let value=identities.get(element);if(value===undefined){value=identities.size;identities.set(element,value);}return value;};
   const ordered=(notes:readonly IndexedScoreNote[])=>notes.map(n=>n.view.id).sort();
@@ -148,7 +161,14 @@ export function captureVoiceRelations(original:Index, originalDirections:ReturnT
     }
     const lyricStreams=new Map<string,{note:IndexedScoreNote;element:Element;syllable:number;value:string|null}[]>();
     for(const annotation of index.annotations.annotations) {
-      const view=annotation.view;if(view.kind!=='lyric'||!annotation.note)continue;
+      const view=annotation.view;
+      if(view.kind==='grace') {
+        // Cue-sized and alternate grace notes still have a written owner even when silent.
+        const members=[index.notes.get(view.graceNoteId)!];
+        if(view.noteId)members.push(index.notes.get(view.noteId)!);
+        add('grace principal',[annotation.element],members);
+      }
+      if(view.kind!=='lyric'||!annotation.note)continue;
       const note=annotation.note,key=JSON.stringify([lyricLane(note),lyricVerse(annotation.element)]),stream=lyricStreams.get(key)??[];
       for(const syllable of view.syllabics)if(view.runs.some(run=>run.syllableIndex===syllable.syllableIndex))
         stream.push({note,element:annotation.element,syllable:syllable.syllableIndex,value:syllable.value});
@@ -163,7 +183,7 @@ export function captureVoiceRelations(original:Index, originalDirections:ReturnT
     for(const endpoint of spans.unresolved)add(endpoint.element.localName!,[endpoint.element],[endpoint.note],'unresolved');
     const cohorts=new Map<string,IndexedScoreNote[]>();
     for(const note of notes) {const group=cohorts.get(note.chordLeaderId)??[];group.push(note);cohorts.set(note.chordLeaderId,group);}
-    for(const group of cohorts.values())if(group.length>1) {
+    for(const group of cohorts.values())if(group.length>1 && !group.every(n=>regrouped?.has(n.view.id))) {
       const leader=group[0]!;
       add('chord',group.map(n=>n.element),group,group.map(n=>[n.view.id,n.view.voice===leader.view.voice]));
     }

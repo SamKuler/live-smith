@@ -40,15 +40,15 @@ export function voiceExchangeRange(index:Index, range:ScoreVoiceExchange['range'
   return {clock,start,end,staves};
 }
 
-function writeVoice(element:Element, voice:string) {
+export function writeVoice(element:Element, voice:string) {
   const field=child(element,'voice') ?? appendOrderedNoteChild(element,'voice');
   replaceText(field,voice);
 }
 
 /** Splitting is reserved for cursor spans and structurally plain rests. Authored references keep a whole owner. */
-function splittable(element:Element, refs:ReadonlySet<string>):boolean {
+export function plainVoiceSpace(element:Element):boolean {
   const rest=element.localName==='note';
-  if (Array.from(element.attributes).some(a=>a.name!=='id') || refs.has(element.getAttribute('id')!)) return false;
+  if (Array.from(element.attributes).some(a=>a.name!=='id' && !(rest && a.name==='print-object' && a.value==='no'))) return false;
   const allowed=rest?['rest','duration','voice','type','dot','staff']:['duration','voice','staff'];
   return Array.from(element.childNodes).every(n=>{
     if(n.nodeType===3)return !n.nodeValue?.trim();
@@ -144,7 +144,7 @@ function applyExchange(context:ReturnType<typeof exchangeContext>,edit:ScoreVoic
   if(!changes.length && !splits.length)return {selection:[]};
   const parts=new Set([...changes.map(change=>change.partId),...splits.map(split=>split.measure.partId)]);
   const changedNotes=new Set([...selection,...splits.flatMap(split=>split.note?[split.note.view.id]:[])]);
-  verifyVoiceSoundTies(index,clock,changedNotes,edit.voices,context.soundTieSource);
+  verifyVoiceSoundTies(index,clock,new Map(selection.map(id=>[id,other(index.notes.get(id)!.view.voice)])),context.soundTieSource);
   const verify=context.capture(parts);
   const referenced=new Set<string>(), ids=new Set<string>();
   if(splits.length) {
@@ -157,7 +157,7 @@ function applyExchange(context:ReturnType<typeof exchangeContext>,edit:ScoreVoic
   // Plan every split before touching a node; durations keep their existing divisions.
   const segments=splits.map(split=>{
     const positions=[split.at,split.end].map(at=>({partId:split.measure.partId,measureIndex:split.measure.measureIndex,staff:Number(childText(split.element,'staff')??1),offset:at.sub(clock.start(split.measure)).toFraction()}));
-    if(!splittable(split.element,referenced))
+    if(!plainVoiceSpace(split.element) || referenced.has(split.element.getAttribute('id')!))
       voiceBoundaryError(index,split.note?'rest with attached MusicXML':'forward with attached MusicXML',split.note?[split.note]:[],undefined,positions);
     const cuts=[split.at,...[start,end].filter(p=>p.compare(split.at)>0 && p.compare(split.end)<0),split.end];
     try {

@@ -1,3 +1,4 @@
+import { playableInstrumentChange } from './instrument-change-read.js';
 import { MidiOutputLimitation } from './midi-output-limitation.js';
 import type { captureRouteChecks } from './recording-route-scope.js';
 import { hasNativeInstrumentRoute } from './native-instrument-route.js';
@@ -22,7 +23,7 @@ import { writeMidi, type MidiEvent } from 'midi-file';
 import type { Element } from '@xmldom/xmldom';
 import { MAX_MIDI_ATTACHMENT_BYTES } from '../attachments/contracts.js';
 import { MAX_STANDARD_MIDI_EVENTS } from '../attachments/midi.js';
-import { throwIfAborted, yieldToHost } from '../runtime/host.js';
+import { throwIfAborted } from '../runtime/host.js';
 import { indexMusicXml, type IndexedScoreMeasure, type IndexedScoreNote } from './index.js';
 import { parseMusicXml, child, childElements, childText, XML_NAMESPACE } from './xml.js';
 import { ScoreError, type ScoreDocument, type ScoreLayout } from './types.js';
@@ -35,7 +36,7 @@ import { applyGraceTiming, type GraceTimingNote, type PlayedNote } from './midi-
 import { playbackMapChecks } from './midi-export-maps.js';
 import { instrumentPatchesByPart } from './note-playback-controls.js';
 import { sourceStateCursor, sourceTimelineSteps, sharedChannelChecks, type SourceTimeline, type RecordingInstrumentState } from './midi-export-state.js';
-import { exportMixedScoreMidi, exportProjectMidi, projectScorePerformance } from './midi-export-mixed.js';
+import { scoreMidiSteps, projectScorePerformance } from './midi-export-mixed.js';
 import { indexPlaybackBindings } from './playback-bindings.js';
 import type { PlaybackEvent } from './source-playback.js';
 import { projectedMeterMaps } from './meter-projection.js';
@@ -83,9 +84,10 @@ function appendPlaybackControl<T>(controls: T[], control: T) {
   if (controls.length >= MAX_STANDARD_MIDI_EVENTS) fail('Score playback controls exceed the MIDI event processing budget.');
   controls.push(control);
 }
-function* sourceEvents(measures: IndexedScoreMeasure[], clock: MeasureTimeline, selectedParts: ReadonlySet<string>,
+function* sourceEvents(measures: IndexedScoreMeasure[], clock: MeasureTimeline, selectedParts: ReadonlySet<string>, partList: Element,
   options: {signal?: AbortSignal | undefined; includeMeter: boolean; meterPart: string | undefined; includeTempo: boolean; projection: boolean; recordingChecks?: MixedXmlContext['routeChecks']}): Generator<void,SourceEvent[]> {
   const {signal, includeMeter, meterPart, includeTempo, projection} = options;
+  const parts = new Map(childElements(partList, 'score-part').map(part => [part.getAttribute('id'), part]));
   const result: SourceEvent[] = [];
   let work = 0;
   for (const measure of measures) {
@@ -138,7 +140,11 @@ function* sourceEvents(measures: IndexedScoreMeasure[], clock: MeasureTimeline, 
                 default: unsupported(unsupportedPlayback(measure, soundInstruction(attribute.name)));
               }
             }
-            for (const nested of childElements(sound)) if (nested.localName !== 'offset' && nested.localName !== 'midi-instrument') unsupported(unsupportedPlayback(measure, uiMessage('playback instruction {element}', { element: nested.localName! })));
+            for (const nested of childElements(sound)) {
+              if (nested.localName === 'offset' || nested.localName === 'midi-instrument') continue;
+              if (nested.localName === 'instrument-change' && nested.namespaceURI === sound.namespaceURI && playableInstrumentChange(sound, nested, parts.get(measure.partId)!)) continue;
+              unsupported(unsupportedPlayback(measure, uiMessage('playback instruction {element}', { element: nested.localName! })));
+            }
             for (const nested of local?.instruments ?? []) {
               const id = nested.getAttribute('id');
               localEvents.push({ element, nodeId: element.getAttribute('id') ?? `${element.localName}:${entryIndex}`, part: measure.partId, measure: measure.measureIndex, at, key: `instrument:${id}`, instrumentPatch: nested, pass });
@@ -187,9 +193,7 @@ export async function exportScoreMidi(document: import('./project.js').ScoreOwne
   throwIfAborted(signal);
   const {partIds,partSelections} = namedScoreLayout(document.layouts, options.layoutId);
   const playback = { ...(signal ? { signal } : {}), ...(partIds ? { parts: new Set(partIds) } : {}), ...(partSelections ? {partSelections} : {}) };
-  if (document.version === 3) return exportProjectMidi(document, playback);
-  if (document.groups.length) return exportMixedScoreMidi(document, playback);
-  return exportXmlScoreMidi(document, playback);
+  return (await yieldPlayback(scoreMidiSteps(document, playback), signal)).bytes;
 }
 
 interface MixedXmlContext { excluded: ReadonlySet<string>; routeChecks?: ReturnType<typeof captureRouteChecks>; omittedPressureKeys?:ReadonlyMap<string,ReadonlySet<number>> }
@@ -204,7 +208,7 @@ function* prepareXmlPlayback(document: ScoreDocument, options: ScorePlaybackOpti
   const instruments = new Map<string,Instrument[]>();
   const selectedParts = options.parts ?? new Set(index.view.parts.map(part => part.id));
   const clock = measureTimeline(index);
-  const events = yield* sourceEvents(index.measures, clock, selectedParts, {
+  const events = yield* sourceEvents(index.measures, clock, selectedParts, partList, {
     signal, projection, recordingChecks:routeChecks, includeTempo: !options.omitTempo, includeMeter: !projection && options.projectMeter !== 'omit',
     meterPart: options.projectMeter === 'primary' || document.meterPlayback==='primary-part' ? index.view.parts[0]?.id : undefined,
   });
@@ -729,9 +733,9 @@ function assignWrittenChannels(notes: PlayedNote[], timed: TimedEvent[], partLis
   return { occupied, controls };
 }
 
-async function exportXmlScoreMidi(document: ScoreDocument, options: ScorePlaybackOptions): Promise<Uint8Array> {
+export function* xmlScoreMidiSteps(document: ScoreDocument, options: ScorePlaybackOptions) {
   const { signal } = options;
-  const { notes: writtenNotes, timed: logical, cursor, releaseTail, hiddenControls, index, partList } = await deriveXmlPlayback(document, options);
+  const { notes: writtenNotes, timed: logical, cursor, releaseTail, hiddenControls, index, partList } = yield* xmlPlaybackSteps(document, options);
   const notes = writtenNotes.filter(note => !note.muted);
   const endOfScore = hiddenControls.reduce((end, event) => event.at.compare(end) > 0 ? event.at : end,
     releaseTail && releaseTail.compare(cursor) > 0 ? releaseTail : cursor);
@@ -743,7 +747,7 @@ async function exportXmlScoreMidi(document: ScoreDocument, options: ScorePlaybac
       values.push({...note.instrument, channel:note.channel});
     declarations.set(note.part, values);
   }
-  await yieldPlayback(sharedChannelChecks(controls, declarations, part => index.view.parts.find(value => value.id === part)?.name ?? part), signal);
+  yield* sharedChannelChecks(controls, declarations, part => index.view.parts.find(value => value.id === part)?.name ?? part);
   const entries = notes.map(note=>({note,start:note.start,end:note.end,pitch:note.pitch!,port:note.port,channel:note.channel,fixed:false,percussion:note.source.view.kind==='unpitched'}));
   const lanes = allocatePlaybackLanes(entries, occupied, signal), timed = [...controls];
   for (const entry of entries) entry.note.channel=entry.channel;
@@ -757,7 +761,8 @@ async function exportXmlScoreMidi(document: ScoreDocument, options: ScorePlaybac
     timed.push({ traversal:note.traversal??0,intervalIndex:note.intervalIndex??0,at: note.start, part: note.part, order: 2, event: { type: 'noteOn', deltaTime: 0, channel: note.channel, noteNumber: note.pitch!, velocity: note.velocity } },
       { traversal:note.traversal??0,intervalIndex:note.endIntervalIndex??0,at: note.end, part: note.part, order: 1, event: { type: 'noteOff', deltaTime: 0, channel: note.channel, noteNumber: note.pitch!, velocity: note.release } });
   }
-  const { division, tick } = notationMidiTickGrid(timed.map(value => value.at), endOfScore, timed.flatMap(value=>value.event.type==='setTempo' ? [value.at] : []), notes);
+  const grid = notationMidiTickGrid(timed.map(value => value.at), endOfScore, timed.flatMap(value=>value.event.type==='setTempo' ? [value.at] : []), notes);
+  const { division, tick } = grid;
   for (const note of notes) if (tick(note.end) <= tick(note.start)) fail('The MIDI tick grid collapses a positive note duration.');
   const tracks = new Map<string, (TimedEvent & {tick:number})[]>([['', []]]);
   for (const value of timed) {
@@ -768,7 +773,7 @@ async function exportXmlScoreMidi(document: ScoreDocument, options: ScorePlaybac
   if (timed.length + tracks.size > MAX_STANDARD_MIDI_EVENTS) fail('MIDI performance may contain at most 200000 events.');
   const encoded: MidiEvent[][] = [];
   for (const track of tracks.values()) {
-    await yieldToHost(signal);
+    yield;
     track.sort((a, b) => a.tick - b.tick || (a.traversal??0)-(b.traversal??0) || (a.intervalIndex??0)-(b.intervalIndex??0) || a.order - b.order || a.at.compare(b.at));
     let previousTick = 0;
     const seen = new Map<string, { at: Fraction; tick: number; event: string }>();
@@ -789,5 +794,5 @@ async function exportXmlScoreMidi(document: ScoreDocument, options: ScorePlaybac
   const bytes = Uint8Array.from(writeMidi({ header: { format: 1, numTracks: encoded.length, ticksPerBeat: division }, tracks: encoded }));
   if (bytes.byteLength > MAX_MIDI_ATTACHMENT_BYTES) fail('MIDI performance output exceeds 8 MiB.');
   throwIfAborted(signal);
-  return bytes;
+  return { bytes, grid };
 }

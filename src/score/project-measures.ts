@@ -4,7 +4,8 @@ import { repeatWrittenControls, bindWrittenChannels, writtenControls, type Writt
 import Fraction from 'fraction.js';
 import type { Element } from '@xmldom/xmldom';
 import type { IndexedScoreMeasure } from './index.js';
-import { declarationCopy, measureDeclarations, completeMeterDuration, bindInheritedSetup, projectXmlReferences, restoreStaffEntry, writtenStaffDetails, writeMeasureSetup } from './measure-declarations.js';
+import { isInstrumentChangeElement } from './instrument-change-read.js';
+import { declarationCopy, measureDeclarations, completeMeterDuration, bindInheritedSetup, projectXmlReferences, restoreMeasureDefaults, restoreStaffEntry, writtenStaffDetails, writeMeasureSetup } from './measure-declarations.js';
 import { measureKey, type MeasureTimeline } from './measure-timeline.js';
 import { decimalText } from './rhythm-time.js';
 import { movement, setInitialDivisions } from './rhythm-xml.js';
@@ -32,7 +33,7 @@ function spacer(part: Element, after: IndexedScoreMeasure, duration: Fraction, c
   if (opening) {
     const attributes = childElements(gap, 'attributes')[0]!;
     for (const value of measureDeclarations(opening, 0, true).values.values()) {
-      if (!['time', 'staves', 'clef', 'staff-details'].includes(value.localName!)) continue;
+      if (!['time', 'staves', 'clef', 'staff-details'].includes(value.localName!) || isInstrumentChangeElement(value)) continue;
       const copy = value.cloneNode(true) as Element;
       for (const node of [copy, ...Array.from(copy.getElementsByTagName('*'))]) {
         projectXmlReferences(node, address);
@@ -83,21 +84,7 @@ function reenter(measure: Element, source: IndexedScoreMeasure[], previous: Inde
   suppressRepeatedMeter(measure, initial, end);
   const attrs = measure.ownerDocument!.createElementNS(measure.namespaceURI, 'attributes');
   appendElement(attrs, 'divisions', decimalText(source[0]!.divisions));
-  for (const key of new Set([...end.values.keys(), ...initial.values.keys()])) {
-    const before = end.values.get(key), after = initial.values.get(key);
-    if (!before || after) continue;
-    const kind = before.localName!, reset = appendElement(attrs, kind);
-    if (before.hasAttribute('number')) reset.setAttribute('number', before.getAttribute('number')!);
-    switch (kind) {
-      case 'key': appendElement(reset, 'fifths', '0'); break;
-      case 'time': appendElement(reset, 'senza-misura'); break;
-      case 'staves': reset.textContent = '1'; break;
-      case 'clef': appendElement(reset, 'sign', 'G'); appendElement(reset, 'line', '2'); break;
-      case 'for-part': appendElement(appendElement(reset,'part-transpose'),'chromatic','0'); break;
-      case 'transpose': appendElement(reset, 'diatonic', '0'); appendElement(reset, 'chromatic', '0'); break;
-      case 'staff-details': appendElement(reset, 'staff-type', 'regular'); break;
-    }
-  }
+  restoreMeasureDefaults(attrs,end,initial);
   restoreStaffEntry(attrs, previous.at(-1)!.contexts.at(-1)!.staffSetups, writtenStaffDetails(source[0]!, true));
   measure.insertBefore(attrs, childElements(measure).find(value => !['print', 'bookmark', 'link'].includes(value.localName!)) ?? null);
   writeMeasureSetup(attrs,childElements(attrs));
@@ -195,7 +182,7 @@ export function placeProjectMeasures(parts: PlacedPart[], reference: { measures:
                 if (entry.localName !== 'attributes') continue;
                 for (const clef of childElements(entry,'clef')) {
                   const initial = declarations.values.get('clef:' + (clef.getAttribute('number') ?? '1'));
-                  if (initial && declarationCopy(initial).isEqualNode(declarationCopy(clef))) entry.removeChild(clef);
+                  if (initial && !isInstrumentChangeElement(initial) && declarationCopy(initial).isEqualNode(declarationCopy(clef))) entry.removeChild(clef);
                 }
               }
             }

@@ -6,7 +6,7 @@ import type { IndexedScoreMeasure, StaffSetup } from './index.js';
 import { localPlaybackControlSpecs } from './playback-control-specs.js';
 import type { MeasureTimeline } from './measure-timeline.js';
 import type { Element } from '@xmldom/xmldom';
-import { controlOrder, pedalAttribute, pedalText, writtenControls, type WrittenControl, type WindowControl } from './written-window-state.js';
+import { controlOrder, omitReplacedPrograms, pedalAttribute, pedalText, writtenControls, type WrittenControl, type WindowControl } from './written-window-state.js';
 export { writtenControls, prepareWrittenWindowControls, controlOrder, pedalAttribute, type WrittenControl, type ControlPosition } from './written-window-state.js';
 import { decimalText } from './rhythm-time.js';
 import { DEFAULT_SCORE_VELOCITY, velocityToSoundDynamics } from './playback-note.js';
@@ -70,6 +70,7 @@ export function repeatWrittenControls(part: Element, entered: Element, copies: r
     for (const patch of controls.instruments) {
       const nativeId = patch.getAttribute('id')!, id = replay.address(nativeId), fields = instruments.get(id) ?? new Set<string>();
       for (const value of childElements(patch)) fields.add(value.localName!);
+      if (sound && childElements(sound,'instrument-change').some(change=>change.getAttribute('id')===nativeId)) fields.add('instrument-change');
       instruments.set(id,fields);
     }
   }
@@ -78,6 +79,7 @@ export function repeatWrittenControls(part: Element, entered: Element, copies: r
   if (changedDynamics && !globalDynamicsAtEntry) reset.setAttribute('dynamics', velocityToSoundDynamics(DEFAULT_SCORE_VELOCITY));
   const declaration = childElements(child(document.documentElement!,'part-list')!,'score-part').find(value => value.getAttribute('id')===part.getAttribute('id'))!;
   const definitions = new Map(childElements(declaration,'midi-instrument').map(value=>[value.getAttribute('id'),value]));
+  omitReplacedPrograms(replay.opening,replay.at,id=>instruments.get(replay.address(id)));
   const defaults: Record<string,string> = { 'midi-bank':'1','midi-program':'1', volume:String(100/1.27), pan:'0' };
   for (const [id, fields] of instruments) {
     const definition = definitions.get(id), patch = document.createElementNS(entered.namespaceURI,'midi-instrument'); patch.setAttribute('id',id);
@@ -89,6 +91,15 @@ export function repeatWrittenControls(part: Element, entered: Element, copies: r
       }
       const initial = value ?? defaults[field];
       if (initial !== undefined) appendElement(patch,field,initial);
+    }
+    if (fields.has('instrument-change') && definition && child(definition,'midi-program') && child(patch,'midi-program')) {
+      const original = childElements(declaration,'score-instrument').find(value=>value.getAttribute('id')===id);
+      const name = original && childText(original,'instrument-sound');
+      if (name) {
+        const change = appendElement(reset,'instrument-change');
+        change.setAttribute('id',id);
+        appendElement(change,'instrument-sound',name);
+      }
     }
     if (childElements(patch).length || replay.channelResets.has(patch)) reset.appendChild(patch);
   }
@@ -149,7 +160,7 @@ export function placeDisplacedSound(item:WindowControl, measure:Element, before:
 /** Project explicit sound within the slice while keeping each retained direction and its printed marks. */
 export function restoreWindowControlRoles(controls: readonly WindowControl[], retained: ReadonlySet<Element>, measure: Element,
   tail: WrittenControlsTail, staffTail: Map<number,StaffSetup>, end: Fraction) {
-  const edgeStaves = new Set<string>(), metronomes = new Set<string>();
+  const edgeStaves = new Map<string, NonNullable<WindowControl['alternate']>>(), metronomes = new Set<string>();
   for (const item of controls) {
     const owner = item.direction ?? item.sound!;
     if (!item.playable || !retained.has(owner.parentNode as Element)) continue;
@@ -168,7 +179,7 @@ export function restoreWindowControlRoles(controls: readonly WindowControl[], re
     }
     const printedPedal = item.direction && childElements(item.direction,'direction-type').some(type => child(type,'pedal'));
     if (item.alternate && printedPedal && item.at.equals(end) && item.specs?.pedals.some(pedal => pedal.controller === 64)) {
-      edgeStaves.add(childText(item.direction!,'staff')!);
+      edgeStaves.set(childText(item.direction!,'staff')!, item.alternate);
     } else if (item.sound) omitLocalSound(item.sound);
   }
   if (edgeStaves.size) {
@@ -177,10 +188,10 @@ export function restoreWindowControlRoles(controls: readonly WindowControl[], re
     tail.cursor = tail.end;
     const attributes = measure.ownerDocument!.createElementNS(measure.namespaceURI,'attributes');
     measure.insertBefore(attributes,boundary);
-    for (const staff of edgeStaves) {
+    for (const [staff, role] of edgeStaves) {
       const details = appendElement(attributes,'staff-details');
       details.setAttribute('number',staff);
-      appendElement(details,'staff-type','alternate');
+      appendElement(details,'staff-type',role);
     }
     applyStaffSetup(staffTail, childElements(attributes,'staff-details'));
   }

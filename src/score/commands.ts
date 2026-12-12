@@ -1,5 +1,6 @@
 import { instrumentRangeSchema, normalizeInstrumentRange, validateInstrumentRange, writtenPitchSchema as pitch } from './instrument-range.js';
 import { instrumentReferenceSchema } from './instrument-definition.js';
+import { INSTRUMENT_CHANGE_PRESETS } from './instrument-change-read.js';
 import { SCORE_INSTRUMENT_PRESET_IDS } from './instrument-presets.js';
 import { SCORE_DOCUMENT_INFO_CHANGES_SCHEMA } from './document-info.js';
 import { SCORE_LAYOUT_SCHEMA, validateLayoutSelectionKeys } from './layouts.js';
@@ -54,6 +55,31 @@ const reviewTarget: Schema = {type:'array',minItems:1,maxItems:4096,items:{oneOf
   {type:'object',additionalProperties:false,required:['kind','position'],properties:{kind:{const:'point'},position:SCORE_STAFF_TUNING_POSITION_SCHEMA}},
   {type:'object',additionalProperties:false,required:['kind','start','end'],properties:{kind:{const:'range'},start:SCORE_STAFF_TUNING_POSITION_SCHEMA,end:SCORE_STAFF_TUNING_POSITION_SCHEMA}},
 ]}};
+const voiceLabel: Schema = { type: 'string', minLength: 1, pattern: '^\\S(?:.*\\S)?$' };
+const staffRoleEdit: Schema = {
+  type: 'object', additionalProperties: false, required: ['type', 'position', 'role'],
+  properties: {
+    type: { const: 'set-staff-role' }, position: SCORE_STAFF_ROLE_POSITION_SCHEMA,
+    role: { enum: ['regular', 'alternate', 'ossia', null], description: 'An alternate staff follows its main staff. Ossia is a smaller silent alternative. Use null to clear the local declaration. In a project, use sourceId.' },
+    size: { type: 'integer', minimum: 50, maximum: 100, description: 'Ossia staff scale in percent, default 75.' },
+  },
+  if: { required: ['size'] }, then: { properties: { role: { const: 'ossia' } } },
+};
+const instrumentChange: Schema = {
+  type: 'object', additionalProperties: false, required: ['type', 'position', 'presetId'],
+  properties: {
+    type: { const: 'set-instrument-change' }, position: SCORE_STAFF_ROLE_POSITION_SCHEMA,
+    presetId: { enum: [...INSTRUMENT_CHANGE_PRESETS.map(preset => preset.id), null] },
+    label: { type: 'string', minLength: 1, maxLength: 120, pattern: '^\\S(?:.*\\S)?$' },
+  },
+  if: { required: ['label'] }, then: { properties: { presetId: { type: 'string' } } },
+};
+const distributeVoices: Schema[] = [
+  { type: 'object', additionalProperties: false, required: ['type', 'noteIds'],
+    properties: { type: { const: 'split-voices' }, noteIds, voices: { type: 'array', minItems: 2, maxItems: 128, uniqueItems: true, items: voiceLabel } } },
+  { type: 'object', additionalProperties: false, required: ['type', 'noteIds'],
+    properties: { type: { const: 'merge-voices' }, noteIds, voice: voiceLabel } },
+];
 const staffTuningEdit: Schema = {
   type:'object', additionalProperties:false, required:['type','position'], anyOf:[{required:['strings']},{required:['capo']}],
   properties:{type:{const:'set-staff-tuning'},position:SCORE_STAFF_TUNING_POSITION_SCHEMA,
@@ -75,11 +101,7 @@ const notePlaybackEdit: Schema = {
 const actual: Schema={type:'integer',minimum:2,maximum:32}, normal: Schema={type:'integer',minimum:1,maximum:32};
 const meterGroups: Schema = {type:'array',minItems:1,maxItems:128,items:{type:'object',additionalProperties:false,required:['beats','beatType'],properties:{beats:{type:'integer',minimum:1,maximum:255},beatType:{enum:[1,2,4,8,16,32,64,128]}}}};
 const bpm: Schema = { type:'number',exclusiveMinimum:0 };
-const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type'] | ScoreMidiControlEdit['type'] | 'set-staff-tuning' | 'add-part' | 'set-note-playback'>, Record<string, Schema>> = {
-  'set-staff-role': {
-    position: SCORE_STAFF_ROLE_POSITION_SCHEMA,
-    role: { enum: ['regular', 'alternate', null], description: 'Use alternate for parallel notation on a staff after the first staff of its part. Use null to clear the local declaration. In a project, use sourceId.' },
-  },
+const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type'] | ScoreMidiControlEdit['type'] | 'set-staff-role' | 'set-instrument-change' | 'split-voices' | 'merge-voices' | 'set-staff-tuning' | 'add-part' | 'set-note-playback'>, Record<string, Schema>> = {
   'add-review-comment': {text:reviewText,target:reviewTarget},
   'delete-review-comment': {commentId:noteId},
   'update-review-comment': {commentId:noteId,text:reviewText,target:reviewTarget,resolution:{enum:[...REVIEW_RESOLUTIONS]}},
@@ -138,7 +160,7 @@ const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type'] | Sc
       ...Object.fromEntries(['start','end'].map(side=>[side,{type:'object',additionalProperties:false,required:['partId','measureIndex','offset'],properties:{partId:noteId,measureIndex:declarationPosition.measureIndex,offset:rational}}])),
       staves:{type:'array',minItems:1,maxItems:MAX_SCORE_EDIT_COMMANDS,uniqueItems:true,items:{type:'object',additionalProperties:false,required:['partId','staff'],properties:{partId:noteId,staff:string}}},
     } },
-    voices:{type:'array',minItems:2,maxItems:2,uniqueItems:true,items:{type:'string',minLength:1,pattern:'^\\S(?:.*\\S)?$'},description:'Two distinct native voice labels. Exchange every matching object in the exact half-open range on each listed staff. Repeated or cropped project appearances require sourceId.'},
+    voices:{type:'array',minItems:2,maxItems:2,uniqueItems:true,items:voiceLabel,description:'Two distinct native voice labels. Exchange every matching object in the exact half-open range on each listed staff. Repeated or cropped project appearances require sourceId.'},
   },
   'retrograde-events': { noteIds },
   'scale-rhythm': { noteIds, factor: { enum: ['double', 'half'] } },
@@ -178,7 +200,7 @@ function scoreEditsSchema(includePrivatePresets:boolean): Schema {
   return {
   type: 'array', minItems: 1, maxItems: MAX_SCORE_EDIT_COMMANDS,
   description: 'Submit layout edits together in their own owner-level batch. Submit a document information edit separately. Submit native MIDI controls, notation and arrangement in separate batches.',
-  items: { oneOf: [...ANNOTATION_EDIT_SCHEMAS, ...MIDI_CONTROL_EDIT_SCHEMAS, staffTuningEdit, notePlaybackEdit, ...(includePrivatePresets ? [customPart] : []), {
+  items: { oneOf: [...ANNOTATION_EDIT_SCHEMAS, ...MIDI_CONTROL_EDIT_SCHEMAS, ...distributeVoices, instrumentChange, staffRoleEdit, staffTuningEdit, notePlaybackEdit, ...(includePrivatePresets ? [customPart] : []), {
     type: 'object', additionalProperties: false, required: ['type', 'partId', 'presetId', 'referencePartId', 'referenceStaff'],
     properties: { type: { const: 'add-part' }, partId: noteId, presetId: { enum: [...SCORE_INSTRUMENT_PRESET_IDS] },
       name: { type: 'string' }, referencePartId: noteId, referenceStaff: { type: 'integer', minimum: 1 } },

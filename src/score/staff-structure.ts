@@ -152,7 +152,7 @@ function changeCarriers(index: ReturnType<typeof indexMusicXml>, measures: Index
         const base = clock.start(bar).add(entry.before);
         const points = () => localPlaybackPoints(el,base,entry.divisions);
         const soundAt = performancePosition(child(el,'sound') ?? el,base,entry.divisions,el);
-        const soundAlternate = alternateControlStaff(clock,bar,soundAt,el);
+        const soundAlternate = !!alternateControlStaff(clock,bar,soundAt,el);
         const original = points();
         const audible = original.filter(p => !alternateControlStaff(clock!,bar,p.at,el));
         const activeDamper = audible.some(p => p.specs.invalidPedal || p.specs.pedals.some(control => control.controller === 64));
@@ -169,7 +169,7 @@ function changeCarriers(index: ReturnType<typeof indexMusicXml>, measures: Index
             return destinations.findIndex(candidate => {
               const probe = candidate ? el.cloneNode(false) as Element : undefined;
               if (probe) appendElement(probe,'staff',String(candidate));
-              if (fields && (fields.attributes.length || fields.children.length) && alternateControlStaff(clock!,bar,soundAt,probe) !== soundAlternate) return false;
+              if (fields && (fields.attributes.length || fields.children.length) && !!alternateControlStaff(clock!,bar,soundAt,probe) !== soundAlternate) return false;
               const actual = controls.filter(p=>meaningful(p) && !alternateControlStaff(clock!,bar,p.at,probe));
               return actual.length === required.length && actual.every((p,i) => {
                 const wanted = required[i]!;

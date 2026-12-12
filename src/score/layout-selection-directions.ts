@@ -100,8 +100,9 @@ export function projectScopedCarriers(index:ReturnType<typeof indexMusicXml>, me
       for (const attr of Array.from(sound.attributes)) {
         if (!attr.namespaceURI && !(pedal && attr.name==='damper-pedal') && !['tempo','time-only','divisions','id',...navigationSoundAttributes].includes(attr.name)) sound.removeAttribute(attr.name);
       }
-      for (const node of childElements(sound)) if (node.localName!=='offset' && (node.localName!=='midi-instrument' || alternate)) sound.removeChild(node);
-      if (!sound.hasAttribute('tempo') && !sound.hasAttribute('damper-pedal') && !navigationSoundAttributes.some(name=>sound.hasAttribute(name)) && !child(sound,'midi-instrument'))
+      for (const node of childElements(sound)) if (node.localName!=='offset' && (alternate || !['instrument-change','midi-instrument'].includes(node.localName!))) sound.removeChild(node);
+      if (!sound.hasAttribute('tempo') && !sound.hasAttribute('damper-pedal') && !navigationSoundAttributes.some(name=>sound.hasAttribute(name)) &&
+          !child(sound,'instrument-change') && !child(sound,'midi-instrument'))
         element.removeChild(sound);
     }
     for (const type of childElements(element,'direction-type')) {

@@ -218,7 +218,14 @@ export type AddScorePartEdit = { type: 'add-part'; partId: string; referencePart
   | PresetScorePartTemplate
   | (InstrumentReference & { name?: string; presetId?: never })
 );
+export interface ScoreInstrumentChange {
+  type: 'set-instrument-change';
+  position: import('./staff-role-types.js').ScoreStaffRolePosition;
+  presetId: ScoreInstrumentPresetId | null;
+  label?: string;
+}
 export type ScoreStructureEdit =
+  | ScoreInstrumentChange
   | import('./staff-structure-types.js').ScoreStaffStructureEdit
   | import('./staff-role-types.js').ScoreStaffRoleEdit
   | import('./staff-tuning-types.js').ScoreStaffTuningEdit
@@ -249,6 +256,9 @@ export interface LyricFlowEdit {
   verses: { verse: string; text: string }[];
   conflicts?: 'preserve' | 'replace';
 }
+export type ScoreVoiceDistribution =
+  | { type: 'split-voices'; noteIds: string[]; voices?: string[] }
+  | { type: 'merge-voices'; noteIds: string[]; voice?: string };
 export interface ScoreVoiceExchange {
   type: 'swap-voices';
   range: {
@@ -261,7 +271,7 @@ export interface ScoreVoiceExchange {
 export type ScoreRetrograde = { type: 'retrograde-events'; noteIds: string[] };
 export type ScoreRhythmScale = { type: 'scale-rhythm'; noteIds: string[]; factor: 'double' | 'half' };
 export type ScoreEdit = ScoreNotePerformanceEdit | ScoreRhythmScale | LyricFlowEdit | ScoreBeamEdit | ScoreStructureEdit | AnnotationEdit | ScoreTupletEdit
-  | ScoreEventTransform | ScoreIntervalEdit | ScoreRetrograde | ScoreVoiceExchange
+  | ScoreEventTransform | ScoreIntervalEdit | ScoreRetrograde | ScoreVoiceExchange | ScoreVoiceDistribution
   | { type: 'delete-events'; noteIds: string[]; insertion?: ScoreInsertion }
   | { type: 'create-tuplet'; position: ScorePosition; actual: number; normal: number; unit: WrittenDuration }
   | { type: 'set-duration'; insertion?: ScoreInsertion; noteIds: string[]; duration: WrittenDuration }
@@ -332,7 +342,7 @@ export interface ScoreEditFeedback { midiControlSelection?: string; staffChanges
 export type ScoreEditResult = { document: ScoreDocument } & Partial<ScoreEditFeedback>;
 export type ScoreEditResultWithFeedback = { document: ScoreDocument } & ScoreEditFeedback;
 export type ScoreAnnotationEdit = AnnotationEdit | Extract<ScoreEdit, {type: 'set-lyric' | 'set-articulation' | 'flow-lyrics'}>;
-export type ScoreSourceEdit = Exclude<ScoreEdit, ScoreAnnotationEdit | ScoreStructureEdit | ScoreBeamEdit | ScoreVoiceExchange | ScoreNotePerformanceEdit>;
+export type ScoreSourceEdit = Exclude<ScoreEdit, ScoreAnnotationEdit | ScoreStructureEdit | ScoreBeamEdit | ScoreVoiceExchange | ScoreVoiceDistribution | ScoreNotePerformanceEdit>;
 
 export class ScoreError extends UiMessageError {
   constructor(readonly code: 'invalid-musicxml' | 'unsupported-musicxml' | 'missing-note' | 'revision-conflict' | 'invalid-edit', message: string | UiMessageDescriptor) {

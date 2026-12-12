@@ -1,6 +1,7 @@
 import { readMeterGroups } from './declaration-index.js';
 import type { Element } from '@xmldom/xmldom';
-import type { IndexedScoreMeasure } from './index.js';
+import { staffRoleAfter, type IndexedScoreMeasure } from './index.js';
+import type { ScoreStaffRole } from './staff-role-types.js';
 import { InheritedPartDeclarations } from './inherited-part-declarations.js';
 import { measureDeclarations, placeDeclaration, writeMeasureSetup } from './measure-declarations.js';
 import { ensureInitialAttributes } from './rhythm-xml.js';
@@ -16,11 +17,14 @@ export function changeStaffDeclarations(measures: IndexedScoreMeasure[], edit: S
   const newSettings: Element[] = [];
   const placeCopies: (() => void)[] = [];
   if (edit.type === 'add-staff') {
+    let role: ScoreStaffRole | null = 'regular';
     for (const patch of opening.entries) {
       if (!patch.before.equals(0) || patch.node.localName !== 'attributes' || patch.node.namespaceURI !== opening.element.namespaceURI) continue;
       for (const details of childElements(patch.node,'staff-details')) if (Number(details.getAttribute('number') ?? 1) === edit.referenceStaff) {
         const copy = copies.copy(details);
-        for (const role of childElements(copy,'staff-type')) copy.removeChild(role);
+        role = staffRoleAfter(details, role);
+        if (role === 'ossia') for (const size of childElements(copy,'staff-size')) copy.removeChild(size);
+        for (const field of childElements(copy,'staff-type')) copy.removeChild(field);
         copy.setAttribute('number',String(change.staff));
         newSettings.push(copy);
       }

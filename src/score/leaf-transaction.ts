@@ -8,10 +8,12 @@ import { leafLayoutTime, type LayoutTimeChange } from './layout-time.js';
 import { harmonyGroups } from './annotation-index.js';
 import { numeralMeaning, requireNumeralKey } from './harmony-numeral.js';
 import type { AuthoredNumeral } from './harmony-write.js';
+import { applyVoiceDistribution } from './voice-distribution.js';
 import { exchangeVoices } from './voice-exchange.js';
 import { nativeReviewChanges, type NativeReviewChange } from './review-comments.js';
 import type { InstrumentDefinitions } from './instrument-definition.js';
 import { editBeaming } from './manual-beaming.js';
+import { writeInstrumentChange } from './instrument-change.js';
 import { writeStaffRole } from './staff-role.js';
 import { writeStaffTuning } from './staff-tuning-write.js';
 import { refingerStaff } from './staff-tuning-fingering.js';
@@ -78,6 +80,7 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
   const defaults = new Map(working.defaults.map(value => [value.partId, value.groupId]));
   const sourceTransaction = createSourceScoreTransaction(backends, defaults,working.meterProjections,pitchView,working.groups,review,leafLayoutTime(working,layoutTime));
   const staffChanges: ScoreStaffChange[] = [];
+  const instrumentParts = new Set<string>();
   let hasFeedback = false;
   let annotationSelection: string | undefined, declarationSelection: string | undefined;
   const removedNoteIds = new Set<string>();
@@ -147,6 +150,11 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
           if (declarationSelection && !next.getElementById(declarationSelection)) declarationSelection = undefined;
         });
         recording?.verify(currentDocument(),indexMusicXml(next));
+        return;
+      }
+      if (edit.type === 'set-instrument-change') {
+        writeInstrumentChange(next, edit);
+        instrumentParts.add(edit.position.partId);
         return;
       }
       if (edit.type === 'set-staff-role') {
@@ -227,9 +235,11 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
     }
     hasFeedback = true;
     annotationSelection = undefined; declarationSelection = undefined;
-    if (edit.type === 'swap-voices') {
+    if (edit.type === 'swap-voices' || edit.type === 'split-voices' || edit.type === 'merge-voices') {
       retainedSelection.clear();
-      const result = exchangeVoices(next, edit, sourceTransaction.soundTieSource);
+      const result = edit.type === 'swap-voices'
+        ? exchangeVoices(next, edit, sourceTransaction.soundTieSource)
+        : applyVoiceDistribution(next, edit, sourceTransaction.soundTieSource);
       effect = { removedNoteIds: [], sustains: [], ...result };
       feedback?.(result); return;
     }
@@ -296,7 +306,21 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
       working.layouts=pruneLayouts(working.layouts,measures,layoutWordLookup(()=>finalIndex));
     }
     const candidate = snapshotScoreDocument({ ...working, xml: serializeMusicXml(next), groups, bindings });
-    const impact = sourceTransaction.recordingRouteImpact(finalIndex, bindings, () => indexMusicXml(parseMusicXml(document.xml)));
+    let impact = sourceTransaction.recordingRouteImpact(finalIndex, bindings, () => indexMusicXml(parseMusicXml(document.xml)));
+    if (instrumentParts.size && document.xml !== candidate.xml) {
+      impact ??= { beforeParts: new Set(), afterParts: new Set(), sources: new Set() };
+      for (const id of instrumentParts) {
+        impact.beforeParts.add(id);
+        impact.afterParts.add(id);
+      }
+      const recorded = new Map(bindings.map(binding => [binding.noteId, binding.source]));
+      for (const { view } of finalIndex.notes.values()) {
+        if (!instrumentParts.has(view.partId) || view.kind !== 'pitched') continue;
+        const source = recorded.get(view.id);
+        if (source) impact.sources.add(playbackBindingKey(source.groupId, source.sourceId));
+        else (impact.writtenNoteIds ??= new Set()).add(view.id);
+      }
+    }
     if (impact) checkRecordingRoutes(document, candidate, impact, onImpact);
     const tupletSelection = effect.tupletSelection && markedTuplets(finalIndex.notes.values()).get(effect.tupletSelection)?.view.id;
     return {

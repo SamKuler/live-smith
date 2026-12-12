@@ -1,3 +1,4 @@
+import { isInstrumentChangeElement } from './instrument-change-read.js';
 import type Fraction from 'fraction.js';
 import { type AuthoredChannelControl, channelStateField, MidiChannelState } from './midi-channel-state.js';
 import type { TimedEvent } from './midi-export.js';
@@ -99,6 +100,11 @@ export function* inheritRecordingControls(
       }
       const program = history.state.program;
       const restoreProgram = !!program && history.hasPatch && needs(program);
+      // Later recorded programs normally take precedence. A written instrument also fixes the transposition.
+      const mark = program?.sourceControl?.element;
+      if (!restoreProgram && mark && isInstrumentChangeElement(mark) && (current.program ?? receiver.program)?.exact &&
+          current.patchAfter(receiver) !== history.state.activePatch)
+        throw new ScoreError('invalid-edit', 'A recorded program conflicts with this instrument change. Edit the program in MIDI events first.');
       const controls = history.state.controls(restoreProgram,(point,forProgram) => {
         const initial = initialPatch.has(point);
         if (initial && !history.hasPatch) return false;

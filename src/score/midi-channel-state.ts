@@ -49,8 +49,16 @@ export class MidiChannelState<T> {
 
   latestPoint(field: number) { return this.latest.get(field)?.point; }
   get program() { return this.latest.get(0xc0)?.point; }
-  get activePatch() {
-    return midiPatchNumber(this.selectedBank[0]?.amount ?? 0, this.selectedBank[1]?.amount ?? 0, this.latest.get(0xc0)?.amount ?? 0);
+  get activePatch(): number { return this.patchAfter(); }
+
+  /** A same-tick program commits the bank already pending on the receiver for any unwritten component. */
+  patchAfter(previous?: MidiChannelState<T>): number {
+    if (!this.latest.has(0xc0) && previous) return previous.activePatch;
+    return midiPatchNumber(
+      this.selectedBank[0]?.amount ?? previous?.latest.get(0)?.amount ?? 0,
+      this.selectedBank[1]?.amount ?? previous?.latest.get(32)?.amount ?? 0,
+      this.latest.get(0xc0)?.amount ?? 0,
+    );
   }
   get pendingBank() { return (this.latest.get(0)?.amount ?? 0) * 128 + (this.latest.get(32)?.amount ?? 0); }
   bankAtProgram() {

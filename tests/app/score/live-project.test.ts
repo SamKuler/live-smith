@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { ClipSlot, MidiClip, MidiTrack, type Clip, type NoteDescription } from '@ableton-extensions/sdk';
 import { parseMidiPerformance, performanceNotes } from '../../../src/score/midi-performance.js';
 import { inspectScoreDocument } from '../../../src/score/document.js';
+import type { ScoreEdit } from '../../../src/score/types.js';
 import { waitForScore } from './support/window-fixture.js';
 import { createScoreWindowState } from '../../../src/app/score/window-state.js';
 import { captureWindowScoreClip } from '../../../src/app/score/live-window.js';
@@ -70,6 +71,83 @@ function update(h: Awaited<ReturnType<typeof fixture>>, steps: ('C' | 'D' | 'E' 
 async function status(h: Awaited<ReturnType<typeof fixture>>, expected: string) {
   await waitForScore(() => h.window.snapshot().live?.status === expected, JSON.stringify(h.window.snapshot().live));
 }
+
+async function linkedPassage(t: test.TestContext, notes: NoteDescription[]) {
+  const h = await fixture(t, structuredClone(notes), { startMarker: 0, endMarker: 8, loopStart: 0, loopEnd: 8, looping: false });
+  const target = (await h.ledger())!.targets[0]!;
+  const params = () => ({ ...h.params(), sourceId: target.sourceId });
+  const read = async () => {
+    const source = await h.window.trustedOperate('source_view', { ...params(), pitchView: 'concert' });
+    return inspectScoreDocument(source.workspace.document).notes.filter(n => n.kind === 'pitched').sort((a, b) => a.midiPitch! - b.midiPitch!);
+  };
+  const before = await read();
+  const position = { partId: before[0]!.partId, measureIndex: 0, offset: '1', staff: 1 };
+  const midi = async () => parseMidiPerformance(await h.window.exportFile(h.params(), 'midi'));
+  await h.window.trustedOperate('live_enable', h.params());
+  const edit = async (command: ScoreEdit) => {
+    await h.window.trustedOperate('edit', { ...params(), edits: [command] });
+    await status(h, 'synced');
+  };
+  const undo = async () => {
+    await h.window.trustedOperate('history', { ...params(), direction: 'undo' });
+    await status(h, 'synced');
+  };
+  return { ...h, target, position, before, read, midi, edit, undo };
+}
+
+test('a linked ossia mutes only its passage and undo restores the original captured notes, including prior mutes', async t => {
+  const notes = [
+    { pitch: 60, startTime: 0, duration: 1, velocity: 84 },
+    { pitch: 64, startTime: 1, duration: 1, velocity: 91.25, releaseVelocity: 28.5, probability: 0.75, selected: true, muted: false },
+    { pitch: 69, startTime: 2, duration: 1, velocity: 78, muted: true },
+  ];
+  const h = await linkedPassage(t, notes);
+  const pitches = async () => performanceNotes(await h.midi()).map(n => n.pitch).sort((a, b) => a - b);
+  assert.deepEqual(await pitches(), [60, 64, 67]);
+  await h.edit({ type: 'set-staff-role', position: h.position, role: 'ossia', size: 75 });
+  assert.deepEqual(await pitches(), [60, 67]);
+  assert.deepEqual(h.host.clipData.notes, notes.map(n => n.startTime >= 1 ? { ...n, muted: true } : n));
+  assert.deepEqual((await h.ledger())!.targets[0]!.baseline.sources,
+    h.target.baseline.sources.map(n => n.startTime >= 1 ? { ...n, muted: true } : n));
+  await h.undo();
+  assert.deepEqual(await pitches(), [60, 64, 67]);
+  assert.deepEqual(h.host.clipData.notes, notes);
+  assert.deepEqual((await h.ledger())!.targets[0]!.baseline.sources, h.target.baseline.sources);
+  assert.deepEqual([h.groups(), h.host.writes(), h.writes(), h.host.setters()], [2, 2, 0, 0]);
+});
+
+test('voice distribution and instrument changes on a linked chord preserve the captured performance without Live writes', async t => {
+  const h = await linkedPassage(t, [
+    { pitch: 60, startTime: 1, duration: 1, velocity: 68, releaseVelocity: 23 },
+    { pitch: 67, startTime: 1, duration: 1, velocity: 97, releaseVelocity: 51 },
+  ]);
+  const noteIds = h.before.map(n => n.id);
+  const performance = async () => {
+    const midi = await h.midi(), ppq = midi.ticksPerQuarterNote;
+    const notes = performanceNotes(midi).map(n => [n.pitch, n.velocity, n.releaseVelocity, n.startTick / ppq, n.endTick / ppq]);
+    const changes = midi.tracks.flatMap(track => track.events.flatMap(e =>
+      e.kind === 'channel' && (e.status & 0xf0) === 0xc0 && e.tick > 0 ? [[e.tick / ppq, e.data[0]]] : []));
+    return { notes, changes };
+  };
+  const initial = await performance();
+  await h.edit({ type: 'split-voices', noteIds });
+  const split = await h.read();
+  assert.deepEqual(split.map(n => [n.id, n.voice]), [[noteIds[0], '2'], [noteIds[1], '1']]);
+  await h.edit({ type: 'set-instrument-change', position: h.position, presetId: 'clarinet-bb' });
+  const clarinet = { notes: initial.notes, changes: [[1, 71]] };
+  assert.deepEqual(await performance(), clarinet);
+  await h.edit({ type: 'merge-voices', noteIds });
+  assert.deepEqual((await h.read()).map(n => [n.id, n.voice]), noteIds.map(id => [id, '1']));
+  assert.deepEqual(await performance(), clarinet);
+  await h.undo();
+  await h.undo();
+  assert.deepEqual(await h.read(), split);
+  assert.deepEqual(await performance(), initial);
+  await h.undo();
+  assert.deepEqual(await h.read(), h.before);
+  assert.deepEqual([h.groups(), h.host.writes(), h.writes(), h.host.setters(), (await h.ledger())!.operations.length], [0, 0, 0, 0, 0]);
+});
+
 test('MIDI controls and their history keep a linked project local until its Clip notes change', async t => {
   const h = await fixture(t);
   const bytes = midiBytes({ tracks: [[...event(0, 0xb0, 11, 64), ...noteTrack()]] });

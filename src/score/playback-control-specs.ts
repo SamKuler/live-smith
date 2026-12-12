@@ -3,15 +3,16 @@ import type { MidiEvent } from 'midi-file';
 import { playbackInteger, playbackNumber } from './playback-instruments.js';
 import { performancePosition } from './annotation-time.js';
 import { contextAt, type IndexedScoreMeasure } from './index.js';
+import { alternatePlaybackRole } from './staff-role-types.js';
 import type { MeasureTimeline } from './measure-timeline.js';
 import type Fraction from 'fraction.js';
 import { child, childElements, childText } from './xml.js';
 
-export function alternateControlStaff(clock: MeasureTimeline, origin: IndexedScoreMeasure, at: Fraction, direction?: Element): boolean {
+export function alternateControlStaff(clock: MeasureTimeline, origin: IndexedScoreMeasure, at: Fraction, direction?: Element) {
   const staff = direction && childText(direction, 'staff');
-  if (!staff) return false;
+  if (!staff) return;
   const offset = at.sub(clock.start(origin));
-  if (offset.compare(0) >= 0 && offset.compare(origin.span) < 0) return contextAt(origin, offset, Number(staff)).alternate;
+  if (offset.compare(0) >= 0 && offset.compare(origin.span) < 0) return alternatePlaybackRole(contextAt(origin, offset, Number(staff)).role);
   const phase = clock.controlPhase(at, clock.intervalAt(origin, at) ?? (at.compare(0) < 0 ? -1 : clock.intervals.length));
   if (offset.compare(0) > 0) {
     const left = clock.locate(origin.partId, at, 'end', phase);
@@ -21,11 +22,11 @@ export function alternateControlStaff(clock: MeasureTimeline, origin: IndexedSco
       entry.before.equals(left.offset) && entry.node.nodeType === 1 && entry.node.localName === 'attributes' &&
       entry.node.namespaceURI === left.measure.element.namespaceURI && childElements(entry.node,'staff-details').some(details =>
         Number(details.getAttribute('number') ?? 1) === Number(staff) && child(details,'staff-type'))))
-      return contextAt(left.measure, left.offset, Number(staff)).alternate;
+      return alternatePlaybackRole(contextAt(left.measure, left.offset, Number(staff)).role);
   }
   const position = clock.locate(origin.partId, at, 'start', phase);
-  if (position.kind === 'measure') return contextAt(position.measure, position.offset, Number(staff)).alternate;
-  return position.before?.contexts.at(-1)?.staffSetups.get(Number(staff))?.role === 'alternate';
+  if (position.kind === 'measure') return alternatePlaybackRole(contextAt(position.measure, position.offset, Number(staff)).role);
+  return alternatePlaybackRole(position.before?.contexts.at(-1)?.staffSetups.get(Number(staff))?.role);
 }
 
 export function pedalMidiValue(value: number | string): number {

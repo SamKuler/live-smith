@@ -31,7 +31,7 @@ import { clipPlaybackExpression, clipPlaybackNotes, orderedClipNotes, type ClipP
 import { allocateTrackLanes } from './playback-routing.js';
 import { sharedChannelChecks, type RecordingInstrumentState } from './midi-export-state.js';
 import type { PlayedNote } from './midi-export-grace.js';
-import { xmlPlaybackSteps, instrumentControlField, hasExplicitInitialControl, type Instrument, type ScorePlaybackOptions, type TimedEvent } from './midi-export.js';
+import { xmlPlaybackSteps, xmlScoreMidiSteps, instrumentControlField, hasExplicitInitialControl, type Instrument, type ScorePlaybackOptions, type TimedEvent } from './midi-export.js';
 import { midiTickGrid, preferredMidiDivision, sectionTickGrid, sampledTempoGrid } from './midi-tick-grid.js';
 import { activeDefaultClipGroups, midiPartRoute, mixedRouteAllocation, usesMidiRecordingPort, reservePartRecordings, type PlaybackRoute as Route } from './mixed-part-route.js';
 import { pressureReceiverScope, retainPitchDependencies, retainSelectedKeyPressure } from './recorded-pitch-dependencies.js';
@@ -797,13 +797,10 @@ function affectedOutputParts(owner: ScoreOwnerDocument, impacts: readonly OwnerR
 }
 
 function* checkMixedOutput(previous: ScoreOwnerDocument, candidate: ScoreOwnerDocument, options: MixedPlaybackOptions, original: MixedPlaybackOptions) {
-  function* encode(owner: ScoreOwnerDocument, selection: MixedPlaybackOptions) {
-    return owner.version === 3 ? yield* projectMidiSteps(owner,selection) : yield* mixedScoreMidiSteps(owner,selection);
-  }
-  try { return (yield* encode(candidate,options)).grid; }
+  try { return (yield* scoreMidiSteps(candidate,options)).grid; }
   catch (failure) {
     if (!(failure instanceof MidiOutputLimitation)) throw failure;
-    try { yield* encode(previous,original); }
+    try { yield* scoreMidiSteps(previous,original); }
     catch (prior) {
       if (prior instanceof MidiOutputLimitation && failure.matches(prior)) return failure;
       if (!(prior instanceof ScoreError) && !(prior instanceof MidiPerformanceError)) throw prior;
@@ -894,10 +891,10 @@ export function* recordingAdmissionSteps(previous: ScoreOwnerDocument, candidate
   }
 }
 
-export async function exportMixedScoreMidi(document: ScoreDocument, options: ScorePlaybackOptions): Promise<Uint8Array> {
-  return (await yieldPlayback(mixedScoreMidiSteps(document, options), options.signal)).bytes;
-}
-function* mixedScoreMidiSteps(document: ScoreDocument, options: MixedPlaybackOptions) {
+// Edits and downloads must resolve identical channels and tick grids for each kind of score.
+export function* scoreMidiSteps(document: ScoreOwnerDocument, options: MixedPlaybackOptions) {
+  if (document.version === 3) return yield* projectMidiSteps(document, options);
+  if (!document.groups.length) return yield* xmlScoreMidiSteps(document, options);
   const {tracks, end, score} = yield* scorePerformanceSteps(document, options);
   const original = score.groups.length === 1 && score.groups[0]?.kind === 'midi' && !score.groups[0].routing ? score.groups[0].performance : undefined;
   return yield* encodeTracks(tracks, end, options, original, options.parts || options.partSelections ? original?.ticksPerQuarterNote : undefined);

@@ -18,7 +18,7 @@ export function mapNotationEdit(edit:ScoreEdit,local:(id:string)=>string,positio
     case 'add-staff': case 'delete-staff': case 'insert-measures': case 'delete-part': return position(edit);
     case 'add-part': position({partId:edit.referencePartId}); return edit;
     case 'reorder-parts': return edit;
-    case 'set-staff-role': return {...edit,position:position(edit.position)};
+    case 'set-instrument-change': case 'set-staff-role': return {...edit,position:position(edit.position)};
     case 'insert-time': case 'remove-time': return {...edit,position:position(edit.position)};
     case 'delete-events': return {...edit,noteIds:edit.noteIds.map(id=>local(id))};
     case 'flow-lyrics': return {...edit,target:edit.target.kind==='voice'?{...edit.target,position:position(edit.target.position)}:
@@ -31,7 +31,7 @@ export function mapNotationEdit(edit:ScoreEdit,local:(id:string)=>string,positio
     case 'move-declaration': return { ...edit, declarationId:local(edit.declarationId), position:declaration(edit.position) };
     case 'set-beaming': return { ...edit, noteIds: edit.noteIds.map(id => local(id)), change: 'beforeNoteId' in edit.change
       ? { ...edit.change, beforeNoteId: local(edit.change.beforeNoteId) } : edit.change };
-    case 'retrograde-events': case 'scale-rhythm': case 'set-duration': return { ...edit, noteIds: edit.noteIds.map(id => local(id)) };
+    case 'split-voices': case 'merge-voices': case 'retrograde-events': case 'scale-rhythm': case 'set-duration': return { ...edit, noteIds: edit.noteIds.map(id => local(id)) };
     case 'edit-tuplet': return { ...edit, tupletId:local(edit.tupletId) };
     case 'set-pitch': case 'set-tab': return instrument({ ...edit, noteId:local(edit.noteId) });
     case 'set-unpitched': return {...edit,noteId:local(edit.noteId),input:instrument(edit.input)};

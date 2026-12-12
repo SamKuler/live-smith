@@ -8,6 +8,10 @@ const accidentals: Record<string, string> = {
   '-3': 'triple-flat', '-2': 'flat-flat', '-1.5': 'three-quarters-flat', '-1': 'flat', '-0.5': 'quarter-flat',
   '0': 'natural', '0.5': 'quarter-sharp', '1': 'sharp', '1.5': 'three-quarters-sharp', '2': 'double-sharp', '3': 'triple-sharp',
 };
+export function canRespellAccidental(mark: Element): boolean {
+  return !mark.hasAttribute('smufl') && Object.values(accidentals).includes(directText(mark).trim());
+}
+
 export function writeAccidental(mark: Element, alter: number, owner: string): void {
   const symbol = accidentals[alter];
   if (!symbol) throw new PitchViewError(uiMessage('The alteration {alter} on {owner} needs an explicit accidental glyph.', { alter, owner }));

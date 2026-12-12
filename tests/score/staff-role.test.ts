@@ -23,7 +23,7 @@ const guitar = readFileSync(new URL('./fixtures/alternate-guitar.musicxml', impo
   .replace('id="lower"><pitch><step>E', 'id="lower"><pitch><step>G').replace('<fret>0', '<fret>3');
 const unsetGuitar = guitar.replace('<staff-type>alternate</staff-type>', '');
 const lower = { partId: 'P1', measureIndex: 0, offset: '0', staff: 2 };
-const editRole = (role: 'regular' | 'alternate' | null, position = lower) => ({ type: 'set-staff-role' as const, position, role });
+const editRole = (role: 'regular' | 'alternate' | 'ossia' | null, position = lower) => ({ type: 'set-staff-role' as const, position, role });
 const open = (owner: ScoreOwnerDocument) => importPortableScore(importScoreDocument(exportScoreOwnerXml(owner)));
 
 async function performed(owner: ScoreOwnerDocument) {
@@ -134,7 +134,7 @@ test('an edit on an exact sustain boundary uses the existing playback eligibilit
   assert.equal(indexScoreView(editor.documentView()).view.notes.length, 2);
 });
 
-test('Clip-backed role edits retain captured identities and re-emit exact endpoints when restored', async () => {
+for (const role of ['alternate', 'ossia'] as const) test(`Clip-backed ${role} edits retain captured identities and re-emit exact endpoints when restored`, async () => {
   const captured = await importClipScore([
     { pitch: 64, startTime: 0.01, duration: 1, velocity: 91, releaseVelocity: 37 },
     { pitch: 67, startTime: 0.02, duration: 1, velocity: 72, releaseVelocity: 42 },
@@ -144,7 +144,7 @@ test('Clip-backed role edits retain captured identities and re-emit exact endpoi
   assert.equal(group.kind, 'clip');
   const editor = await createScoreEditor(take);
   const originalPerformance = await performed(take);
-  const changed = (await editor.apply([editRole('alternate')], 0)).document;
+  const changed = (await editor.apply([editRole(role)], 0)).document;
   assert.deepEqual(changed.bindings, take.bindings);
   assert.deepEqual(changed.groups, take.groups);
   assert.deepEqual(await performed(changed), [originalPerformance[0]]);
@@ -238,14 +238,150 @@ test('standalone project notation restores the staff default at an independent s
   assert.deepEqual([rendered.role, rendered.declaredHere], ['regular', true]);
 });
 
-test('role command admission accepts the two authored values and an explicit clear', () => {
-  assert.deepEqual(parseScoreEdits([editRole('alternate'), editRole('regular'), editRole(null)]),
-    [editRole('alternate'), editRole('regular'), editRole(null)]);
+test('role command admission accepts a bounded percentage only on an ossia', () => {
+  const roles = [editRole('alternate'), editRole('regular'), editRole(null), editRole('ossia'),
+    { ...editRole('ossia'), size: 50 }, { ...editRole('ossia'), size: 100 }];
+  assert.deepEqual(parseScoreEdits(roles), roles);
   for (const wrong of [
+    { ...editRole('regular'), size: 75 }, { ...editRole(null), size: 75 },
+    ...[49, 101, 62.5].map(size => ({ ...editRole('ossia'), size })),
     { ...editRole('regular'), role: 'cue' },
     { type: 'set-staff-role', position: lower },
     { ...editRole('regular'), position: { ...lower, voice: '1' } },
   ]) assert.throws(() => parseScoreEdits([wrong]));
+});
+
+test('upper ossia leaves lower and other parts audible while suppressing its own pedal, including extracted notation', async () => {
+  const original = importScoreDocument(unsetGuitar.replace('<staff>2</staff><sound', '<staff>1</staff><sound')
+    .replace('</part-list>', '<score-part id="P2"><part-name>Flute</part-name></score-part></part-list>')
+    .replace('</score-partwise>', '<part id="P2"><measure number="1">' + note('flute', 1) + '</measure></part></score-partwise>'));
+  original.layouts = [{ id: 'solo', name: 'Ossia', partIds: ['P1'], partSelections: [{ partId: 'P1', staves: [{ staff: 1 }] }] }];
+  const editor = await createScoreEditor(original);
+  const upper = { ...lower, staff: 1 };
+  const changed = (await editor.apply([editRole('ossia', upper)], 0)).document;
+  assert.equal(editor.staffRoleAt(upper).size, 75);
+  assert.deepEqual((await performed(changed)).map(event => event[3]).sort(), ['flute', 'lower']);
+  const events = parseMidi(await exportScoreMidi(changed)).tracks.flat();
+  assert.deepEqual(events.flatMap(event => event.type === 'noteOn' ? [event.noteNumber] : []).sort(), [64, 67]);
+  assert.ok(!events.some(event => event.type === 'controller' && event.controllerType === 67));
+  const extracted = importScoreDocument(exportScoreOwnerXml(changed, 'solo'));
+  assert.deepEqual(indexScoreView(extracted).view.notes.map(note => note.id), ['upper']);
+  assert.deepEqual(await performed(extracted), []);
+  const revised = (await editor.apply([{ ...editRole('ossia', upper), size: 60 }], 1)).document;
+  assert.equal((await createScoreOwnerEditor(open(revised))).staffRoleAt(upper).size, 60);
+  assert.equal((await performed((await editor.apply([editRole('regular', upper)], 2)).document)).length, 3);
+});
+
+test('ossia sizes restore independent earlier and later declarations across exact role edits and a reopen', async () => {
+  const initial = score(
+    attributes('<staves>2</staves>' + details('<staff-size scaling="94">88</staff-size>')) + note('a', 2),
+    attributes(details('<staff-lines>6</staff-lines><capo>2</capo>')) + note('b', 2),
+    attributes(details(roleTag('regular'))) + note('c', 2),
+    attributes(details('<staff-size>92</staff-size>')) + note('d', 2),
+  );
+  const start = { ...lower, measureIndex: 1 }, end = { ...lower, measureIndex: 2 };
+  const editor = await createScoreEditor(initial);
+  const changed = (await editor.apply([{ ...editRole('ossia', start), size: 67 }], 0)).document;
+  const sizes = (document: ScoreOwnerDocument) => {
+    assert.equal(document.version, 2);
+    return indexScoreView(document).measures.map(m => m.contexts.at(-1)!.staffSetups.get(2)?.size);
+  };
+  assert.deepEqual(sizes(changed), [88, 67, 88, 92]);
+  const xml = parseMusicXml(changed.xml);
+  const fields = xml.getElementsByTagName('staff-details');
+  assert.deepEqual(Array.from(fields[1]!.childNodes, node => node.nodeName), ['staff-type', 'staff-lines', 'capo', 'staff-size']);
+  assert.equal(fields[2]!.getElementsByTagName('staff-size')[0]?.getAttribute('scaling'), '94');
+  const reopened = await createScoreOwnerEditor(open(changed));
+  const extended = (await reopened.apply([editRole(null, end)], reopened.revision)).document;
+  assert.deepEqual(sizes(extended), [88, 67, 67, 92]);
+  assert.equal(reopened.staffRoleAt(end).size, 67);
+  assert.deepEqual(sizes((await reopened.apply([editRole('alternate', end)], reopened.revision)).document), [88, 67, 88, 92]);
+  const restored = (await reopened.apply([editRole(null, start)], reopened.revision)).document;
+  assert.deepEqual(sizes(restored), [88, 88, 88, 92]);
+  assert.equal(restored.version, 2);
+  assert.deepEqual(Array.from(parseMusicXml(restored.xml).getElementsByTagName('staff-size'), field => field.textContent), ['88', '92']);
+});
+
+test('extending ossia through a previous return keeps the original size and scaling at the new return', async () => {
+  const editor = await createScoreEditor(score(
+    attributes('<staves>2</staves>' + details(roleTag('regular') + '<staff-size scaling="93">89</staff-size>')) + note('a', 2),
+    attributes(details(roleTag('regular'))) + note('b', 2),
+    attributes(details(roleTag('regular'))) + note('c', 2),
+  ));
+  const middle = { ...lower, measureIndex: 1 };
+  const updated = (await editor.apply([editRole('ossia'), editRole('regular'), editRole('ossia'),
+    { ...editRole('ossia', middle), size: 64 }], 0)).document;
+  assert.deepEqual(indexScoreView(updated).measures.map(m => m.contexts.at(-1)!.staffSetups.get(2)?.size), [75, 64, 89]);
+  const endSize = parseMusicXml(updated.xml).getElementsByTagName('measure')[2]!.getElementsByTagName('staff-size')[0]!;
+  assert.equal(endSize.getAttribute('scaling'), '93');
+  const clear = (await editor.apply([editRole(null), editRole(null, middle)], 1)).document;
+  assert.deepEqual(indexScoreView(clear).measures.map(m => m.contexts.at(-1)!.staffSetups.get(2)?.size), [89, 89, 89]);
+  assert.deepEqual((await performed(clear)).map(value => value[3]), ['a', 'b', 'c']);
+});
+
+test('a repeated source beginning on an ossia restores both default sizes before its first playing attack', async () => {
+  const source = score(attributes('<staves>2</staves>' + details(roleTag('ossia'))) + note('a', 2),
+    attributes(details(roleTag('regular'))) + note('b', 2),
+    attributes(details('<staff-size>88</staff-size>')) + note('c', 2),
+    attributes(details(roleTag('ossia') + '<staff-size>66</staff-size>')) + note('d', 2));
+  const project = projectFromLeaf(source);
+  const first = project.occurrences[0]!;
+  project.occurrences.push({ ...first, id: 'again', laneId: first.id, at: '4' });
+  const written = importScoreDocument(projectNotation(project).view.xml);
+  const sizes = [75, 100, 88, 66];
+  assert.deepEqual(indexScoreView(written).measures.map(m => m.contexts.at(-1)!.staffSetups.get(2)?.size ?? 100), [...sizes, ...sizes]);
+  for (const owner of [project, written]) assert.deepEqual((await performed(owner)).map(event => event[1]), ['1', '2', '5', '6']);
+});
+
+test('cropped project notation preserves both the active ossia size and the return to an independent normal size', () => {
+  for (const size of [undefined, 60]) {
+    const source = score(
+      attributes('<staves>2</staves>' + details('<staff-size scaling="91">88</staff-size>')) + note('a', 2),
+      attributes(details(roleTag('ossia') + (size ? '<staff-size>60</staff-size>' : ''))) + note('b', 2),
+      note('c', 2), attributes(details(roleTag('regular'))) + note('d', 2), note('e', 2),
+    );
+    const sizes = (document: { xml: string }) => indexScoreView(document).measures.map(m => m.contexts.at(-1)!.staffSetups.get(2)?.size);
+    const expected = [88, size ?? 75, size ?? 75, 88, 88];
+    assert.deepEqual(sizes(source), expected);
+    for (const start of [2, 4]) {
+      const current = { sourceStart: String(start), sourceEnd: '5' };
+      const project = projectFromLeaf(source, { playback: { current } });
+      const projection = projectNotation(project).view;
+      const portable = importScoreDocument(exportScoreOwnerXml(project));
+      assert.deepEqual(sizes(projection), expected.slice(start));
+      assert.deepEqual(sizes(portable), expected.slice(start));
+      const reopened = importPortableScore(portable);
+      assert.equal(reopened.version, 3);
+      assert.deepEqual(sizes(projectNotation(reopened).view), expected.slice(start));
+    }
+  }
+});
+
+test('a part-wide instrument change during an ossia reaches the next playing attack', async () => {
+  const editor = await createScoreEditor(score(note('a', 1), note('b', 1), note('c', 1)));
+  const position = { ...lower, staff: 1, measureIndex: 1 };
+  const changed = (await editor.apply([
+    editRole('ossia', position), { type: 'set-instrument-change', position, presetId: 'violin' },
+    editRole('regular', { ...position, measureIndex: 2 }),
+  ], 0)).document;
+  assert.equal(editor.staffRoleAt(position).instrumentChange?.presetId, 'violin');
+  const events = parseMidi(await exportScoreMidi(changed)).tracks.flat();
+  assert.deepEqual(events.flatMap(event => event.type === 'noteOn' ? [event.noteNumber] :
+    event.type === 'programChange' ? [event.programNumber] : []), [0, 64, 40, 64]);
+});
+
+test('adding a regular staff above an ossia inherits its tuning and normal size without its silent override', async () => {
+  const editor = await createScoreEditor(importScoreDocument(unsetGuitar.replace('</staff-tuning>',
+    '</staff-tuning><staff-size>86</staff-size>')));
+  const changed = (await editor.apply([{ ...editRole('ossia'), size: 62 },
+    { type: 'add-staff', partId: 'P1', referenceStaff: 2, side: 'above' }], 0)).document;
+  const setup = indexScoreView(changed).measures[0]!.contexts.at(-1)!.staffSetups;
+  assert.equal(setup.get(2)?.role, 'regular');
+  assert.equal(setup.get(2)?.size, 86);
+  assert.deepEqual(setup.get(2)?.raw, setup.get(3)?.raw);
+  assert.equal(setup.get(3)?.role, 'ossia');
+  assert.equal(setup.get(3)?.size, 62);
+  assert.deepEqual((await performed(changed)).map(event => event[3]), ['upper']);
 });
 
 test('role writes preserve imported XML payload and bookmark ownership', async () => {

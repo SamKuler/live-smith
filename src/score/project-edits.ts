@@ -54,7 +54,7 @@ function localEdit(edit: ProjectedEdit, local: (id: string, occurrence?: string,
       ...(origin?.window && 'offset' in value ? { offset:origin.window.offset.add(value.offset as string).toFraction() } : {}) };
   };
   switch (edit.type) {
-    case 'add-staff': case 'delete-staff': case 'set-staff-role': case 'delete-events': case 'insert-time': case 'remove-time': case 'insert-measures': case 'delete-part': case 'add-part': case 'reorder-parts':
+    case 'add-staff': case 'delete-staff': case 'set-staff-role': case 'set-instrument-change': case 'delete-events': case 'insert-time': case 'remove-time': case 'insert-measures': case 'delete-part': case 'add-part': case 'reorder-parts':
       throw new ScoreError('invalid-edit', 'Choose a score source to change its structure.');
     case 'set-time-signature':
       if (edit.scope==='score') throw new ScoreError('invalid-edit','Open the score source to change its complete time signature.');
@@ -176,7 +176,7 @@ function addressEdit(projection: ProjectNotation, edit: ProjectedEdit, readOnlyS
     if (!projection.wholeSourceVisit(sourceId) || refs.some(ref=>ref.sourceId!==sourceId || ref.traversal!==undefined))
       throw new ScoreError('invalid-edit','Open the score source to edit a cropped or repeated passage.');
   }
-  if (edit.type === 'scale-rhythm' || edit.type === 'retrograde-events') {
+  if (edit.type === 'scale-rhythm' || edit.type === 'retrograde-events' || edit.type === 'split-voices' || edit.type === 'merge-voices') {
     const sourceId=refs[0]!.sourceId;
     const visible=indexScoreView(projection.view,true), native=projection.sourceNativeIndex(sourceId).index;
     if (!projection.wholeSourceVisit(sourceId) || refs.some((ref,i)=>ref.cropOffset && !ref.cropOffset.equals(0) ||

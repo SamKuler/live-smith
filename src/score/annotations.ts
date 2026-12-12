@@ -1,3 +1,4 @@
+import { isInstrumentChangeElement } from './instrument-change-read.js';
 import { requireNumeralKey } from './harmony-numeral.js';
 import { uiMessage } from '../i18n/ui-message.js';
 import { initializeHarmony, writeHarmony, type AuthoredNumeral } from './harmony-write.js';
@@ -279,6 +280,7 @@ export function applyAnnotationEdit(document: Document, edit: ScoreAnnotationEdi
   }
   if (edit.type === 'update-direction' || edit.type === 'delete-direction') {
     const entry = uniqueDirection(document, edit.directionId), index = indexMusicXml(document).annotations;
+    if (isInstrumentChangeElement(entry.element)) failAnnotation('Use Instrument change to edit this marking.');
     const ends = index.endpoints.filter(value => value.direction === entry.element), spans = new Set<string>();
     for (const endpoint of ends) {
       const view = endpoint.view as AnnotationEndpoint;
@@ -302,6 +304,7 @@ export function applyAnnotationEdit(document: Document, edit: ScoreAnnotationEdi
     return selected(edit.directionId);
   }
   const id = edit.type === 'move-harmony' ? edit.harmonyId : edit.annotationId, entry = uniqueAnnotation(document, id), view = entry.view;
+  if (view.kind === 'words' && isInstrumentChangeElement(entry.element)) failAnnotation('Use Instrument change to edit this marking.');
   if (edit.type === 'move-harmony') {
     if (view.kind !== 'harmony')
       failAnnotation();

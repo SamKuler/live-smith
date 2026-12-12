@@ -12,7 +12,8 @@ import {importScoreDocument} from '../../src/score/document.js';
 import {exportScoreMidi} from '../../src/score/midi-export.js';
 import {parseMidiPerformance, performanceNotes} from '../../src/score/midi-performance.js';
 import {projectScoreNotes} from '../../src/score/note-performance.js';
-import {projectFromLeaf} from '../../src/score/project.js';
+import {exportScoreOwnerXml,projectFromLeaf} from '../../src/score/project.js';
+import {instrumentChangePreset} from '../../src/score/instrument-change-read.js';
 import {laneDisplayPrefix} from '../../src/score/project-notation.js';
 
 const piano = () => importScoreDocument(readFileSync(new URL('./support/midi-export/piano-grandstaff.musicxml', import.meta.url), 'utf8'));
@@ -176,14 +177,19 @@ test('the original recorded head owns its onset residual when it skips the first
 
 test('instrument and system controls survive a hidden carrier and an unstaffed voice pedal follows its own notes',async()=>{
   const cases=[
-    {direction:'<direction><direction-type><words>Strings</words></direction-type><staff>1</staff><sound><midi-instrument id="I1"><midi-program>42</midi-program></midi-instrument></sound></direction>',events:[['programChange',0,41]]},
+    {direction:'<direction><direction-type><words>Strings</words></direction-type><staff>1</staff><sound><instrument-change id="I1"><instrument-sound>strings.viola</instrument-sound></instrument-change><midi-instrument id="I1"><midi-program>42</midi-program></midi-instrument></sound></direction>',events:[['programChange',0,41]],preset:'viola'},
     {direction:'<direction system="only-top"><direction-type><pedal type="start"/></direction-type><staff>1</staff></direction>',events:[['controller',0,127]]},
     {direction:'<direction><direction-type><pedal type="start"/></direction-type><voice>1</voice></direction>',events:[]},
   ];
-  for (const {direction,events} of cases) {
+  for (const {direction,events,preset} of cases) {
     const document=piano();
     document.xml=document.xml.replace('<measure number="2">','<measure number="2">'+direction);
     document.layouts=[{id:'bass',name:'Bass',partSelections:[{partId:'P1',staves:[{staff:2}]}]}];
+    if (preset) {
+      const standalone=parseMusicXml(exportScoreOwnerXml(document,'bass'));
+      const sound=standalone.getElementsByTagName('measure')[1]!.getElementsByTagName('sound')[0]!;
+      assert.equal(instrumentChangePreset(sound)?.id,preset);
+    }
     const midi=parseMidi(await exportScoreMidi(document,{layoutId:'bass'}));
     const atFour=midi.tracks.flatMap(track=>{
       let at=0;

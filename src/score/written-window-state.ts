@@ -2,6 +2,7 @@ import Fraction from 'fraction.js';
 import type { Element } from '@xmldom/xmldom';
 import type { IndexedScoreMeasure } from './index.js';
 import type { MeasureTimeline } from './measure-timeline.js';
+import { alternatePlaybackRole } from './staff-role-types.js';
 import { alternateControlStaff, localPlaybackPoints, localPlaybackControlSpecs, pedalMidiValue } from './playback-control-specs.js';
 import { decimalText } from './rhythm-time.js';
 import { appendElement, child, childElements, childText } from './xml.js';
@@ -30,10 +31,29 @@ export interface WrittenControl {
 }
 export const controlOrder = (a: WrittenControl, b: WrittenControl) => a.at.compare(b.at) || a.phase - b.phase;
 
+/** The first program at the entry consumes its own bank or inherits the earlier one. */
+export function omitReplacedPrograms(controls:readonly WrittenControl[], start:Fraction,
+  inherited:(id:string)=>Set<string>|Map<string,Element>|undefined) {
+  const selected=new Set<string>();
+  for (const {sound,at,phase} of controls) {
+    if (!sound || phase!==0 || !at.equals(start) || sound.hasAttribute('time-only')) continue;
+    for (const patch of childElements(sound,'midi-instrument')) {
+      const id=patch.getAttribute('id')!;
+      if (selected.has(id) || !child(patch,'midi-program')) continue;
+      selected.add(id);
+      const fields=inherited(id);
+      if (!fields) continue;
+      fields.delete('instrument-change');
+      fields.delete('midi-program');
+      if (child(patch,'midi-bank')) fields.delete('midi-bank');
+    }
+  }
+}
+
 export type ControlPosition = 'before' | 'inside' | 'edge' | 'after';
 export interface WindowControl extends WrittenControl {
   playable: boolean;
-  alternate: boolean;
+  alternate: ReturnType<typeof alternateControlStaff>;
   position:ControlPosition;
   specs:ReturnType<typeof localPlaybackControlSpecs>;
 }
@@ -64,6 +84,11 @@ export function prepareWrittenWindowControls(controls: WindowControl[], start: F
     if (opening) for (const patch of local.instruments) {
       const id = patch.getAttribute('id')!, fields = instruments.get(id) ?? new Map<string,Element>();
       for (const value of childElements(patch)) fields.set(value.localName!,value);
+      if (sound && child(patch,'midi-program')) {
+        const identity = childElements(sound,'instrument-change').find(value=>value.getAttribute('id')===id);
+        if (identity) fields.set('instrument-change',identity);
+        else fields.delete('instrument-change');
+      }
       instruments.set(id,fields);
     }
     if (!performedPedals) for (const {controller,value} of local.pedals) {
@@ -74,7 +99,11 @@ export function prepareWrittenWindowControls(controls: WindowControl[], start: F
   function pastSound(measure:Element) {
     const sound = measure.ownerDocument!.createElementNS(measure.namespaceURI,'sound');
     for (const [controller,value] of entryPedals) sound.setAttribute(pedalAttribute(controller),pedalText(value));
+    omitReplacedPrograms(placed.filter(control=>control.position==='inside'),start,id=>instruments.get(id));
     for (const [id,fields] of instruments) {
+      if (!fields.size) continue;
+      const identity=fields.get('instrument-change');
+      if (identity) sound.appendChild(measure.ownerDocument!.importNode(identity,true));
       const patch=appendElement(sound,'midi-instrument'); patch.setAttribute('id',id);
       for (const name of ['midi-channel','midi-name','midi-bank','midi-program','midi-unpitched','volume','pan','elevation']) {
         const value=fields.get(name); if (value) patch.appendChild(measure.ownerDocument!.importNode(value,true));
@@ -101,7 +130,7 @@ export function prepareWrittenWindowControls(controls: WindowControl[], start: F
       for (const [staff,state] of dynamics) if (staff) {
         let before = anchor ?? null;
         const context = bar.contexts.find((entry,i) => !bar.contexts[i+1]?.at.equals(entry.at) &&
-          (entry.at.equals(0) || entry.at.compare(span) < 0) && entry.staffSetups.get(Number(staff))?.role !== 'alternate');
+          (entry.at.equals(0) || entry.at.compare(span) < 0) && !alternatePlaybackRole(entry.staffSetups.get(Number(staff))?.role));
         if (!context) continue;
         const at = barStart.add(context.at);
         dynamics.delete(staff);

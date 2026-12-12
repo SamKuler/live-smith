@@ -1,3 +1,4 @@
+import { isInstrumentChangeElement } from './instrument-change-read.js';
 import { nativePitchView, transferInterval } from './layout-pitch-interval.js';
 import { transformKey } from './layout-pitch-key.js';
 import { projectDeclarationDocument } from './layout-pitch.js';
@@ -76,6 +77,7 @@ export function applyDeclarationEdit(document: Document, edit: Exclude<ScoreDecl
   }
   const index = indexMusicXml(document);
   const selected = edit.declarationId ? index.declarations.find(d => d.view.id === edit.declarationId) : undefined;
+  if (selected && isInstrumentChangeElement(selected.element)) fail('Use Instrument change to edit this marking.');
   if (edit.declarationId && (!selected || selected.view.generated)) fail('Choose a declaration in the current score.');
   if (selected && (selected.view.kind === 'time-signature' || !selected.view.value)) fail('This imported declaration requires its original notation.');
   if (edit.type === 'delete-declaration') {
@@ -108,6 +110,7 @@ export function applyDeclarationEdit(document: Document, edit: Exclude<ScoreDecl
       }
     }
   } else if (selected && !matches.includes(selected)) fail('The declaration does not match its position and staff.');
+  if (!selected && destination && isInstrumentChangeElement(destination.element)) fail('Use Instrument change to edit this marking.');
   const current = selected || destination;
   if (kind === 'clef' && (position.staff === null || context.clef && !['F','G','C'].includes(context.clef.trim()))) fail('Choose a pitched staff to change its clef.');
   if (current && !current.view.value) fail('This imported declaration requires its original notation.');
@@ -178,6 +181,7 @@ function partClefEdit(document:Document, edit:Exclude<ScoreDeclarationEdit,{type
   if (!alternative) return false;
   const here=bar.entries.some(entry=>entry.before.equals(at) && entry.node===alternative.parentNode?.parentNode);
   if (edit.type!=='set-clef' && !here) return false;
+  if (here && isInstrumentChangeElement(alternative)) fail('Use Instrument change to edit this marking.');
   // Use the displayed declaration rules for destination occupation, staff validation and editable clef presets.
   const projected=projectDeclarationDocument(serializeMusicXml(document),'written',edit.declarationId);
   const feedback=applyDeclarationEdit(projected,edit);

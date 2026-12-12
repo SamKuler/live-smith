@@ -10,11 +10,11 @@ import { measureKey, measureTimeline } from '../../src/score/measure-timeline.js
 import { exportScoreMidi } from '../../src/score/midi-export.js';
 import { importMidiScore } from '../../src/score/midi.js';
 import { performanceNotes } from '../../src/score/midi-performance.js';
-import { appendScoreSource, exportScoreOwnerXml, importPortableScore, scoreOwnerView, type ScoreProjectV3 } from '../../src/score/project.js';
+import { appendScoreSource, exportScoreOwnerXml, importPortableScore, projectFromLeaf, scoreOwnerView, type ScoreProjectV3 } from '../../src/score/project.js';
 import type { ScoreDocument } from '../../src/score/types.js';
 import { midiGroup } from './support/performance.js';
 import { routedClipPitchedScore, routedPitchedMidi } from './support/pitched-instrument-input.js';
-import { childElements, parseMusicXml, serializeMusicXml } from '../../src/score/xml.js';
+import { child, childElements, childText, parseMusicXml, serializeMusicXml } from '../../src/score/xml.js';
 
 function smf(events: MidiEvent[]) {
   return Uint8Array.from(writeMidi({ header:{ format:0, ticksPerBeat:480, numTracks:1 }, tracks:[events] }));
@@ -138,6 +138,72 @@ test('a window crossing a real repeat creates two written visits and points back
   await assert.rejects(editor.apply([{type:'set-pitch',noteId:'crop-second',pitch:{step:'A',octave:4}}],1), /current full score/);
   const portable = importPortableScore(importScoreDocument(exportScoreOwnerXml(editor.snapshot())));
   assert.equal(portable.version,3);
+});
+
+function doublingWinds() {
+  const source=importScoreDocument(`<score-partwise><part-list><score-part id="P"><part-name>Wind</part-name>
+    <score-instrument id="I"><instrument-name>Oboe</instrument-name><instrument-sound>wind.reed.oboe</instrument-sound></score-instrument>
+    <midi-instrument id="I"><midi-bank>130</midi-bank><midi-program>69</midi-program></midi-instrument></score-part></part-list><part id="P">
+    <measure number="1"><attributes><divisions>1</divisions><time><beats>2</beats><beat-type>4</beat-type></time></attributes>
+    <barline location="left"><repeat direction="forward"/></barline>${head('a','C',1)}${head('b','C',1)}</measure>
+    <measure number="2">${head('c','C',1)}${head('d','C',1)}<barline location="right"><repeat direction="backward"/></barline></measure>
+    </part></score-partwise>`);
+  source.layouts=[{id:'solo',name:'Solo',partIds:['P']}];
+  return createScoreOwnerEditor(source);
+}
+
+const changeToClarinet={type:'set-instrument-change',position:{partId:'P',measureIndex:0,staff:1,offset:'1'},presetId:'clarinet-bb'} as const;
+function windAttacks(bytes:Uint8Array) {
+  return decode(bytes).tracks.flatMap(track=>{
+    let program:number|undefined, msb=0, lsb=0, bank=0;
+    return track.flatMap(e=>{
+      if (e.type==='controller' && e.controllerType===0) msb=e.value;
+      if (e.type==='controller' && e.controllerType===32) lsb=e.value;
+      if (e.type==='programChange') { program=e.programNumber; bank=msb*128+lsb; }
+      return e.type==='noteOn' ? [[e.at,e.noteNumber,bank,program]] : [];
+    });
+  });
+}
+
+test('a cropped part restores the active instrument and the original transposition on each repeat', async () => {
+  const editor=await doublingWinds();
+  await editor.apply([changeToClarinet],0);
+  const owner=projectFromLeaf(editor.leaf(),{playback:{current:{sourceStart:'2',sourceEnd:'8'}}});
+  const expected=[71,71,68,71,71,71].map((program,at)=>[at,60,program===68?129:0,program]);
+  const projectCopy=importPortableScore(importScoreDocument(exportScoreOwnerXml(owner)));
+  assert.equal(projectCopy.version,3);
+  assert.deepEqual(windAttacks(await exportScoreMidi(projectCopy,{layoutId:'solo'})),expected);
+  for (const mode of ['written','concert'] as const) {
+    const part=importPortableScore(importScoreDocument(exportScoreOwnerXml(owner,'solo',mode)));
+    assert.equal(part.version,2);
+    const xml=parseMusicXml(part.xml), route=xml.getElementsByTagName('score-instrument')[0]!.getAttribute('id');
+    const changes=Array.from(xml.getElementsByTagName('instrument-change'),identity=>{
+      const patch=child(identity.parentElement!,'midi-instrument')!;
+      assert.equal(identity.getAttribute('id'),route);
+      assert.equal(patch.getAttribute('id'),route);
+      return [childText(identity,'instrument-sound'),Number(childText(patch,'midi-program'))];
+    });
+    assert.deepEqual(changes,[['wind.reed.clarinet.bflat',72],['wind.reed.oboe',69],['wind.reed.clarinet.bflat',72]]);
+    assert.deepEqual(written(part.xml).map(n=>n.pitch?.step),mode==='written' ? ['D','D','C','D','D','D'] : Array(6).fill('C'));
+    assert.deepEqual(windAttacks(await exportScoreMidi(part)),expected);
+  }
+});
+
+test('a change at the start of a shifted excerpt remains editable independently of the omitted change', async () => {
+  const editor=await doublingWinds();
+  const horn={type:'set-instrument-change',position:{partId:'P',measureIndex:1,staff:1,offset:'0'},presetId:'horn-f'} as const;
+  await editor.apply([changeToClarinet,horn],0);
+  const owner=projectFromLeaf(editor.leaf(),{placement:{at:0,shift:2},playback:{current:{sourceStart:'2',sourceEnd:'4'}}});
+  const part=importPortableScore(importScoreDocument(exportScoreOwnerXml(owner,'solo','written')));
+  assert.equal(part.version,2);
+  const opened=await createScoreOwnerEditor(part), first=written(part.xml)[0]!;
+  const position={...horn.position,partId:first.partId,measureIndex:first.measureIndex};
+  assert.deepEqual(windAttacks(await exportScoreMidi(part)),[[2,60,0,60],[3,60,0,60]]);
+  await opened.apply([{...horn,position,presetId:'cello'}],part.revision);
+  assert.deepEqual(windAttacks(await exportScoreMidi(opened.leaf())),[[2,60,0,42],[3,60,0,42]]);
+  await opened.apply([{...horn,position,presetId:null}],part.revision+1);
+  assert.deepEqual(written(opened.leaf().xml).map(n=>n.pitch?.step),['C','C']);
+  assert.deepEqual(windAttacks(await exportScoreMidi(opened.leaf())),[[2,60,129,68],[3,60,129,68]]);
 });
 
 test('a partial Staff tie and rest use exact boundary cuts and a cropped TAB note retains string and fret', async () => {
