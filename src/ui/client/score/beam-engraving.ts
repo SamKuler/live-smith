@@ -25,18 +25,18 @@ export function splitBeamMarks(left: IndexedScoreNote, right: IndexedScoreNote) 
 
 type Index = ReturnType<typeof indexMusicXml>;
 
-type AutomaticLane = { start: string; beat: Fraction; notes: IndexedScoreNote[] };
+type AutomaticLane = { meter?: { start: string; beat: Fraction }; notes: IndexedScoreNote[] };
 
 /** OSMD opens a new run on a metrical beat. VexFlow limits each run to a
  * quarter and carries an overflowing note into the next one. Keep both clocks
  * on the original measure across all its render columns. */
 function automaticRuns(lanes: Map<string, AutomaticLane>) {
   const groups: IndexedScoreNote[][] = [];
-  for (const { start, beat, notes } of lanes.values()) {
+  for (const { meter, notes } of lanes.values()) {
     let run: IndexedScoreNote[] = [], length = new Fraction(0), end: Fraction | undefined;
     for (const note of notes.sort((a,b) => new Fraction(a.view.at).compare(b.view.at))) {
       const at = new Fraction(note.view.at), duration = new Fraction(note.view.duration);
-      if (!end?.equals(at) || at.sub(start).divisible(beat) || length.add(duration).compare(1) > 0) {
+      if (!end?.equals(at) || meter && (at.sub(meter.start).divisible(meter.beat) || length.add(duration).compare(1) > 0)) {
         run = [];
         length = new Fraction(0);
         groups.push(run);
@@ -54,52 +54,47 @@ function automaticRuns(lanes: Map<string, AutomaticLane>) {
 export function takeSharedBeams(canonical: Index, rendered: Index, owners: Map<string,string>,
   bounds: Map<string,{left:number;right:number}>, sliced: boolean, tuplets: Iterable<MarkedTuplet>) {
   const notes = rendered.notes, parts = new Map(rendered.view.parts.map(part => [part.id, part.measures]));
-  const lanes = new Map<string, IndexedScoreNote[]>(), automatic = new Map<string, AutomaticLane>();
+  const written: IndexedScoreNote[] = [], automatic = new Map<string, AutomaticLane>();
+  // Nested groups own their individual stems. The outer tuplet can still
+  // have a continuous run on either side of the inner one.
+  const brackets = new Map<string, MarkedTuplet>();
+  for (const group of tuplets) for (const member of group.notes) {
+    const current = brackets.get(member.view.id);
+    if (!current || group.view.depth > current.view.depth) brackets.set(member.view.id, group);
+  }
   for (const note of notes.values()) {
     const { element, view } = note;
     if (view.grace || view.chord) continue;
-    const written = child(element, 'beam');
-    if (!written && !sliced) continue;
-    const {partId,measureIndex,voice,cue} = canonical.notes.get(owners.get(view.id)!)!.view;
-    if (written) {
-      const key = JSON.stringify([partId,measureIndex,voice,cue]);
-      const lane = lanes.get(key) ?? [];
-      lane.push(note); lanes.set(key,lane);
-      continue;
-    }
+    if (child(element, 'beam')) { written.push(note); continue; }
+    const owner = owners.get(view.id)!, group = brackets.get(owner);
+    if (!sliced && !group || view.kind === 'rest' || hasBeamFlag(element)) continue;
+    const original = canonical.notes.get(owner)!.view;
+    const {partId,measureIndex,voice,cue} = original;
     const { left, right } = bounds.get(measureKey(partId, measureIndex))!;
-    if (left === right || view.kind === 'rest' || hasBeamFlag(element) || child(element, 'time-modification')) continue;
+    if (group) {
+      if (!group.stop || group.ambiguous || original.duration !== view.duration) continue;
+      const first = notes.get(group.notes[0]!.view.id)!, last = notes.get(group.notes.at(-1)!.view.id)!;
+      if (first.view.measureIndex === last.view.measureIndex) continue;
+    } else if (left === right || child(element, 'time-modification')) continue;
     if (beamDepth(element, new Fraction(view.duration)) < 1) continue;
     const measures = parts.get(partId)!, denominator = measures[view.measureIndex]!.meter?.beatType ?? 4;
-    const key = JSON.stringify([partId,measureIndex,voice,cue,view.staff,denominator]);
-    const lane = automatic.get(key) ?? { start: measures[left]!.at, beat: new Fraction(4, denominator), notes: [] };
+    const key = group ? JSON.stringify([group.view.id, cue]) : JSON.stringify([partId,measureIndex,voice,cue,view.staff,denominator]);
+    const lane: AutomaticLane = automatic.get(key) ?? (group ? { notes: [] }
+      : { meter: { start: measures[left]!.at, beat: new Fraction(4, denominator) }, notes: [] });
     lane.notes.push(note); automatic.set(key,lane);
   }
   const groups = automaticRuns(automatic);
-  // Tuplets follow their written group rather than the meter's automatic beam grid.
-  if (sliced) for (const group of tuplets) {
-    if (!group.stop || group.ambiguous) continue;
-    const leaders = group.notes.filter(n => !n.view.chord);
-    const run = leaders.map(n => notes.get(n.view.id)!);
-    if (run[0]!.view.measureIndex === run.at(-1)!.view.measureIndex) continue;
-    if (leaders.some((n, i) => n.view.measureIndex !== leaders[0]!.view.measureIndex || n.view.kind === 'rest' ||
-      n.view.duration !== run[i]!.view.duration || child(n.element, 'beam') || hasBeamFlag(n.element) ||
-      beamDepth(n.element, new Fraction(n.view.duration)) < 1)) continue;
-    groups.push(run);
-  }
   const carriers = new Set<string>();
-  const shared = (n: IndexedScoreNote, first: IndexedScoreNote) =>
-    n.view.staff !== first.view.staff || n.view.measureIndex !== first.view.measureIndex;
-  for (const lane of lanes.values()) {
-    if (!lane.some(n => shared(n, lane[0]!))) continue;
-    for (const {number,members} of beamGroups(lane)) {
-      const first = members[0]!, last = members.at(-1)!;
-      if (number !== 1 || !members.some(n => shared(n, first))) continue;
-      const primary = (n: IndexedScoreNote) => childElements(n.element,'beam').find(b => beamLevel(b) === 1)!;
-      if (directText(primary(first)).trim() !== 'begin' || directText(primary(last)).trim() !== 'end') continue;
-      groups.push(members);
-      for (const n of members) carriers.add(n.view.id);
-    }
+  // The aligned clock includes gaps between parts. Resolve written continuations
+  // by time, voice and cue class, including simultaneous runs on different staves.
+  const primary = (n: IndexedScoreNote) => childElements(n.element,'beam').find(b => beamLevel(b) === 1)!;
+  for (const {number,members} of beamGroups(written)) {
+    if (number !== 1) continue;
+    const first = members[0]!, last = members.at(-1)!;
+    if (!members.some(n => n.view.staff !== first.view.staff || n.view.measureIndex !== first.view.measureIndex)) continue;
+    if (directText(primary(first)).trim() !== 'begin' || directText(primary(last)).trim() !== 'end') continue;
+    groups.push(members);
+    for (const n of members) carriers.add(n.view.id);
   }
   if (carriers.size) for (const n of notes.values()) if (carriers.has(n.chordLeaderId)) {
     for (const mark of childElements(n.element,'beam')) n.element.removeChild(mark);
@@ -170,6 +165,14 @@ interface MeasureBeams {
  * each stem individually so automatic beaming leaves it alone. */
 function joinColumns(measure: VexFlowMeasure, runs: Map<Beam, VexFlowVoiceEntry[]>) {
   const native = measure as unknown as MeasureBeams, finalize = measure.finalizeBeams;
+  // reserveRowBeams has already measured spans within one staff, including
+  // TAB. OSMD's cross-staff reservation reads pitched keys on different rows.
+  const reserve = measure.reserveCrossStaffBeamSpace;
+  measure.reserveCrossStaffBeamSpace = function() {
+    const all = native.crossStaffBeams;
+    native.crossStaffBeams = all.filter(([beam]) => beam.Notes.some(n => n.ParentStaff !== measure.ParentStaff));
+    try { reserve.call(this); } finally { native.crossStaffBeams = all; }
+  };
   measure.finalizeBeams = function() {
     const original = native.beams, delayed = new Map<StaveNote, Beam>();
     native.beams = {};
@@ -211,7 +214,9 @@ export function prepareSharedBeams(beams: Beam[], rules: EngravingRules) {
     const sliced = beam.Notes[0]!.SourceMeasure !== beam.Notes.at(-1)!.SourceMeasure;
     if (!sliced && !beam.Notes.some(note => note.IsCueNote)) continue;
     const entries = beam.Notes.map(note => rules.GNote(note)?.parentVoiceEntry as VexFlowVoiceEntry | undefined);
-    if (!entries.every((entry): entry is VexFlowVoiceEntry => !!entry?.vfStaveNote && !entry.parentStaffEntry.parentMeasure.isTabMeasure)) continue;
+    if (!entries.every((entry): entry is VexFlowVoiceEntry => !!entry?.vfStaveNote)) continue;
+    if (entries.some(entry => entry.parentStaffEntry.parentMeasure.isTabMeasure) &&
+        !entries.every(entry => entry.vfStaveNote.getCategory() === 'tabnotes' && entry.parentStaffEntry.parentMeasure.ParentStaff === beam.Notes[0]!.ParentStaff)) continue;
     if (sliced) runs.set(beam, entries);
     for (const entry of entries) (sliced ? measures : cues).add(entry.parentStaffEntry.parentMeasure as VexFlowMeasure);
   }

@@ -16,6 +16,7 @@ import { makeTimeClock, makeTimeInsertions, prepareGraceTiming } from './midi-ex
 import { performanceNotes } from './midi-performance.js';
 import { occurrenceEdges, playbackContext, playbackHasTail, playbackNoteOccurrences, playbackRuns, type PlaybackRun } from './playback-clock.js';
 import { comparePlaybackPoints, playbackContains, playbackItinerary } from './playback-itinerary.js';
+import { projectWrittenBeams } from './project-written-beams.js';
 import { decimalText } from './rhythm-time.js';
 import { measureDivisions, movement, normalizeMeasureDivisions, restoreInheritedDivisions, setInitialDivisions } from './rhythm-xml.js';
 import { appendOrderedNoteChild, continuation } from './score-xml-structure.js';
@@ -479,6 +480,7 @@ function cutWrittenSlice(xml: string, source: WrittenIndex, sourceClock: Clock, 
       stripTie(members.at(-1)!.note.element,'start');
     }
   }
+  projectWrittenBeams(index, aligned, layout, id => routes.get(id)?.localId);
   const measures = Array.from(selected.values()).flat();
   let inheritedAddresses: Map<string, string> | undefined;
   if (inheritedCopies.length) {

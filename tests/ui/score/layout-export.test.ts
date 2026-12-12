@@ -936,6 +936,16 @@ test('an interior size change keeps a triplet selectable and spans all three ste
     const file = await api.createMusicXmlScoreFile(score.xml, 'svg', 'Triplet');
     check(new window.DOMParser().parseFromString(new TextDecoder().decode(file.bytes), 'image/svg+xml'));
   }
+  // An up-stem beam puts the number outside the upper edge of the first system.
+  const upward = importScoreDocument(source.xml.replaceAll('<stem>down</stem>', '<stem>up</stem>').replaceAll('<octave>5</octave>', '<octave>4</octave>'));
+  const other = await createScoreEditor(upward);
+  await other.apply([{ type: 'set-staff-role', position: { partId: 'P', staff: 1, measureIndex: 0, offset: '1/3' }, role: 'ossia', size: 65 }], 0);
+  await canvas.update(other.snapshot(), []);
+  check(canvas.element);
+  const number = pageCoordinates(canvas.element.querySelector('.vf-tuplet path')!).filter((_, i) => i % 2);
+  const beam = pageCoordinates(canvas.element.querySelector('.vf-beam')!).filter((_, i) => i % 2);
+  assert.ok(Math.min(...number) >= 0, 'the tuplet number clears the page edge');
+  assert.ok(Math.max(...number) < Math.min(...beam), 'the tuplet number clears the shared beam');
 });
 
 test('a tie or slur crossing imported staff sizes follows the head at each end', async t => {

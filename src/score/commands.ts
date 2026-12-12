@@ -147,7 +147,7 @@ const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type'] | Sc
     }])) } },
     pitch: { type: 'object', additionalProperties: false, required: ['basis', 'chromatic', 'diatonic'], properties: { basis: { enum: ['sounding', 'written'] }, chromatic: { type: 'number' }, diatonic: { type: 'integer' } } },
   },
-  'set-beaming': { noteIds: { ...noteIds, minItems: 2, description: 'Select consecutive measured, beamable chord events in one part, measure and written voice. A group may span staves. Include complete existing beam groups.' }, change: { oneOf: [
+  'set-beaming': { noteIds: { ...noteIds, minItems: 2, description: 'Select consecutive measured, beamable chord events in one part and written voice. A group may span staves and adjacent measures. Include complete existing beam groups.' }, change: { oneOf: [
     { type: 'object', additionalProperties: false, required: ['kind'], properties: { kind: { enum: ['group', 'auto'] } } },
     { type: 'object', additionalProperties: false, required: ['kind','beforeNoteId'], properties: { kind: { enum: ['split-primary','split-secondary'] }, beforeNoteId: noteId } },
   ] } },

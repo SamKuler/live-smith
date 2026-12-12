@@ -206,7 +206,7 @@ export function projectBeams(
 }
 
 /** Assign copied connections before filling the available destination slots at each beam level. */
-export function repairBeams(targets: WrittenBeamGroup[], copies: WrittenBeamGroup[]): WrittenBeamGroup[] {
+export function repairBeams(targets: WrittenBeamGroup[], copies: WrittenBeamGroup[], writeMark = writeBeamValue): WrittenBeamGroup[] {
   const repaired: WrittenBeamGroup[] = [];
   const owners = new Map<number, Map<Element, WrittenBeamMember[]>>();
   const byLevel = new Map<number, WrittenBeamGroup[]>();
@@ -227,7 +227,7 @@ export function repairBeams(targets: WrittenBeamGroup[], copies: WrittenBeamGrou
         const beam = original ?? slot;
         if (original) note.element.replaceChild(original,slot);
         else beam.setAttribute('number',String(level));
-        writeBeamValue(beam,hook ?? (i === 0 ? 'begin' : i === run.length-1 ? 'end' : 'continue'));
+        writeMark(beam,hook ?? (i === 0 ? 'begin' : i === run.length-1 ? 'end' : 'continue'));
         owned.set(note.element,run);
       }
       repaired.push({number:level,members:run});
@@ -273,7 +273,7 @@ export function repairBeams(targets: WrittenBeamGroup[], copies: WrittenBeamGrou
       const original = originals.get(element);
       write([note],hookFor(note,original && directText(original).trim()));
     }
-    for (const beam of originals.values()) if (!beam.parentNode) writeBeamValue(beam,null);
+    for (const beam of originals.values()) if (!beam.parentNode) writeMark(beam,null);
   }
   return repaired;
 }

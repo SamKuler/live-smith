@@ -204,10 +204,11 @@ test('fanned beams keep their XML identity and history when a duration or manual
   assert.deepEqual(second.snapshot(),primary); assert.equal(second.canUndo,false);
 });
 
-test('cross-staff chord selections group, split and reset in their original written voice and survive Undo/Redo', async () => {
+for (const across of [false, true]) test(`cross-staff chords group, split and reset ${across ? 'across a barline' : 'within a measure'} in their original written voice`, async () => {
   const original = score(...ids.map((id, i) => {
-    const staff = i % 2 + 1;
-    return (note(id, '16th', 3, {staff}) + note(id+'h', '16th', 3, {staff, chord:true, head:'<pitch><step>E</step><octave>4</octave></pitch>'}))
+    const staff = i % 2 + 1, duration = across && i >= 2 ? 4 : 3;
+    const boundary = across && i === 2 ? '</measure><measure number="2"><attributes><divisions>16</divisions></attributes>' : '';
+    return boundary + (note(id, '16th', duration, {staff}) + note(id+'h', '16th', duration, {staff, chord:true, head:'<pitch><step>E</step><octave>4</octave></pitch>'}))
       .replaceAll('<voice>1</voice>', '<voice>keys-A</voice>');
   }));
   const originalNotes = inspectScoreDocument(original).notes, midi = await exportScoreMidi(original);
@@ -259,8 +260,43 @@ test('cross-staff grouping respects the crop of a projected note and the written
   const bars = importScoreDocument(initial.xml.replace('<beats>4', '<beats>1').replace('<beat-type>4', '<beat-type>16')
     .replace('<note id="b"', '</measure><measure number="2"><note id="b"'));
   const leaf = await createScoreEditor(bars);
-  await assert.rejects(leaf.apply([{type:'set-beaming',noteIds:['a','b'],change:{kind:'group'}}],0), /one part, measure/);
-  assert.deepEqual(leaf.snapshot(),bars);
+  await leaf.apply([{type:'set-beaming',noteIds:['a','b'],change:{kind:'group'}}],0);
+  assert.deepEqual(beams(leaf.documentView().xml), [[[1,'begin'],[2,'begin']], [[1,'end'],[2,'end']]]);
+});
+
+test('a longer parallel part inserts a gap only at the next shared measure boundary', async () => {
+  const command = { type:'set-beaming' as const, noteIds:['b','a'], change:{kind:'group' as const} };
+  for (const nonControlling of [false, true]) {
+    const part = score(note('a'), `</measure><measure number="2"${nonControlling ? ' non-controlling="yes"' : ''}>`, note('b'));
+    const source = importScoreDocument(part.xml
+      .replace('</part-list>', '<score-part id="Q"><part-name>Q</part-name></score-part></part-list>')
+      .replace('</score-partwise>', '<part id="Q"><measure number="1"><attributes><divisions>12</divisions></attributes>' +
+        note('other','eighth',6) + '</measure></part></score-partwise>'));
+    const owner = await createScoreEditor(source);
+    if (nonControlling) {
+      await owner.apply([command], 0);
+      assert.deepEqual(beams(owner.documentView().xml), [[[1,'begin'],[2,'begin']], [[1,'end'],[2,'end']], []]);
+    } else {
+      await assert.rejects(owner.apply([command], 0), /gaps/);
+      assert.deepEqual(owner.snapshot(), source);
+      assert.equal(owner.canUndo, false);
+    }
+  }
+});
+
+test('cross-bar edits reject a missed rest, a voice change or part of a written group atomically', async () => {
+  const bar = '</measure><measure number="2">';
+  const marked = (id:string, value:string) => note(id, '16th', 3, { body:`<beam>${value}</beam>` });
+  for (const [source, problem] of [
+    [score(note('a'), bar, note('silence','16th',3,{head:'<rest/>'}), note('b')), /gaps/],
+    [score(note('a'), bar, note('b').replace('<voice>1', '<voice>2')), /one part and written voice/],
+    [score(marked('a','begin'), bar, marked('b','continue'), marked('c','end')), /complete existing/],
+  ] as const) {
+    const owner = await createScoreEditor(source);
+    await assert.rejects(owner.apply([{type:'set-beaming', noteIds:['a','b'], change:{kind:'group'}}],0),problem);
+    assert.deepEqual(owner.snapshot(),source);
+    assert.equal(owner.canUndo,false);
+  }
 });
 
 test('interleaved cue and ordinary beams preserve written identities, SMF bytes and independent history', async () => {

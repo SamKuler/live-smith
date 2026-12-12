@@ -517,12 +517,11 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly P
     }
     if (command.type === 'set-beaming' && edit.type === 'set-beaming') {
       visibleIndex ??= indexScoreView(projection.view,true);
-      const visible = edit.noteIds.map(id => visibleIndex!.notes.get(id));
       const admitted = projection.sourceNativeIndex(primary.sourceId).index;
-      if (visible.some((note,i) => {
-        const ref = refs[i]!, native = admitted.notes.get(ref.localId);
-        return !note || !native || ref.cropOffset && !ref.cropOffset.equals(0) || note.view.duration !== native.view.duration
-          || note.view.measureIndex !== visible[0]?.view.measureIndex;
+      // Project barlines can differ from the source. Only complete heads map back to its written stems.
+      if (edit.noteIds.some((id, i) => {
+        const ref = refs[i]!, note = visibleIndex!.notes.get(id), native = admitted.notes.get(ref.localId);
+        return !note || !native || ref.cropOffset && !ref.cropOffset.equals(0) || note.view.duration !== native.view.duration;
       })) throw new ScoreError('invalid-edit','Open the score source to edit beams across a projected boundary.');
       const carrier = (id:string) => nativeIndex.notes.get(id)?.chordLeaderId ?? id;
       const targets = [...new Set(command.noteIds.map(carrier))].sort();

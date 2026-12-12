@@ -8,6 +8,7 @@ import { indexMusicXml, type IndexedScoreMeasure } from './index.js';
 import { materializePartTime, splitMeasureAtCuts, type MeasureSegment } from './measure-structure.js';
 import { midiMeter } from './meter-projection.js';
 import { measureKey,measureTimeline } from './measure-timeline.js';
+import { projectWrittenBeams } from './project-written-beams.js';
 import { rational } from './rhythm-time.js';
 import { ensureInitialAttributes,measureDivisions, movement, normalizeMeasureDivisions, restoreInheritedDivisions } from './rhythm-xml.js';
 import { ScoreError, type ScoreMeter, type ProjectMeterEvent } from './types.js';
@@ -429,5 +430,7 @@ export function projectMeterBars(document: Document, events: ProjectMeterEvent[]
     piece.originalId = ancestor?.display ?? root;
     piece.noteId = display;
   }
-  return { before: original, origins:project.origins, after: measureTimeline(after), notes: after.notes, segments };
+  const clock = measureTimeline(after);
+  if (aliases.size) projectWrittenBeams(before, after, clock, id => aliases.get(id)?.root ?? id);
+  return { before: original, origins:project.origins, after: clock, notes: after.notes, segments };
 }

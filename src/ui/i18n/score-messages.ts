@@ -321,7 +321,7 @@ export const scoreMessages: Readonly<Record<string, string>> = {
   'Apply beaming': '应用符杠',
   'Choose chord tones with a common written duration and stem.': '请选择书写时值一致且共用符干的和弦音。',
   'Choose at least two consecutive notes for beaming.': '请选择至少两个连续音符以编辑符杠。',
-  'Choose notes in one part, measure and written voice.': '请选择同一分部、同一小节、同一书写声部的音符。',
+  'Choose notes in one part and written voice.': '请选择同一分部、同一书写声部的音符。',
   'Choose measured eighth notes or shorter notes of the same cue size.': '请选择提示音属性一致的八分或更短的有时值音符。',
   'Choose consecutive beam events without rests, gaps or overlaps.': '请选择连续且首尾相接的音符。',
   'Select the complete existing beam group.': '请选择完整的已有符杠组。',

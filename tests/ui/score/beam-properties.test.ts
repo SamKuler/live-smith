@@ -18,3 +18,38 @@ test('edit menu applies a secondary break to the selected events in one revision
   assert.equal(h.snapshot().document.revision,1);
   h.control('Undo').click(); await h.view.whenIdle(); assert.equal(h.snapshot().document.xml,score.xml);
 });
+
+test('a cross-bar secondary break addresses the selected measure even with repeated printed numbers', async t => {
+  const bar = (prefix: string) => '<measure number="7"><attributes><divisions>4</divisions>' +
+    '<time><beats>1</beats><beat-type>4</beat-type></time></attributes>' + Array.from({length:4}, (_,i) =>
+    `<note id="${prefix}${i}"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>16th</type></note>`
+  ).join('') + '</measure>';
+  const score = importScoreDocument('<score-partwise><part-list><score-part id="P"><part-name>Flute</part-name></score-part></part-list>' +
+    '<part id="P">' + bar('a') + bar('b') + '</part></score-partwise>');
+  const h = await scoreWorkspaceHarness(t, score, undefined, {locale:'zh-CN'});
+  await h.view.whenIdle();
+  await h.clickNote('a0'); await h.clickNote('b3',{shiftKey:true});
+  const open = () => h.control('Beaming…').click();
+  open();
+  h.control('Apply beaming').click(); await h.view.whenIdle();
+  assert.equal(h.snapshot().document.revision, 1);
+  open();
+  const mode = h.view.element.querySelector<HTMLSelectElement>('[name="beam-action"]')!;
+  mode.value = 'split-secondary';
+  mode.dispatchEvent(new h.dom.window.Event('change',{bubbles:true}));
+  const boundary = h.view.element.querySelector<HTMLSelectElement>('[name="beam-boundary"]')!;
+  const choices = [...boundary.options];
+  assert.equal(choices.length, 7);
+  assert.equal(new Set(choices.map(o=>o.label)).size, choices.length);
+  boundary.value = 'b0';
+  h.control('Apply beaming').click(); await h.view.whenIdle();
+  const command = h.calls.at(-1)!.edits[0]!;
+  assert.deepEqual(command.type === 'set-beaming' && JSON.parse(JSON.stringify(command.change)),{kind:'split-secondary', beforeNoteId:'b0'});
+  const changed = h.snapshot().document;
+  const xml = new h.dom.window.DOMParser().parseFromString(changed.xml,'text/xml');
+  assert.deepEqual(['a3','b0'].map(id=>[...xml.getElementById(id)!.querySelectorAll('beam')].map(n=>n.textContent)),
+    [['continue','end'],['continue','begin']]);
+  h.control('Undo').click(); await h.view.whenIdle();
+  const previous = new h.dom.window.DOMParser().parseFromString(h.snapshot().document.xml,'text/xml');
+  assert.equal(previous.getElementById('b0')!.querySelector('beam[number="2"]')!.textContent, 'continue');
+});

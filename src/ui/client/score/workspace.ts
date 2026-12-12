@@ -41,7 +41,7 @@ import { createRhythmPassageProperties } from './rhythm-scale-properties.js';
 import type { ScoreRetrograde, ScoreRhythmScale } from '../../../score/types.js';
 import { createTransformProperties, createScoreSnap } from './transform-properties.js';
 import { deriveTransformAnchorPitch, projectEventTransform, type ProjectedTransformNote } from '../../../score/event-transform-preview.js';
-import { disambiguateScoreLabels, formatScoreMessage, scorePositionLabel, noteValueLabel, scorePartLabel, notePitchLabel, sourceFingeringLabel, rangeWarningLabel } from './labels.js';
+import { disambiguateScoreLabels, formatScoreMessage, scoreBarChoiceLabels, scorePositionLabel, noteValueLabel, scorePartLabel, notePitchLabel, sourceFingeringLabel, rangeWarningLabel } from './labels.js';
 import { createSymbolProperties, isDeclaration, isNoteOwnedSymbol, symbolLabel, symbolPosition, type ScoreSymbolCategory, type ScoreSymbolTarget, type ScoreSymbolProperties, type ScoreSymbolPreset } from './symbol-properties.js';
 import { isStaffSpecificTimeSignature } from './declaration-properties.js';
 import { createNoteInputTools } from './note-input-tools.js';
@@ -304,7 +304,7 @@ export function createScoreWorkspace(options: {
     decorateCommand(control, id);
   }
   const deleteLabel = remove.querySelector<HTMLElement>('[data-label]')!;
-  const beaming = button('Beaming…');
+  const beaming = menuIconButton('Beaming…', 'M8 17V6l13-3v11M8 9l13-3M8 17a3 2.4-20 1 1-6 2 3 2.4-20 1 1 6-2M21 14a3 2.4-20 1 1-6 2 3 2.4-20 1 1 6-2');
   const velocityButton = button('Velocity…');
   const midiButton = menuIconButton('MIDI events…', 'M3 6h5m4 0h9M3 12h10m4 0h4M3 18h2m4 0h12M8 4v4h4V4zM13 10v4h4v-4zM5 16v4h4v-4z');
   midiButton.setAttribute('aria-haspopup', 'dialog');
@@ -3668,10 +3668,10 @@ export function createScoreWorkspace(options: {
     const events = currentBeamSelection();
     if (beaming.disabled || !events || selection.kind !== 'notes') return;
     const noteIds = [...selection.ids];
-    const choices = events.notes.slice(1).map(n => {
-      const event = n.view, beat = new Fraction(notePosition(indexed,event).offset).add(1).toFraction();
-      return { id:event.id, label:t('Quarter beat {beat}',{beat}), secondary:events.secondaryBreaks.has(event.id) };
-    });
+    const boundaries = events.notes.slice(1).map(n => n.view);
+    const labels = scoreBarChoiceLabels(boundaries.map(note => scorePositionLabel(indexed, notePosition(indexed, note))),
+      i => boundaries[i]!.measureIndex + 1);
+    const choices = boundaries.map(({ id }, i) => ({ id, label: labels[i]!, secondary: events.secondaryBreaks.has(id) }));
     openSelectionForm((submit, cancel) => createBeamProperties(choices, change => submit({ type: 'set-beaming', noteIds, change }), cancel));
   });
   function openTuplet(group?: ScoreTupletGroup, choices:ScoreTupletGroup[]=group?[group]:[]) {

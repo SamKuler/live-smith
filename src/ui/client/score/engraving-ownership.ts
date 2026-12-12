@@ -1,4 +1,4 @@
-import { engraveStaffSizes, prepareStaffSizes, installStaffSpacing } from './staff-engraving.js';
+import { engraveStaffSizes, prepareStaffSizes, installStaffSpacing, scaleStaffLayer, staffFrame } from './staff-engraving.js';
 import { applyWrittenBeamLevels, beamMarkAddress, installSharedBeams, prepareSharedBeams, type WrittenBeamStems } from './beam-engraving.js';
 import { applyClefVisibility, clefEngraver } from '../notation/clef-engraving.js';
 import { installHarmonySymbols, installHarmonySpacing, installHarmonyDividers, minimumHarmonyWidth, withHarmonyLabels } from './harmony-engraving.js';
@@ -30,41 +30,81 @@ interface Modifier extends Drawable {
 interface RenderedTuplet extends Drawable { getNotes(): VexNote[] }
 
 type TupletSlots = (RenderedTuplet | undefined)[];
+type TupletSegment = { measure: VexFlowMeasure; entries: VexFlowVoiceEntry[]; slots: TupletSlots; index: number };
 function drawnTuplets(measure: VexFlowMeasure): Record<string, TupletSlots> { return measure['vftuplets']; }
 
 /** OSMD retains the source tuplet across columns but builds separate drawings,
  * leaving an empty slot when a column contains a single member. Use its native
  * builder for the whole span on each line, without applying the time ratio again. */
-function joinColumnTuplets(sheet: GraphicalMusicSheet, restore: (() => void)[]) {
-  for (const page of sheet.MusicPages) for (const system of page.MusicSystems) for (const line of system.StaffLines) {
-    const groups = new Map<Tuplet, { measure: VexFlowMeasure; entries: VexFlowVoiceEntry[]; slots: TupletSlots; index: number }[]>();
-    for (const measure of line.Measures as VexFlowMeasure[]) for (const [voice, tuplets] of Object.entries(measure['tuplets'])) {
-      const slots = drawnTuplets(measure)[voice]!;
-      for (const [index, [source, entries]] of tuplets.entries()) {
-        const members = groups.get(source) ?? [];
-        members.push({ measure, entries, slots, index });
-        groups.set(source, members);
+function installColumnTuplets(sheet: GraphicalMusicSheet, scales: ReadonlyMap<string, number>) {
+  const calculator = sheet.GetCalculator, calculate = calculator['calculateTupletNumbers'];
+  const restore: (() => void)[] = [];
+  function reset() {
+    for (const undo of restore) undo();
+    restore.length = 0;
+  }
+  calculator['calculateTupletNumbers'] = function() {
+    reset();
+    calculate.call(this);
+    const groups = new Map<Tuplet, TupletSegment[]>();
+    for (const system of this['musicSystems']) for (const line of system.StaffLines) {
+      for (const measure of line.Measures as VexFlowMeasure[]) for (const [voice, tuplets] of Object.entries(measure['tuplets'])) {
+        const slots = drawnTuplets(measure)[voice]!;
+        for (const [index, [source, entries]] of tuplets.entries()) {
+          const members = groups.get(source) ?? [];
+          members.push({ measure, entries, slots, index });
+          groups.set(source, members);
+        }
       }
     }
     for (const [source, segments] of groups) {
-      if (segments.length < 2) continue;
-      const owner = segments.at(-1)!, entries = segments.flatMap(segment => segment.entries);
-      const drawing = Object.create(owner.measure) as VexFlowMeasure;
-      drawing['tuplets'] = { 0: [[source, entries]] };
-      const methods = entries.map(entry => entry.vfStaveNote.setTuplet);
-      for (const entry of entries) entry.vfStaveNote.setTuplet = function() { return this; };
-      try { drawing.finalizeTuplets(); }
-      finally { entries.forEach((entry, i) => { entry.vfStaveNote.setTuplet = methods[i]!; }); }
-      const glyph = drawnTuplets(drawing)[0]![0]!;
+      if (segments.every(segment => segment.measure.parentSourceMeasure === segments[0]!.measure.parentSourceMeasure)) continue;
+      const lines = new Map<StaffLine, TupletSegment[]>();
       for (const segment of segments) {
-        const { slots, index } = segment, previous = slots[index];
-        slots[index] = segment === owner ? glyph : undefined;
-        restore.push(() => { slots[index] = previous; });
-        if (!previous) for (const entry of segment.entries) {
-          const note = entry.vfStaveNote as unknown as { tupletStack: RenderedTuplet[] };
-          note.tupletStack.push(glyph);
-          restore.push(() => { note.tupletStack.pop(); });
+        const line = segment.measure.ParentStaffLine, local = lines.get(line) ?? [];
+        local.push(segment); lines.set(line, local);
+      }
+      for (const local of lines.values()) join(source, local, segments);
+    }
+  };
+  return () => { reset(); calculator['calculateTupletNumbers'] = calculate; };
+
+  function join(source: Tuplet, segments: TupletSegment[], all: TupletSegment[]) {
+    const owner = segments.at(-1)!;
+    if (segments.length === 1 && owner.slots[owner.index]) return;
+    // OSMD skips isolated stems. Build from the real group to retain its
+    // ratio and bracket options, then limit the drawing to this line.
+    const isolated = segments.length === 1;
+    const entries = (isolated ? all : segments).flatMap(segment => segment.entries);
+    const drawing = Object.create(owner.measure) as VexFlowMeasure;
+    drawing['tuplets'] = { 0: [[source, entries]] };
+    const methods = entries.map(entry => entry.vfStaveNote.setTuplet);
+    for (const entry of entries) entry.vfStaveNote.setTuplet = function() { return this; };
+    try { drawing.finalizeTuplets(); }
+    finally { entries.forEach((entry, i) => { entry.vfStaveNote.setTuplet = methods[i]!; }); }
+    const glyph = drawnTuplets(drawing)[0]![0]!;
+    if (isolated) glyph.getNotes().splice(0, entries.length, owner.entries[0]!.vfStaveNote);
+    if (scales.size) {
+      const draw = glyph.draw;
+      glyph.draw = function() {
+        const frame = staffFrame(owner.measure, scales);
+        if (frame.scale === 1) return draw.call(this);
+        const context = this.getContext(), layer = context.openGroup('shared-tuplet');
+        try { return draw.call(this); }
+        finally {
+          context.closeGroup();
+          if (layer instanceof Element) scaleStaffLayer(layer, { scale: 1 / frame.scale, origin: frame.origin });
         }
+      };
+    }
+    for (const segment of segments) {
+      const { slots, index } = segment, previous = slots[index];
+      slots[index] = segment === owner ? glyph : undefined;
+      restore.push(() => { slots[index] = previous; });
+      if (!previous) for (const entry of segment.entries) {
+        const note = entry.vfStaveNote as unknown as { tupletStack: RenderedTuplet[] };
+        note.tupletStack.push(glyph);
+        restore.push(() => { note.tupletStack.pop(); });
       }
     }
   }
@@ -285,7 +325,8 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
         restore.push(() => { calculator.calculateRehearsalMark = place; });
       }
       try {
-        if (source?.staffScales.size) restore.push(installStaffSpacing(this.GraphicSheet, source.staffScales, library));
+        if (source?.tuplets.length) restore.push(installColumnTuplets(this.GraphicSheet, source.staffScales));
+        if (source && (source.staffScales.size || source.sharedBeams.groups.length)) restore.push(installStaffSpacing(this.GraphicSheet, source.staffScales, library));
         super.render();
         // Endless editing keeps a dense measure at its measured width and lets the canvas scroll.
         if (source && this.EngravingRules.PageFormat.IsUndefined) {
@@ -351,7 +392,6 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
             restore.push(() => { native.drawTremoloBetweenTwoNotes = draw; });
           }
           if (getSource?.()?.beamMarks.size) applyWrittenBeamLevels(sheet,written,restore);
-          if (getSource?.()?.sliced) joinColumnTuplets(sheet, restore);
           if (captureGlyphs) for (const page of sheet.MusicPages) for (const system of page.MusicSystems) for (const line of system.StaffLines) {
             const part = line.ParentStaff.ParentInstrument.IdString, staff = line.ParentStaff.Id;
             for (const value of line.OctaveShifts as import('opensheetmusicdisplay').VexFlowOctaveShift[]) {

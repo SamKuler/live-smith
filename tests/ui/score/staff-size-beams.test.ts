@@ -1,43 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { OpenSheetMusicDisplay } from 'opensheetmusicdisplay';
-import { build } from 'esbuild';
-import { JSDOM, VirtualConsole } from 'jsdom';
 import { importScoreDocument } from '../../../src/score/document.js';
 import { createScoreEditor } from '../../../src/score/editor.js';
-import type { createMusicXmlScoreFile } from '../../../src/ui/client/notation/export.js';
-import type { createScoreCanvas } from '../../../src/ui/client/score/canvas.js';
-import { installNotationDom } from '../tools/support/notation-dom.js';
 import { assertBeamGeometry, beamFixture, pageCoordinates } from './support/beam-geometry.js';
-
-const bundle = (await build({
-  stdin: { contents: "export { OpenSheetMusicDisplay } from 'opensheetmusicdisplay'; export { createScoreCanvas } from './src/ui/client/score/canvas.ts'; export { createMusicXmlScoreFile } from './src/ui/client/notation/export.ts';", resolveDir: process.cwd() },
-  bundle: true, platform: 'browser', format: 'iife', globalName: 'ScorePages', write: false,
-})).outputFiles[0]!.text;
-
-function harness(t: test.TestContext) {
-  const dom = new JSDOM('<!doctype html><body></body>', { runScripts: 'outside-only', virtualConsole: new VirtualConsole() });
-  const { window } = dom;
-  installNotationDom(window);
-  Object.assign(window, { TextEncoder, TextDecoder });
-  let width = 960, zoom = 1;
-  Object.defineProperty(window.HTMLElement.prototype, 'offsetWidth', { get(this: HTMLElement) { return parseFloat(this.style.width) || width; } });
-  for (const dimension of ['width', 'height']) Object.defineProperty(window.SVGSVGElement.prototype, dimension, {
-    get(this: SVGSVGElement) { return { baseVal: { value: Number(this.getAttribute(dimension)) } }; },
-  });
-  window.eval(bundle);
-  const api = window.ScorePages as { OpenSheetMusicDisplay: typeof OpenSheetMusicDisplay; createScoreCanvas: typeof createScoreCanvas; createMusicXmlScoreFile: typeof createMusicXmlScoreFile };
-  const engine = api.OpenSheetMusicDisplay.prototype, render = engine.render;
-  engine.render = function() { this.Zoom = zoom; render.call(this); };
-  const canvas = api.createScoreCanvas(() => {});
-  Object.defineProperty(canvas.element, 'clientWidth', { get: () => width });
-  window.document.body.append(canvas.element);
-  t.after(() => { canvas.dispose(); dom.window.close(); });
-  return { canvas, resize(scale: number) { zoom = scale; width = Math.round(960 / scale); }, async exported(xml: string) {
-    const file = await api.createMusicXmlScoreFile(xml, 'svg', 'Piano');
-    return new window.DOMParser().parseFromString(new TextDecoder().decode(file.bytes), 'image/svg+xml');
-  } };
-}
+import { beamRenderer as harness } from './support/beam-renderer.js';
 
 const upper = beamFixture('alternating').replaceAll('<staff>2', '<staff>1').replaceAll('<octave>3', '<octave>5').replaceAll('<stem>up', '<stem>down');
 const ids = ['n0', 'n1', 'n2', 'n3'];

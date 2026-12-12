@@ -88,15 +88,28 @@ function reserveRowBeams(line: StaffLine, scales: ReadonlyMap<string, number>, u
     const notes = beam.getNotes();
     if (!notes.every(note => owners.has(note))) continue;
     const restore: (() => void)[] = [];
+    const top = notes[0]!.getStave().getYForLine(0);
     try {
       for (const note of notes) {
         const measure = owners.get(note)!, stave = measure.getVFStave(), frame = staffFrame(measure, scales);
         const offset = measure.PositionAndShape.RelativePosition.x * unit - stave.getX();
         projectStemX(note, frame.scale, restore, offset);
-        projectStemY(note, frame, restore, stave.getYForLine(0));
+        projectStemY(note, frame, restore, stave.getYForLine(0) - top);
       }
       beam.postFormat();
-      const x = notes.map(note => note.getStemX() / unit), y = notes.map(note => note.getStemExtents().topY / unit);
+      const x = notes.map(note => note.getStemX() / unit), y = notes.map(note => (note.getStemExtents().topY - top) / unit);
+      // OSMD defers the tuplet label and bracket along with the beam. Measure
+      // that drawing in the same context used for the stave's other glyphs.
+      const owner = owners.get(notes.at(-1)!)!;
+      for (const tuplet of owner['crossStaffTuplets'] as { getNotes(): VexNote[]; setContext(ctx: unknown): { draw(): void } }[]) {
+        if (tuplet.getNotes()[0]!.beam !== beam) continue;
+        const context = owner.rules.GeometricSkyBottomLineCaches.linesContext;
+        context.initialize(line.PositionAndShape.Size.width * unit);
+        tuplet.setContext(context).draw();
+        const sky: number[] = [], base: number[] = [];
+        context.copyExtentsInto(sky, base);
+        sky.forEach((value, i) => y.push((value - top) / unit, (base[i]! - top) / unit));
+      }
       const profile = line.SkyBottomLineCalculator;
       profile.updateSkyLineInRange(Math.min(...x), Math.max(...x), Math.min(...y));
       profile.updateBottomLineInRange(Math.min(...x), Math.max(...x), Math.max(...y));
@@ -133,10 +146,12 @@ export function installStaffSpacing(sheet: GraphicalMusicSheet, scales: Readonly
   calculator['calculateSkyBottomLines'] = function() {
     calculate.call(this);
     for (const system of this['musicSystems']) for (const line of system.StaffLines) {
-      insets.set(line, sizeStaffProfile(line, scales, library.unitInPixels));
+      if (scales.size) insets.set(line, sizeStaffProfile(line, scales, library.unitInPixels));
       reserveRowBeams(line, scales, library.unitInPixels);
     }
   };
+
+  if (!scales.size) return () => { calculator['calculateSkyBottomLines'] = calculate; };
 
   builder.calculateSystemYLayout = function() {
     if (this['graphicalMusicSheet'] !== sheet) return layout.call(this);
@@ -197,7 +212,7 @@ function keepBeamInPageSpace(note: VexFlowGraphicalNote, group: SVGGElement, fra
 }
 
 type VexBeam = { isCrossStaff?: boolean; postFormat(): void; getNotes(): VexNote[] };
-type VexNote = VexFlowGraphicalNote['vfnote'][0] & { beam?: VexBeam };
+type VexNote = VexFlowGraphicalNote['vfnote'][0] & { beam?: VexBeam; getStemY?(): number };
 type VexTie = VexFlowMeasure['vfTies'][number] & { first_note?: VexNote; render_options: { y_shift: number } };
 
 function projectStemX(note: VexNote, scale: number, restore: (() => void)[], offset = 0) {
@@ -210,13 +225,15 @@ function projectStemX(note: VexNote, scale: number, restore: (() => void)[], off
 }
 
 function projectStemY(note: VexNote, frame: StaffFrame, restore: (() => void)[], top = 0) {
-  const original = note.getYs();
-  const place = (ys: number[]) => {
+  // TAB stems start outside the strings. Their base is independent of fret positions.
+  const original = note.getYs(), base = note.getStemY?.();
+  const place = (ys: number[], tabY?: number) => {
     note.setYs(ys);
-    note.getStem().setYBounds(Math.min(...ys), Math.max(...ys));
+    note.getStem().setYBounds(tabY ?? Math.min(...ys), tabY ?? Math.max(...ys));
   };
-  place(original.map(y => staffY(frame, y) - top));
-  restore.push(() => { place(original); note.getStem().setExtension(note.getStemExtension()); });
+  const project = (y: number) => staffY(frame, y) - top;
+  place(original.map(project), base === undefined ? undefined : project(base));
+  restore.push(() => { place(original, base); note.getStem().setExtension(note.getStemExtension()); });
 }
 
 export function prepareStaffSizes(sheet: GraphicalMusicSheet, scales: ReadonlyMap<string, number>, restore: (() => void)[]) {

@@ -1,6 +1,8 @@
 import Fraction from 'fraction.js';
 import type { IndexedScoreNote, indexMusicXml } from './index.js';
+import { measureTimeline } from './measure-timeline.js';
 import { beamDepth, beamGroups, beamLevel, supportedHook, writeBeamValue } from './rhythm-beams.js';
+import { writtenNoteBeat } from './section-note-beats.js';
 import { ScoreError, type ScoreBeamEdit } from './types.js';
 import { appendOrderedNoteChild } from './score-xml-structure.js';
 import { hasBeamFlag, setBeamFlag } from './beam-flags.js';
@@ -9,7 +11,6 @@ import { childElements, directText } from './xml.js';
 type Index = ReturnType<typeof indexMusicXml>;
 const invalid = (message: string): never => { throw new ScoreError('invalid-edit',message); };
 const levels = (note: IndexedScoreNote) => beamDepth(note.element,new Fraction(note.view.duration));
-const endOf = (note: IndexedScoreNote) => new Fraction(note.view.at).add(note.view.duration);
 function records(note: IndexedScoreNote) {
   return new Map(childElements(note.element,'beam').map(beam => [beamLevel(beam),beam]));
 }
@@ -26,14 +27,18 @@ export function beamSelection(index: Index, noteIds: readonly string[]) {
   const notes = [...members.values()].sort((a,b) => new Fraction(a.view.at).compare(b.view.at));
   if (notes.length < 2) invalid('Choose at least two consecutive notes for beaming.');
   const first = notes[0]!, last = notes.at(-1)!;
+  if (notes.some(n => n.view.voice !== first.view.voice || n.view.partId !== first.view.partId))
+    invalid('Choose notes in one part and written voice.');
   const crossesStaff = notes.some(note => note.view.staff !== first.view.staff);
-  const start = new Fraction(first.view.at), end = endOf(last);
+  // A longer parallel part can delay the next shared downbeat after this part's final stem.
+  const clock = first.view.measureIndex === last.view.measureIndex ? undefined : measureTimeline(index);
+  const at = (n: IndexedScoreNote) => clock ? writtenNoteBeat(clock,n) : new Fraction(n.view.at);
+  const endOf = (n: IndexedScoreNote) => at(n).add(n.view.duration);
+  const start = at(first), end = endOf(last);
   for (const [i,n] of notes.entries()) {
-    if (n.view.voice !== first.view.voice || n.view.partId !== first.view.partId || n.view.measureIndex !== first.view.measureIndex)
-      invalid('Choose notes in one part, measure and written voice.');
     if (n.view.grace || n.view.cue !== first.view.cue || n.view.kind === 'rest' || levels(n) < 1)
       invalid('Choose measured eighth notes or shorter notes of the same cue size.');
-    if (i && !endOf(notes[i-1]!).equals(n.view.at)) invalid('Choose consecutive beam events without rests, gaps or overlaps.');
+    if (i && !endOf(notes[i-1]!).equals(at(n))) invalid('Choose consecutive beam events without rests, gaps or overlaps.');
   }
   const chordMarks: IndexedScoreNote[] = [];
   for (const n of index.notes.values()) {
@@ -57,7 +62,7 @@ export function beamSelection(index: Index, noteIds: readonly string[]) {
     }
     if (n.view.partId !== first.view.partId || n.view.voice !== first.view.voice || (!crossesStaff && n.view.staff !== first.view.staff) ||
         n.view.cue !== first.view.cue || n.view.chord || n.view.grace || members.has(n.view.id)) continue;
-    if (new Fraction(n.view.at).compare(end)<0 && endOf(n).compare(start)>0) invalid('Choose consecutive beam events without rests, gaps or overlaps.');
+    if (at(n).compare(end)<0 && endOf(n).compare(start)>0) invalid('Choose consecutive beam events without rests, gaps or overlaps.');
   }
   if (beamGroups([...index.notes.values()].filter(n=>n.view.partId===first.view.partId && n.view.voice===first.view.voice && n.view.cue===first.view.cue)).some(group =>
     group.members.some(n=>members.has(n.view.id)) && group.members.some(n=>!members.has(n.view.id))))
