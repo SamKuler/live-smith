@@ -221,7 +221,7 @@ await editor.saveVersion(state.workspace.document.revision);
 
 `role: 'ossia'` 可带整数 `size`，表示标准谱表高度的百分比，范围 50–100，默认 75。`editor.getStaffRole` 在小谱表上返回有效的 `size`，在换乐器的拍位还会返回 `instrumentChange` 的 `presetId` 和 `label`。
 
-`set-instrument-change` 使用同一原谱 `position` 和乐器 `presetId`，可选 `label` 指定 1–120 个字符的谱面标记。可用预设为 `flute`、`clarinet-bb`、`horn-f`、`violin`、`viola`、`cello`。删除时只传位置和 `presetId: null`。独立总谱或工程来源谱的单谱表分部可写入，程序会保留实音并更新书写音与演奏音色。通用文字和谱号操作保留切换标记的整组关联。
+`set-instrument-change` 使用同一原谱 `position` 和乐器 `presetId`，可选 `label` 指定 1–120 个字符的谱面标记。命令的 `presetId` 枚举取自内置目录中带 MIDI 音色的单行有音高五线谱预设，如 `trumpet-bb`、`bass-clarinet-bb` 和 `baritone-saxophone`。删除时只传位置和 `presetId: null`。独立总谱或工程来源谱的单谱表分部可写入，程序会保留实音并更新书写音与演奏音色。通用文字和谱号操作保留切换标记的整组关联。
 
 `split-voices` 和 `merge-voices` 均使用 `noteIds`，选中一个音头即包含整个和弦。拆分时可传 `voices` 指定从高音到低音的声部名称，数量至少覆盖最大的同时起音组。合并时用 `voice` 指定目标声部，默认值为 `"1"`。返回的 `edit.selection` 包含编辑后的音符 ID，可继续用于下一次编辑。选区跨越裁切或反复位置时，在对应的 `sourceId` 下使用来源音符 ID。
 

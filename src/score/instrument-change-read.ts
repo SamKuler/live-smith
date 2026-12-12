@@ -16,12 +16,17 @@ export const INSTRUMENT_CHANGE_PRESETS = SCORE_INSTRUMENT_PRESETS.filter(
 
 export const instrumentChangeMarker = 'live-smith-instrument-change';
 
+export function markInstrumentChange(field: Element) {
+  field.insertBefore(field.ownerDocument!.createProcessingInstruction(instrumentChangeMarker, ''), field.firstChild);
+  return field;
+}
+
 /** The marker identifies fields managed together. MusicXML carries their values. */
 export function isInstrumentChangeElement(element: Element): boolean {
   for (let owner: Element | null = element; owner; owner = owner.parentElement) {
     if (owner.localName === 'measure' || owner.localName === 'score-part') break;
     // Pitch projection carries the interval's contents between transpose and part-transpose.
-    if (owner.namespaceURI || !['direction', 'clef', 'key', 'for-part', 'transpose', 'part-transpose', 'score-instrument', 'midi-instrument'].includes(owner.localName!)) continue;
+    if (owner.namespaceURI || !['direction', 'clef', 'key', 'for-part', 'transpose', 'part-transpose', 'score-instrument', 'midi-instrument', 'instrument-change'].includes(owner.localName!)) continue;
     const field = owner.localName === 'for-part' ? child(owner, 'part-transpose') : owner;
     if (field && Array.from(field.childNodes).some(node => node.nodeType === 7 && node.nodeName === instrumentChangeMarker)) return true;
   }

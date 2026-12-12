@@ -72,6 +72,60 @@ test('changing a flute to clarinet and horn preserves sounding pitches, shared v
   assert.equal(restored.xml,score.xml);
 });
 
+test('octave and compound changes preserve attacks and remain editable after a concert and written MusicXML round trip', async () => {
+  const score = phrase(), editor = await createScoreEditor(score);
+  const edited = (await editor.apply([change('piccolo','1'), change('baritone-saxophone','0',1), change('double-bass','1',1)],0)).document;
+  const intervals = parseMusicXml(edited.xml).getElementsByTagName('transpose');
+  assert.deepEqual(Array.from(intervals, field => ['diatonic','chromatic','octave-change'].map(key => childText(field,key))),
+    [['0','0','1'],['-5','-9','-1'],['0','0','-1']]);
+  const concert = importScoreDocument(projectPitchXml(edited.xml,'concert'));
+  const part = importScoreDocument(projectPitchXml(concert.xml,'written'));
+  const pitches = (doc: ScoreDocument) => indexScoreView(doc).view.notes.map(n => [n.pitch?.step,n.pitch?.octave,n.midiPitch]);
+  assert.deepEqual(pitches(part), [['C',4,60],['C',3,60],['F',3,65],['A',5,60],['C',5,60]]);
+  assert.deepEqual(pitches(concert), [['C',4,60],['C',3,60],['F',3,65],['C',4,60],['C',5,60]]);
+  const events = await performance(part);
+  assert.deepEqual(events.filter(e => e[2] === 'programChange'),
+    [[0,3,'programChange',73],[1,3,'programChange',72],[2,3,'programChange',67],[3,3,'programChange',43]]);
+  assert.deepEqual(events.filter(e => e[2] === 'noteOn'), (await performance(score)).filter(e => e[2] === 'noteOn'));
+  assert.deepEqual(await performance(concert), events);
+  const reopened = await createScoreEditor(part);
+  const revised = (await reopened.apply([change('bass-clarinet-bb','1'),change(null,'1',1)],0)).document;
+  assert.deepEqual(pitches(revised), [['C',4,60],['D',5,60],['G',5,65],['A',5,60],['A',5,60]]);
+  assert.equal(instrumentChangeAt(indexScoreView(revised),position('1'))?.presetId,'bass-clarinet-bb');
+  const nativeConcert = await createScoreEditor(concert);
+  const updated = (await nativeConcert.apply([change('bass-clarinet-bb','1'),change(null,'1',1)],0)).document;
+  assert.deepEqual(pitches(importScoreDocument(projectPitchXml(updated.xml,'written'))), pitches(revised));
+  assert.deepEqual(await performance(updated),await performance(revised));
+});
+
+test('concert sources retain octave notation at the downbeat and reset it at a later instrument change', async () => {
+  const written = await createScoreEditor(phrase());
+  const original = (await written.apply([change('trumpet-bb','0',1)],0)).document;
+  const source = importScoreDocument(projectPitchXml(original.xml,'concert'));
+  const editor = await createScoreEditor(source);
+  const notes = (doc: ScoreDocument) => indexScoreView(doc).view.notes.map(n => [n.pitch?.octave,n.midiPitch]);
+  const first = (await editor.apply([change('piccolo','0')],0)).document;
+  assert.deepEqual(notes(first),[[3,60],[3,60],[3,65],[4,60],[4,60]]);
+  const second = (await editor.apply([change('double-bass','1')],1)).document;
+  assert.deepEqual(notes(second),[[3,60],[5,60],[5,65],[4,60],[4,60]]);
+  const third = (await editor.apply([change('tenor-saxophone','0')],2)).document;
+  assert.deepEqual(notes(third),[[4,60],[5,60],[5,65],[4,60],[4,60]]);
+  const cleared = (await editor.apply([change(null,'1'),change(null,'0')],3)).document;
+  assert.deepEqual(notes(cleared),notes(source));
+  assert.deepEqual(await performance(cleared),await performance(source));
+});
+
+test('an opening change preserves the original written clef and transposition underneath it', async () => {
+  const initial = '<for-part><part-clef><sign>F</sign><line>4</line></part-clef><part-transpose>' +
+    '<diatonic>-1</diatonic><chromatic>-2</chromatic></part-transpose></for-part>';
+  const source = importScoreDocument(projectPitchXml(phrase().xml,'concert').replace('</attributes>',initial + '</attributes>'));
+  const edited = (await (await createScoreEditor(source)).apply([change('piccolo','0')],0)).document;
+  const reopened = await createScoreEditor(importScoreDocument(projectPitchXml(edited.xml,'written')));
+  const cleared = (await reopened.apply([change(null,'0')],0)).document;
+  const note = indexScoreView(cleared).notes.get('a')!;
+  assert.deepEqual([note.clef,note.view.pitch,note.view.midiPitch],['F',{step:'D',octave:4},60]);
+});
+
 test('an implicit route accepts a fractional change and drops the generated instrument pair on clear', async () => {
   const score = importScoreDocument(twoNotePhrase), editor = await createScoreEditor(score);
   assert.ok(supportsInstrumentChanges(indexScoreView(score),'P'));

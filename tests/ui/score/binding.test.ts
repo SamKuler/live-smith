@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
+import { JSDOM, VirtualConsole } from 'jsdom';
+import type { VexFlowMeasure } from 'opensheetmusicdisplay';
 import { captureScorePassage } from '../../../src/score/clipboard-fragment.js';
 import { importScoreDocument } from '../../../src/score/document.js';
 import { createScoreEditor } from '../../../src/score/editor.js';
 import { indexMusicXml } from '../../../src/score/index.js';
+import { layoutXml } from '../../../src/score/layout-xml.js';
 import { exportScoreMidi } from '../../../src/score/midi-export.js';
 import { parseMusicXml } from '../../../src/score/xml.js';
 import { prepareScoreEngraving } from '../../../src/ui/client/score/binding.js';
+import { installNotationDom } from '../tools/support/notation-dom.js';
 
 const score = (content: string) => importScoreDocument(`<score-partwise><part-list><score-part id="P"><part-name>Solo</part-name></score-part></part-list><part id="P"><measure number="1"><attributes><divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>${content}</measure></part></score-partwise>`);
 
@@ -39,6 +43,43 @@ test('instrument changes keep their setup for re-entry and engrave only actual c
   assert.deepEqual(clefs(prepared.index), [['0', 'treble'], ['1', 'treble'], ['2', 'bass']]);
   assert.deepEqual(clefs(engraved.view), [['0', 'treble'], ['2', 'bass']]);
   assert.deepEqual(clefs(prepared.renderIndex), clefs(engraved.view));
+});
+
+test('a first key change stays at its barline in the full score and extracted staves', async t => {
+  const dom = new JSDOM('<body><div id="score"></div></body>', { runScripts: 'outside-only', virtualConsole: new VirtualConsole() });
+  t.after(() => dom.window.close());
+  installNotationDom(dom.window);
+  dom.window.eval(readFileSync(new URL(import.meta.resolve('opensheetmusicdisplay')), 'utf8'));
+  const { OpenSheetMusicDisplay } = dom.window.opensheetmusicdisplay as typeof import('opensheetmusicdisplay');
+  const host = dom.window.document.getElementById('score')!;
+  Object.defineProperty(host, 'offsetWidth', { value: 960 });
+  const osmd = new OpenSheetMusicDisplay(host, { autoResize: false, backend: 'svg' });
+  async function drawnKeys(xml: string) {
+    const prepared = prepareScoreEngraving(xml);
+    assert.equal(prepared.canonical.measures[0]!.element.ownerDocument!.toString(), parseMusicXml(xml, true).toString());
+    await osmd.load(prepared.xml);
+    osmd.render();
+    return Array.from(osmd.GraphicSheet.MeasureList, row => Array.from(row, measure => {
+      const keys = (measure as VexFlowMeasure).getVFStave().getModifiers(undefined, 'keysignatures');
+      return keys.flatMap(key => (key as unknown as { accList: { type: string }[] }).accList.map(a => a.type)).join('');
+    }));
+  }
+  const note = (staff: number) => `<note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration>
+    <voice>${staff}</voice><type>quarter</type><staff>${staff}</staff></note>`;
+  const upper = note(1), both = upper + '<backup><duration>1</duration></backup>' + note(2);
+  const bars = (first: string, music: string, key: string) => `<measure number="1"><attributes><divisions>1</divisions>
+    ${first}</attributes>${music}</measure><measure number="2"><attributes>${key}</attributes>${music}</measure>`;
+  const treble = '<clef><sign>G</sign><line>2</line></clef>', change = '<key><fifths>2</fifths></key>';
+  const keys = '<key number="1"><fifths>-1</fifths></key><staves>2</staves>' + treble + '<clef number="2"><sign>F</sign><line>4</line></clef>';
+  const { xml } = importScoreDocument(`<score-partwise><part-list><score-part id="W"><part-name>Wind</part-name></score-part>
+    <score-part id="P"><part-name>Piano</part-name></score-part></part-list>
+    <part id="W">${bars(treble, upper, change)}</part><part id="P">${bars(keys, both, change)}</part></score-partwise>`);
+  assert.deepEqual(await drawnKeys(xml), [['', 'b', ''], ['##', 'n##', '##']]);
+  const lower = layoutXml(xml, { id: 'lower', name: 'Lower', partIds: ['P'], partSelections: [{ partId: 'P', staves: [{ staff: 2 }] }] });
+  assert.deepEqual(await drawnKeys(lower), [[''], ['##']]);
+  const scoped = importScoreDocument(`<score-partwise><part-list><score-part id="P"><part-name>Piano</part-name></score-part></part-list>
+    <part id="P">${bars(keys, both, '<key number="2"><fifths>2</fifths></key>')}</part></score-partwise>`);
+  assert.deepEqual(await drawnKeys(scoped.xml), [['b', ''], ['', '##']]);
 });
 
 test('canonical voices and silent bars survive normalization and materialization on the engraving copy', () => {

@@ -342,7 +342,39 @@ test('rejects a compact ensemble request that must exceed the XML element budget
   assert.equal(inspectScoreDocument(createPianos(16, 1)).parts.length, 16);
 });
 
-test('remaining pitched and generic staves use their selected clefs and playback programs', async () => {
+test('orchestral parts sound the correct register and GM program for a written middle C in both pitch views', async () => {
+  const roster = [
+    // Preset, clef, written key signature for concert C, GM program, sounding MIDI key.
+    ['piccolo', 'treble', 0, 72, 72],
+    ['oboe', 'treble', 0, 68, 60],
+    ['english-horn-f', 'treble', 1, 69, 53],
+    ['clarinet-eb', 'treble', 3, 71, 63],
+    ['clarinet-a', 'treble', -3, 71, 57],
+    ['bass-clarinet-bb', 'treble', 2, 71, 46],
+    ['bassoon', 'bass', 0, 70, 60],
+    ['soprano-saxophone', 'treble', 2, 64, 58],
+    ['alto-saxophone', 'treble', 3, 65, 51],
+    ['tenor-saxophone', 'treble', 2, 66, 46],
+    ['baritone-saxophone', 'treble', 3, 67, 39],
+    ['trumpet-bb', 'treble', 2, 56, 58],
+    ['trombone', 'bass', 0, 57, 60],
+    ['tuba', 'bass', 0, 58, 60],
+    ['double-bass', 'bass', 0, 43, 48],
+  ] as const;
+  const score = createScoreDocument({ title: 'Orchestra', meter: { beats: 4, beatType: 4 }, measures: 1,
+    parts: roster.map(([presetId]) => ({ id: presetId, presetId })) });
+  const { declarations } = inspectScoreDocument(score);
+  assert.deepEqual(declarations.filter(d => d.kind === 'clef').map(d => d.value?.clef), roster.map(row => row[1]));
+  assert.deepEqual(declarations.filter(d => d.kind === 'key-signature').map(d => d.value?.fifths), roster.map(row => row[2]));
+  const editor = await createScoreEditor(score);
+  await editor.apply(roster.map(([id]) => enterPresetNote(id, { kind: 'pitched', pitch: { step: 'C', octave: 4 } })), 0);
+  for (const view of ['written', 'concert'] as const) {
+    const reopened = importScoreDocument(editor.documentView(undefined, view).xml);
+    assert.deepEqual(await decodedProgramNotes(reopened), roster.map(([, , , program, pitch]) => [program, pitch]));
+  }
+});
+
+test('pitched and generic staves use their selected clefs and playback programs', async () => {
   const roster = ['flute', 'violin', 'cello', 'treble-staff', 'bass-staff'] as const;
   const score = createScoreDocument({ title: 'Staves', meter: { beats: 4, beatType: 4 }, measures: 1,
     parts: roster.map(presetId => ({ id: presetId, presetId })) });

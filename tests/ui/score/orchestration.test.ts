@@ -119,7 +119,7 @@ test('a change at the entry caret uses a translated default, and busy controls c
   const picker = h.view.element.querySelector<HTMLSelectElement>('[name=instrument-change-preset]')!;
   const label = h.view.element.querySelector<HTMLInputElement>('[name=instrument-change-label]')!;
   const apply = h.control('Change instrument');
-  change(h, picker, 'violin');
+  change(h, picker, 'baritone-saxophone');
   change(h, label, 'a'.repeat(121));
   assert.equal(apply.disabled, true);
   change(h, label, '𝄞'.repeat(120));
@@ -127,7 +127,7 @@ test('a change at the entry caret uses a translated default, and busy controls c
   change(h, label, '');
   h.dom.window.document.documentElement.lang = 'zh-CN';
   h.view.translate();
-  assert.equal(label.placeholder, '小提琴');
+  assert.equal(label.placeholder, '降 E 上低音萨克斯管');
   const gate = Promise.withResolvers<void>();
   h.setGate(gate.promise);
   apply.click();
@@ -136,7 +136,7 @@ test('a change at the entry caret uses a translated default, and busy controls c
   apply.click();
   gate.resolve(); await h.view.whenIdle();
   assert.deepEqual(JSON.parse(JSON.stringify(h.calls)), [{ revision: 0, edits: [{
-    type: 'set-instrument-change', position: { partId: 'P', staff: 1, measureIndex: 0, offset: '3' }, presetId: 'violin', label: '小提琴',
+    type: 'set-instrument-change', position: { partId: 'P', staff: 1, measureIndex: 0, offset: '3' }, presetId: 'baritone-saxophone', label: '降 E 上低音萨克斯管',
   }] }]);
   assert.equal(h.snapshot().document.revision, 1);
 });

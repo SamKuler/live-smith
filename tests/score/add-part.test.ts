@@ -221,6 +221,21 @@ for (const native of ['written', 'concert'] as const) test(`inherits concert D f
   }
 });
 
+test('a double bass added in concert pitch keeps its octave after removing a downbeat change from the written part', async () => {
+  const editor = await createScoreEditor(referenceScore('<key><fifths>0</fifths></key>', { concert: true }));
+  await editor.apply([add('B', 'double-bass')], 0);
+  await editor.apply([enterPresetNote('B', { kind: 'pitched', pitch: { step: 'C', octave: 4 } })], 1);
+  assert.deepEqual(await decodedProgramNotes(editor.snapshot()), [[43, 48]]);
+  const position = { partId: 'B', staff: 1, measureIndex: 0, offset: '0' };
+  await editor.apply([{ type: 'set-instrument-change', position, presetId: 'trumpet-bb' }], 2);
+  const written = importScoreDocument(editor.documentView(undefined, 'written').xml);
+  assert.deepEqual(await decodedProgramNotes(written), [[56, 48]]);
+  const reopened = await createScoreEditor(written);
+  const cleared = (await reopened.apply([{ type: 'set-instrument-change', position, presetId: null }], 0)).document;
+  assert.deepEqual(inspectScoreDocument(cleared).notes.find(note => note.pitch)?.pitch, { step: 'C', octave: 4 });
+  assert.deepEqual(await decodedProgramNotes(cleared), [[43, 48]]);
+});
+
 test('an omitted initial key stays absent in both views of an added transposing part', async () => {
   const source = referenceScore('', { music: '<forward><duration>2</duration></forward><attributes><key><fifths>2</fifths></key></attributes><forward><duration>6</duration></forward>' });
   const editor = await createScoreEditor(source);

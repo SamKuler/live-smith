@@ -1,6 +1,7 @@
 import Fraction from 'fraction.js';
 import type { Element } from '@xmldom/xmldom';
 import type { IndexedScoreMeasure } from './index.js';
+import { isInstrumentChangeElement, markInstrumentChange } from './instrument-change-read.js';
 import type { MeasureTimeline } from './measure-timeline.js';
 import { alternatePlaybackRole } from './staff-role-types.js';
 import { alternateControlStaff, localPlaybackPoints, localPlaybackControlSpecs, pedalMidiValue } from './playback-control-specs.js';
@@ -103,7 +104,11 @@ export function prepareWrittenWindowControls(controls: WindowControl[], start: F
     for (const [id,fields] of instruments) {
       if (!fields.size) continue;
       const identity=fields.get('instrument-change');
-      if (identity) sound.appendChild(measure.ownerDocument!.importNode(identity,true));
+      if (identity) {
+        const copy = measure.ownerDocument!.importNode(identity,true);
+        if (identity.parentElement && isInstrumentChangeElement(identity.parentElement)) markInstrumentChange(copy);
+        sound.appendChild(copy);
+      }
       const patch=appendElement(sound,'midi-instrument'); patch.setAttribute('id',id);
       for (const name of ['midi-channel','midi-name','midi-bank','midi-program','midi-unpitched','volume','pan','elevation']) {
         const value=fields.get(name); if (value) patch.appendChild(measure.ownerDocument!.importNode(value,true));

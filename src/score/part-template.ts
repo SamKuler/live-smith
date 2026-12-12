@@ -8,7 +8,7 @@ import { writePartRange } from './part-range.js';
 import { appendDrumAppearance } from './drum-appearance.js';
 import { writeTuningPitch } from './staff-tuning-write.js';
 import { type contextAt } from './index.js';
-import { contextViewInterval, mapViewFifths, unison, type PitchViewInterval } from './layout-pitch-interval.js';
+import { contextViewInterval, isOctave, mapViewFifths, unison, type PitchViewInterval } from './layout-pitch-interval.js';
 import { transformKey } from './layout-pitch-key.js';
 import type { InheritedPartDeclarations } from './inherited-part-declarations.js';
 import { placeDeclaration } from './measure-declarations.js';
@@ -91,6 +91,14 @@ function appendInitialKey(attributes: Element, native: ScorePitchView, toConcert
   placeDeclaration(attributes, key);
 }
 
+/** MusicXML adds octave-change to the remaining diatonic and chromatic distances. */
+export function appendInstrumentTransposition(element: Element, interval: PitchViewInterval): void {
+  const octaves = Math.trunc(interval.chromatic / 12);
+  appendElement(element, 'diatonic', String(interval.diatonic - 7 * octaves));
+  appendElement(element, 'chromatic', String(interval.chromatic - 12 * octaves));
+  if (octaves) appendElement(element, 'octave-change', String(octaves));
+}
+
 export function appendScorePartSetup(attributes: Element, part: ScorePartTemplate, native: ScorePitchView, reference?: PartKeyReference): void {
   const transpose = part.definition.kind === 'pitched' ? part.definition.transpose : undefined;
   if (part.definition.kind !== 'percussion') appendInitialKey(attributes, native, native === 'written' && transpose ? transpose : unison, reference);
@@ -116,11 +124,10 @@ export function appendScorePartSetup(attributes: Element, part: ScorePartTemplat
     if (capo !== undefined) appendElement(details,'capo',String(capo));
   }
   if (transpose) {
-    const element = native === 'written'
+    const element = native === 'written' || transpose.chromatic && isOctave(transpose)
       ? appendElement(attributes, 'transpose')
       : appendElement(appendElement(attributes, 'for-part'), 'part-transpose');
-    appendElement(element, 'diatonic', String(transpose.diatonic));
-    appendElement(element, 'chromatic', String(transpose.chromatic));
+    appendInstrumentTransposition(element, transpose);
   }
 }
 

@@ -1,6 +1,7 @@
 import type { InstrumentRangeStatus } from './instrument-range.js';
 import { uiMessage } from '../i18n/ui-message.js';
 import { harmonyGroups } from './annotation-index.js';
+import { isInstrumentChangeElement, markInstrumentChange } from './instrument-change-read.js';
 import { pitchDecimalText, soundingPitchFraction } from './pitch-arithmetic.js';
 import { transformKey } from './layout-pitch-key.js';
 import { mapViewPitch, viewInterval, nativePitchView, isOctave, unison, mapViewFifths, type PitchViewInterval, type SustainPitchContext, fragmentViewInterval } from './layout-pitch-interval.js';
@@ -51,7 +52,7 @@ export function transposeHarmony(harmony: Element, value: PitchViewInterval): vo
   }
 }
 
-function siblingAttributes(attributes: Element) {
+export function siblingAttributes(attributes: Element) {
   const node = attributes.ownerDocument!.createElement('attributes');
   attributes.parentNode!.insertBefore(node, attributes.nextSibling); return node;
 }
@@ -66,6 +67,11 @@ function transposeField(doc: Document, value: InstrumentTransposition, make: str
     if (value.chromatic || octave) replaceText(orderedChild(node, 'octave-change', order), String(value.chromatic / 12));
   }
   return node;
+}
+/** A concert score retains the octave of an octave-transposing instrument. */
+export function concertTransposeField(doc: Document, value: InstrumentTransposition, managed: boolean) {
+  const field = transposeField(doc, isOctave(value) ? value : unison, 'transpose');
+  return managed ? markInstrumentChange(field) : field;
 }
 function writeDeclaration(attributes: Element, original: Element, converted: Element) {
   for (const attr of Array.from(original.attributes)) converted.setAttributeNS(attr.namespaceURI, attr.name, attr.value);
@@ -83,7 +89,7 @@ function writeTranspositions(attributes: Element, target: ScorePitchView, measur
       writeDeclaration(attributes, original, part);
       if (residuals) {
         residual ??= siblingAttributes(attributes);
-        const saved = transposeField(doc, isOctave(amount) ? amount : unison, 'transpose');
+        const saved = concertTransposeField(doc, amount, isInstrumentChangeElement(original));
         const double = child(original, 'double'); if (double) saved.appendChild(double.cloneNode(true));
         if (original.hasAttribute('number')) saved.setAttribute('number', original.getAttribute('number')!);
         place(residual, saved);
@@ -240,8 +246,18 @@ function projectPitchDocument(doc: Document, target: ScorePitchView, scope?: Pro
         }
         for (const original of authored) deferred.push(() => original.parentNode!.removeChild(original));
       }
-      if (target === 'written' && (transposes || attrs.some(a => child(a, 'clef')))) partClefs(measure, at, attrs, previousPartClefs, deferred);
-      if (transposes) for (const attr of attrs) deferred.push(() => writeTranspositions(attr, target, measure, at, residualParts.has(measure.partId)));
+      const projectSetup = (bar: IndexedScoreMeasure, fields: Element[]) => {
+        if (target === 'written' && (transposes || fields.some(a => child(a, 'clef')))) partClefs(bar, at, fields, previousPartClefs, deferred);
+        if (transposes) for (const attr of fields) deferred.push(() => writeTranspositions(attr, target, bar, at, residualParts.has(bar.partId)));
+      };
+      // A removable change can cover the initial clef and octave on the same beat.
+      const split = target === 'written' ? attrs.findIndex(a => childElements(a, 'for-part').some(isInstrumentChangeElement)) : -1;
+      if (split > 0) {
+        const boundary = measure.contexts.findIndex(c => c.at.equals(at) &&
+          [...c.partTranspositions.values()].some(p => p.element.parentElement === attrs[split]));
+        projectSetup({ ...measure, contexts: measure.contexts.slice(0, boundary) }, attrs.slice(0, split));
+        projectSetup(measure, attrs.slice(split));
+      } else projectSetup(measure, attrs);
       if (transposes && target === 'written' && residualParts.has(measure.partId)) {
         for (let staff = 1; staff <= contextAt(measure, at, 1).staffCount; staff++) {
           const ctx = contextAt(measure, at, staff), part = ctx.partTranspose;

@@ -189,6 +189,39 @@ test('a cropped part restores the active instrument and the original transpositi
   }
 });
 
+test('a cropped part with an implicit route can change instruments and restore the inherited patch', async () => {
+  const staff = authored(`<measure number="1"><attributes><divisions>1</divisions></attributes>
+    ${head('a','C',1)}${head('b','C',1)}</measure><measure number="2">${head('c','C',1)}${head('d','C',1)}</measure>`);
+  staff.layouts = [{id:'solo',name:'Solo',partIds:['P']}];
+  const source = await createScoreOwnerEditor(staff);
+  await source.apply([{...changeToClarinet, presetId:'piccolo'}], 0);
+  const owner = projectFromLeaf(source.leaf(),{playback:{current:{sourceStart:'2',sourceEnd:'4'}}});
+  for (const mode of ['written','concert'] as const) {
+    const part = importPortableScore(importScoreDocument(exportScoreOwnerXml(owner,'solo',mode)));
+    assert.equal(part.version,2);
+    const first = written(part.xml)[0]!;
+    const editor = await createScoreOwnerEditor(part);
+    const position = {partId:first.partId,measureIndex:first.measureIndex,staff:1,offset:'0'};
+    const edit = {type:'set-instrument-change',position,presetId:'trumpet-bb'} as const;
+    await editor.apply([edit],part.revision);
+    assert.deepEqual(windAttacks(await exportScoreMidi(editor.leaf())),[[0,60,0,56],[1,60,0,56]]);
+    await editor.apply([{...edit,presetId:'tenor-saxophone'}],part.revision+1);
+    assert.deepEqual(windAttacks(await exportScoreMidi(editor.leaf())),[[0,60,0,66],[1,60,0,66]]);
+    await editor.apply([{...edit,presetId:null}],part.revision+2);
+    assert.deepEqual(windAttacks(await exportScoreMidi(editor.leaf())),[[0,60,0,72],[1,60,0,72]]);
+    assert.deepEqual(written(editor.leaf().xml).map(n=>n.pitch),written(part.xml).map(n=>n.pitch));
+    const later = {...edit,position:{...position,offset:'1'}};
+    await editor.apply([later],part.revision+3);
+    assert.deepEqual(windAttacks(await exportScoreMidi(editor.leaf())),[[0,60,0,72],[1,60,0,56]]);
+    await editor.apply([{...later,presetId:null}],part.revision+4);
+    assert.deepEqual(windAttacks(await exportScoreMidi(editor.leaf())),[[0,60,0,72],[1,60,0,72]]);
+    const xml = parseMusicXml(part.xml), identity = xml.getElementsByTagName('instrument-change')[0]!;
+    for (const node of Array.from(identity.childNodes)) if (node.nodeType === 7) identity.removeChild(node);
+    const external = await createScoreOwnerEditor(importScoreDocument(serializeMusicXml(xml)));
+    await assert.rejects(external.apply([edit],0),/conflicting instrument/);
+  }
+});
+
 test('a change at the start of a shifted excerpt remains editable independently of the omitted change', async () => {
   const editor=await doublingWinds();
   const horn={type:'set-instrument-change',position:{partId:'P',measureIndex:1,staff:1,offset:'0'},presetId:'horn-f'} as const;

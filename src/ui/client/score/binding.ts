@@ -1,6 +1,6 @@
 import { staffScales, staffSizeChanges } from './staff-engraving.js';
 import { separatePassageBeamGaps } from './passage-beam-gaps.js';
-import { clefSpacingAnchors, omitUnchangedInstrumentClefs } from './clef-anchors.js';
+import { addOpeningKeyDefaults, clefSpacingAnchors, omitUnchangedInstrumentClefs } from './clef-anchors.js';
 import { lyricExtensions, lyricVerse } from '../../../score/lyric-relations.js';
 import { lyricAddressKey, type LyricAddress } from './lyric-engraving.js';
 import { readScoreDocumentInfo } from '../../../score/document-info.js';
@@ -213,6 +213,7 @@ export function prepareScoreEngraving(xml: string, expandRests=false, preserveGa
     parent.removeChild(element);
   }
   omitUnchangedInstrumentClefs(rendered);
+  addOpeningKeyDefaults(rendered);
   rendered = indexMusicXml(document); renderTimeline = measureTimeline(rendered);
   const renderIndex = rendered.view;
   const beamMarks: ScoreEngravingSource['beamMarks'] = new Map();

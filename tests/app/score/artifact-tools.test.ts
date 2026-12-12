@@ -1148,7 +1148,7 @@ test('model staff inspection locates a local instrument change from a named proj
   };
   const initial = await inspect(original.id);
   const { sourceId, position: native } = initial.source;
-  const change = { presetId: 'clarinet-bb', label: 'Cl.' };
+  const change = { presetId: 'bass-clarinet-bb', label: 'B. Cl.' };
   const edit = { type: 'set-instrument-change', position: native, ...change };
   const revision = { revisionOf: original.id, expectedRevision: initial.documentRevision };
   assert.equal((await h.save({ ...revision, layoutId, edits: [{ ...edit, position }] })).failed, true);
@@ -1169,7 +1169,8 @@ test('model staff inspection locates a local instrument change from a named proj
   const written = await h.inspect(ref, 'notes', { layoutId, pitchView: 'written' });
   assert.equal(written.failed, undefined, written.content);
   const notes = (JSON.parse(written.content) as { notes: ScoreNote[] }).notes;
-  assert.deepEqual(notes.filter(note => note.kind === 'pitched').map(note => [note.pitch!.step, note.midiPitch]), [['C', 60], ['E', 62]]);
+  assert.deepEqual(notes.filter(note => note.kind === 'pitched').map(note => [note.pitch, note.midiPitch]),
+    [[{ step: 'C', octave: 4 }, 60], [{ step: 'E', octave: 5 }, 62]]);
   assert.deepEqual((await inspect(ref, { sourceId, position: native })).instrumentChange, change);
   assert.equal((await inspect(ref, { position: { ...position, partId: sibling!.id } })).instrumentChange, undefined);
   assert.equal((await inspect(ref, { position: { ...position, offset: '1' } })).instrumentChange, undefined);

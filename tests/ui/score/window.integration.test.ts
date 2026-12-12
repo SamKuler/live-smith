@@ -336,7 +336,7 @@ test('system-language instrumentation keeps row focus and saves the ordered part
   assert.deepEqual(['measures','beats','beatType'].map(name => field<HTMLInputElement>(name).value), ['8','4','4']);
   byName('移除钢琴').click(); assert.equal(rows().length, 0); assert.equal(doc.activeElement, picker);
   assert.equal(button('Create score').disabled, true);
-  add('clarinet-bb'); add('horn-f'); add('clarinet-bb'); add('viola');
+  add('clarinet-bb'); add('horn-f'); add('clarinet-bb'); add('viola'); add('trumpet-bb');
   const clarinet = rows()[2]!;
   byName('上移3 · 降 B 单簧管').click();
   assert.equal(rows()[1], clarinet); assert.ok(clarinet.contains(doc.activeElement));
@@ -348,9 +348,9 @@ test('system-language instrumentation keeps row focus and saves the ordered part
   await waitForScore(() => h.state.snapshot().draft.title === '管弦乐' && !button('File').disabled);
   const id = h.state.snapshot().draft.id;
   assert.deepEqual(requests.find(request => request.method === 'create')!.params, {
-    title:'管弦乐', parts:['clarinet-bb','clarinet-bb','viola','horn-f'], locale:'zh-CN', measures:8, meter:{beats:4,beatType:4},
+    title:'管弦乐', parts:['clarinet-bb','clarinet-bb','viola','trumpet-bb','horn-f'], locale:'zh-CN', measures:8, meter:{beats:4,beatType:4},
   });
-  const names = ['降 B 单簧管', '降 B 单簧管', '中提琴', 'F 调圆号'];
+  const names = ['降 B 单簧管', '降 B 单簧管', '中提琴', '降 B 小号', 'F 调圆号'];
   assert.deepEqual(inspectScoreDocument((await readScoreDraft(h.directory,h.session.id,id)).document).parts.map(part => part.name), names);
   async function open(draft: string) {
     button('File').click(); button('Open saved score…').click();
@@ -361,12 +361,12 @@ test('system-language instrumentation keeps row focus and saves the ordered part
   assert.deepEqual(inspectScoreDocument(h.state.snapshot().workspace.document).parts.map(part => part.name), names);
   const menu = [...doc.querySelectorAll<HTMLButtonElement>('button[aria-haspopup=menu]')].find(item => item.textContent?.startsWith('乐谱'))!;
   menu.click(); button('Add part…').click();
-  const next = field<HTMLSelectElement>('add-part-instrument'); next.value = 'clarinet-bb'; next.dispatchEvent(new dom.window.Event('change'));
-  assert.equal(field<HTMLInputElement>('add-part-name').value, names[0]);
+  const next = field<HTMLSelectElement>('add-part-instrument'); next.value = 'double-bass'; next.dispatchEvent(new dom.window.Event('change'));
+  assert.equal(field<HTMLInputElement>('add-part-name').value, '低音提琴');
   const reference = field<HTMLSelectElement>('add-part-reference'); reference.selectedIndex = 1; reference.dispatchEvent(new dom.window.Event('change'));
   doc.querySelector<HTMLButtonElement>('[data-score-action="create-part"]')!.click();
   await waitForScore(() => h.state.snapshot().workspace.document.revision === 1 && !doc.querySelector('[name=add-part-name]'));
-  assert.deepEqual(inspectScoreDocument(h.state.snapshot().workspace.document).parts.map(part => part.name), [...names, names[0]]);
+  assert.deepEqual(inspectScoreDocument(h.state.snapshot().workspace.document).parts.map(part => part.name), [...names, '低音提琴']);
 });
 
 test('standalone tuning reads preserve the current score and selection', async t => {

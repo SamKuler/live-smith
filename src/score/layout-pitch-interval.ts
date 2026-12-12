@@ -29,7 +29,7 @@ export function viewInterval(measure: IndexedScoreMeasure, at: Fraction, staff: 
   if (native === target) return unison;
   return contextViewInterval(contextAt(measure, at, staff), native, target);
 }
-function nativeTranspose(context: ReturnType<typeof contextAt>): InstrumentTransposition {
+export function nativeTranspose(context: ReturnType<typeof contextAt>): InstrumentTransposition {
   return { chromatic: context.transpose, ...(context.transposeDiatonic !== undefined ? { diatonic: context.transposeDiatonic } : {}) };
 }
 export function viewTransposition(context: ReturnType<typeof contextAt>, native: ScorePitchView, target: ScorePitchView): InstrumentTransposition {

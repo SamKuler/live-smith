@@ -3,13 +3,14 @@ import type { Document, Element } from '@xmldom/xmldom';
 import Fraction from 'fraction.js';
 import { attributesAt } from './declaration-edit.js';
 import { contextAt, indexMusicXml } from './index.js';
-import { INSTRUMENT_CHANGE_PRESETS, instrumentChangeMarker, instrumentChangePreset, instrumentChangeRoute, isInstrumentChangeElement } from './instrument-change-read.js';
-import { transposeHarmony, transposeNotationPitch } from './layout-pitch.js';
-import { nativePitchView, transferInterval, unison, type PitchViewInterval } from './layout-pitch-interval.js';
+import { INSTRUMENT_CHANGE_PRESETS, instrumentChangePreset, instrumentChangeRoute, isInstrumentChangeElement, markInstrumentChange as own } from './instrument-change-read.js';
+import { concertTransposeField, siblingAttributes, transposeHarmony, transposeNotationPitch } from './layout-pitch.js';
+import { isOctave, nativePitchView, nativeTranspose, transferInterval, unison, type PitchViewInterval } from './layout-pitch-interval.js';
 import { canRespellAccidental, writeAccidental } from './pitch-notation.js';
 import { transformKey } from './layout-pitch-key.js';
 import { placeDeclaration, staffDetailsSlot } from './measure-declarations.js';
 import { measureTimeline } from './measure-timeline.js';
+import { appendInstrumentTransposition } from './part-template.js';
 import { soundingPlaybackPoints } from './playback-control-specs.js';
 import { writeClef } from './set-clef.js';
 import { ScoreError, type ScoreInstrumentChange } from './types.js';
@@ -18,6 +19,7 @@ import { appendElement, child, childElements, childText, directText } from './xm
 
 type Preset = typeof INSTRUMENT_CHANGE_PRESETS[number];
 type Route = NonNullable<ReturnType<typeof instrumentChangeRoute>>;
+const presetInterval = (preset: Preset) => 'transpose' in preset ? preset.transpose : unison;
 
 function conflict(): never {
   throw new ScoreError('invalid-edit', 'This passage has conflicting instrument changes or transpositions.');
@@ -31,15 +33,11 @@ interface Mark {
   direction: Element;
   clef: Element;
   transpose: Element;
+  concert?: Element;
 }
 
 function identify(field: Element, previous?: Element) {
   field.setAttribute('id', previous?.getAttribute('id') ?? 'ls-change-' + randomUUID());
-  return field;
-}
-
-function own(field: Element) {
-  field.appendChild(field.ownerDocument!.createProcessingInstruction(instrumentChangeMarker, ''));
   return field;
 }
 
@@ -83,11 +81,9 @@ function makeMark(document: Document, written: boolean, id: string, preset: Pres
   appendElement(patch, 'midi-program', String(preset.midiProgram + 1));
   const clef = own(identify(document.createElement('clef'), original?.clef));
   writeClef(clef, preset.clefs[0], 0);
-  const value = 'transpose' in preset ? preset.transpose : unison;
   const transpose = document.createElement(written ? 'transpose' : 'for-part');
   const interval = own(written ? transpose : appendElement(transpose, 'part-transpose'));
-  appendElement(interval, 'diatonic', String(value.diatonic));
-  appendElement(interval, 'chromatic', String(value.chromatic));
+  appendInstrumentTransposition(interval, presetInterval(preset));
   return { direction, clef, transpose };
 }
 
@@ -115,15 +111,17 @@ function requireGenerated(actual: Element, expected: Element) {
 function readMark(document: Document, written: boolean, direction: Element, fields: Element[], id: string | null | undefined) {
   const clef = fields.find(value => value.localName === 'clef');
   const transpose = fields.find(value => value.localName === (written ? 'transpose' : 'for-part'));
+  const concert = written ? undefined : fields.find(value => value.localName === 'transpose');
   const key = fields.find(value => value.localName === 'key');
   const sound = child(direction, 'sound'), type = child(direction, 'direction-type');
   const preset = sound && instrumentChangePreset(sound), label = type && childText(type, 'words');
-  if (!clef || !transpose || !id || !preset || !label || fields.length !== (key ? 3 : 2)) extraData();
-  const original = { direction, clef, transpose };
+  if (!clef || !transpose || !id || !preset || !label || fields.length !== [clef, transpose, key, concert].filter(Boolean).length) extraData();
+  const original = { direction, clef, transpose, ...(concert && { concert }) };
   const expected = makeMark(document, written, id, preset, label, original);
   requireGenerated(direction, expected.direction);
   requireGenerated(transpose, expected.transpose);
   requireGenerated(clef, expected.clef);
+  if (concert) requireGenerated(concert, concertTransposeField(document, presetInterval(preset), true));
   if (key) requireGenerated(key, identify(inheritedKey(document, key), key));
   return original;
 }
@@ -182,11 +180,13 @@ export function writeInstrumentChange(document: Document, edit: ScoreInstrumentC
   const end = next?.view.position;
   // A trailing grace note and the next downbeat can share an absolute beat but have different setups.
   const inside = (position: Position) => compare(position, start) >= 0 && (!end || compare(position, end) < 0);
-  if (before.doubling || before.partTranspose?.interval.doubling || written && before.partTranspose || !written && before.transpose) conflict();
+  if (before.doubling || before.partTranspose?.interval.doubling || written && before.partTranspose || !written && !isOctave(nativeTranspose(before))) conflict();
   // Sound offsets can cross a barline. Use the same shared beat and offset precedence as MIDI export.
   const clock = measureTimeline(index), firstBeat = clock.start(measure).add(offset);
   const nextBeat = next && clock.at(next.measure, new Fraction(next.view.sound?.at ?? next.view.at));
   const local: Element[] = [];
+  let inheritedSound: Element | undefined;
+  let inheritedRoute = false;
   for (const bar of route.measures) for (const entry of bar.entries) {
     const { node, before: cursor } = entry;
     if (node.nodeType !== 1 || node.namespaceURI !== root.namespaceURI) continue;
@@ -198,9 +198,19 @@ export function writeInstrumentChange(document: Document, edit: ScoreInstrumentC
     if (element === direction) continue;
     for (const { sound, at: localBeat, specs } of soundingPlaybackPoints(bar, entry, clock)) {
       if (!sound) continue;
+      // A cropped part replays its prior patch before the new downbeat change.
+      const identity = child(sound, 'instrument-change');
+      const inherited = identity && sound === element && cursor.equals(0) &&
+        !child(sound, 'offset') && !sound.hasAttribute('time-only') && specs.instruments.length === 1 &&
+        identity.getAttribute('id') === route.id && isInstrumentChangeElement(identity) && instrumentChangePreset(sound);
+      if (inherited) inheritedRoute = true;
       const beat = clock.at(bar, localBeat);
       if (beat.compare(firstBeat) < 0 || nextBeat && beat.compare(nextBeat) >= 0) continue;
-      if (child(sound, 'instrument-change') || specs.instruments.some(value =>
+      if (inherited && bar === measure && !inheritedSound) {
+        inheritedSound = sound;
+        continue;
+      }
+      if (identity || specs.instruments.some(value =>
         child(value, 'midi-program') || child(value, 'midi-bank') || child(value, 'midi-unpitched'))) conflict();
     }
   }
@@ -222,11 +232,17 @@ export function writeInstrumentChange(document: Document, edit: ScoreInstrumentC
       }
       placeDeclaration(attributes, mark.clef);
       placeDeclaration(attributes, mark.transpose);
-      measure.element.insertBefore(mark.direction, attributes.nextSibling);
+      measure.element.insertBefore(mark.direction, (inheritedSound ?? attributes).nextSibling);
+    }
+    const value = presetInterval(preset);
+    if (!written && (original?.concert || before.transpose || value.chromatic && isOctave(value))) {
+      const concert = concertTransposeField(document, value, true);
+      if (original?.concert) original.concert.parentNode!.replaceChild(concert, original.concert);
+      else siblingAttributes(attributes!).appendChild(concert);
     }
   } else if (original) {
     const removed = [original.direction, ...fields];
-    if (changes.length === 1) {
+    if (changes.length === 1 && !inheritedRoute) {
       const { definition, patch, id } = route;
       if (definition && isInstrumentChangeElement(definition)) {
         requireGenerated(definition, scoreInstrument(document, id!, childText(definition, 'instrument-name') ?? ''));
@@ -238,12 +254,24 @@ export function writeInstrumentChange(document: Document, edit: ScoreInstrumentC
       }
     }
     checkRemovedXmlReferences(root, removed, anchors.targets, extraData);
+    const containers = new Set(fields.map(field => field.parentElement!));
     for (const field of removed) field.parentNode!.removeChild(field);
-    if (attributes && !attributes.hasAttributes() && Array.from(attributes.childNodes).every(node => node.nodeType === 3 && !node.nodeValue?.trim())) attributes.parentNode!.removeChild(attributes);
+    for (const block of containers) if (!block.hasAttributes() && Array.from(block.childNodes).every(node => node.nodeType === 3 && !node.nodeValue?.trim())) block.parentNode!.removeChild(block);
   }
 
-  const updated = indexMusicXml(document).measures.find(value => value.partId === partId && value.measureIndex === measure.measureIndex)!;
+  const measures = indexMusicXml(document).measures.filter(value => value.partId === partId);
+  const updated = measures[measure.measureIndex]!;
   const change = transferInterval(before, contextAt(updated, offset, 1));
+  // The next mark may have been written before the part needed any concert octave resets.
+  if (!written && change.chromatic && next) {
+    const beat = new Fraction(next.view.position.offset);
+    const previous = contextAt(next.measure, beat, 1);
+    if (previous.transpose !== contextAt(measures[next.measure.measureIndex]!, beat, 1).transpose) {
+      const part = previous.partTranspose?.element;
+      if (previous.transpose || !part || !isInstrumentChangeElement(part)) conflict();
+      siblingAttributes(part.parentElement!).appendChild(concertTransposeField(document, unison, true));
+    }
+  }
   if (change.chromatic || change.diatonic) {
     for (const note of index.notes.values()) if (note.view.partId === partId && note.view.pitch) {
       const { measureIndex, at } = note.view;
