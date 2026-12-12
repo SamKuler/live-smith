@@ -32,27 +32,39 @@ export function createScoreInteractionGeometry(renderer: OpenSheetMusicDisplay, 
     const backend = renderer.Drawer.Backends[pageIndex];
     const svg = (backend as typeof backend & { getSvgElement(): SVGSVGElement }).getSvgElement();
     const lines = page.MusicSystems.flatMap(system => system.StaffLines).sort((a, b) => a.PositionAndShape.AbsolutePosition.y - b.PositionAndShape.AbsolutePosition.y);
-    for (const [lineIndex, line] of lines.entries()) {
-      const y = line.PositionAndShape.AbsolutePosition.y, coreBottom = y + line.StaffHeight;
+    const bands = lines.map(line => {
+      const y = line.PositionAndShape.AbsolutePosition.y;
+      const measures = (line.Measures as VexFlowMeasure[]).map(measure => {
+        const frame = staffFrame(measure, source.staffScales);
+        const top = staffY(frame, y * library.unitInPixels) / library.unitInPixels;
+        const bottom = staffY(frame, (y + line.StaffHeight) * library.unitInPixels) / library.unitInPixels;
+        return { measure, frame, top, bottom };
+      });
+      return { line, measures, top: Math.min(...measures.map(m => m.top)), bottom: Math.max(...measures.map(m => m.bottom)) };
+    });
+    for (const [lineIndex, { line, measures }] of bands.entries()) {
       const heads = bindings.filter(binding => binding.graphical.parentVoiceEntry.parentStaffEntry.parentMeasure.ParentStaffLine === line).map(binding => {
-        const rect = binding.element.getBoundingClientRect(), center = binding.graphical.PositionAndShape.AbsolutePosition.y;
+        const rect = binding.element.getBoundingClientRect();
         const top = rect.height ? point(svg, rect.x + rect.width / 2, rect.top)?.y : undefined;
         const bottom = rect.height ? point(svg, rect.x + rect.width / 2, rect.bottom)?.y : undefined;
-        return { top: top ?? center, bottom: bottom ?? center };
+        if (top !== undefined && bottom !== undefined) return { top, bottom };
+        const measure = binding.graphical.parentVoiceEntry.parentStaffEntry.parentMeasure as VexFlowMeasure;
+        const center = staffY(staffFrame(measure, source.staffScales), binding.graphical.PositionAndShape.AbsolutePosition.y * library.unitInPixels) / library.unitInPixels;
+        return { top: center, bottom: center };
       });
-      const previous = lines[lineIndex - 1], next = lines[lineIndex + 1];
-      const upperLimit = previous ? (previous.PositionAndShape.AbsolutePosition.y + previous.StaffHeight + y) / 2 : -Infinity;
-      const lowerLimit = next ? (coreBottom + next.PositionAndShape.AbsolutePosition.y) / 2 : Infinity;
-      const top = Math.max(Math.min(y, ...heads.map(head => head.top)) - .5, upperLimit);
-      const bottom = Math.min(Math.max(coreBottom, ...heads.map(head => head.bottom)) + .5, lowerLimit);
-      for (const measure of line.Measures) {
-        if (!(measure instanceof library.VexFlowMeasure) || measure.IsExtraGraphicalMeasure || measure.isMultiRestMeasure() || !measure.parentSourceMeasure) continue;
+      const previous = bands[lineIndex - 1], next = bands[lineIndex + 1];
+      const top = Math.min(...heads.map(head => head.top)) - .5;
+      const bottom = Math.max(...heads.map(head => head.bottom)) + .5;
+      for (const [column, { measure, frame, top: y1, bottom: y2 }] of measures.entries()) {
+        if (measure.IsExtraGraphicalMeasure || measure.isMultiRestMeasure() || !measure.parentSourceMeasure) continue;
         const measureIndex = measure.parentSourceMeasure.measureListIndex;
         if (!source.intervals[measureIndex]) continue;
         const box = measure.PositionAndShape, x = box.AbsolutePosition.x;
-        const frame = staffFrame(measure, source.staffScales);
-        const y1 = staffY(frame, y * library.unitInPixels) / library.unitInPixels;
-        const y2 = staffY(frame, coreBottom * library.unitInPixels) / library.unitInPixels;
+        // Columns share beats within a system. Across systems use the outer printed edges.
+        const above = previous?.line.ParentMusicSystem === line.ParentMusicSystem ? previous.measures[column] : previous;
+        const below = next?.line.ParentMusicSystem === line.ParentMusicSystem ? next.measures[column] : next;
+        const upperLimit = above ? (above.bottom + y1) / 2 : -Infinity;
+        const lowerLimit = below ? (y2 + below.top) / 2 : Infinity;
         rows.push({ frame, svg, measure, line, partId: measure.ParentStaff.ParentInstrument.IdString, staff: measure.ParentStaff.Id, measureIndex, left: x + box.BorderLeft, right: x + box.BorderRight,
           top: Math.max(upperLimit, Math.min(top, y1 - .5)), bottom: Math.min(lowerLimit, Math.max(bottom, y2 + .5)),
           entryTop: Math.max(upperLimit, Math.min(top, y1 - 2.25)), entryBottom: Math.min(lowerLimit, Math.max(bottom, y2 + 2.25)),

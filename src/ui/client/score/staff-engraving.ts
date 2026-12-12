@@ -69,45 +69,158 @@ export function scaleStaffLayer(layer: Element, { scale, origin }: StaffFrame, x
   layer.setAttribute('transform', `matrix(${sx} 0 0 ${scale} ${(x ?? 0) * (1 - sx)} ${origin * (1 - scale)})`);
 }
 
-/** Imported magnifications can extend beyond the default page and staff spacing.
- * Expand OSMD's collision profile before it places systems and sizes the canvas. */
-export function reserveEnlargedStaff(line: StaffLine, scales: ReadonlyMap<string, number>, unit: number) {
-  const { SkyLine, BottomLine, SamplingUnit } = line.SkyBottomLineCalculator;
-  for (const measure of line.Measures as VexFlowMeasure[]) {
-    const frame = staffFrame(measure, scales);
-    if (frame.scale <= 1) continue;
-    frame.origin = (frame.origin - measure.getVFStave().getYForLine(0)) / unit;
-    const box = measure.PositionAndShape, x = box.RelativePosition.x;
-    const left = Math.max(0, Math.round(x * SamplingUnit));
-    const right = Math.min(SkyLine.length, Math.round((x + box.Size.width) * SamplingUnit));
-    for (let i = left; i < right; i++) {
-      SkyLine[i] = Math.min(SkyLine[i]!, staffY(frame, SkyLine[i]!));
-      BottomLine[i] = Math.max(BottomLine[i]!, staffY(frame, BottomLine[i]!));
+type Insets = { top: number; bottom: number };
+
+/** A beam within one row has all its coordinates before system placement.
+ * Fit the slope in staff-line space so a stem extending beyond the default
+ * length also clears the page edge. OSMD lays out multi-row beams separately. */
+function reserveRowBeams(line: StaffLine, scales: ReadonlyMap<string, number>, unit: number) {
+  const owners = new Map<VexNote, VexFlowMeasure>(), beams = new Set<VexBeam>();
+  for (const measure of line.Measures as VexFlowMeasure[]) for (const entry of measure.staffEntries) {
+    for (const voice of entry.graphicalVoiceEntries) {
+      const note = (voice.notes[0] as VexFlowGraphicalNote | undefined)?.vfnote?.[0] as VexNote | undefined;
+      if (!note?.beam?.isCrossStaff) continue;
+      owners.set(note, measure);
+      beams.add(note.beam);
     }
   }
+  for (const beam of beams) {
+    const notes = beam.getNotes();
+    if (!notes.every(note => owners.has(note))) continue;
+    const restore: (() => void)[] = [];
+    try {
+      for (const note of notes) {
+        const measure = owners.get(note)!, stave = measure.getVFStave(), frame = staffFrame(measure, scales);
+        const offset = measure.PositionAndShape.RelativePosition.x * unit - stave.getX();
+        projectStemX(note, frame.scale, restore, offset);
+        projectStemY(note, frame, restore, stave.getYForLine(0));
+      }
+      beam.postFormat();
+      const x = notes.map(note => note.getStemX() / unit), y = notes.map(note => note.getStemExtents().topY / unit);
+      const profile = line.SkyBottomLineCalculator;
+      profile.updateSkyLineInRange(Math.min(...x), Math.max(...x), Math.min(...y));
+      profile.updateBottomLineInRange(Math.min(...x), Math.max(...x), Math.max(...y));
+    } finally { for (const reset of restore) reset(); }
+  }
+}
+
+/** Measure ink in staff spaces before OSMD adds unscaled lyrics, labels and shared beams.
+ * Each column has its own scale. The outermost staff lines set the minimum gap for the row. */
+function sizeStaffProfile(line: StaffLine, scales: ReadonlyMap<string, number>, unit: number) {
+  const { SkyLine, BottomLine, SamplingUnit } = line.SkyBottomLineCalculator;
+  let top = Infinity, bottom = Infinity;
+  for (const [i, measure] of (line.Measures as VexFlowMeasure[]).entries()) {
+    const frame = staffFrame(measure, scales);
+    if (frame.scale !== 1) frame.origin = (frame.origin - measure.getVFStave().getYForLine(0)) / unit;
+    top = Math.min(top, staffY(frame, 0));
+    bottom = Math.min(bottom, line.StaffHeight - staffY(frame, line.StaffHeight));
+    if (frame.scale === 1) continue;
+    const next = line.Measures[i + 1];
+    const left = Math.round(measure.PositionAndShape.RelativePosition.x * SamplingUnit);
+    const right = next ? Math.round(next.PositionAndShape.RelativePosition.x * SamplingUnit) : SkyLine.length;
+    for (let x = left; x < right; x++) {
+      SkyLine[x] = staffY(frame, SkyLine[x]!);
+      BottomLine[x] = staffY(frame, BottomLine[x]!);
+    }
+  }
+  return { top, bottom };
+}
+
+export function installStaffSpacing(sheet: GraphicalMusicSheet, scales: ReadonlyMap<string, number>, library: typeof import('opensheetmusicdisplay')) {
+  const calculator = sheet.GetCalculator, builder = library.MusicSystemBuilder.prototype;
+  const calculate = calculator['calculateSkyBottomLines'], layout = builder.calculateSystemYLayout;
+  const insets = new WeakMap<StaffLine, Insets>();
+  calculator['calculateSkyBottomLines'] = function() {
+    calculate.call(this);
+    for (const system of this['musicSystems']) for (const line of system.StaffLines) {
+      insets.set(line, sizeStaffProfile(line, scales, library.unitInPixels));
+      reserveRowBeams(line, scales, library.unitInPixels);
+    }
+  };
+
+  builder.calculateSystemYLayout = function() {
+    if (this['graphicalMusicSheet'] !== sheet) return layout.call(this);
+    const systems = this['musicSystems'], restore: (() => void)[] = [];
+    const precision = this['rules'].SnapStafflinesToCrispPixels ? 10 : 20;
+    // OSMD measures both the minimum gap and ink clearance against a full-height
+    // staff. Normalize the two facing edges, then move each new row back by the
+    // same amount. Pagination, braces and cross-staff beams see the final positions.
+    for (const [index, system] of systems.entries()) {
+      const lines = system.StaffLines;
+      for (const line of lines) {
+        const { top, bottom } = insets.get(line)!;
+        const sky = line.SkyLine, base = line.BottomLine;
+        if (top || bottom) {
+          line.SkyBottomLineCalculator.setLinesDirectly(
+            top && line !== lines[0] ? sky.map(y => y - top) : sky,
+            bottom && line !== lines.at(-1) ? base.map(y => y + bottom) : base,
+          );
+          restore.push(() => line.SkyBottomLineCalculator.setLinesDirectly(sky, base));
+        }
+      }
+      // OSMD adds the final row's height to the requested gap between systems.
+      const last = lines.at(-1)!, next = systems[index + 1]?.StaffLines[0];
+      if (!next) continue;
+      const inset = insets.get(last)!.bottom + insets.get(next)!.top;
+      if (!inset) continue;
+      const height = last.StaffHeight;
+      last['staffHeight'] = height - inset;
+      restore.push(() => { last['staffHeight'] = height; });
+    }
+    const place = this['updateStaffLinesRelativePosition'];
+    this['updateStaffLinesRelativePosition'] = function(system, index, y) {
+      const above = system.StaffLines[index - 1]!, below = system.StaffLines[index]!;
+      const inset = insets.get(above)!.bottom + insets.get(below)!.top;
+      place.call(this, system, index, y - Math.round(inset * precision) / precision);
+    };
+    try { layout.call(this); }
+    finally {
+      this['updateStaffLinesRelativePosition'] = place;
+      for (const reset of restore) reset();
+    }
+  };
+  return () => {
+    calculator['calculateSkyBottomLines'] = calculate;
+    builder.calculateSystemYLayout = layout;
+  };
 }
 
 function scaleGlyphWidth(element: Element, scale: number, x: number) {
   element.setAttribute('transform', `matrix(${scale} 0 0 1 ${x * (1 - scale)} 0)`);
 }
 
-/** OSMD draws a shared beam and its stems in the bottom measure. Keep the beam at
- * system coordinates and move only the end of each stem attached to a smaller note. */
-function crossStaffStem(note: VexFlowGraphicalNote, group: SVGGElement, frame: StaffFrame) {
+/** Delayed beams and stems already use page coordinates. Undo the containing
+ * measure's vertical scale once on the group OSMD creates for the whole beam. */
+function keepBeamInPageSpace(note: VexFlowGraphicalNote, group: SVGGElement, frame: StaffFrame) {
   const stem = group.ownerSVGElement?.getElementById('vf-' + note.getSVGId() + '-stem');
-  if (!stem) return;
-  const { topY, baseY } = note.vfnote[0].getStemExtents();
-  const scale = (staffY(frame, baseY) - topY) / (baseY - topY);
-  scaleStaffLayer(stem, { scale, origin: topY });
-  if (group.contains(stem)) scaleStaffLayer(stem.parentElement!, { scale: 1 / frame.scale, origin: frame.origin });
+  if (stem && group.contains(stem)) scaleStaffLayer(stem.parentElement!, { scale: 1 / frame.scale, origin: frame.origin });
 }
 
-type VexNote = VexFlowGraphicalNote['vfnote'][0] & { beam?: { isCrossStaff?: boolean } };
+type VexBeam = { isCrossStaff?: boolean; postFormat(): void; getNotes(): VexNote[] };
+type VexNote = VexFlowGraphicalNote['vfnote'][0] & { beam?: VexBeam };
 type VexTie = VexFlowMeasure['vfTies'][number] & { first_note?: VexNote; render_options: { y_shift: number } };
 
-/** A beam uses the stem's x position before it draws the stems. Keep the note
- * center fixed on its beat and supply the stem edge of the reduced head. */
+function projectStemX(note: VexNote, scale: number, restore: (() => void)[], offset = 0) {
+  const stemX = note.getStemX;
+  note.getStemX = function() {
+    const center = this.getCenterGlyphX();
+    return offset + center + (stemX.call(this) - center) * scale;
+  };
+  restore.push(() => { note.getStemX = stemX; });
+}
+
+function projectStemY(note: VexNote, frame: StaffFrame, restore: (() => void)[], top = 0) {
+  const original = note.getYs();
+  const place = (ys: number[]) => {
+    note.setYs(ys);
+    note.getStem().setYBounds(Math.min(...ys), Math.max(...ys));
+  };
+  place(original.map(y => staffY(frame, y) - top));
+  restore.push(() => { place(original); note.getStem().setExtension(note.getStemExtension()); });
+}
+
 export function prepareStaffSizes(sheet: GraphicalMusicSheet, scales: ReadonlyMap<string, number>, restore: (() => void)[]) {
+  const shared = new Set<VexBeam>();
   const staves = new Map<ReturnType<VexFlowMeasure['getVFStave']>, VexFlowMeasure>();
   for (const column of sheet.MeasureList) for (const measure of column as VexFlowMeasure[]) {
     if (!measure) continue;
@@ -117,12 +230,8 @@ export function prepareStaffSizes(sheet: GraphicalMusicSheet, scales: ReadonlyMa
       const note = voice.notes[0] as VexFlowGraphicalNote | undefined;
       const vex = note?.vfnote?.[0] as VexNote | undefined;
       if (!vex?.beam || note?.sourceNote.IsGraceNote) continue;
-      const stemX = vex.getStemX;
-      vex.getStemX = function() {
-        const center = this.getCenterGlyphX();
-        return center + (stemX.call(this) - center) * scale;
-      };
-      restore.push(() => { vex.getStemX = stemX; });
+      if (vex.beam.isCrossStaff) shared.add(vex.beam);
+      projectStemX(vex, scale, restore);
     }
     // A complete tie belongs to its receiving measure. Express its starting
     // points in that measure's space, including the distance to the notehead.
@@ -138,6 +247,20 @@ export function prepareStaffSizes(sheet: GraphicalMusicSheet, scales: ReadonlyMa
       };
       restore.push(() => { tie.renderTie = render; });
     }
+  }
+  // Deferred beams fit their slope after the notes reach their final staves.
+  // Supply the actual head positions before VexFlow calculates stem lengths.
+  for (const beam of shared) {
+    const format = beam.postFormat;
+    beam.postFormat = function() {
+      for (const note of this.getNotes()) {
+        const frame = staffFrame(staves.get(note.getStave())!, scales);
+        if (frame.scale === 1) continue;
+        projectStemY(note, frame, restore);
+      }
+      format.call(this);
+    };
+    restore.push(() => { beam.postFormat = format; });
   }
 }
 
@@ -182,7 +305,7 @@ function engraveMeasure(measure: VexFlowMeasure, frame: StaffFrame) {
     const anchor = vex.getCenterGlyphX();
     scaleGlyphWidth(glyph, frame.scale, anchor);
     for (const ledger of note.getLedgerLineSVGs()) scaleGlyphWidth(ledger, frame.scale, anchor);
-    if (vex.beam?.isCrossStaff) crossStaffStem(note, group, frame);
+    if (vex.beam?.isCrossStaff) keepBeamInPageSpace(note, group, frame);
   }
   for (const glyph of group.querySelectorAll<SVGGraphicsElement>('.vf-clef, .vf-keysignature, .vf-timesignature')) {
     const box = glyph.getBBox?.();

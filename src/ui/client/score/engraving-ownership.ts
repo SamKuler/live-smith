@@ -1,5 +1,5 @@
-import { engraveStaffSizes, prepareStaffSizes, reserveEnlargedStaff } from './staff-engraving.js';
-import { applyWrittenBeamLevels, beamMarkAddress, includeMeasuredCueBeamNotes, installWrittenCrossStaffBeams, type WrittenBeamStems } from './beam-engraving.js';
+import { engraveStaffSizes, prepareStaffSizes, installStaffSpacing } from './staff-engraving.js';
+import { applyWrittenBeamLevels, beamMarkAddress, installSharedBeams, prepareSharedBeams, type WrittenBeamStems } from './beam-engraving.js';
 import { applyClefVisibility, clefEngraver } from '../notation/clef-engraving.js';
 import { installHarmonySymbols, installHarmonySpacing, installHarmonyDividers, minimumHarmonyWidth, withHarmonyLabels } from './harmony-engraving.js';
 import { identifyEngravedWords, type EngravedWordOwners } from './word-engraving.js';
@@ -9,7 +9,7 @@ import Fraction from 'fraction.js';
 import type { InstantaneousTempoExpression } from 'opensheetmusicdisplay/build/dist/src/MusicalScore/VoiceData/Expressions/InstantaneousTempoExpression.js';
 import type { MultiExpression } from 'opensheetmusicdisplay/build/dist/src/MusicalScore/VoiceData/Expressions/MultiExpression.js';
 import type { VexFlowPedal } from 'opensheetmusicdisplay/build/dist/src/MusicalScore/Graphical/VexFlow/VexFlowPedal.js';
-import type { GraphicalLabel, GraphicalVoiceEntry, MusicSystem, SourceMeasure, OpenSheetMusicDisplay, StaffLine, VexFlowGraphicalNote, VexFlowMeasure } from 'opensheetmusicdisplay';
+import type { GraphicalMusicSheet, Tuplet, VexFlowVoiceEntry, GraphicalLabel, GraphicalVoiceEntry, MusicSystem, SourceMeasure, OpenSheetMusicDisplay, StaffLine, VexFlowGraphicalNote, VexFlowMeasure } from 'opensheetmusicdisplay';
 import type { TremoloBetweenNotes } from 'opensheetmusicdisplay/build/dist/src/MusicalScore/VoiceData/Note.js';
 import type { NoteSpanKind } from '../../../score/symbol-types.js';
 import { writtenCueClass, type ScoreEngravingSource } from './binding.js';
@@ -28,6 +28,48 @@ interface Modifier extends Drawable {
   delayed?: boolean;
 }
 interface RenderedTuplet extends Drawable { getNotes(): VexNote[] }
+
+type TupletSlots = (RenderedTuplet | undefined)[];
+function drawnTuplets(measure: VexFlowMeasure): Record<string, TupletSlots> { return measure['vftuplets']; }
+
+/** OSMD retains the source tuplet across columns but builds separate drawings,
+ * leaving an empty slot when a column contains a single member. Use its native
+ * builder for the whole span on each line, without applying the time ratio again. */
+function joinColumnTuplets(sheet: GraphicalMusicSheet, restore: (() => void)[]) {
+  for (const page of sheet.MusicPages) for (const system of page.MusicSystems) for (const line of system.StaffLines) {
+    const groups = new Map<Tuplet, { measure: VexFlowMeasure; entries: VexFlowVoiceEntry[]; slots: TupletSlots; index: number }[]>();
+    for (const measure of line.Measures as VexFlowMeasure[]) for (const [voice, tuplets] of Object.entries(measure['tuplets'])) {
+      const slots = drawnTuplets(measure)[voice]!;
+      for (const [index, [source, entries]] of tuplets.entries()) {
+        const members = groups.get(source) ?? [];
+        members.push({ measure, entries, slots, index });
+        groups.set(source, members);
+      }
+    }
+    for (const [source, segments] of groups) {
+      if (segments.length < 2) continue;
+      const owner = segments.at(-1)!, entries = segments.flatMap(segment => segment.entries);
+      const drawing = Object.create(owner.measure) as VexFlowMeasure;
+      drawing['tuplets'] = { 0: [[source, entries]] };
+      const methods = entries.map(entry => entry.vfStaveNote.setTuplet);
+      for (const entry of entries) entry.vfStaveNote.setTuplet = function() { return this; };
+      try { drawing.finalizeTuplets(); }
+      finally { entries.forEach((entry, i) => { entry.vfStaveNote.setTuplet = methods[i]!; }); }
+      const glyph = drawnTuplets(drawing)[0]![0]!;
+      for (const segment of segments) {
+        const { slots, index } = segment, previous = slots[index];
+        slots[index] = segment === owner ? glyph : undefined;
+        restore.push(() => { slots[index] = previous; });
+        if (!previous) for (const entry of segment.entries) {
+          const note = entry.vfStaveNote as unknown as { tupletStack: RenderedTuplet[] };
+          note.tupletStack.push(glyph);
+          restore.push(() => { note.tupletStack.pop(); });
+        }
+      }
+    }
+  }
+}
+
 interface Tie extends Drawable { first_note?: VexNote; last_note?: VexNote; first_indices: number[]; last_indices: number[]; text?: string }
 export interface EngravingGlyph {
   element: Element;
@@ -99,17 +141,15 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
         applyClefVisibility(library, this.Sheet, source.clefVisibility);
         installHarmonySymbols(this.Sheet, source, this.EngravingRules, library);
       }
-      const small = source?.crossStaffBeams.size
-        ? installWrittenCrossStaffBeams(this.Sheet, source.crossStaffBeams, library.Beam, note => {
+      const beams = source?.sharedBeams.groups.length
+        ? installSharedBeams(this.Sheet, source.sharedBeams, library.Beam, note => {
           const part = note.ParentStaff.ParentInstrument.IdString, entry = note.ParentVoiceEntry;
           const voice = source.voices.get(part)?.get(entry.ParentVoice.VoiceId), at = entry.Timestamp;
           if (voice !== undefined) return beamMarkAddress(part,note.SourceMeasure.measureListIndex,note.ParentStaff.Id,voice,writtenCueClass(source,note),
             new Fraction(at.GetExpandedNumerator(),at.Denominator).mul(4).toFraction());
         }) : [];
       withHarmonyLabels(library, captureGlyphs, () => super.updateGraphic());
-      const measures = new Set(small.map(note => this.EngravingRules.GNote(note)?.parentVoiceEntry.parentStaffEntry.parentMeasure));
-      for (const measure of measures) if (measure instanceof library.VexFlowMeasure)
-        includeMeasuredCueBeamNotes(measure,this.EngravingRules);
+      prepareSharedBeams(beams, this.EngravingRules);
     }
     override render() {
       this.harmonyWidth = 0;
@@ -118,19 +158,10 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
         prepareMetronomePlacement(measure: VexFlowMeasure, expression: InstantaneousTempoExpression, modifier: StaveModifier, index: number, x: number, y: number): void;
         calculateMeasureNumberPlacement(system: MusicSystem): void;
         calculateMeasureNumberSkyline(system: MusicSystem): void;
-        updateStaffLineBorders(line: StaffLine): void;
       };
       const engine = this, restore: (() => void)[] = [];
       expressions.length = 0;
       const source = getSource?.();
-      if (source && [...source.staffScales.values()].some(scale => scale > 1)) {
-        const update = calculator.updateStaffLineBorders;
-        calculator.updateStaffLineBorders = function(line) {
-          reserveEnlargedStaff(line, source.staffScales, library.unitInPixels);
-          update.call(this, line);
-        };
-        restore.push(() => { calculator.updateStaffLineBorders = update; });
-      }
       if (source?.renderIndex.annotations.some(mark => mark.kind === 'harmony')) restore.push(installHarmonySpacing(this, library.unitInPixels));
       if (source?.lyricStops.size) restore.push(installLyricExtends(this,source,library.unitInPixels));
       if (source?.beamMarks.size) for (const row of this.GraphicSheet.MeasureList) for (const measure of row) {
@@ -254,6 +285,7 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
         restore.push(() => { calculator.calculateRehearsalMark = place; });
       }
       try {
+        if (source?.staffScales.size) restore.push(installStaffSpacing(this.GraphicSheet, source.staffScales, library));
         super.render();
         // Endless editing keeps a dense measure at its measured width and lets the canvas scroll.
         if (source && this.EngravingRules.PageFormat.IsUndefined) {
@@ -319,6 +351,7 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
             restore.push(() => { native.drawTremoloBetweenTwoNotes = draw; });
           }
           if (getSource?.()?.beamMarks.size) applyWrittenBeamLevels(sheet,written,restore);
+          if (getSource?.()?.sliced) joinColumnTuplets(sheet, restore);
           if (captureGlyphs) for (const page of sheet.MusicPages) for (const system of page.MusicSystems) for (const line of system.StaffLines) {
             const part = line.ParentStaff.ParentInstrument.IdString, staff = line.ParentStaff.Id;
             for (const value of line.OctaveShifts as import('opensheetmusicdisplay').VexFlowOctaveShift[]) {
@@ -385,8 +418,8 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
               const noteSpan = native === 'TabSlide' ? 'slide' : native === 'TabTie' && tie.text !== undefined ? tabTieKinds.get(tie.text) : undefined;
               capture(tie, 'tie', heads, noteSpan ? { noteSpan } : {});
             }
-            for (const tuplet of Object.values((measure as unknown as { vftuplets: Record<string,RenderedTuplet[]> }).vftuplets).flat()) {
-              capture(tuplet,'tuplet',tuplet.getNotes().map(note=>({note,index:0})));
+            for (const tuplet of Object.values(drawnTuplets(measure as VexFlowMeasure)).flat()) {
+              if (tuplet) capture(tuplet,'tuplet',tuplet.getNotes().map(note=>({note,index:0})));
             }
           }
           const scales = getSource?.()?.staffScales;

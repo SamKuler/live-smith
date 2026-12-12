@@ -4,7 +4,7 @@ import { addOpeningKeyDefaults, clefSpacingAnchors, omitUnchangedInstrumentClefs
 import { lyricExtensions, lyricVerse } from '../../../score/lyric-relations.js';
 import { lyricAddressKey, type LyricAddress } from './lyric-engraving.js';
 import { readScoreDocumentInfo } from '../../../score/document-info.js';
-import { beamMarkAddress, takeWrittenCrossStaffBeams } from './beam-engraving.js';
+import { beamMarkAddress, splitBeamMarks, takeSharedBeams } from './beam-engraving.js';
 import { beamLevel } from '../../../score/rhythm-beams.js';
 import { hasBeamFlag } from '../../../score/beam-flags.js';
 import { materializeSilentBars, planRestRanges, writeRestRanges } from '../../../score/layout-rests.js';
@@ -13,7 +13,7 @@ import Fraction from 'fraction.js';
 import type { Element as XmlElement } from '@xmldom/xmldom';
 import type { Fraction as OsmdFraction, Note, OpenSheetMusicDisplay, Pitch, VexFlowGraphicalNote } from 'opensheetmusicdisplay';
 import { readRehearsalMark, rehearsalPosition, type RehearsalMark } from './rehearsal-engraving.js';
-import { indexMusicXml, type IndexedScoreNote } from '../../../score/index.js';
+import { indexMusicXml } from '../../../score/index.js';
 import { measureTimeline, measureKey } from '../../../score/measure-timeline.js';
 import { alignScoreBoundaries } from '../../../score/measure-structure.js';
 import { insertedMeasureDeclarations, declarationCopy } from '../../../score/measure-declarations.js';
@@ -37,7 +37,7 @@ export interface ScoreEngravingSource {
   ordinaryCueSizeVoices: Map<string, Set<number>>;
   renderIndex: ScoreIndex;
   beamMarks: Map<string, 'flag' | Map<number,string>>;
-  crossStaffBeams: Map<number, string[][]>;
+  sharedBeams: ReturnType<typeof takeSharedBeams>;
   rehearsalMarks: Map<number, RehearsalMark[]>;
   fragments: Map<string, { note: ScoreNote; fragmentOffset: string; sharedAt: string }>;
   intervals: readonly { start: Fraction; end: Fraction; groupIndex: number }[];
@@ -150,7 +150,8 @@ export function prepareScoreEngraving(xml: string, expandRests=false, preserveGa
   const owners = new Map(index.notes.map(note => [note.id, note.id]));
   let sequence = 0;
   const newId = () => { let id: string; do { id = `ls-engraving-${++sequence}`; } while (owners.has(id)); return id; };
-  for (const segment of alignScoreBoundaries(newId, document, working, timeline, sourceIntervals)) owners.set(segment.noteId, owners.get(segment.originalId) ?? segment.originalId);
+  const segments = alignScoreBoundaries(newId, document, working, timeline, sourceIntervals);
+  for (const segment of segments) owners.set(segment.noteId, owners.get(segment.originalId) ?? segment.originalId);
   // Presentation belongs to every displayed fragment; onset and ending annotations remain with their source endpoints.
   for (const fragment of indexMusicXml(document).notes.values()) {
     const originalId = owners.get(fragment.view.id), original = originalId && canonical.notes.get(originalId)?.element;
@@ -217,7 +218,10 @@ export function prepareScoreEngraving(xml: string, expandRests=false, preserveGa
   rendered = indexMusicXml(document); renderTimeline = measureTimeline(rendered);
   const renderIndex = rendered.view;
   const beamMarks: ScoreEngravingSource['beamMarks'] = new Map();
-  const beamAddresses = new Map<IndexedScoreNote,string>();
+  for (const {originalId, noteId} of segments) {
+    const right = rendered.notes.get(noteId);
+    if (right) splitBeamMarks(rendered.notes.get(originalId)!, right);
+  }
   for (const indexed of rendered.notes.values()) {
     const {element, view} = indexed;
     const beams = childElements(element,'beam'), flag = hasBeamFlag(element);
@@ -231,9 +235,8 @@ export function prepareScoreEngraving(xml: string, expandRests=false, preserveGa
     const measure = renderTimeline.measureMap.get(measureKey(view.partId,view.measureIndex))!;
     const address = beamMarkAddress(view.partId,view.measureIndex,view.staff,view.voice,view.cue,new Fraction(view.at).sub(measure.start).toFraction());
     if (mark) beamMarks.set(address,mark);
-    if (beams.length) beamAddresses.set(indexed,address);
   }
-  const crossStaffBeams = takeWrittenCrossStaffBeams(beamAddresses, rendered.notes);
+  const sharedBeams = takeSharedBeams(canonical, rendered, owners, measureColumns, sliced, brackets.values());
   const rehearsalMarks: ScoreEngravingSource['rehearsalMarks'] = new Map();
   const rehearsalTypes = new Set<XmlElement>();
   for (const { element, view } of rendered.annotations.annotations) {
@@ -361,7 +364,7 @@ export function prepareScoreEngraving(xml: string, expandRests=false, preserveGa
   addScoreSpacingAnchors(document, spacingIndex, anchors);
   if(preserveGaps) separatePassageBeamGaps(anchors.length ? indexMusicXml(document) : spacingIndex, voices);
   const documentInfo = readScoreDocumentInfo(nativeDocument.documentElement!);
-  return { canonical, documentInfo, staffScales: staffScales(spacingIndex.measures), lyricStops, restRanges, index, beamMarks, crossStaffBeams, ordinaryCueSizeVoices, entryGrid, tuplets:[...brackets.values()].map(group=>group.view), xml: serializeMusicXml(document), voices, renderIndex, rehearsalMarks, fragments, intervals, barlines, leftRepeats, repeatColumns, measureNumbers, measureColumns, timeSignatures, clefVisibility, internalTimeColumns, sliced, separateNumbers, timeline };
+  return { canonical, documentInfo, staffScales: staffScales(spacingIndex.measures), lyricStops, restRanges, index, beamMarks, sharedBeams, ordinaryCueSizeVoices, entryGrid, tuplets:[...brackets.values()].map(group=>group.view), xml: serializeMusicXml(document), voices, renderIndex, rehearsalMarks, fragments, intervals, barlines, leftRepeats, repeatColumns, measureNumbers, measureColumns, timeSignatures, clefVisibility, internalTimeColumns, sliced, separateNumbers, timeline };
 }
 
 export function writtenCueClass(source: ScoreEngravingSource, note: Note): boolean {

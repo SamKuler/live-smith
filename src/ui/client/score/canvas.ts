@@ -370,7 +370,11 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       if (event.button !== 0 || !(event.target instanceof Element) || !canvas.contains(event.target) || !hasCurrentGeometry()) return;
       const controls = options.entry.current();
       if (controls?.symbol?.noteOwned && target?.note) { clearEntry(); select(target, event); return; }
-      const hit = controls && geometry?.entryTargetAt(event.clientX, event.clientY, controls);
+      // Clicks can discard the subpixel part of the release, enough to change
+      // the nearest pitch on a reduced staff. Match it to the same screen pixel.
+      const pointer = entryPointer && Math.floor(entryPointer.x) === event.clientX && Math.floor(entryPointer.y) === event.clientY
+        ? entryPointer : { x: event.clientX, y: event.clientY };
+      const hit = controls && geometry?.entryTargetAt(pointer.x, pointer.y, controls);
       if (hit) { clearEntry(); options.entry.commit(hit.target); }
       return;
     }
@@ -445,6 +449,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     return previous;
   }
   const pointerup = (event: PointerEvent) => {
+    if (options.entry?.active() && event.button === 0) entryPointer = { x: event.clientX, y: event.clientY };
     if (!drag || event.pointerId !== drag.pointerId) return;
     drag.lastX = event.clientX; drag.lastY = event.clientY; previewDrag();
     const current = finishDrag(false); if (!current) return;
@@ -479,14 +484,14 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
   const escapeDrag = (event: KeyboardEvent) => { if (event.key === 'Escape' && drag && !event.isComposing) { event.preventDefault(); event.stopPropagation(); cancelDrag(); } };
   if (onSelect || options.entry || options.clef) { element.addEventListener('click', click); element.addEventListener('keydown', keydown); element.addEventListener('focusin', focusin); }
   if (options.transform || options.entry) {
-    element.addEventListener('pointermove', pointermove); element.addEventListener('pointercancel', pointercancel);
+    element.addEventListener('pointermove', pointermove); element.addEventListener('pointerup', pointerup); element.addEventListener('pointercancel', pointercancel);
   }
   if (options.entry) {
     element.addEventListener('pointerleave', clearEntry); element.addEventListener('scroll', clearEntry);
   }
   if (options.transform) {
     element.dataset.draggableNotes = 'true';
-    element.addEventListener('pointerdown', pointerdown); element.addEventListener('pointerup', pointerup); element.addEventListener('lostpointercapture', pointercancel); element.addEventListener('keydown', escapeDrag, true);
+    element.addEventListener('pointerdown', pointerdown); element.addEventListener('lostpointercapture', pointercancel); element.addEventListener('keydown', escapeDrag, true);
   }
   function ownsCanvasFocus() {
     return document.hasFocus() && (document.activeElement===document.body || element.contains(document.activeElement));

@@ -1,69 +1,146 @@
-import type { IndexedScoreNote } from '../../../score/index.js';
-import { beamGroups, beamLevel } from '../../../score/rhythm-beams.js';
-import { childElements, directText } from '../../../score/xml.js';
-import type { Beam, EngravingRules, GraphicalMusicSheet, GraphicalVoiceEntry, MusicSheet, Note, VexFlowGraphicalNote, VexFlowMeasure } from 'opensheetmusicdisplay';
+import Fraction from 'fraction.js';
+import { appendOrderedNoteChild } from '../../../score/score-xml-structure.js';
+import { hasBeamFlag } from '../../../score/beam-flags.js';
+import { measureKey } from '../../../score/measure-timeline.js';
+import type { indexMusicXml, IndexedScoreNote } from '../../../score/index.js';
+import type { MarkedTuplet } from '../../../score/rhythm-tuplets.js';
+import { beamDepth, beamGroups, beamLevel } from '../../../score/rhythm-beams.js';
+import { child, childElements, directText } from '../../../score/xml.js';
+import type { Beam, EngravingRules, GraphicalMusicSheet, GraphicalVoiceEntry, MusicSheet, Note, VexFlowGraphicalNote, VexFlowMeasure, VexFlowVoiceEntry } from 'opensheetmusicdisplay';
 
 export function beamMarkAddress(part: string, measure: number, staff: number, voice: string, cue: boolean, offset: string): string {
   return JSON.stringify([part,measure,staff,voice,cue,offset]);
 }
 
-/** MusicXML groups by written voice, cue class and time. OSMD reads beam tags in file order. */
-export function takeWrittenCrossStaffBeams(addresses: Map<IndexedScoreNote,string>, notes: Map<string,IndexedScoreNote>) {
-  const lanes = new Map<string, IndexedScoreNote[]>();
-  for (const note of addresses.keys()) {
-    const {partId,measureIndex,voice,cue} = note.view;
-    const key = JSON.stringify([partId,measureIndex,voice,cue]);
-    const lane = lanes.get(key) ?? [];
-    lane.push(note); lanes.set(key,lane);
+/** A cut inside a note creates two tied stems. The left stem keeps the
+ * incoming connection, and the right one takes the outgoing connection. */
+export function splitBeamMarks(left: IndexedScoreNote, right: IndexedScoreNote) {
+  for (const mark of childElements(left.element, 'beam')) {
+    const value = directText(mark).trim(), next = appendOrderedNoteChild(right.element, 'beam');
+    next.setAttribute('number', String(beamLevel(mark)));
+    mark.textContent = value === 'begin' || value.endsWith(' hook') ? 'begin' : 'continue';
+    next.textContent = value === 'end' || value.endsWith(' hook') ? 'end' : 'continue';
   }
-  const ordered = new Map<number, string[][]>(), carriers = new Set<string>();
+}
+
+type Index = ReturnType<typeof indexMusicXml>;
+
+type AutomaticLane = { start: string; beat: Fraction; notes: IndexedScoreNote[] };
+
+/** OSMD opens a new run on a metrical beat. VexFlow limits each run to a
+ * quarter and carries an overflowing note into the next one. Keep both clocks
+ * on the original measure across all its render columns. */
+function automaticRuns(lanes: Map<string, AutomaticLane>) {
+  const groups: IndexedScoreNote[][] = [];
+  for (const { start, beat, notes } of lanes.values()) {
+    let run: IndexedScoreNote[] = [], length = new Fraction(0), end: Fraction | undefined;
+    for (const note of notes.sort((a,b) => new Fraction(a.view.at).compare(b.view.at))) {
+      const at = new Fraction(note.view.at), duration = new Fraction(note.view.duration);
+      if (!end?.equals(at) || at.sub(start).divisible(beat) || length.add(duration).compare(1) > 0) {
+        run = [];
+        length = new Fraction(0);
+        groups.push(run);
+      }
+      run.push(note);
+      length = length.add(duration);
+      end = at.add(duration);
+    }
+  }
+  return groups;
+}
+
+/** OSMD reads tags in file order and closes a beam at each render column.
+ * Resolve complete runs on the written measure clock before handing them to OSMD. */
+export function takeSharedBeams(canonical: Index, rendered: Index, owners: Map<string,string>,
+  bounds: Map<string,{left:number;right:number}>, sliced: boolean, tuplets: Iterable<MarkedTuplet>) {
+  const notes = rendered.notes, parts = new Map(rendered.view.parts.map(part => [part.id, part.measures]));
+  const lanes = new Map<string, IndexedScoreNote[]>(), automatic = new Map<string, AutomaticLane>();
+  for (const note of notes.values()) {
+    const { element, view } = note;
+    if (view.grace || view.chord) continue;
+    const written = child(element, 'beam');
+    if (!written && !sliced) continue;
+    const {partId,measureIndex,voice,cue} = canonical.notes.get(owners.get(view.id)!)!.view;
+    if (written) {
+      const key = JSON.stringify([partId,measureIndex,voice,cue]);
+      const lane = lanes.get(key) ?? [];
+      lane.push(note); lanes.set(key,lane);
+      continue;
+    }
+    const { left, right } = bounds.get(measureKey(partId, measureIndex))!;
+    if (left === right || view.kind === 'rest' || hasBeamFlag(element) || child(element, 'time-modification')) continue;
+    if (beamDepth(element, new Fraction(view.duration)) < 1) continue;
+    const measures = parts.get(partId)!, denominator = measures[view.measureIndex]!.meter?.beatType ?? 4;
+    const key = JSON.stringify([partId,measureIndex,voice,cue,view.staff,denominator]);
+    const lane = automatic.get(key) ?? { start: measures[left]!.at, beat: new Fraction(4, denominator), notes: [] };
+    lane.notes.push(note); automatic.set(key,lane);
+  }
+  const groups = automaticRuns(automatic);
+  // Tuplets follow their written group rather than the meter's automatic beam grid.
+  if (sliced) for (const group of tuplets) {
+    if (!group.stop || group.ambiguous) continue;
+    const leaders = group.notes.filter(n => !n.view.chord);
+    const run = leaders.map(n => notes.get(n.view.id)!);
+    if (run[0]!.view.measureIndex === run.at(-1)!.view.measureIndex) continue;
+    if (leaders.some((n, i) => n.view.measureIndex !== leaders[0]!.view.measureIndex || n.view.kind === 'rest' ||
+      n.view.duration !== run[i]!.view.duration || child(n.element, 'beam') || hasBeamFlag(n.element) ||
+      beamDepth(n.element, new Fraction(n.view.duration)) < 1)) continue;
+    groups.push(run);
+  }
+  const carriers = new Set<string>();
+  const shared = (n: IndexedScoreNote, first: IndexedScoreNote) =>
+    n.view.staff !== first.view.staff || n.view.measureIndex !== first.view.measureIndex;
   for (const lane of lanes.values()) {
-    if (!lane.some(n => n.view.staff !== lane[0]!.view.staff)) continue;
+    if (!lane.some(n => shared(n, lane[0]!))) continue;
     for (const {number,members} of beamGroups(lane)) {
       const first = members[0]!, last = members.at(-1)!;
-      if (number !== 1 || !members.some(n => n.view.staff !== first.view.staff) || members.some(n => n.view.kind === 'rest')) continue;
+      if (number !== 1 || !members.some(n => shared(n, first))) continue;
       const primary = (n: IndexedScoreNote) => childElements(n.element,'beam').find(b => beamLevel(b) === 1)!;
       if (directText(primary(first)).trim() !== 'begin' || directText(primary(last)).trim() !== 'end') continue;
-      const groups = ordered.get(first.view.measureIndex) ?? [];
-      groups.push(members.map(n => addresses.get(n)!)); ordered.set(first.view.measureIndex,groups);
+      groups.push(members);
       for (const n of members) carriers.add(n.view.id);
     }
   }
   if (carriers.size) for (const n of notes.values()) if (carriers.has(n.chordLeaderId)) {
     for (const mark of childElements(n.element,'beam')) n.element.removeChild(mark);
   }
-  return ordered;
+  const columns = new Set<number>();
+  const addresses = groups.map(run => run.map(({ view }) => {
+    columns.add(view.measureIndex);
+    const start = parts.get(view.partId)![view.measureIndex]!.at;
+    return beamMarkAddress(view.partId,view.measureIndex,view.staff,view.voice,view.cue,new Fraction(view.at).sub(start).toFraction());
+  }));
+  return { groups: addresses, columns };
 }
 
-/** Install the native source Beam before OSMD creates its graphical measures and reserves staff space. */
-export function installWrittenCrossStaffBeams(sheet: MusicSheet, groupsByMeasure: Map<number, string[][]>, BeamClass: typeof Beam,
+/** Install each native source Beam before OSMD creates its graphical measures. */
+export function installSharedBeams(sheet: MusicSheet, { groups, columns }: ReturnType<typeof takeSharedBeams>, BeamClass: typeof Beam,
   address: (note: Note) => string | undefined) {
-  const smallBeamNotes: Note[] = [];
-  for (const [index, groups] of groupsByMeasure) {
-    const stems = new Map<string, Note>();
+  const stems = new Map<string, Note>(), beams: Beam[] = [];
+  for (const index of columns) {
     for (const column of sheet.SourceMeasures[index]!.VerticalSourceStaffEntryContainers) for (const staff of column.StaffEntries) {
       for (const voice of staff?.VoiceEntries ?? []) for (const note of voice.Notes) {
-        if (note.IsGraceNote || note.isRest()) continue;
+        if (note.IsGraceNote) continue;
         const key = address(note);
         if (key !== undefined && !stems.has(key)) stems.set(key,note);
       }
     }
-    for (const group of groups) {
-      const members = group.map(key => stems.get(key));
-      if (!members.every((n): n is Note => !!n)) continue;
-      const beam = new BeamClass();
-      for (const member of members) beam.addNoteToBeam(member);
-      if (members.some(note => note.IsCueNote)) smallBeamNotes.push(...members);
-    }
   }
-  return smallBeamNotes;
+  for (const group of groups) {
+    const members = group.map(key => stems.get(key));
+    if (!members.every((n): n is Note => !!n)) continue;
+    const beam = new BeamClass();
+    for (const member of members) beam.addNoteToBeam(member);
+    beams.push(beam);
+  }
+  return beams;
 }
 
 export type WrittenBeamStems = WeakMap<GraphicalVoiceEntry,{owner: VexFlowGraphicalNote; levels: Map<number,string>}>;
 type StaveNote = VexFlowGraphicalNote['vfnote'][0];
 /** VexFlow uses GraceNote glyphs for measured cue-sized notes as well as for grace notes.
  * OSMD 2.3.1's cross-staff collector accepts only the StaveNote category. */
-export function includeMeasuredCueBeamNotes(measure: VexFlowMeasure, rules: EngravingRules) {
+function includeMeasuredCueBeamNotes(measure: VexFlowMeasure, rules: EngravingRules) {
   const collector = measure as unknown as {getCrossStaffBeamNotes(beam: Beam): StaveNote[] | undefined};
   const collect = collector.getCrossStaffBeamNotes;
   collector.getCrossStaffBeamNotes = function(beam) {
@@ -78,12 +155,75 @@ export function includeMeasuredCueBeamNotes(measure: VexFlowMeasure, rules: Engr
     }
     return members.size >= 2 ? [...members] : undefined;
   };
-  // Graphical measures exist before the first layout pass measures flagged or beamed note widths.
-  measure.finalizeBeams();
+}
+
+type BeamEntries = [Beam, VexFlowVoiceEntry[]];
+interface MeasureBeams {
+  beams: Record<string, BeamEntries[]>;
+  vfbeams: Record<string, DrawnBeam[]>;
+  crossStaffBeams: [Beam, DrawnBeam][];
+  placeBeamBetweenStems(beam: DrawnBeam): void;
+}
+
+/** OSMD rebuilds VexFlow beams after breaking the music into systems. Give the last
+ * measure on each system the run in onset order. The other measures still register
+ * each stem individually so automatic beaming leaves it alone. */
+function joinColumns(measure: VexFlowMeasure, runs: Map<Beam, VexFlowVoiceEntry[]>) {
+  const native = measure as unknown as MeasureBeams, finalize = measure.finalizeBeams;
+  measure.finalizeBeams = function() {
+    const original = native.beams, delayed = new Map<StaveNote, Beam>();
+    native.beams = {};
+    try {
+      const system = measure.ParentStaffLine?.ParentMusicSystem;
+      for (const [voice, groups] of Object.entries(original)) {
+        native.beams[voice] = groups.flatMap(([beam, local]): BeamEntries[] => {
+          const run = runs.get(beam);
+          if (!run) return [[beam, local]];
+          const members = run.filter(entry => entry.parentStaffEntry.parentMeasure.ParentStaffLine?.ParentMusicSystem === system);
+          // A reflow may leave one stem on its own. VexFlow draws its flag only for a null beam.
+          if (members.length === 1) local[0]!.vfStaveNote.setBeam(null as never);
+          if (members.length === local.length) return [[beam, local]];
+          if (members.at(-1)!.parentStaffEntry.parentMeasure !== measure) return local.map(entry => [beam,[entry]]);
+          delayed.set(members[0]!.vfStaveNote, beam);
+          return [[beam, members]];
+        });
+      }
+      finalize.call(measure);
+    } finally { native.beams = original; }
+    // All staves must reach their final position before VexFlow fits the slope
+    // and extends stems. Use OSMD's existing skyline and delayed drawing pass.
+    for (const [voice, groups] of Object.entries(native.vfbeams)) {
+      native.vfbeams[voice] = groups.filter(group => {
+        const notes = group.getNotes(), source = delayed.get(notes[0]!);
+        if (!source) return true;
+        if (notes.some(n => n.getStemDirection() !== notes[0]!.getStemDirection())) native.placeBeamBetweenStems(group);
+        group.isCrossStaff = true;
+        native.crossStaffBeams.push([source, group]);
+        return false;
+      });
+    }
+  };
+}
+
+export function prepareSharedBeams(beams: Beam[], rules: EngravingRules) {
+  const cues = new Set<VexFlowMeasure>(), measures = new Set<VexFlowMeasure>(), runs = new Map<Beam, VexFlowVoiceEntry[]>();
+  for (const beam of beams) {
+    const sliced = beam.Notes[0]!.SourceMeasure !== beam.Notes.at(-1)!.SourceMeasure;
+    if (!sliced && !beam.Notes.some(note => note.IsCueNote)) continue;
+    const entries = beam.Notes.map(note => rules.GNote(note)?.parentVoiceEntry as VexFlowVoiceEntry | undefined);
+    if (!entries.every((entry): entry is VexFlowVoiceEntry => !!entry?.vfStaveNote && !entry.parentStaffEntry.parentMeasure.isTabMeasure)) continue;
+    if (sliced) runs.set(beam, entries);
+    for (const entry of entries) (sliced ? measures : cues).add(entry.parentStaffEntry.parentMeasure as VexFlowMeasure);
+  }
+  for (const measure of cues) includeMeasuredCueBeamNotes(measure, rules);
+  for (const measure of measures) joinColumns(measure, runs);
+  // Register stems before the first layout measures note widths.
+  for (const measure of new Set([...measures, ...cues])) measure.finalizeBeams();
 }
 
 type BeamLines = { start: number; end: number; start_note: StaveNote }[];
 interface DrawnBeam {
+  isCrossStaff?: boolean;
   getNotes(): StaveNote[];
   breakSecondaryAt(indices: number[]): unknown;
   getBeamLines(duration: string): BeamLines;

@@ -11,7 +11,7 @@ import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '
 import { importClipScore } from '../../../src/score/clip-source.js';
 import { projectScoreNotes } from '../../../src/score/note-performance.js';
 import { exportScoreExcerptView, exportScoreOwnerXml, scoreLayoutView } from '../../../src/score/project.js';
-import { createScoreOwnerEditor } from '../../../src/score/editor.js';
+import { createScoreEditor, createScoreOwnerEditor } from '../../../src/score/editor.js';
 import { documentInfoScore } from '../../score/support/document-info.js';
 import { layoutXml } from '../../../src/score/layout-xml.js';
 import { parseMusicXml } from '../../../src/score/xml.js';
@@ -780,6 +780,164 @@ test('edited identification reaches paginated engraving, SVG and PDF including b
   assert.deepEqual(pdfPaint, lines(drawing).filter(Boolean));
 });
 
+function pianoSystems(systems: number[][][], octaves = [4, 4]) {
+  const measures: string[] = [];
+  for (const system of systems) for (const [index, sizes] of system.entries()) {
+    const attributes = measures.length ? '' : `<divisions>1</divisions><time><beats>1</beats><beat-type>4</beat-type></time><staves>${sizes.length}</staves>` +
+      sizes.map((_, i) => `<clef number="${i + 1}"><sign>G</sign><line>2</line></clef>`).join('');
+    const details = sizes.map((size, i) => `<staff-details number="${i + 1}"><staff-size>${size}</staff-size></staff-details>`).join('');
+    const notes = sizes.map((_, i) => `<note><pitch><step>B</step><octave>${octaves[i]}</octave></pitch><duration>1</duration>
+      <voice>${i + 1}</voice><type>quarter</type><staff>${i + 1}</staff></note>`).join('<backup><duration>1</duration></backup>');
+    const lineBreak = measures.length && index === 0 ? '<print new-system="yes"/>' : '';
+    measures.push(`<measure number="${measures.length + 1}">${lineBreak}<attributes>${attributes}${details}</attributes>${notes}</measure>`);
+  }
+  return importScoreDocument(`<score-partwise><part-list><score-part id="P"><part-name>Piano</part-name></score-part></part-list>
+    <part id="P">${measures.join('')}</part></score-partwise>`);
+}
+
+function staffEdges(page: Element) {
+  return Array.from(page.querySelectorAll('.osmd-staffline'), line => {
+    const bars = Array.from(line.querySelectorAll('.vf-stave'), stave => Array.from(stave.querySelectorAll('path'), pageCoordinates));
+    return { top: Math.min(...bars.map(bar => bar[0]![1]!)), bottom: Math.max(...bars.map(bar => bar.at(-1)![1]!)) };
+  });
+}
+
+test('staff spacing follows the largest size on each system and exports the same page coordinates', async t => {
+  const { window, api } = harness(t);
+  const canvas = api.createScoreCanvas();
+  window.document.body.append(canvas.element); t.after(() => canvas.dispose());
+  const score = pianoSystems([[[100, 100]], [[50, 100]], [[100, 75]], [[50, 50]], [[50, 75], [100, 100]]]);
+  await canvas.update(score, [], { pageView: true });
+  const screen = Array.from(canvas.element.querySelectorAll('svg'), staffEdges);
+  const rows = screen.flat();
+  assert.equal(rows.length, 10);
+  const gap = rows[1]!.top - rows[0]!.bottom;
+  for (const [i, height] of [80, 60, 70, 40, 80].entries()) {
+    const top = rows[2 * i]!, bottom = rows[2 * i + 1]!;
+    assert.ok(Math.abs(bottom.top - top.bottom - gap) < .1, `system ${i + 1} has ${bottom.top - top.bottom} of clear space instead of ${gap}`);
+    assert.ok(Math.abs(bottom.bottom - top.top - gap - height) < .1);
+  }
+  const file = await api.createMusicXmlScoreFile(score.xml, 'svg', 'Piano');
+  const exported = new window.DOMParser().parseFromString(new TextDecoder().decode(file.bytes), 'image/svg+xml');
+  assert.deepEqual(Array.from(exported.querySelectorAll('svg > svg'), staffEdges), screen);
+});
+
+test('ledger notes retain clearance when both staves shrink', async t => {
+  const { window, api } = harness(t);
+  const canvas = api.createScoreCanvas();
+  window.document.body.append(canvas.element); t.after(() => canvas.dispose());
+  await canvas.update(pianoSystems([[[100, 100]], [[50, 50]]], [2, 6]), [], { pageView: true });
+  const heads = Array.from(canvas.element.querySelectorAll('.vf-notehead'), head => pageCoordinates(head).filter((_, i) => i % 2));
+  const gap = (i: number) => Math.min(...heads[i + 1]!) - Math.max(...heads[i]!);
+  // The two snapped rows may each round to a different pixel.
+  assert.ok(gap(2) > 0 && Math.abs(gap(2) - gap(0)) < 2, `normal gap ${gap(0)}, reduced gap ${gap(2)}`);
+});
+
+test('a custom inter-system gap starts at the visible edges of a single scaled staff', async t => {
+  const { window, api } = harness(t);
+  const canvas = api.createScoreCanvas();
+  window.document.body.append(canvas.element); t.after(() => canvas.dispose());
+  const score = pianoSystems([[[100]], [[50]], [[100]]]);
+  const xml = score.xml.replace('<part-list>', '<defaults><system-layout><system-distance>150</system-distance></system-layout></defaults><part-list>');
+  await canvas.update({ ...score, xml }, [], { pageView: true });
+  const rows = staffEdges(canvas.element);
+  assert.ok(Math.abs(rows[1]!.top - rows[0]!.bottom - 150) < 1);
+  assert.ok(Math.abs(rows[2]!.top - rows[1]!.bottom - 150) < 1);
+});
+
+test('automatic page breaks use the compacted staff height', async t => {
+  const { window, api } = harness(t);
+  const canvas = api.createScoreCanvas();
+  window.document.body.append(canvas.element); t.after(() => canvas.dispose());
+  async function firstPageSystems(size: number) {
+    const score = pianoSystems(Array.from({ length: 12 }, () => [[size, size]]));
+    await canvas.update(score, [], { pageView: true });
+    return staffEdges(canvas.element.querySelector('svg')!).length / 2;
+  }
+  const normal = await firstPageSystems(100), small = await firstPageSystems(50);
+  assert.ok(small > normal, `first page holds ${normal} normal systems and ${small} small systems`);
+  assert.equal(await firstPageSystems(100), normal);
+});
+
+test('pitch entry follows the nearer printed staff at either edge of an ossia', async t => {
+  const { window, api } = harness(t), hits: unknown[] = [];
+  const canvas = api.createScoreCanvas(undefined, { entry: {
+    active: () => true,
+    current: () => ({ snap: '1', input: { kind: 'pitched', pitch: { step: 'C', octave: 4 } }, voiceAt: p => String(p.staff) }),
+    commit: target => hits.push(JSON.parse(JSON.stringify(target))),
+  } });
+  window.document.body.append(canvas.element); t.after(() => canvas.dispose());
+  await canvas.update(pianoSystems([[[50, 100]], [[100, 50]]]), [], { pageView: true });
+  const page = canvas.element.querySelector('svg')!;
+  Object.defineProperty(page, 'getScreenCTM', { value: () => ({ inverse: () => ({}) }) });
+  let zoom = 1, pageTop = 0;
+  Object.defineProperty(page, 'createSVGPoint', { value: () => ({ x: 0, y: 0, matrixTransform() {
+    return { x: this.x / zoom, y: (this.y - pageTop) / zoom };
+  } }) });
+  const rows = staffEdges(page), heads = page.querySelectorAll('.vf-notehead');
+  for (const [index, y] of [[1, rows[1]!.top - 16], [2, rows[2]!.bottom + 16]] as const) {
+    const head = heads[index]!, xs = pageCoordinates(head).filter((_, i) => i % 2 === 0);
+    const x = (Math.min(...xs) + Math.max(...xs)) / 2;
+    for (const action of ['pointermove', 'click']) {
+      head.dispatchEvent(new window.MouseEvent(action, { bubbles: true, clientX: x, clientY: y }));
+      if (action === 'pointermove') {
+        const preview = page.querySelector('.score-entry-preview ellipse')!;
+        assert.ok(Math.abs(Number(preview.getAttribute('cy')) - y) < 2);
+      }
+    }
+  }
+  // Chromium truncates click coordinates to integers after a subpixel pointer release.
+  const head = heads[0]!, xs = pageCoordinates(head).filter((_, i) => i % 2 === 0);
+  zoom = .65;
+  const y = zoom * (rows[0]!.top + rows[0]!.bottom) / 2;
+  pageTop = Math.floor(y) + .95 - y;
+  const clientX = zoom * (Math.min(...xs) + Math.max(...xs)) / 2, clientY = y + pageTop;
+  head.dispatchEvent(new window.MouseEvent('pointerup', { bubbles: true, clientX, clientY }));
+  head.dispatchEvent(new window.MouseEvent('click', { bubbles: true, clientX: Math.floor(clientX), clientY: Math.floor(clientY) }));
+  assert.deepEqual(hits, [
+    { partId: 'P', measureIndex: 0, staff: 2, offset: '0', kind: 'pitched', pitch: { step: 'B', octave: 5 } },
+    { partId: 'P', measureIndex: 1, staff: 1, offset: '0', kind: 'pitched', pitch: { step: 'B', octave: 3 } },
+    { partId: 'P', measureIndex: 0, staff: 1, offset: '0', kind: 'pitched', pitch: { step: 'B', octave: 4 } },
+  ]);
+});
+
+test('an interior size change keeps a triplet selectable and spans all three stems in print', async t => {
+  const { window, api } = harness(t), hits: unknown[] = [];
+  const canvas = api.createScoreCanvas(target => hits.push(JSON.parse(JSON.stringify(target))));
+  window.document.body.append(canvas.element); t.after(() => canvas.dispose());
+  const notes = ['C', 'D', 'E'].map((step, i) => `<note id="n${i}"><pitch><step>${step}</step><octave>5</octave></pitch>
+    <duration>1</duration><voice>1</voice><type>eighth</type><time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>
+    <stem>down</stem><staff>1</staff>${i === 1 ? '' : `<notations><tuplet type="${i ? 'stop' : 'start'}" bracket="yes"/></notations>`}</note>`).join('');
+  const source = importScoreDocument(`<score-partwise><part-list><score-part id="P"><part-name>Piano</part-name></score-part></part-list>
+    <part id="P"><measure number="1"><attributes><divisions>3</divisions><time><beats>1</beats><beat-type>4</beat-type></time>
+    <staves>2</staves><clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef></attributes>
+    ${notes}</measure></part></score-partwise>`);
+  const editor = await createScoreEditor(source);
+  const check = (page: ParentNode) => {
+    const beams = assertBeamGeometry(page, 3, 1);
+    const brackets = page.querySelectorAll('.vf-tuplet');
+    assert.equal(brackets.length, 1);
+    const edges = Array.from(brackets[0]!.querySelectorAll('rect'), rect => Number(rect.getAttribute('x')));
+    assert.ok(Math.min(...edges) < beams[0]![0]! && Math.max(...edges) > beams[0]![4]!);
+  };
+  await canvas.update(source, []);
+  const id = canvas.element.querySelector<SVGElement>('[data-tuplet-id]')!.dataset.tupletId!;
+  for (const [i, offset] of ['1/3', '2/3'].entries()) {
+    await editor.apply([{ type: 'set-staff-role', position: { partId: 'P', staff: 2, measureIndex: 0, offset }, role: 'ossia', size: 65 + 10 * i }], i);
+    const score = editor.snapshot();
+    for (const pageView of [false, true]) {
+      await canvas.update(score, [], { pageView, tupletId: id });
+      check(canvas.element);
+      const bracket = canvas.element.querySelector(`[data-tuplet-id="${id}"]`)!;
+      assert.equal(bracket.getAttribute('aria-pressed'), 'true');
+      bracket.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      assert.deepEqual(hits.at(-1), { tupletId: id });
+    }
+    const file = await api.createMusicXmlScoreFile(score.xml, 'svg', 'Triplet');
+    check(new window.DOMParser().parseFromString(new TextDecoder().decode(file.bytes), 'image/svg+xml'));
+  }
+});
+
 test('a tie or slur crossing imported staff sizes follows the head at each end', async t => {
   const { window, api } = harness(t);
   const canvas = api.createScoreCanvas(() => {});
@@ -843,17 +1001,18 @@ test('page view, SVG and PDF scale only the ossia and connect its stems to the p
     for (const [x, start] of stems) {
       assert.ok(heads.some(head => head.left <= x! && x! <= head.right && Math.abs(head.center - start!) < .1));
     }
-    return heights;
+    assert.deepEqual(heights, [40, 30]);
+    return staffEdges(page);
   }
   const screen = Array.from(canvas.element.querySelectorAll('svg'), pageHeights);
-  assert.deepEqual(screen, [[40, 30], [40, 30]]);
+  assert.equal(screen.length, 2);
   const file = await api.createMusicXmlScoreFile(view.xml, 'svg', 'Piano');
   const svg = new window.DOMParser().parseFromString(new TextDecoder().decode(file.bytes), 'image/svg+xml');
   assert.deepEqual(Array.from(svg.querySelectorAll('svg > svg'), pageHeights), screen);
   Object.defineProperty(window.SVGElement.prototype, 'getBBox', { value(this: SVGElement) {
     return { x: 0, y: 0, width: (this.textContent ?? '').length * 8, height: 12 };
   } });
-  let print: number[][] | undefined;
+  let print: typeof screen | undefined;
   Object.defineProperty(window.document, 'fonts', { value: { get ready() {
     const host = window.document.querySelector('body > div[aria-hidden=true]')!;
     print = Array.from(host.querySelectorAll('svg'), pageHeights);
