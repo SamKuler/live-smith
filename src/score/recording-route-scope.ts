@@ -50,8 +50,8 @@ export function channelAddress(point: PlaybackEvent) {
   return point.event.kind === 'channel' ? point.port + ':' + (point.event.status & 15) : undefined;
 }
 
-export function captureAddresses(tracks: PlaybackTrack[]) {
-  const addresses = new Set<string>();
+export function captureAddresses(tracks: PlaybackTrack[], controls?: ReadonlySet<string>) {
+  const addresses = new Set(controls);
   for (const track of tracks) for (const note of track.notes) {
     if (!note.reassignedRecording) continue;
     for (const point of [note.on,note.off]) {

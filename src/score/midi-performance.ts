@@ -50,17 +50,21 @@ export class MidiPerformanceError extends UiMessageError {
 const MAX_NOTES = 4096;
 const MAX_BEATS = 100_000;
 const isEnd = (event: MidiPerformanceEvent) => event.kind === 'meta' && event.metaType === 0x2f;
-const isOn = (event: MidiPerformanceEvent): boolean =>
+export const isMidiNoteOn = (event: MidiPerformanceEvent): boolean =>
   event.kind === 'channel' && (event.status & 0xf0) === 0x90 && event.data[1]! > 0;
 const isOff = (event: MidiPerformanceEvent): boolean =>
   event.kind === 'channel' && ((event.status & 0xf0) === 0x80 || (event.status & 0xf0) === 0x90 && event.data[1] === 0);
+
+export function midiPortPrefix(event: MidiPerformanceEvent): number | undefined {
+  if (event.kind === 'meta' && event.metaType === 0x21) return Buffer.from(event.dataBase64, 'base64')[0];
+}
 
 /** The target route follows original controls, including every prefix at the onset tick. */
 export function midiTrackPortAt(events: readonly MidiPerformanceEvent[], tick: number): number {
   let port = 0;
   for (const event of events) {
     if (event.tick > tick) break;
-    if (event.kind === 'meta' && event.metaType === 0x21) port = Buffer.from(event.dataBase64, 'base64')[0]!;
+    port = midiPortPrefix(event) ?? port;
   }
   return port;
 }
@@ -71,7 +75,7 @@ export const isMidiKeyPressure = (event: MidiPerformanceEvent) => event.kind ===
 export function eventPorts(events: readonly MidiPerformanceEvent[]): Map<string, number> {
   let port = 0;
   return new Map(events.map(event => {
-    if (event.kind === 'meta' && event.metaType === 0x21) port = Buffer.from(event.dataBase64, 'base64')[0]!;
+    port = midiPortPrefix(event) ?? port;
     return [event.id, event.kind === 'channel' ? event.notePort ?? port : port];
   }));
 }
@@ -130,11 +134,11 @@ export function performanceNotes(state: MidiPerformanceState): MidiPerformanceNo
     const active = new Map<number, { events: (MidiPerformanceEvent & { kind: 'channel' })[]; head: number }>();
     const ports = eventPorts(track.events);
     for (const event of track.events) {
-      if (event.kind !== 'channel' || !isOn(event) && !isOff(event)) continue;
+      if (event.kind !== 'channel' || !isMidiNoteOn(event) && !isOff(event)) continue;
       const port = ports.get(event.id)!;
       const channel = (event.status & 15) + 1, pitch = event.data[0]!;
       const key = port * 2048 + (channel - 1) * 128 + pitch;
-      if (isOn(event)) {
+      if (isMidiNoteOn(event)) {
         const queue = active.get(key) ?? { events: [], head: 0 };
         queue.events.push(event); active.set(key, queue);
       } else {
@@ -230,7 +234,7 @@ function insertEvent(events: MidiPerformanceEvent[], event: MidiPerformanceEvent
   let index = events.findIndex(peer => peer.tick > event.tick || peer.tick === event.tick && isEnd(peer));
   if (index < 0) index = events.length;
   if (event.kind === 'channel' && isOff(event)) {
-    const retrigger = events.findIndex(peer => peer.kind === 'channel' && peer.tick === event.tick && isOn(peer)
+    const retrigger = events.findIndex(peer => peer.kind === 'channel' && peer.tick === event.tick && isMidiNoteOn(peer)
       && (peer.status & 15) === (event.status & 15) && peer.data[0] === event.data[0] && ports.get(peer.id) === ports.get(event.id));
     if (retrigger >= 0) index = Math.min(index, retrigger);
   }
@@ -359,7 +363,7 @@ export function applyMidiPerformanceEditsWithResult(state: MidiPerformanceState,
     let originalPort = 0;
     for (const event of track.events) {
       if (event.kind === 'meta' && event.metaType === 0x21) originalPort = Buffer.from(event.dataBase64, 'base64')[0]!;
-      if (event.kind !== 'channel' || !isOn(event) && !isOff(event)) continue;
+      if (event.kind !== 'channel' || !isMidiNoteOn(event) && !isOff(event)) continue;
       const port = ports.get(event.id)!;
       if (port === originalPort) delete event.notePort;
       else event.notePort = port;

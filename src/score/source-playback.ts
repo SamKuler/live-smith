@@ -35,6 +35,8 @@ export interface PlaybackEvent {
   /** The allocated channel carries its notes and copies of the source receiver's controls in send order. */
   laneStream?: symbol | undefined;
   copiedControl?: {trackId:string; point:PlaybackEvent} | undefined;
+  /** Newly inserted or moved control, including its copies on the projected MIDI timeline. */
+  placedControl?: true;
   /** Private to recording admission; follows the event through window clipping and entry-state restoration. */
   recordingCheck?: {issue?: ScoreError | undefined; instrumentIssue?: ScoreError | undefined; authored?: Pick<TimedEvent,'part' | 'instrumentId' | 'phase'>; placement?: string};
   writtenPedal?: {part:string; instrument:string; traversal:number; origin:'written'|'jump'|'entry'|'exit'};

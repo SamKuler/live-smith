@@ -1,3 +1,4 @@
+import { checkSplitSysEx } from './midi-sysex.js';
 import { inheritRecordingControls } from './recording-control-inheritance.js';
 import { mixedPatchChecks } from './midi-window-patch.js';
 import { MidiOutputLimitation } from './midi-output-limitation.js';
@@ -50,8 +51,11 @@ export { performanceTempoBpm };
 const fail = (message: string): never => { throw new ScoreError('unsupported-musicxml', message); };
 type MapValue = { source: string; stream: string; kind: 'tempo' | 'meter'; at: Fraction; value: string };
 
+type PlacedControls = ReadonlyMap<ScorePerformanceGroup, ReadonlySet<string>>;
+type MixedPlaybackOptions = ScorePlaybackOptions & { placedControls?: PlacedControls };
+
 /** All source backends enter this rational projection before MIDI encoding. */
-function* scorePerformanceSteps(document: ScoreDocument, options: ScorePlaybackOptions = {}, output: 'midi' | 'project' | 'notes' | 'linked' = 'midi', inspectRecording?: Pick<RecordingRouteImpact,'sources'|'writtenNoteIds'>) {
+function* scorePerformanceSteps(document: ScoreDocument, options: MixedPlaybackOptions = {}, output: 'midi' | 'project' | 'notes' | 'linked' = 'midi', inspectRecording?: Pick<RecordingRouteImpact,'sources'|'writtenNoteIds'>) {
   const includeMuted = output === 'notes';
   const projectionKind = output === 'notes' || output === 'linked' ? output : undefined;
   const projection = projectionKind !== undefined;
@@ -169,8 +173,11 @@ function* scorePerformanceSteps(document: ScoreDocument, options: ScorePlaybackO
   const writtenDestinations = new Map<PlayedNote,Route>();
   const rawRoutes = new Set<string>();
   const selections: ReturnType<typeof recordedPartSelection>[] = [];
-  for (const group of score.groups) if (group.kind === 'midi' && !group.routing) {
+  for (const [index,group] of score.groups.entries()) if (group.kind === 'midi' && !group.routing) {
     const raw = rawPlaybackTracks(group.id, group.performance, rawNotes.get(group.id)!);
+    // Native IDs are unique within one group only. Match the candidate group before projecting its snapshot.
+    const placed = options.placedControls?.get(document.groups[index]!);
+    if (placed) for (const track of raw) for (const point of track.events) if (placed.has(point.event.id)) point.placedControl = true;
     if (options.readbackOrigins) retainPitchDependencies(raw);
     for (const track of raw) for (const note of track.notes) note.partId = notePart(group.id, note.sourceId);
     let sourceTracks = raw;
@@ -775,6 +782,8 @@ export interface OwnerRecordingImpact extends RecordingRouteImpact {
   sourceId?: string;
 }
 
+export type RecordingAdmission = readonly OwnerRecordingImpact[] | { controlAddresses: ReadonlySet<string>; placedControls: PlacedControls };
+
 function affectedOutputParts(owner: ScoreOwnerDocument, impacts: readonly OwnerRecordingImpact[], side: 'beforeParts' | 'afterParts') {
   const parts = new Set<string>();
   for (const impact of impacts) {
@@ -787,8 +796,8 @@ function affectedOutputParts(owner: ScoreOwnerDocument, impacts: readonly OwnerR
   return parts;
 }
 
-function* checkMixedOutput(previous: ScoreOwnerDocument, candidate: ScoreOwnerDocument, options: ScorePlaybackOptions, original: ScorePlaybackOptions) {
-  function* encode(owner: ScoreOwnerDocument, selection: ScorePlaybackOptions) {
+function* checkMixedOutput(previous: ScoreOwnerDocument, candidate: ScoreOwnerDocument, options: MixedPlaybackOptions, original: MixedPlaybackOptions) {
+  function* encode(owner: ScoreOwnerDocument, selection: MixedPlaybackOptions) {
     return owner.version === 3 ? yield* projectMidiSteps(owner,selection) : yield* mixedScoreMidiSteps(owner,selection);
   }
   try { return (yield* encode(candidate,options)).grid; }
@@ -803,16 +812,19 @@ function* checkMixedOutput(previous: ScoreOwnerDocument, candidate: ScoreOwnerDo
   }
 }
 
-/** Admit the owner's actual full file and saved selections before publishing a recording reassignment. */
-export function* recordingAdmissionSteps(previous: ScoreOwnerDocument, candidate: ScoreOwnerDocument, impacts: readonly OwnerRecordingImpact[], signal?: AbortSignal) {
+/** An edited channel can serve several parts. Check each distinct layout, even if the track has no notes. */
+export function* recordingAdmissionSteps(previous: ScoreOwnerDocument, candidate: ScoreOwnerDocument, admission: RecordingAdmission, signal?: AbortSignal) {
+  const impacts = 'controlAddresses' in admission ? [] : admission;
+  const controlAddresses = 'controlAddresses' in admission ? admission.controlAddresses : undefined;
   const after = affectedOutputParts(candidate,impacts,'afterParts'), before = affectedOutputParts(previous,impacts,'beforeParts');
-  const base: ScorePlaybackOptions = signal ? {signal} : {};
+  const base: MixedPlaybackOptions = signal ? {signal} : {};
+  if ('placedControls' in admission && admission.placedControls.size) base.placedControls = admission.placedControls;
   type Selection = Pick<ScoreLayout,'partIds'|'partSelections'>;
-  const scope = ({partIds,partSelections}: Selection): ScorePlaybackOptions => ({
+  const scope = ({partIds,partSelections}: Selection): MixedPlaybackOptions => ({
     ...base, ...(partIds && {parts:new Set(partIds)}), ...(partSelections && {partSelections}),
   });
   const scopeKey = ({partIds,partSelections}: Selection) => [partIds && [...partIds].sort(),partSelections];
-  const files = new Map<string, {options: ScorePlaybackOptions; output: ReturnType<typeof midiTickGrid> | MidiOutputLimitation}>();
+  const files = new Map<string, {options: MixedPlaybackOptions; output: ReturnType<typeof midiTickGrid> | MidiOutputLimitation}>();
   function* output(current: Selection = {}, prior: Selection = current) {
     const key = JSON.stringify([scopeKey(current),scopeKey(prior)]);
     let file = files.get(key);
@@ -827,24 +839,48 @@ export function* recordingAdmissionSteps(previous: ScoreOwnerDocument, candidate
   const original = new Map(previous.layouts?.map(layout => [layout.id,layout]));
   for (const layout of candidate.layouts ?? []) {
     const old = original.get(layout.id);
-    if (old && (!layout.partIds || !old.partIds || layout.partIds.some(id => after.has(id)) || old.partIds.some(id => before.has(id))))
+    if (old && (controlAddresses || !layout.partIds || !old.partIds || layout.partIds.some(id => after.has(id)) || old.partIds.some(id => before.has(id))))
       yield* output(layout, old);
+  }
+  function* inspect(owner: ScoreOwnerDocument, options: MixedPlaybackOptions) {
+    if (owner.version === 3)
+      return yield* projectPerformanceSteps(owner, options, false, projectConductor(owner, options, false, impacts), { controlAddresses });
+    const { tracks, end } = yield* scorePerformanceSteps(owner, { ...options, omitTempo: true, projectMeter: 'omit' },
+      'midi', impacts[0] ?? { sources: new Set() });
+    const preferredDivision = (options.parts || options.partSelections) && owner.groups.length === 1 && owner.groups[0]?.kind === 'midi'
+      ? owner.groups[0].performance.ticksPerQuarterNote : 1;
+    return { tracks, end, preferredDivision, sections: [], samples: new Set<PlaybackEvent>() };
+  }
+  function controlGrid(played: Awaited<ReturnType<typeof projectProjectPerformance>>) {
+    return encodedTrackGrid(played.tracks, played.end, played.preferredDivision, played.sections, played.samples).grid;
   }
   for (const file of [...files.values()]) {
     if (!(file.output instanceof MidiOutputLimitation)) continue;
     const options = file.options;
-    const played = candidate.version === 3
-      ? yield* projectPerformanceSteps(candidate,options,false,projectConductor(candidate,options,false,impacts),true)
-      : yield* scorePerformanceSteps(candidate,{...options,omitTempo:true,projectMeter:'omit'},'midi',impacts[0]!);
-    const addresses = captureAddresses(played.tracks);
+    const played = yield* inspect(candidate, options);
+    // Exact controller ticks set the division for the entire file, even on otherwise unrelated channels.
+    const grid = controlAddresses && controlGrid(played);
+    if (grid) {
+      let originalGrid: typeof grid | undefined;
+      for (const track of played.tracks) for (const note of track.notes) {
+        if (grid.tick(note.off.at) > grid.tick(note.on.at)) continue;
+        originalGrid ??= controlGrid(yield* inspect(previous, options));
+        if (originalGrid.tick(note.off.at) > originalGrid.tick(note.on.at)) collapsedNote(note, grid.division);
+      }
+    }
+    const addresses = captureAddresses(played.tracks, controlAddresses);
     if (!addresses.size) continue;
     if (candidate.version !== 3 && file.output.address && addresses.has(file.output.address)) throw file.output;
-    if (candidate.version !== 3) {
+    if (candidate.version !== 3 || controlAddresses) {
       retainCaptureTracks(played.tracks,addresses);
       allocateTrackLanes(played.tracks,undefined,signal);
     }
     yield* checkCaptureSends(played.tracks);
     validateRoutes(played.tracks);
+    if (grid) {
+      yield* mixedTrackState(played.tracks, grid, base);
+      continue;
+    }
     const affected = [...after].filter(id => !options.parts || options.parts.has(id));
     const grids = [...files.values()].filter(other => other.options.parts && affected.some(id => other.options.parts!.has(id)))
       .map(other => other.output).filter((grid): grid is ReturnType<typeof midiTickGrid> => !(grid instanceof MidiOutputLimitation));
@@ -861,7 +897,7 @@ export function* recordingAdmissionSteps(previous: ScoreOwnerDocument, candidate
 export async function exportMixedScoreMidi(document: ScoreDocument, options: ScorePlaybackOptions): Promise<Uint8Array> {
   return (await yieldPlayback(mixedScoreMidiSteps(document, options), options.signal)).bytes;
 }
-function* mixedScoreMidiSteps(document: ScoreDocument, options: ScorePlaybackOptions) {
+function* mixedScoreMidiSteps(document: ScoreDocument, options: MixedPlaybackOptions) {
   const {tracks, end, score} = yield* scorePerformanceSteps(document, options);
   const original = score.groups.length === 1 && score.groups[0]?.kind === 'midi' && !score.groups[0].routing ? score.groups[0].performance : undefined;
   return yield* encodeTracks(tracks, end, options, original, options.parts || options.partSelections ? original?.ticksPerQuarterNote : undefined);
@@ -897,7 +933,7 @@ function compareOccurrenceTempo(source: PlaybackEvent[], conductor: PlaybackEven
   }
 }
 
-function projectConductor(project: ScoreProjectV3, options: ScorePlaybackOptions, projection = false, impacts?: readonly OwnerRecordingImpact[]) {
+function projectConductor(project: ScoreProjectV3, options: MixedPlaybackOptions, projection = false, impacts?: readonly OwnerRecordingImpact[]) {
   const sources = new Map(project.sources.map((source) => [source.id, source]));
   const cache = new Map<string, Awaited<ReturnType<typeof projectScorePerformance>>>();
   const reference = project.sources[0]!;
@@ -916,6 +952,7 @@ function projectConductor(project: ScoreProjectV3, options: ScorePlaybackOptions
       try { result = yield* scorePerformanceSteps(
         { ...backing, xml: notation.xml },
         {
+          ...(options.placedControls && {placedControls:options.placedControls}),
           ...(options.readbackOrigins ? {readbackOrigins:true} : {}), ...(options.signal ? { signal: options.signal } : {}), ...(local ? { parts: new Set(local) } : {}),
           ...(partSelections?.length ? {partSelections} : {}),
           authoredRestTail: notation.authoredRestTail,
@@ -1082,8 +1119,8 @@ export async function adoptProjectTiming(
     meter.unshift({ id: createStorageId('timing'), at: '0', groups: [{ beats: 4, beatType: 4 }] });
   return { meter };
 }
-function* projectPerformanceSteps(project: ScoreProjectV3, options: ScorePlaybackOptions, projection:boolean,
-  conductor = projectConductor(project,options,projection), inspectRecording = false) {
+function* projectPerformanceSteps(project: ScoreProjectV3, options: MixedPlaybackOptions, projection:boolean,
+  conductor = projectConductor(project,options,projection), inspectRecording?: {controlAddresses: ReadonlySet<string> | undefined}) {
   const { mapFor, reference, fallbackTempo, performanceFor } = conductor;
   function point(id: string, at: Fraction, event: Parameters<typeof authorMidiEvent>[0], order: number): PlaybackEvent {
     return {
@@ -1201,13 +1238,13 @@ function* projectPerformanceSteps(project: ScoreProjectV3, options: ScorePlaybac
     traversals.set(lane, nextTraversal);
   }
   if (inspectRecording) {
-    const selected = captureAddresses(tracks);
+    const selected = captureAddresses(tracks, inspectRecording.controlAddresses);
     for (const route of regions.keys()) if (!selected.has(route)) regions.delete(route);
-    retainCaptureTracks(tracks,selected);
+    if (!inspectRecording.controlAddresses) retainCaptureTracks(tracks,selected);
   }
   if (!projection) {
     restoreProjectRouteEntries(regions);
-    allocateTrackLanes(tracks, undefined, options.signal);
+    if (!inspectRecording?.controlAddresses) allocateTrackLanes(tracks, undefined, options.signal);
   }
   for (const track of tracks) track.events.sort(comparePlaybackEvents);
   const sections = project.sections ?? [];
@@ -1233,7 +1270,7 @@ export function projectProjectPerformance(project:ScoreProjectV3, options:ScoreP
 export async function exportProjectMidi(project: ScoreProjectV3, options: ScorePlaybackOptions) {
   return (await yieldPlayback(projectMidiSteps(project,options),options.signal)).bytes;
 }
-function* projectMidiSteps(project: ScoreProjectV3, options: ScorePlaybackOptions) {
+function* projectMidiSteps(project: ScoreProjectV3, options: MixedPlaybackOptions) {
   const { tracks, end, preferredDivision, sections, samples } = yield* projectPerformanceSteps(project,options,false);
   return yield* encodeTracks(tracks,end,options,undefined,preferredDivision,sections,samples);
 }
@@ -1287,6 +1324,10 @@ function* encodeTracks(tracks: PlaybackTrack[], end: Fraction, options: { signal
   return {bytes, grid:selected.grid};
 }
 
+function collapsedNote(note: PlaybackNote, division: number): never {
+  return MidiOutputLimitation.endpoint('collapsed-duration','The MIDI tick grid collapses a positive note duration.', note, division);
+}
+
 function* mixedTrackState(tracks: PlaybackTrack[], grid: ReturnType<typeof midiTickGrid>, options: { signal?: AbortSignal },
   sections: readonly ScoreSection[] = []) {
   const mapTicks = new Map<string, PlaybackEvent>();
@@ -1296,13 +1337,14 @@ function* mixedTrackState(tracks: PlaybackTrack[], grid: ReturnType<typeof midiT
     mapTicks.set(key, value);
   }
   const patches = tracks.length > 1 ? mixedPatchChecks() : undefined;
+  const placed = new Set<string>();
   const expectedPairs: { on: string; off: string; note: PlaybackNote }[] = [];
   const output = [];
   for (const [trackIndex, track] of tracks.entries()) {
     yield;
     const ids = new Map(track.events.map((value, order) => [value, `mixed:${trackIndex}:${order}`]));
     for (const note of track.notes) {
-      if (grid.tick(note.off.at) <= grid.tick(note.on.at)) MidiOutputLimitation.endpoint('collapsed-duration','The MIDI tick grid collapses a positive note duration.', note, grid.division);
+      if (grid.tick(note.off.at) <= grid.tick(note.on.at)) collapsedNote(note, grid.division);
       expectedPairs.push({ on: ids.get(note.on)!, off: ids.get(note.off)!, note });
     }
     const routed: { event: MidiPerformanceEvent; port: number }[] = []; let ownEnd = 0;
@@ -1339,6 +1381,7 @@ function* mixedTrackState(tracks: PlaybackTrack[], grid: ReturnType<typeof midiT
           }
         }
         const encodedEvent = { ...event, id: ids.get(value)!, tick };
+        if (value.placedControl) placed.add(encodedEvent.id);
         if (encodedEvent.kind === 'meta' && encodedEvent.metaType === 0x20) unusedPrefixes.push(encodedEvent);
         routed.push({ event: encodedEvent, port: value.port });
       }
@@ -1353,6 +1396,7 @@ function* mixedTrackState(tracks: PlaybackTrack[], grid: ReturnType<typeof midiT
     output.push({ id: `mixed:${trackIndex}`, events });
   }
   const state: MidiPerformanceState = { version: 2, format: 1, ticksPerQuarterNote: grid.division, nextNoteId: 1, tracks: output.length ? output : [{ id: 'empty', events: [{ id: 'empty-end', tick: 0, kind: 'meta', metaType: 0x2f, dataBase64: '' }] }] };
+  checkSplitSysEx(state.tracks, placed);
   if (patches) yield* patches.validate();
   const actualPairs = new Map(performanceNotes(state).map(note => [note.onEventId, note.offEventId]));
   const mismatch = expectedPairs.find(pair => actualPairs.get(pair.on) !== pair.off);

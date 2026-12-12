@@ -11,6 +11,7 @@ export interface ScoreWorkspaceState {
   /** Author settings for set-layout and their display positions at this revision. */
   layouts?: ScoreLayoutRead[];
   layoutPartChoices?: import('./types.js').ScoreLayoutPartChoice[];
+  hasMidiTracks?: true;
   canUndo: boolean;
   canRedo: boolean;
   sourceId?: string;
@@ -24,6 +25,7 @@ export interface ScoreWorkspaceState {
 
 export function scoreWorkspaceState(
   editor: Pick<ScoreEditor, 'documentView' | 'canUndo' | 'canRedo'> & {
+    hasMidiTracks?: ScoreEditor['hasMidiTracks'];
     readonly layouts?: ScoreWorkspaceState['layouts'];
     readonly layoutPartChoices?: ScoreWorkspaceState['layoutPartChoices'];
     readonly projectSources?: ScoreWorkspaceState['sources'];
@@ -56,6 +58,7 @@ export function scoreWorkspaceState(
         }
       : {}),
     ...(sourceId ? { sourceId } : {}),
+    ...(editor.hasMidiTracks?.(sourceId, layoutId) && { hasMidiTracks: true }),
     document: editor.documentView(sourceId, pitchView, layoutId),
     canUndo: editor.canUndo,
     canRedo: editor.canRedo,

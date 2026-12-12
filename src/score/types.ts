@@ -5,6 +5,7 @@ import type { AnnotationEdit, ScoreAnnotation, ScoreDirection } from './annotati
 import type { ScoreDeclaration, ScoreDeclarationEdit } from './declaration-types.js';
 export type { ScoreDeclaration, ScoreDeclarationPosition, ScoreDeclarationEdit } from './declaration-types.js';
 import type { NotePlaybackPatch } from './note-playback.js';
+import type { ScoreMidiControlEdit } from './midi-control-types.js';
 import type { MidiPerformanceState } from './midi-performance.js';
 import { UiMessageError, uiMessage, type UiMessage, type UiMessageDescriptor } from '../i18n/ui-message.js';
 
@@ -321,13 +322,13 @@ export interface ScoreDocumentInfo {
 export const SCORE_DOCUMENT_INFO_FIELDS = ['title', 'subtitle', 'composers', 'lyricists', 'copyright'] as const;
 export type ScoreDocumentInfoChanges = ScoreDocumentInfo & { title?: string };
 export type ScoreDocumentInfoEdit = { type: 'set-document-info'; changes: ScoreDocumentInfoChanges };
-export type ScoreOwnerEdit = ScoreEdit | ReviewCommentEdit | ScoreArrangementEdit | ScoreLayoutEdit | ScoreDocumentInfoEdit;
+export type ScoreOwnerEdit = ScoreEdit | ReviewCommentEdit | ScoreArrangementEdit | ScoreLayoutEdit | ScoreDocumentInfoEdit | ScoreMidiControlEdit;
 
 export function isArrangementEdit(edit: ScoreOwnerEdit): edit is ScoreArrangementEdit {
   return edit.type === 'set-project-meter' || edit.type === 'set-project-tempo' || edit.type === 'remove-project-timing' || edit.type === 'add-section' || edit.type === 'update-section' || edit.type === 'remove-section' || edit.type === 'move-occurrence' || edit.type === 'place-occurrence' || edit.type === 'remove-occurrence' || edit.type === 'set-occurrence-window';
 }
 
-export interface ScoreEditFeedback { staffChanges?: import('./staff-structure-types.js').ScoreStaffChange[]; createdCommentIds?:string[]; projectTimingSelection?:string; selection: string[]; cursor?: ScorePosition; annotationSelection?: string; declarationSelection?: string; tupletSelection?: string }
+export interface ScoreEditFeedback { midiControlSelection?: string; staffChanges?: import('./staff-structure-types.js').ScoreStaffChange[]; createdCommentIds?:string[]; projectTimingSelection?:string; selection: string[]; cursor?: ScorePosition; annotationSelection?: string; declarationSelection?: string; tupletSelection?: string }
 export type ScoreEditResult = { document: ScoreDocument } & Partial<ScoreEditFeedback>;
 export type ScoreEditResultWithFeedback = { document: ScoreDocument } & ScoreEditFeedback;
 export type ScoreAnnotationEdit = AnnotationEdit | Extract<ScoreEdit, {type: 'set-lyric' | 'set-articulation' | 'flow-lyrics'}>;

@@ -19,7 +19,8 @@ import { DEFAULT_SCORE_PAGE } from '../../../src/score/layouts.js';
 import { parseMusicXml } from '../../../src/score/xml.js';
 import { importScoreFile } from '../../../src/score/files.js';
 import { importMidiScore } from '../../../src/score/midi.js';
-import { appendScoreSource, scoreOwnerStructure } from '../../../src/score/project.js';
+import { appendScoreSource, projectFromLeaf, scoreOwnerStructure } from '../../../src/score/project.js';
+import type { ScoreMidiControlInspection } from '../../../src/score/midi-control-types.js';
 import type { ScoreStaffTuningInspection } from '../../../src/score/staff-tuning-types.js';
 import type { ScoreEdit, ScoreNote, WrittenPitch } from '../../../src/score/types.js';
 import { createSession, deleteSession, setSessionArchived } from '../../../src/storage/sessions.js';
@@ -34,7 +35,7 @@ import { boundaryRange, rangeBoundaryScore } from '../../score/support/instrumen
 import { linkedStaffScore } from '../../score/support/layout-selection.js';
 import { staffRoleXml } from './support/staff-role.js';
 import { clarinetLayoutProject, clarinetScore } from './support/transposing-score.js';
-import { midiBytes, noteTrack } from '../../attachments/support/midi-test-helpers.js';
+import { endTrack, event, midiBytes, midiText, noteTrack } from '../../attachments/support/midi-test-helpers.js';
 import { deviceParameterFixture } from '../../live/support/device-parameter-fixture.js';
 import { interceptStoredMutationSetup, interceptStoredWrites } from '../../storage/support/sqlite-fault-test-helpers.js';
 
@@ -477,6 +478,86 @@ test('notes and parts pages expose exact IDs and rational times; Unicode XML pag
     ['notes', { offset: -1 }], ['notes', { limit: 0 }], ['xml', { limit: 16385 }], ['summary', { offset: 1 }], ['summary', { limit: 2 }]] as const) {
     assert.equal((await h.inspect(id, section, page)).invalidArguments, true);
   }
+});
+
+test('model MIDI control pages target the native project source and supply immutable edit identities', async t => {
+  const h = await setup(t), sourceId = 'take';
+  const bytes = midiBytes({ tracks: [
+    [...midiText(0, 3, 'Conductor'), ...endTrack(480)],
+    [...midiText(0, 3, 'Keys'), ...event(0, 0xcf, 40), ...event(0, 0xbf, 74, 65), ...event(0, 0xef, 0, 32), ...noteTrack({ channel: 16 })],
+  ] });
+  const { document } = await importMidiScore(bytes, { title: 'Take' });
+  const source = await saveScoreArtifact(h.input.storageDirectory, h.input.sessionId, {
+    document: projectFromLeaf(document, { currentSourceId: sourceId }), label: 'Project', source: { kind: 'editor' },
+  });
+  const inspect = (args = {}, id = source.id) => h.inspect(id, 'midi-controls', { sourceId, ...args });
+  const first = await inspect();
+  assert.ok(!first.failed, first.content);
+  const page = JSON.parse(first.content) as ScoreMidiControlInspection & { documentRevision: number; sourceId: string };
+  assert.equal(page.sourceId, sourceId);
+  assert.equal(page.limit, 32);
+  assert.deepEqual(page.tracks.map(track => [track.index, track.name, track.ticksPerQuarterNote]), [[1, 'Conductor', 480], [2, 'Keys', 480]]);
+  const { groupId, trackId } = page;
+  assert.equal(trackId, page.tracks[1]!.trackId);
+  assert.deepEqual(page.events.map(e => e.control), [
+    { kind: 'program-change', value: 40 }, { kind: 'cc', controller: 74, value: 65 }, { kind: 'pitch-bend', value: -4096 },
+  ]);
+  assert.equal((await inspect({ groupId, trackId })).progressKey, first.progressKey);
+  const filtered = await inspect({ channel: 16, kind: 'cc', controller: 74 });
+  assert.notEqual(filtered.progressKey, first.progressKey);
+  const point = page.events[1]!;
+  assert.deepEqual(JSON.parse(filtered.content).events, [{ eventId: point.eventId, tick: 0, channel: 16, port: 0, control: point.control }]);
+  const conductor = await inspect({ groupId, trackId: page.tracks[0]!.trackId });
+  assert.notEqual(conductor.progressKey, first.progressKey);
+  assert.deepEqual(JSON.parse(conductor.content).events, []);
+  for (const invalid of [
+    { sourceId: undefined }, { sourceId: 'other' }, { sourceId: undefined, layoutId: 'desk' }, { pitchView: 'concert' },
+    { trackId }, { groupId }, { channel: 0 }, { controller: 74 }, { kind: 'pitch-bend', controller: 74 }, { offset: 4 }, { limit: 65 },
+  ]) assert.equal((await inspect(invalid)).invalidArguments, true, JSON.stringify(invalid));
+  assert.equal((await h.inspect(source.id, 'notes', { channel: 16 })).invalidArguments, true);
+
+  const revision = { revisionOf: source.id, expectedRevision: page.documentRevision, sourceId, edits: [
+    { type: 'update-midi-control', groupId, trackId, eventId: point.eventId, tick: 240, channel: 16, control: { ...point.control, value: 12 } },
+  ] };
+  assert.equal((await h.save({ ...revision, sourceId: undefined })).invalidArguments, true);
+  assert.equal((await h.save({ ...revision, expectedRevision: page.documentRevision + 1 })).invalidArguments, true);
+  const revised = await h.save(revision);
+  assert.ok(!revised.failed, revised.content);
+  const after = JSON.parse((await inspect({ kind: 'cc' }, revised.artifacts![0]!.id)).content);
+  assert.deepEqual(after.events, [{ ...point, tick: 240, control: { ...point.control, value: 12 } }]);
+  const atTick = await inspect({ tick: 240 }, revised.artifacts![0]!.id);
+  const otherTick = await inspect({ tick: 239 }, revised.artifacts![0]!.id);
+  assert.notEqual(atTick.progressKey, otherTick.progressKey);
+  assert.deepEqual(JSON.parse(atTick.content).events.filter((e: typeof point) => e.eventId === point.eventId), after.events);
+  assert.deepEqual(JSON.parse(otherTick.content).events, []);
+  assert.equal(after.documentRevision, page.documentRevision + 1);
+  assert.deepEqual(JSON.parse((await inspect()).content).events, page.events);
+});
+
+test('control pagination resumes after the last complete event within the JSON budget', async t => {
+  const h = await setup(t);
+  const controls = Array.from({ length: 64 }, (_, n) => event(0, 0xb0, 11, n));
+  const bytes = midiBytes({ tracks: [[...midiText(0, 3, '🎵'.repeat(128)), ...controls.flat(), ...noteTrack()]] });
+  const { document } = await importMidiScore(bytes, { title: 'Expression' });
+  for (const point of midiGroup(document).performance.tracks[0]!.events) {
+    if (point.kind === 'channel' && point.status === 0xb0) point.id += 'a'.repeat(200);
+  }
+  const source = await saveScoreArtifact(h.input.storageDirectory, h.input.sessionId, { document, label: 'Expression', source: { kind: 'editor' } });
+  const values: number[] = [];
+  let offset: number | undefined = 0;
+  do {
+    const reply = await h.inspect(source.id, 'midi-controls', { layoutId: 'full-score', offset, limit: 64 });
+    assert.ok(!reply.failed, reply.content);
+    assert.ok([...reply.content].length <= 16384);
+    const page = JSON.parse(reply.content) as ScoreMidiControlInspection & { nextOffset?: number };
+    assert.equal(page.total, 64);
+    assert.equal(page.tracks[0]!.name, '🎵'.repeat(48));
+    assert.ok(page.events.length > 0 && page.events.length < 64);
+    values.push(...page.events.map(point => point.control.value));
+    offset = page.nextOffset;
+    if (offset !== undefined) assert.equal(offset, values.length);
+  } while (offset !== undefined);
+  assert.deepEqual(values, controls.map((_, n) => n));
 });
 
 test('MIDI revisions preserve the complete backing and exact original bytes through the canonical editor', async t => {

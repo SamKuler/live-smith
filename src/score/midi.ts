@@ -16,7 +16,7 @@ import type { MidiPerformanceGroup, ScoreDocument, ScoreSourceBinding } from './
 
 export interface ImportedMidiScore { document: ScoreDocument; quantized: boolean }
 
-function trackName(state: MidiPerformanceState, trackId: string): string {
+export function trackName(state: MidiPerformanceState, trackId: string): string {
   const track = state.tracks.find(track => track.id === trackId)!;
   const event = track.events.find(event => event.kind === 'meta' && event.metaType === 3);
   if (event?.kind !== 'meta') return '';

@@ -3,6 +3,8 @@ import { instrumentReferenceSchema } from './instrument-definition.js';
 import { SCORE_INSTRUMENT_PRESET_IDS } from './instrument-presets.js';
 import { SCORE_DOCUMENT_INFO_CHANGES_SCHEMA } from './document-info.js';
 import { SCORE_LAYOUT_SCHEMA, validateLayoutSelectionKeys } from './layouts.js';
+import { MIDI_CONTROL_EDIT_SCHEMAS } from './midi-control-schema.js';
+import { isMidiControlEdit, type ScoreMidiControlEdit } from './midi-control-types.js';
 import { ANNOTATION_EDIT_SCHEMAS } from './annotation-schema.js';
 import { validateHarmonyFrame } from './harmony-frame.js';
 import { parseHarmonySymbol } from './harmony-symbol.js';
@@ -73,7 +75,7 @@ const notePlaybackEdit: Schema = {
 const actual: Schema={type:'integer',minimum:2,maximum:32}, normal: Schema={type:'integer',minimum:1,maximum:32};
 const meterGroups: Schema = {type:'array',minItems:1,maxItems:128,items:{type:'object',additionalProperties:false,required:['beats','beatType'],properties:{beats:{type:'integer',minimum:1,maximum:255},beatType:{enum:[1,2,4,8,16,32,64,128]}}}};
 const bpm: Schema = { type:'number',exclusiveMinimum:0 };
-const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type'] | 'set-staff-tuning' | 'add-part' | 'set-note-playback'>, Record<string, Schema>> = {
+const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type'] | ScoreMidiControlEdit['type'] | 'set-staff-tuning' | 'add-part' | 'set-note-playback'>, Record<string, Schema>> = {
   'set-staff-role': {
     position: SCORE_STAFF_ROLE_POSITION_SCHEMA,
     role: { enum: ['regular', 'alternate', null], description: 'Use alternate for parallel notation on a staff after the first staff of its part. Use null to clear the local declaration. In a project, use sourceId.' },
@@ -175,8 +177,8 @@ const customPart:Schema = {
 function scoreEditsSchema(includePrivatePresets:boolean): Schema {
   return {
   type: 'array', minItems: 1, maxItems: MAX_SCORE_EDIT_COMMANDS,
-  description: 'Submit layout edits together in their own owner-level batch. Submit a document information edit separately. Use a separate batch for musical notation or project arrangement.',
-  items: { oneOf: [...ANNOTATION_EDIT_SCHEMAS, staffTuningEdit, notePlaybackEdit, ...(includePrivatePresets ? [customPart] : []), {
+  description: 'Submit layout edits together in their own owner-level batch. Submit a document information edit separately. Submit native MIDI controls, notation and arrangement in separate batches.',
+  items: { oneOf: [...ANNOTATION_EDIT_SCHEMAS, ...MIDI_CONTROL_EDIT_SCHEMAS, staffTuningEdit, notePlaybackEdit, ...(includePrivatePresets ? [customPart] : []), {
     type: 'object', additionalProperties: false, required: ['type', 'partId', 'presetId', 'referencePartId', 'referenceStaff'],
     properties: { type: { const: 'add-part' }, partId: noteId, presetId: { enum: [...SCORE_INSTRUMENT_PRESET_IDS] },
       name: { type: 'string' }, referencePartId: noteId, referenceStaff: { type: 'integer', minimum: 1 } },
@@ -218,6 +220,7 @@ export function parseScoreOwnerEdits(value: unknown): ScoreOwnerEdit[] {
 
 export function parseScoreEdits(value: unknown): ScoreEdit[] {
   return parseScoreOwnerEdits(value).map(edit => {
+    if (isMidiControlEdit(edit)) throw new ScoreError('invalid-edit', 'Open the full score or its MIDI source to access MIDI events.');
     if (edit.type === 'set-document-info') throw new ScoreError('invalid-edit', 'Use the score owner to edit score information.');
     if (isReviewCommentEdit(edit)) throw new ScoreError('invalid-edit','Use the score owner to edit review comments.');
     if (isLayoutEdit(edit)) throw new ScoreError('invalid-edit','Use the score owner to edit layouts.');

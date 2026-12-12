@@ -36,6 +36,10 @@ import { generationJobCases } from "../../storage/support/audio-storage-test-hel
 import { connectPluginMcpServer } from "../../../src/plugins/mcp/client.js";
 import { readScoreArtifact, listScoreArtifacts } from "../../../src/storage/score-artifacts.js";
 import { externalScoreArtifactTools } from "../../../src/app/score/artifact-tools.js";
+import { importMidiScore } from "../../../src/score/midi.js";
+import type { ScoreMidiControlInspection } from "../../../src/score/midi-control-types.js";
+import { exportScoreOwnerXml } from "../../../src/score/project.js";
+import { event, midiBytes, noteTrack } from "../../attachments/support/midi-test-helpers.js";
 import type { ScoreStaffTuningInspection } from "../../../src/score/staff-tuning-types.js";
 import { annotatedScore } from "../../score/support/musicxml.js";
 
@@ -141,6 +145,40 @@ test("actual MCP service authors, inspects and revises immutable scores under it
   assert.equal(listed.status, "completed");
   assert.deepEqual((listed.result as { artifactRef: string }[]).map(entry => entry.artifactRef).sort(), [first, second].sort());
   assert.deepEqual(h.writes, []); assert.equal(h.song.tempo, 120); assert.deepEqual(h.opened, []);
+});
+
+test("MCP reads and revises native MIDI controls with the authorized score client", async t => {
+  const h = await setup(t);
+  const { document } = await importMidiScore(midiBytes({ tracks: [[...event(0, 0xc0, 3), ...noteTrack()]] }), { title: "Keys" });
+  const created = await h.result("save_score_artifact", { label: "MIDI", xml: exportScoreOwnerXml(document) });
+  assert.equal(created.status, "completed", JSON.stringify(created));
+  const first = (created.result as { artifacts: { artifactRef: string }[] }).artifacts[0]!.artifactRef;
+  const read = async (artifactRef: string) => {
+    const reply = await h.result("inspect_score_artifact", { artifactRef, section: "midi-controls" });
+    assert.equal(reply.status, "completed", JSON.stringify(reply));
+    return reply.result as ScoreMidiControlInspection & { documentRevision: number };
+  };
+  const before = await read(first);
+  const target = { groupId: before.groupId, trackId: before.trackId };
+  const eventId = before.events[0]!.eventId;
+  const revised = await h.result("save_score_artifact", { revisionOf: first, expectedRevision: before.documentRevision, edits: [
+    { type: "insert-midi-control", ...target, tick: 0, channel: 1, control: { kind: "cc", controller: 0, value: 2 }, beforeEventId: eventId },
+    { type: "update-midi-control", ...target, tick: 0, channel: 1, control: { kind: "program-change", value: 45 }, eventId },
+    { type: "insert-midi-control", ...target, tick: 240, channel: 1, control: { kind: "pitch-bend", value: -8192 } },
+  ] });
+  assert.equal(revised.status, "completed", JSON.stringify(revised));
+  const second = (revised.result as { artifacts: { artifactRef: string }[] }).artifacts[0]!.artifactRef;
+  const after = await read(second);
+  assert.deepEqual(after.events.map(e => [e.tick, e.control]), [
+    [0, { kind: "cc", controller: 0, value: 2 }], [0, { kind: "program-change", value: 45 }], [240, { kind: "pitch-bend", value: -8192 }],
+  ]);
+  const removed = await h.result("save_score_artifact", { revisionOf: second, expectedRevision: after.documentRevision,
+    edits: [{ type: "remove-midi-control", ...target, eventId: after.events[2]!.eventId }] });
+  assert.equal(removed.status, "completed", JSON.stringify(removed));
+  const third = (removed.result as { artifacts: { artifactRef: string }[] }).artifacts[0]!.artifactRef;
+  assert.deepEqual((await read(third)).events, after.events.slice(0, 2));
+  assert.deepEqual(await read(first), before);
+  assert.deepEqual(h.writes, []);
 });
 
 test("actual MCP unknown score publication exposes one reserved version for inspection in the next operation", async t => {

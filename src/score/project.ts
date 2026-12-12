@@ -277,6 +277,12 @@ export function projectSource(project: ScoreProjectV3, id: string): ScoreProject
   return source;
 }
 
+export function editableScoreSource(owner: ScoreOwnerDocument, sourceId?: string): ScoreDocument {
+  if (owner.version !== 3 && sourceId === undefined) return owner;
+  if (owner.version === 3 && sourceId !== undefined) return projectSource(owner, sourceId).document;
+  throw new ScoreError('invalid-edit', 'Choose a score source to edit.');
+}
+
 /** Counts and part identities belong to the arrangement independently of its engraving mode. */
 export function scoreOwnerStructure(owner:ScoreOwnerDocument) {
   const xml=owner.version===3?projectNotation(owner,'native-pitch').view.xml:owner.xml;
