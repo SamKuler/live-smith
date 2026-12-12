@@ -227,7 +227,8 @@
   max-width: 100%;
 }
 
-.score-note-properties select[name='cursor-measure'] {
+.score-note-properties select[name='cursor-measure'],
+.score-note-properties select[name='note-instrument'] {
   width: auto;
   max-width: min(26em, 100%);
 }

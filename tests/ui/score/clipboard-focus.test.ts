@@ -5,6 +5,7 @@ import { JSDOM } from 'jsdom';
 import { TextEncoder } from 'node:util';
 import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
 import { createScoreEditor } from '../../../src/score/editor.js';
+import { routedClipPitchedScore, routedPitchedMidi, routedPitchedXml } from '../../score/support/pitched-instrument-input.js';
 import { exportScoreMidi } from '../../../src/score/midi-export.js';
 import { parseMidiPerformance, performanceNotes } from '../../../src/score/midi-performance.js';
 import type { ScoreDocument } from '../../../src/score/types.js';
@@ -372,4 +373,45 @@ test('a named layout commits manual lane mappings through the compacted staff', 
   assert.equal(form.isConnected, false);
   assert.deepEqual(inspectScoreDocument(h.snapshot().document).notes.filter(note => note.kind === 'pitched' && note.at === '1')
     .map(note => [note.voice, note.staff, note.pitch?.step]).sort(), [['1', 2, 'G'], ['2', 2, 'C']]);
+});
+
+test('copy and paste through the shared score workspace resolve the receiving Clip instrument', async t => {
+  const initial = await routedClipPitchedScore(), authored = await createScoreEditor(initial);
+  const partId = inspectScoreDocument(initial).parts[0]!.id;
+  const entered = await authored.apply([{type:'insert-event',position:{partId,staff:1,voice:'2',measureIndex:0,offset:'1'},
+    duration:{value:'quarter',dots:0},content:{kind:'chord',notes:[{kind:'pitched',pitch:{step:'D',octave:4},instrumentId:'Fl'}]}}],0);
+  const gap = inspectScoreDocument(entered.document).notes.find(note=>note.kind==='rest' && note.voice==='2' && note.at==='2')!;
+  const h = await harness(t,false,false,entered.document);
+  await h.startCopy(entered.selection[0]!);
+  await h.view.whenIdle();
+  await h.start(gap.id);
+  await h.view.whenIdle();
+  assert.equal(h.pasteCalls(),1);
+  const performed = await routedPitchedMidi(h.editor.snapshot());
+  assert.deepEqual(performed.notes,[[0,0,60],[1,1,62],[2,2,62]]);
+  assert.deepEqual(h.editor.snapshot().groups,initial.groups);
+  h.view.element.querySelector<HTMLButtonElement>('[data-icon-label=Undo]')!.click();
+  await h.view.whenIdle();
+  assert.deepEqual(await routedPitchedMidi(h.editor.snapshot()),await routedPitchedMidi(entered.document));
+});
+
+test('pasting an unassigned pitch into a multi-instrument part distinguishes same-name destinations by ID', async t => {
+  const mixed = routedPitchedXml.replace('<midi-instrument id="Cl">',
+    '<score-instrument id="Kick"><instrument-name>Kick</instrument-name></score-instrument>' +
+    '<midi-instrument id="Kick"><midi-channel>10</midi-channel><midi-unpitched>37</midi-unpitched></midi-instrument>' +
+    '<midi-instrument id="Cl">');
+  const h = await harness(t, false, false, importScoreDocument(mixed));
+  await h.start('lower-gap');
+  await until(() => !!h.view.element.querySelector('[name=lane-instrument]'));
+  const instrument = h.view.element.querySelector<HTMLSelectElement>('[name=lane-instrument]')!;
+  assert.deepEqual([...instrument.options].slice(1).map(item => item.text), ['Woodwind (Cl)', 'Woodwind (Fl)']);
+  instrument.value = 'Fl';
+  instrument.dispatchEvent(new h.win.Event('change', {bubbles:true}));
+  h.view.element.querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Apply]')!.click();
+  await until(() => h.editor.snapshot().revision === 1);
+  await h.view.whenIdle();
+  const current = h.editor.snapshot();
+  const pasted = inspectScoreDocument(current).notes.find(note => note.staff === 2 && note.kind === 'pitched')!;
+  assert.deepEqual([pasted.instrumentId,pasted.midiPitch], ['Fl',60]);
+  assert.ok((await routedPitchedMidi(current)).notes.some(([at,channel,pitch]) => at === 0 && channel === 1 && pitch === 60));
 });

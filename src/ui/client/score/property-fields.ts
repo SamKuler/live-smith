@@ -1,6 +1,8 @@
+import type { indexMusicXml } from '../../../score/index.js';
+import { child, childElements, childText } from '../../../score/xml.js';
 import type { ScorePart } from '../../../score/types.js';
 import { uiMessage } from '../../../i18n/ui-message.js';
-import { scoreBarChoiceLabels, formatScoreMessage } from './labels.js';
+import { disambiguateScoreLabels, scoreBarChoiceLabels, scoreNameLabels, formatScoreMessage } from './labels.js';
 
 const t = (text: string) => window.LiveSmithI18n?.t(text) ?? text;
 
@@ -28,6 +30,29 @@ export function setScoreFieldChoices(control: HTMLSelectElement, choices: readon
   }
   control.replaceChildren(fragment);
   control.value = selected;
+}
+
+export function declaredScoreInstruments(index: ReturnType<typeof indexMusicXml>, partId: string) {
+  const root = index.measures[0]?.element.ownerDocument?.documentElement;
+  const part = root && childElements(child(root, 'part-list')!, 'score-part').find(item => item.getAttribute('id') === partId);
+  return part ? childElements(part, 'score-instrument').map(item => ({
+    id: item.getAttribute('id')!, name: childText(item, 'instrument-name')?.trim() ?? '',
+  })) : [];
+}
+
+export function setInstrumentChoices(control: HTMLSelectElement, instruments: readonly { id: string; name: string }[],
+  placeholder: string, selected = control.value) {
+  const names = scoreNameLabels('instrument', instruments.map(item => item.name));
+  const seen = new Set<string>(), repeated = new Set<string>();
+  for (const { name } of instruments) {
+    if (name && seen.has(name)) repeated.add(name);
+    seen.add(name);
+  }
+  const labels = disambiguateScoreLabels([t(placeholder), ...names.map((label, i) =>
+    repeated.has(instruments[i]!.name) ? label + ' (' + instruments[i]!.id + ')' : label)]);
+  if (control.value && !instruments.some(item => item.id === control.value)) control.value = '';
+  setScoreFieldChoices(control, [['', labels[0]!], ...instruments.map((item, i) => [item.id, labels[i + 1]!] as const)]);
+  control.value = instruments.some(item => item.id === selected) ? selected : '';
 }
 
 export function scoreMeasureChoices(control: HTMLSelectElement, { allowEnd, base = 1 }: { allowEnd?: boolean; base?: 0 | 1 } = {}) {

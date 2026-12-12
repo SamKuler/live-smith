@@ -2,10 +2,11 @@ import { createPassagePreview } from './passage-preview.js';
 import type { PassagePreviewMode, PassagePreviewContent } from '../../../score/passage-preview.js';
 import { createVoiceExchangeProperties } from './voice-exchange-properties.js';
 import type { ScoreVoiceExchange } from '../../../score/types.js';
-import { scoreMeasureChoices } from './property-fields.js';
+import { declaredScoreInstruments, scoreMeasureChoices, setInstrumentChoices } from './property-fields.js';
 import { createDocumentInfoProperties } from './document-info-properties.js';
 import { readScoreDocumentInfo } from '../../../score/document-info.js';
 import { percussionAt, percussionAtNote } from '../../../score/percussion-position.js';
+import { entryInstrumentTarget, restInstrumentTarget } from './pitched-instrument-input.js';
 import { createPercussionFields } from './percussion-input.js';
 import { createLayoutProperties } from './layout-properties.js';
 import { FULL_SCORE_LAYOUT_ID, namedScoreLayout, printScoreLayout } from '../../../score/layouts.js';
@@ -60,7 +61,7 @@ import { mapViewPitch } from '../../../score/layout-pitch-interval.js';
 import { contextAt, indexScoreView, soundingPitchFraction, soundingPitchInView } from '../../../score/index.js';
 import { nativePitchView } from '../../../score/layout-pitch.js';
 import { createScoreIcon, createScoreIconButton } from './icon-button.js';
-import { child, childElements, childText, parseMusicXml } from '../../../score/xml.js';
+import { childText, parseMusicXml } from '../../../score/xml.js';
 import { NOTE_VALUES, ScoreError, type ScoreDocumentView, type ScoreEdit, type ScoreOwnerEdit, type ScoreEditFeedback, type ScoreTupletEdit, type ScoreNote, type ScoreNoteInput, type ScorePosition, type ScoreInsertion, type ScorePasteTarget, type WrittenDuration, type WrittenPitch, type ScoreEventTransform } from '../../../score/types.js';
 import type { ScoreWorkspaceState } from '../../../score/workspace-state.js';
 import { indexScoreTies } from '../../../score/ties.js';
@@ -418,9 +419,11 @@ export function createScoreWorkspace(options: {
   const drums = createPercussionFields(t, () => entering || selectedNotes().every(note => note.kind === 'rest'));
   const drumFields = [field('Drum piece',drums.instrument),field('Display step',drums.step),field('Display octave',drums.octave),field('Notehead',drums.head)];
   const modeField = field('Input', inputMode);
+  const noteInstrument = document.createElement('select'); noteInstrument.name = 'note-instrument';
+  const instrumentField = field('Instrument', noteInstrument); instrumentField.hidden = true;
   const pitchFields = [field('Pitch', pitch), field('Accidental', accidental), field('Octave', octave)];
   const tabFields = [field('String', string), field('Fret', fret)];
-  const pitchGroup = document.createElement('div'); pitchGroup.className = 'score-property-group'; pitchGroup.append(modeField, ...pitchFields, ...tabFields, ...drumFields);
+  const pitchGroup = document.createElement('div'); pitchGroup.className = 'score-property-group'; pitchGroup.append(modeField, ...pitchFields, ...tabFields, ...drumFields, instrumentField);
   const fingering = document.createElement('span'); fingering.dataset.sourceFingering = '';
   const goToSource = iconButton('Go to source note', 'M10 6H5v14h14v-5M13 4h7v7M20 4l-9 9');
   goToSource.addEventListener('click', locateSourceNote);
@@ -678,7 +681,9 @@ export function createScoreWorkspace(options: {
     chord: boolean;
     position?: ScorePosition;
   };
-  const inputs: (EntryInput & { insertion?: ScoreInsertion })[] = [];
+  type InstrumentChoice = { scope: string; id: string };
+  let instrumentChoice: InstrumentChoice | undefined;
+  const inputs: (EntryInput & { insertion?: ScoreInsertion; instrument: InstrumentChoice | undefined })[] = [];
 
   function button(label: string): HTMLButtonElement {
     const node = document.createElement('button'); node.type = 'button'; node.className = 'secondary'; node.dataset.label = label; node.textContent = t(label); return node;
@@ -747,6 +752,7 @@ export function createScoreWorkspace(options: {
     retireInputGestures();
   }
   function retireInputGestures() {
+    instrumentChoice = undefined;
     entryIntent++;
     inputs.length = 0;
   }
@@ -1151,7 +1157,7 @@ export function createScoreWorkspace(options: {
       try { catalog = entering && cursor ? percussionAt(indexed,cursor) : notes[0] && percussionAtNote(indexed,indexed.notes.get(notes[0].id)!); }
       catch (reason) { catalog = undefined; showError(reason); }
     }
-    const hasDrums = !!entryPart?.percussion?.length && (entering || notes.every(note => note.partId === partId && note.kind !== 'pitched'));
+    const hasDrums = !!catalog?.length && (entering || notes.every(note => note.partId === partId && note.kind !== 'pitched'));
     const editedDrum = !entering && notes.some(note => note.kind === 'unpitched');
     const percussionStaff = hasDrums && entries.every(entry => entry.clef === 'percussion');
     drums.update(catalog,index.notes,!entering && !inputDirty ? notes[0]?.percussion : undefined);
@@ -1164,6 +1170,9 @@ export function createScoreWorkspace(options: {
     for (const label of drumFields) label.hidden = !drumMode;
     for (const control of drums.controls) control.disabled = draftDisabled || !drumMode;
 
+    const pitchedEntry = entering && !enteringRest && (!drumMode || screenMode && entryContext?.clef !== 'percussion') ? cursor : undefined;
+    try { refreshEntryInstruments(pitchedEntry, !entering && !drumMode ? notes : [], draftDisabled); }
+    catch (reason) { refreshEntryInstruments(undefined, [], true); showError(reason); }
     const tabMode = inputMode.value === 'tab';
     for (const label of pitchFields) label.hidden = tabMode || drumMode || editedDrum;
     for (const label of tabFields) label.hidden = !tabMode;
@@ -1249,7 +1258,7 @@ export function createScoreWorkspace(options: {
     for (const control of [part, measure, beat, voice, staff]) control.disabled = busy || readOnly || !cursor;
     if (cursor && staff.max === '0') { staff.disabled = true; if (entering) { apply.disabled = true; insertRest.disabled = true; } }
     if (contextDraftActive) for (const node of notePropertyNodes) { node.hidden = true; for (const control of [node, ...node.querySelectorAll('input,select,button')]) if (control instanceof HTMLInputElement || control instanceof HTMLSelectElement || control instanceof HTMLButtonElement) control.disabled = true; }
-    else { selectedLabel.hidden = !selectedLabel.textContent; pitchGroup.hidden = entering && enteringRest; durationGroup.hidden = entering; apply.hidden = !entering; }
+    else { selectedLabel.hidden = !selectedLabel.textContent; pitchGroup.hidden = entering && enteringRest; durationGroup.hidden = entering; apply.hidden = !entering && (instrumentField.hidden || !inputDirty && !noteInstrument.value); }
     snap.select.value = snapValue;
     transformDraft?.form.setBusy(busy || readOnly || !!historyPending);
     if (symbolForm) {
@@ -2566,6 +2575,7 @@ export function createScoreWorkspace(options: {
     const ownedProjection = layoutChanged && next.edit && activeOperation?.generation === viewGeneration && !activeOperation.invalidated
       && next.document.revision === activeOperation.revision + 1;
     const replaced = viewChanged || ownerReplaced || !advanced && xmlChanged && !ownedProjection && (layoutChanged || !pitchChanged);
+    if (replaced || pitchChanged || layoutChanged || advanced && !(inserting && isLocalRevision(next.document.revision))) instrumentChoice = undefined;
     if (replaced || pitchChanged) closeFind();
     if (advanced || ownerReplaced || !viewChanged && replaced) cancelNoteNavigation();
     if (advanced || replaced) {
@@ -2813,25 +2823,72 @@ export function createScoreWorkspace(options: {
     positionDirty = false; selection = { kind: 'notes', ids: new Set() };
     render(); canvas.revealPosition?.(cursor);
   }
-  function planEntry(position: ScorePosition, entry: typeof inputs[number], content: Extract<ScoreEdit, { type: 'insert-event' }>['content']): ScoreEdit | ScoreNote {
-    const input = content.kind === 'chord' ? content.notes[0] : undefined;
-    if (entry.chord && input) {
-      const at = positionMeasure(indexed, position)!.start.add(position.offset);
-      const sounding = index.notes.filter(note => !note.grace && note.kind !== 'rest' && note.partId === position.partId && note.staff === position.staff && note.voice === position.voice && new Fraction(note.at).equals(at));
+  function entryInstrumentScope(position: ScorePosition, chord: boolean) {
+    return JSON.stringify([viewGeneration, position.partId, position.staff, position.voice,
+      chord ? [position.measureIndex, position.offset] : null]);
+  }
+  function entryTarget(position: ScorePosition, chord: boolean, insertTime: boolean) {
+    const anchor = selection.kind === 'notes' && selection.writtenIds?.length === 1 ? selectedAnchor() : undefined;
+    return entryInstrumentTarget(indexed, position, chord, insertTime, anchor);
+  }
+  function refreshEntryInstruments(position: ScorePosition | undefined, notes: readonly ScoreNote[], disabled: boolean) {
+    const part = position && index.parts.find(part => part.id === position.partId);
+    const target = position && part?.requiresNoteInstrument && entryTarget(position, enteringChord, !!insertionFields().insertion);
+    const rest = notes.length ? restInstrumentTarget(indexed, notes) : undefined;
+    const choices = target ? target.part.pitchedInstruments : rest?.choices;
+    const scope = !choices?.length ? undefined : position ? entryInstrumentScope(position, enteringChord) : propertyTargets(notes);
+    if (scope !== instrumentChoice?.scope) instrumentChoice = scope ? {scope, id:''} : undefined;
+    const visible = !!scope && !!choices?.length && (!target || target.inherited === null || enteringChord && choices.length > 1);
+    const restoreFocus = !visible && document.hasFocus() && document.activeElement === noteInstrument;
+    instrumentField.hidden = !visible;
+    noteInstrument.disabled = disabled || !visible;
+    if (instrumentChoice?.id && !choices?.some(choice => choice.id === instrumentChoice?.id)) instrumentChoice = {scope: instrumentChoice.scope, id:''};
+    if (visible) setInstrumentChoices(noteInstrument, choices, 'Choose an instrument',
+      instrumentChoice?.id || (target && target.inherited) || '');
+    else noteInstrument.value = '';
+    if (restoreFocus) canvas.element.focus({ preventScroll: true });
+  }
+  function planEntry(position: ScorePosition, entry: typeof inputs[number], requested: ScoreNoteInput | undefined): ScoreEdit | ScoreNote {
+    const target = requested && entryTarget(position, entry.chord, !!entry.insertion);
+    const choice = (entry.chord || target?.inherited === null) && entry.instrument?.scope === entryInstrumentScope(position, entry.chord)
+      ? entry.instrument.id || undefined : undefined;
+    if (entry.chord && requested && target) {
+      const sounding = target.slot;
       const screen = entry.input?.kind === 'screen' ? entry.input.note : undefined;
       const same = sounding.find(note => {
+        if (choice && requested.kind !== 'unpitched' && note.instrumentId !== choice) return false;
         if (screen?.kind === 'sounding') {
           return soundingPitchInView(indexed.notes.get(note.id)!, state.document.soundingPitchOverrides)?.equals(screen.midi);
         }
-        if (input.kind === 'unpitched') return note.percussion?.instrumentId === input.instrumentId;
-        if (input.kind === 'tab') return !state.document.sourceFingerings?.[note.id] && note.tab?.string === input.string && note.tab.fret === input.fret;
-        return note.pitch?.step === input.pitch.step && note.pitch.octave === input.pitch.octave && (note.pitch.alter ?? 0) === (input.pitch.alter ?? 0)
-          && (input.string === undefined || !state.document.sourceFingerings?.[note.id] && note.tab?.string === input.string);
+        if (requested.kind === 'unpitched') return note.percussion?.instrumentId === requested.instrumentId;
+        if (requested.kind === 'tab') return !state.document.sourceFingerings?.[note.id] && note.tab?.string === requested.string && note.tab.fret === requested.fret;
+        return note.pitch?.step === requested.pitch.step && note.pitch.octave === requested.pitch.octave && (note.pitch.alter ?? 0) === (requested.pitch.alter ?? 0)
+          && (requested.string === undefined || !state.document.sourceFingerings?.[note.id] && note.tab?.string === requested.string);
       });
       if (same) return same;
-      if (sounding[0]) return { type: 'add-chord-note', noteId: sounding[0].id, input };
     }
-    return { type: 'insert-event', position, duration: entry.duration, content, placement: 'overwrite', ...(entry.insertion ? { insertion: entry.insertion } : {}) };
+    let input = requested;
+    if (input && input.kind !== 'unpitched' && target) {
+      const instrumentId = choice ?? target.inherited;
+      if (instrumentId === null) {
+        preferredMode = input.kind;
+        const displayed = input.kind === 'pitched' && displayedScorePitch(index, position, input.pitch);
+        if (displayed) showPitchFields(displayed);
+        syncEntryPosition(position, input);
+        if (!instrumentField.hidden) noteInstrument.focus({ preventScroll: true });
+        throw new ScoreError('invalid-edit', target.part.pitchedInstruments?.length ? 'Choose an instrument for this note.' : 'No pitched instrument is available here.');
+      }
+      if (instrumentId !== undefined) input = { ...input, instrumentId };
+    }
+    if (entry.chord && input && target) {
+      const instrumentId = input.instrumentId;
+      const anchor = input.kind === 'unpitched' ? target.slot[0]
+        : target.anchor ?? target.slot.find(note => note.kind === 'pitched' && note.instrumentId === instrumentId)
+          ?? target.slot.find(note => note.kind === 'pitched') ?? target.slot[0];
+      if (anchor) return { type: 'add-chord-note', noteId: anchor.id, input };
+    }
+    return { type: 'insert-event', position, duration: entry.duration, content: input ? { kind: 'chord', notes: [input] } : { kind: 'rest' },
+      placement: 'overwrite', ...(entry.insertion ? { insertion: entry.insertion } : {}) };
   }
   function retainChordCursor(next: ScoreWorkspaceUpdate, position: ScorePosition, chord: boolean): ScoreWorkspaceUpdate {
     return chord && next.edit ? { ...next, edit: { ...next.edit, cursor: { ...position } } } : next;
@@ -2899,7 +2956,7 @@ export function createScoreWorkspace(options: {
     queueEntry({ duration, input, chord: !rest && enteringChord });
   }
   function queueEntry(entry: EntryInput) {
-    inputs.push({ ...entry, ...insertionFields() });
+    inputs.push({ ...entry, ...insertionFields(), instrument: instrumentChoice });
     if (draining) return;
     const intent = entryIntent;
     draining = (async () => {
@@ -2928,7 +2985,7 @@ export function createScoreWorkspace(options: {
           const requested = entry.input;
           const input = requested?.kind === 'screen' ? resolveScreenEntry(requested.note, position, context)
             : requested && inputAt(requested, position);
-          const command = planEntry(position, entry, input ? { kind: 'chord', notes: [input] } : { kind: 'rest' });
+          const command = planEntry(position, entry, input);
           const next = 'type' in command
             ? retainChordCursor(await submitEdits([command], revision), position, entry.chord)
             : { ...state, edit: { selection: [command.id], cursor: position } };
@@ -2936,6 +2993,12 @@ export function createScoreWorkspace(options: {
             // An adapter can return the latest score without feedback from a superseded edit.
             if (intent !== entryIntent || activeOperation?.invalidated || next.document.revision > revision + 1) return next;
             throw new Error('The score input position is unavailable. Select a note to continue.');
+          }
+          // Queued gestures follow a newly inherited instrument until the user makes another choice.
+          if (entry.instrument && !entry.chord && entry.instrument.scope === entryInstrumentScope(position, false)
+            && 'type' in command && command.type === 'insert-event' && command.content.kind === 'chord') {
+            const applied = command.content.notes[0]!;
+            if (applied.kind !== 'unpitched' && applied.instrumentId) entry.instrument.id = applied.instrumentId;
           }
           if (entry.position && intent === entryIntent && next.document.revision >= state.document.revision && input) {
             preferredMode = input.kind;
@@ -3295,21 +3358,35 @@ export function createScoreWorkspace(options: {
     syncMeasure(initial ? String(initial.measureIndex + 1) : '');
     targetPart.addEventListener('change', () => syncMeasure());
     targetPart.addEventListener('input', () => syncMeasure());
-    translateClipboard = () => syncMeasure();
     const beatInput = number('paste-beat', initial ? new Fraction(initial.offset).mul(positionBeatType(indexed, initial) ?? 4).div(4).add(1).toFraction() : '', 'Beat');
     const voiceInput = number('paste-voice', initial?.voice ?? '', 'Voice');
     const staffInput = number('paste-staff', initial ? String(initial.staff) : '', 'Staff', 'number'); staffInput.min = '1'; staffInput.step = '1';
     const rows = document.createElement('div'); form.append(rows);
+    function laneInstruments(partId: string, laneId: string) {
+      const ids = summary?.lanes.find(item => item.id === laneId)?.instrumentIds;
+      return declaredScoreInstruments(indexed, partId).filter(item => !ids || ids.includes(item.id));
+    }
+    translateClipboard = () => {
+      syncMeasure();
+      for (const row of rows.querySelectorAll<HTMLElement>('[data-lane]')) {
+        const instrument = row.querySelector<HTMLSelectElement>('[name=lane-instrument]');
+        const partId = row.querySelector<HTMLSelectElement>('[name=lane-part]')?.value ?? targetPart.value;
+        if (instrument) setInstrumentChoices(instrument, laneInstruments(partId, row.dataset.lane!), 'Choose an instrument');
+      }
+    };
+    function resetDestinations() {
+      for (const instrument of rows.querySelectorAll<HTMLSelectElement>('[name=lane-instrument]')) {
+        instrument.value = '';
+        instrument.closest('label')!.hidden = true;
+      }
+    }
+    for (const control of [targetPart, measureInput, beatInput]) control.addEventListener('change', resetDestinations);
     const submit = button(cue ? 'Paste as cue' : 'Apply'), cancel = button('Cancel'); group.append(submit, cancel); properties.append(form);
     let summary = inspection, draftVersion = 0;
-    function target(): ScorePasteTarget { const base = { partId: targetPart.value, measureIndex: Number(measureInput.value) - 1, offset: '0', voice: voiceInput.value.trim(), staff: Number(staffInput.value) }; return { ...base, ...insertion, offset: new Fraction(beatInput.value).sub(1).mul(4).div(positionBeatType(indexed, base) ?? 4).toFraction() }; }
-    function instrumentChoice(row: HTMLElement, partId: string, required: boolean, selected?: string) {
+    function target() { const base = { partId: targetPart.value, measureIndex: Number(measureInput.value) - 1, offset: '0', voice: voiceInput.value.trim(), staff: Number(staffInput.value) }; return { ...base, ...insertion, offset: new Fraction(beatInput.value).sub(1).mul(4).div(positionBeatType(indexed, base) ?? 4).toFraction() }; }
+    function addInstrumentChoice(row: HTMLElement, partId: string, required: boolean, selected?: string) {
       const instrument = document.createElement('select'); instrument.name = 'lane-instrument'; instrument.required = true;
-      const empty = document.createElement('option'); empty.value = ''; empty.textContent = t('Choose an instrument'); instrument.append(empty);
-      const root = indexed.measures[0]?.element.ownerDocument?.documentElement;
-      const declaration = root ? childElements(child(root, 'part-list')!, 'score-part').find(item => item.getAttribute('id') === partId) : undefined;
-      for (const item of declaration ? childElements(declaration, 'score-instrument') : []) { const option = document.createElement('option'); option.value = item.getAttribute('id') ?? ''; option.textContent = childText(item, 'instrument-name') || option.value; instrument.append(option); }
-      instrument.value = selected ?? '';
+      setInstrumentChoices(instrument, laneInstruments(partId, row.dataset.lane!), 'Choose an instrument', selected);
       const instrumentField = field('Instrument', instrument); instrumentField.hidden = !required; row.append(instrumentField);
       return { instrument, instrumentField };
     }
@@ -3325,7 +3402,7 @@ export function createScoreWorkspace(options: {
         const row = document.createElement('div'); row.className = 'score-property-group'; row.dataset.lane = lane.id; rows.append(row);
         const label = document.createElement('output'); label.textContent = `${lane.partName} · ${t('Voice')} ${lane.voice} · ${t('Staff')} ${lane.staff}`; row.append(label);
         if (cue) {
-          if (lane.instrumentRequired) instrumentChoice(row, targetPart.value, true, cue.instrumentId);
+          if (lane.instrumentRequired) addInstrumentChoice(row, targetPart.value, true, cue.instrumentId);
           continue;
         }
         const partSelect = document.createElement('select'); partSelect.name = 'lane-part'; partSelect.required = true; partSelect.append(blank.cloneNode(true));
@@ -3334,14 +3411,14 @@ export function createScoreWorkspace(options: {
         const voice = document.createElement('input'); voice.name = 'lane-voice'; voice.required = true; voice.value = saved?.voice ?? (lane.id === summary?.anchorLane ? voiceInput.value : ''); fieldInput('Voice', voice, row);
         const staff = document.createElement('input'); staff.name = 'lane-staff'; staff.type = 'number'; staff.min = '1'; staff.required = true; staff.value = saved ? String(saved.staff) : lane.id === summary?.anchorLane ? staffInput.value : ''; fieldInput('Staff', staff, row);
         if (lane.id === summary?.anchorLane) { partSelect.disabled = true; voice.disabled = true; staff.disabled = true; }
-        const { instrument, instrumentField } = instrumentChoice(row, partSelect.value, !!lane.instrumentRequired, saved?.instrumentId);
+        const { instrument, instrumentField } = addInstrumentChoice(row, partSelect.value, !!lane.instrumentRequired || !!saved?.instrumentId, saved?.instrumentId);
         partSelect.addEventListener('change', () => { instrument.value = ''; instrumentField.hidden = true; });
       }
     }
     function lanes(): ClipboardLaneMapping[] { return [...rows.querySelectorAll<HTMLElement>('[data-lane]')].map(row => { const get = (name: string) => row.querySelector<HTMLInputElement | HTMLSelectElement>(`[name="${name}"]`)!; const instrument = get('lane-instrument'); return { lane: row.dataset.lane!, to: { partId: get('lane-part').value, voice: get('lane-voice').value.trim(), staff: Number(get('lane-staff').value), ...(!instrument.closest('label')!.hidden && instrument.value ? { instrumentId: instrument.value } : {}) } }; }); }
     renderRows();
     for (const control of [targetPart, voiceInput, staffInput]) control.addEventListener('input', () => {
-      if (cue) { if (control === targetPart) renderRows(); return; }
+      if (cue) return;
       const row = [...rows.querySelectorAll<HTMLElement>('[data-lane]')].find(value => value.dataset.lane === summary?.anchorLane);
       if (!row) return;
       const name = control === targetPart ? 'lane-part' : control === voiceInput ? 'lane-voice' : 'lane-staff';
@@ -3354,6 +3431,8 @@ export function createScoreWorkspace(options: {
       const focus = pasteFocus(form); let submitted = false;
       try {
         if (![targetPart, measureInput, beatInput, voiceInput, staffInput].every(node => node.reportValidity())) return;
+        for (const control of rows.querySelectorAll<HTMLSelectElement>('[name=lane-instrument]'))
+          if (!control.closest('label')!.hidden && !control.reportValidity()) return;
         const where = target(), draft = cue ? [] : lanes().filter(lane => lane.to.partId && lane.to.voice && lane.to.staff > 0), version = draftVersion;
         const label = rows.querySelector<HTMLInputElement>('[name=cue-label]');
         if (label && (!label.reportValidity() || !label.value.trim())) return;
@@ -3559,6 +3638,13 @@ export function createScoreWorkspace(options: {
   addAnnotation.addEventListener('click', () => { openSymbol(); symbolForm?.focus(); });
   chooseAnnotation.addEventListener('click', () => chooseSymbols());
   noteList.addEventListener('change', () => { if (noteList.value) select({ noteId: noteList.value, additive: false, range: false }); });
+  noteInstrument.addEventListener('change', () => {
+    if (!instrumentChoice || instrumentField.hidden) return;
+    instrumentChoice = {scope: instrumentChoice.scope, id: noteInstrument.value};
+    clearError();
+    if (entering && noteInstrument.value) canvas.element.focus({preventScroll: true});
+    else refreshControls();
+  });
   const pitchControls: EventTarget[] = [pitch, accidental, octave, string, fret, ...drums.controls];
   for (const name of ['input', 'change']) properties.addEventListener(name, event => {
     if (pitchControls.includes(event.target!)) { if (!entering) drums.mark(event.target); inputDirty = true; inputDraftGeneration++; refreshControls(); }
@@ -3607,7 +3693,23 @@ export function createScoreWorkspace(options: {
     if (group !== 'duration' && pitchChanged(notes)) {
       if (!validInput()) return;
       const input = chosenInput();
-      edits.push(...notes.map((note): ScoreEdit => { const value = inputAt(input, notePosition(indexed, note)); return value.kind === 'unpitched' ? {type:'set-unpitched',noteId:note.id,input:note.kind === 'rest' ? value : drums.change(value)} : value.kind === 'tab' ? { type: 'set-tab', noteId: note.id, string: value.string, fret: value.fret } : { type: 'set-pitch', noteId: note.id, pitch: value.pitch }; }));
+      let target: ReturnType<typeof restInstrumentTarget> | undefined;
+      try { if (input.kind !== 'unpitched') target = restInstrumentTarget(indexed, notes); }
+      catch (reason) { showError(reason); return; }
+      const choice = instrumentChoice?.scope === propertyTargets(notes) && instrumentChoice.id;
+      if (target?.unresolved.size && !choice) {
+        showError(new ScoreError('invalid-edit', target.multipleParts ? 'Choose rests in one part to assign an instrument.'
+          : target.choices?.length ? 'Choose an instrument for this note.' : 'No pitched instrument is available here.'));
+        if (!instrumentField.hidden) noteInstrument.focus({ preventScroll: true });
+        return;
+      }
+      edits.push(...notes.map((note): ScoreEdit => {
+        const value = inputAt(input, notePosition(indexed, note));
+        if (value.kind === 'unpitched') return {type:'set-unpitched',noteId:note.id,input:note.kind === 'rest' ? value : drums.change(value)};
+        const assignment = choice && target?.unresolved.has(note) ? { instrumentId: choice } : {};
+        return value.kind === 'tab' ? { type: 'set-tab', noteId: note.id, string: value.string, fret: value.fret, ...assignment }
+          : { type: 'set-pitch', noteId: note.id, pitch: value.pitch, ...assignment };
+      }));
     }
     if (group !== 'pitch' && durationChanged(notes)) {
       const duration = chosenDuration(); if (!duration) return;
