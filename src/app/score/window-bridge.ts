@@ -13,6 +13,8 @@ import { createHostAbortController } from '../../runtime/host.js';
 import { assertJsonContentType, readJsonBody } from '../chat/chat-bridge-http.js';
 import { scoreMediaTypes } from '../../score/export-contracts.js';
 
+const MAX_SCORE_WINDOW_MESSAGE_BYTES = 1024 * 1024;
+
 async function readImport(request: IncomingMessage): Promise<Buffer> {
   const declared = Number(request.headers['content-length']);
   const tooLarge = () => new UiMessageError(uiMessage('Choose a score file of at most 32 MiB.'));
@@ -87,7 +89,7 @@ export async function startScoreWindowBridge(options: {
         const cancel = () => controller.abort();
         response.once('close', cancel);
         try {
-          const input = await readJsonBody<unknown>(request, 4096);
+          const input = await readJsonBody<unknown>(request, MAX_SCORE_WINDOW_MESSAGE_BYTES);
           const format = url.pathname === '/export/midi' ? 'midi' : url.pathname === '/export/mxl' ? 'mxl' : 'musicxml';
           const bytes = url.pathname === '/export/view'
             ? Buffer.from((await options.state.exportNotationView(input, false, undefined, controller.signal)).workspace.document.xml)
@@ -107,7 +109,7 @@ export async function startScoreWindowBridge(options: {
     });
     track(work);
   });
-  const sockets = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
+  const sockets = new WebSocketServer({ noServer: true, maxPayload: MAX_SCORE_WINDOW_MESSAGE_BYTES });
   const stopPassages = options.state.subscribePassages(() => {
     if (!closing && socket?.readyState === 1) socket.send(JSON.stringify({ passagesChanged: true }));
   });
@@ -160,7 +162,7 @@ export async function startScoreWindowBridge(options: {
               : request.method === 'passage_inspect' ? { clipboard: result.clipboard }
               : request.method === 'passage_sources' ? { passageSources: result.passageSources } : result;
             const serialized = JSON.stringify({ id, result: response });
-            if (request.method === 'clipboard_prepare' && Buffer.byteLength(serialized) > 1024 * 1024) throw new UiMessageError(uiMessage('The score clipboard fragment exceeds the 1 MiB request limit.'));
+            if (request.method === 'clipboard_prepare' && Buffer.byteLength(serialized) > MAX_SCORE_WINDOW_MESSAGE_BYTES) throw new UiMessageError(uiMessage('The score clipboard fragment exceeds the 1 MiB request limit.'));
             if (client.readyState === 1) client.send(serialized);
             if (request.method === 'state' && socket === client && client.readyState === 1) { admitted = true; clearTimeout(deadline); resolveReady(); }
           } catch (error) {

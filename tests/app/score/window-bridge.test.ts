@@ -18,7 +18,7 @@ import { parseMidi, writeMidi } from 'midi-file';
 import { createScoreWindowState } from '../../../src/app/score/window-state.js';
 import { startScoreWindowBridge } from '../../../src/app/score/window-bridge.js';
 import { importScoreFile } from '../../../src/score/files.js';
-import { exportScoreOwnerXml, importPortableScore, scoreOwnerView } from '../../../src/score/project.js';
+import { exportScoreOwnerXml, importPortableScore, projectFromLeaf, scoreOwnerView } from '../../../src/score/project.js';
 import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
 import { parseMidiPerformance } from '../../../src/score/midi-performance.js';
 import { writeStandardMidi } from '../../../src/attachments/midi-writer.js';
@@ -497,6 +497,21 @@ test('notation download selects the same layout and pitch view without packaging
   }
   assert.equal((await post('view', selected(current), 'https://foreign.example')).status, 403);
   assert.deepEqual(h.state.snapshot(), current);
+});
+
+test('an orchestral excerpt accepts the complete set of project part addresses', async t => {
+  const h = await scoreWindowFixture(t);
+  const score = createScoreDocument({ title: 'Tutti', meter: { beats: 4, beatType: 4 }, measures: 2,
+    parts: Array.from({ length: 80 }, (_, i) => ({ id: 'winds-' + i, name: 'Wind ' + i, presetId: 'flute' })) });
+  const current = await h.state.importFile('Orchestra.musicxml', Buffer.from(exportScoreOwnerXml(projectFromLeaf(score))));
+  const partIds = inspectScoreDocument(current.workspace.document).parts.map(part => part.id);
+  const url = new URL(h.bridge.url); url.pathname = '/export/view';
+  const response = await fetch(url, { method: 'POST', headers: { Origin: url.origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...selected(current), layoutId: 'full-score', excerpt: { first: 0, last: 0, partIds } }) });
+  assert.equal(response.status, 200);
+  const printed = inspectScoreDocument(importScoreDocument(await response.text()));
+  assert.deepEqual(printed.parts.map(part => part.id), partIds);
+  assert.ok(printed.parts.every(part => part.measures.length === 1));
 });
 
 test('disconnecting a notation download cancels its wait behind an admitted edit', async t => {
