@@ -16,7 +16,8 @@ type NativeMark = Extract<PointAnnotation, { kind: ScoreNotationDiffAnnotationKi
 type Lyric = Pick<Extract<NativeMark, { kind: 'lyric' }>, 'verse' | 'name' | 'contentKind' | 'runs' | 'syllabics' | 'elisions' | 'extend'>;
 
 export type ScoreNotationDiffContent =
-  | { kind: 'words' | 'rehearsal'; text: string }
+  | { kind: 'words'; text: string }
+  | { kind: 'rehearsal'; text: string; relativeX?: number; relativeY?: number }
   | ({ kind: 'dynamics' } & Pick<Extract<NativeMark, { kind: 'dynamics' }>, 'marks'>)
   | ({ kind: 'lyric' } & Lyric)
   | { kind: 'tempo'; beat: WrittenDuration; perMinute: string };
@@ -90,8 +91,10 @@ export interface ScoreNotationVersionDiff {
 
 function content(mark: NativeMark): ScoreNotationDiffContent | undefined {
   switch (mark.kind) {
-    case 'words':
-    case 'rehearsal': return hasAnnotationContent(mark) ? { kind: mark.kind, text: mark.text } : undefined;
+    case 'words': return hasAnnotationContent(mark) ? { kind: mark.kind, text: mark.text } : undefined;
+    case 'rehearsal': return { kind: mark.kind, text: mark.text,
+      ...(mark.relativeX !== undefined && { relativeX: mark.relativeX }),
+      ...(mark.relativeY !== undefined && { relativeY: mark.relativeY }) };
     case 'dynamics': return { kind: mark.kind, marks: mark.marks };
     case 'tempo': return mark.value ? { kind: mark.kind, ...mark.value } : undefined;
     case 'lyric': {

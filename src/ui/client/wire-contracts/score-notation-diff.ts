@@ -29,9 +29,11 @@ function isNativeAddress(value: Record<string, unknown>): value is Record<string
 function isContent(value: unknown) {
   if (!isWireRecord(value)) return false;
   switch (value.kind) {
-    case "words":
+    case "words": return hasOnlyWireKeys(value, ["kind", "text"]) && text(value.text);
     case "rehearsal":
-      return hasOnlyWireKeys(value, ["kind", "text"]) && text(value.text);
+      return hasOnlyWireKeys(value, ["kind", "text", "relativeX", "relativeY"]) && text(value.text) &&
+        (value.relativeX === undefined || isFiniteNumber(value.relativeX)) &&
+        (value.relativeY === undefined || isFiniteNumber(value.relativeY));
     case "dynamics":
       return hasOnlyWireKeys(value, ["kind", "marks"]) && Array.isArray(value.marks) && value.marks.every(mark =>
         isWireRecord(mark) && (hasOnlyWireKeys(mark, ["symbol"]) && includes(DYNAMIC_SYMBOLS, mark.symbol) ||

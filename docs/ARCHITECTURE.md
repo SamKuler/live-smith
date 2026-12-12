@@ -87,6 +87,7 @@ make-time 无等值幸存提供者且影响全谱时间线或幸存演奏控制�
 检查结果，并保留方向容器和具体端点的归属。接纳时补齐持久 ID，定义与 IDREF 分别计数；
 有歧义的标注保持可检查，变更需要唯一目标。读取索引可在浏览器运行，UUID 分配与
 DOM 变更由宿主的 `annotation-xml.ts`、`annotations.ts` 和 `annotation-spans.ts` 执行。
+同一 `direction-type` 的排练记号按文本段索引，首段的 `relative-x` 和 `relative-y` 定位整组。版本比较记录这两个排版属性，拍位仍由方向容器决定。
 
 标注编辑与音符编辑共用 `SCORE_EDITS_SCHEMA`、修订检查和原子事务。歌词按实际文本段
 编辑，叶对象与整个 direction 分别拥有修改和删除命令；未修改的格式、注释及扩展保留。

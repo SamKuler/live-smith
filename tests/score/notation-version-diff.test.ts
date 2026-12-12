@@ -209,3 +209,21 @@ test('member and rest split arrays use score order and track selections independ
   assert.deepEqual(members.map(row => [row.before.value.part.partId, row.before.value.included, row.after.value.included]),
     [['P1', true, null], ['P2', true, null]]);
 });
+
+test('moving a printed rehearsal mark preserves the musical anchor in both versions', async () => {
+  const before = importScoreDocument(`<score-partwise><part-list><score-part id="K"><part-name>Piano</part-name></score-part></part-list>
+    <part id="K"><measure number="1"><attributes><divisions>1</divisions></attributes>
+    <direction><direction-type><rehearsal id="mark" relative-x="5">A</rehearsal></direction-type></direction>
+    <note id="key"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration></note></measure></part></score-partwise>`);
+  const editor = await createScoreOwnerEditor(before);
+  const {document: after} = await editor.apply([{type: 'update-annotation', annotationId: 'mark',
+    change: {kind: 'rehearsal', relativeX: null, relativeY: -12.5}}], 0);
+  const change = await compareScoreNotationVersions(before, after);
+  assert.equal(change.total, 1);
+  const [row] = change.rows;
+  assert.ok(row?.category === 'annotation' && row.kind === 'modified');
+  assert.deepEqual(row.before.content, { kind: 'rehearsal', text: 'A', relativeX: 5 });
+  assert.deepEqual(row.after.content, { kind: 'rehearsal', text: 'A', relativeY: -12.5 });
+  assert.deepEqual(readNativeScoreDiffAnnotation(before, row.before.target), readNativeScoreDiffAnnotation(after, row.after.target));
+  assert.equal((await compareScoreVersions(before, after)).total, 0);
+});

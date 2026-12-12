@@ -81,7 +81,8 @@ export type AnnotationOwner = {
   kind: 'note';
   noteId: string;
 };
-type TextMark = { kind: 'words' } | { kind: 'rehearsal' };
+export const REHEARSAL_OFFSETS = [['relativeX','relative-x'], ['relativeY','relative-y']] as const;
+type TextMark = { kind: 'words' } | { kind: 'rehearsal'; relativeX?: number; relativeY?: number };
 export type PointAnnotation = AnnotationBase & (
   | { kind: 'note-mark'; noteId: string; mark: NoteMark | null }
   | { kind: 'grace'; noteId: string | null; graceNoteId: string; pitch: WrittenPitch | null; style: 'acciaccatura' | 'appoggiatura' }
@@ -221,8 +222,14 @@ export type AnnotationInsert = SymbolInsert | TextMark & {
   placement: Placement;
   niente: boolean;
 };
-export type AnnotationChange = SymbolChange | TextMark & {
+export type AnnotationChange = SymbolChange | {
+  kind: 'words';
   text: string;
+} | {
+  kind: 'rehearsal';
+  text?: string;
+  relativeX?: number | null;
+  relativeY?: number | null;
 } | {
   kind: 'dynamics';
   marks: DynamicMark[];

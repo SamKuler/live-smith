@@ -1,3 +1,4 @@
+import { Decimal } from 'decimal.js';
 import { formatUiMessage, uiMessage, type UiMessage } from '../../../i18n/ui-message.js';
 import type { indexMusicXml } from '../../../score/index.js';
 import type { ScoreDeclarationPosition } from '../../../score/declaration-types.js';
@@ -6,6 +7,10 @@ import type { HarmonyKind } from '../../../score/annotation-types.js';
 import { displayedScorePitch } from './octave-context.js';
 import { noteViewPosition } from './rhythm-context.js';
 import type { NoteValue, ScoreDocumentView, ScoreIndex, ScoreNote, ScorePart, WrittenPitch } from '../../../score/types.js';
+
+export function staffSpacesFromTenths(tenths: number): string {
+  return new Decimal(tenths).div(10).toFixed();
+}
 
 function unnamedScoreLabel(kind: 'part' | 'instrument', index: number): string {
   const source = kind === 'part' ? 'Part {number}' : 'Instrument {number}';

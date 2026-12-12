@@ -5,7 +5,7 @@ import type { ScoreLayoutDiffMeasure, ScoreLayoutDiffPart, ScoreLayoutDiffPositi
   ScoreNotationDiffAnnotationField, ScoreNotationDiffAttachment, ScoreNotationDiffContent, ScoreNotationDiffNativeAddress,
   ScoreNotationDiffRow } from "../../score/notation-version-diff.js";
 import type { ProjectTempoEvent } from "../../score/types.js";
-import { formatScoreMessage, noteValueLabel } from "./score/labels.js";
+import { formatScoreMessage, noteValueLabel, staffSpacesFromTenths } from "./score/labels.js";
 import type { ScorePreviewHeading } from "./score/preview.js";
 
 const annotationLabels = { words: "Text marking", rehearsal: "Rehearsal mark", dynamics: "Dynamics", lyric: "Lyrics", tempo: "Notated tempo" };
@@ -60,8 +60,11 @@ export function notationDiffLabels(t: Translate) {
   }
   function content(value: ScoreNotationDiffContent): string {
     switch (value.kind) {
-      case "words":
-      case "rehearsal": return value.text;
+      case "words": return value.text;
+      case "rehearsal": return [value.text,
+        ...(value.relativeX === undefined ? [] : [t("Right (staff spaces)") + " " + staffSpacesFromTenths(value.relativeX)]),
+        ...(value.relativeY === undefined ? [] : [t("Up (staff spaces)") + " " + staffSpacesFromTenths(value.relativeY)]),
+      ].join(" · ");
       case "dynamics": return value.marks.map(mark => "symbol" in mark ? mark.symbol : mark.text).join(" · ");
       case "tempo": return `${t(noteValueLabel(value.beat.value))}${".".repeat(value.beat.dots)} = ${value.perMinute}`;
       case "lyric": {

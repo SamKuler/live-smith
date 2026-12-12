@@ -16,6 +16,7 @@ import type { ScorePosition, WrittenDuration } from './types.js';
 import { readNavigation, writeProjectedNavigation } from './symbol-read.js';
 import { sectionNoteBeats,writtenNoteBeat } from './section-note-beats.js';
 import { writeProjectSections } from './project-sections.js';
+import { sectionMarkId } from './section-mark.js';
 import { occurrenceVisits, visitSourceWindow } from './occurrence-playback.js';
 import Fraction from 'fraction.js';
 import { writtenPlaybackClock, writtenWindow, windowCanonicalId } from './project-written-window.js';
@@ -540,7 +541,8 @@ export function projectNotation(owner: ScoreProjectV3, requested?: ScorePitchVie
     const origin = nodes.get(id);
     return origin && inputs.get(origin.sourceId)!.nativeIndex().index.notes.get(origin.localId);
   }};
-  const generatedSymbolIds: string[] = [], symbolOrdinals = new Map<string, number>();
+  const generatedSymbolIds = owner.sections?.map(section => sectionMarkId(section.id)) ?? [];
+  const symbolOrdinals = new Map<string, number>();
   const nativeSymbolIds = new Map<string, ReadonlySet<string | null>>();
   const elements = [root, ...Array.from(root.getElementsByTagName('*'))];
   const symbolAddresses = new Set(xmlAddressOwners(elements).keys());

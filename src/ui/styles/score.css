@@ -174,7 +174,7 @@
   border: 1px solid var(--color-border); border-radius: var(--radius-control);
 }
 .score-excerpt-form h3, .score-excerpt-form p { margin: 0; }
-.score-excerpt-form .score-form-actions { display: flex; justify-content: flex-end; gap: var(--spacing-2); }
+:is(.score-excerpt-form, .score-annotation-properties) .score-form-actions { display: flex; justify-content: flex-end; gap: var(--spacing-2); }
 
 .score-document-bar > .score-export { flex: 0 0 auto; }
 .score-properties-dock {
@@ -530,6 +530,7 @@
 .score-rhythm-scale > .score-property-group { grid-column: 1 / -1; }
 .score-annotation-properties > .score-property-group { max-width: 100%; }
 .score-annotation-properties input.score-annotation-text { width: min(26em, 100%); }
+.score-annotation-properties input[name^='annotation-relative-'] { width: 9em; }
 .score-annotation-properties select { width: auto; max-width: min(26em, 100%); }
 .score-annotation-properties label { min-width: 0; max-width: 100%; }
 .score-annotation-properties input[type='checkbox'] { width: auto; }

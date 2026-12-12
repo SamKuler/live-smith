@@ -12,7 +12,7 @@ import { NOTE_VALUES } from './types.js';
 import { readHarmonyFrame } from './harmony-frame.js';
 import { harmonyAccidental, harmonyQualitySymbol, harmonyDisplay } from './harmony-display.js';
 import { harmonyDegreeAlteration } from './harmony-kinds.js';
-import { DYNAMIC_SYMBOLS, type DynamicMark, type AnnotationBase, type AnnotationDiagnostic, type AnnotationEndpoint, type DirectionPosition, type HarmonyChordView, type PitchClass, type Placement, type PointAnnotation, type ScoreAnnotation, type ScoreDirection, type SpanAnnotation, type Syllabic } from './annotation-types.js';
+import { DYNAMIC_SYMBOLS, REHEARSAL_OFFSETS, type DynamicMark, type AnnotationBase, type AnnotationDiagnostic, type AnnotationEndpoint, type DirectionPosition, type HarmonyChordView, type PitchClass, type Placement, type PointAnnotation, type ScoreAnnotation, type ScoreDirection, type SpanAnnotation, type Syllabic } from './annotation-types.js';
 export interface IndexedAnnotation {
   element: Element;
   view: ScoreAnnotation;
@@ -157,7 +157,7 @@ export function indexAnnotations(document: Document, measures: IndexedScoreMeasu
     const diagnostics: AnnotationDiagnostic[] = [];
     if (ambiguousIds.has(element.getAttribute('id')!))
       diagnostics.push(diagnostic('duplicate-id', 'This annotation ID belongs to more than one XML element.'));
-    if (element.hasAttribute('default-x'))
+    if (element.localName !== 'rehearsal' && element.hasAttribute('default-x'))
       diagnostics.push(diagnostic('fixed-position', 'This annotation has a fixed engraving position.'));
     return { id: element.getAttribute('id')!, position, at: measure.start.add(position.offset).toFraction(), placement: place, editableFields: [], diagnostics };
   }
@@ -168,8 +168,17 @@ export function indexAnnotations(document: Document, measures: IndexedScoreMeasu
     const navigation = direction && readNavigation(element,direction);
     const span = spanKind(element);
     if (navigation) view = { ...common, kind:'navigation', directionId:direction!.getAttribute('id')!, ...navigation, editableFields:['position','placement','symbol','target'] };
-    else if (name === 'words' || name === 'rehearsal')
+    else if (name === 'words' || name === 'rehearsal') {
       view = { ...common, kind: name, directionId: direction!.getAttribute('id')!, text: annotationText(element), editableFields: ['text'] };
+      // A direction-type prints its formatted rehearsal runs together at the first run's position.
+      if (view.kind === 'rehearsal' && child(element.parentNode!, 'rehearsal') === element) {
+        for (const [field, attribute] of REHEARSAL_OFFSETS) {
+          view.editableFields.push(field);
+          const value = element.getAttribute(attribute)?.trim();
+          if (value && Number.isFinite(Number(value))) view[field] = Number(value);
+        }
+      }
+    }
     else if (name === 'dynamics')
       view = { ...common, kind: 'dynamics', owner: direction ? { kind: 'direction', directionId: direction.getAttribute('id')! } : { kind: 'note', noteId: note!.view.id }, marks: childElements(element).flatMap<DynamicMark>(mark => mark.namespaceURI !== element.namespaceURI ? [] : mark.localName === 'other-dynamics' ? [{ text: annotationText(mark) }] : DYNAMIC_SYMBOLS.includes(mark.localName as typeof DYNAMIC_SYMBOLS[number]) ? [{ symbol: mark.localName as typeof DYNAMIC_SYMBOLS[number] }] : []), editableFields: ['marks'] };
     else if (name === 'metronome') {

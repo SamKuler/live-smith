@@ -24,6 +24,8 @@ const beat = object({ value: { enum: [...NOTE_VALUES] }, dots: { type: 'integer'
 const rate: Schema = { type: 'string', pattern: '^(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)$' };
 const text = { type: 'string' } as const;
 const textDirection = { position, placement, text };
+const relative: Schema = { type: 'number', description: 'MusicXML tenths. Positive X moves right and positive Y moves up.' };
+const relativePatch: Schema = { type: ['number', 'null'], description: 'MusicXML tenths on the first rehearsal run. Positive X moves right and positive Y moves up. Use null to clear this axis.' };
 const strokes: Schema = { type: 'integer', minimum: 0, maximum: 8 };
 const mark: Schema = { oneOf: [
   object({type:{const:'fermata'},shape:{enum:[...FERMATA_SHAPES]}}),
@@ -65,12 +67,12 @@ const harmonyFields = {
 } satisfies Record<string, Schema>;
 const insertFields: Record<string, Record<string, Schema>> = {
   ...symbolFields,
-  words: textDirection, rehearsal: textDirection, dynamics: { position, placement, marks }, tempo: { position, placement, beat, perMinute: rate },
+  words: textDirection, dynamics: { position, placement, marks }, tempo: { position, placement, beat, perMinute: rate },
   slur: { startNoteId: id, endNoteId: id, placement: nullablePlacement }, wedge: { start: position, end: position, shape: { enum: ['crescendo', 'diminuendo'] }, placement, niente: { type: 'boolean' } },
 };
 const patches: Record<string, Record<string, Schema>> = {
   ...symbolFields,
-  words: { text }, rehearsal: { text }, dynamics: { marks }, tempo: { beat, perMinute: rate },
+  words: { text }, rehearsal: { text, relativeX: relativePatch, relativeY: relativePatch }, dynamics: { marks }, tempo: { beat, perMinute: rate },
   slur: { startNoteId: id, endNoteId: id, placement: nullablePlacement }, wedge: { start: position, end: position, shape: { enum: ['crescendo', 'diminuendo'] }, placement, niente: { type: 'boolean' } },
   lyric: { verse: id, runs: { type: 'array', minItems: 1, items: object({ index: integer, text: { type: 'string' } }) }, syllabics: { type: 'array', minItems: 1, items: object({ syllableIndex: integer, value: { enum: ['single', 'begin', 'middle', 'end', null] } }) }, extend: { enum: ['untyped', 'start', 'continue', 'stop', null] } },
 };
@@ -89,6 +91,7 @@ const harmonyChangeSchema: Schema = {
 export const ANNOTATION_EDIT_SCHEMAS: Schema[] = [
   object({ type: { const: 'insert-annotation' }, annotation: { oneOf: [
     ...Object.entries(insertFields).map(([kind, fields]) => object({ kind: { const: kind }, ...fields })),
+    object({ kind: { const: 'rehearsal' }, ...textDirection, relativeX: relative, relativeY: relative }, ['kind', ...Object.keys(textDirection)]),
     ...harmonyInsertSchemas,
     object({ ...insertHarmony, symbol, ...frameFields, ...inversionFields }, [...Object.keys(insertHarmony), 'symbol']),
   ] } }),

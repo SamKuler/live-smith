@@ -3,8 +3,9 @@ import { harmonyFrameProperties } from './harmony-frame-properties.js';
 import { noteViewPosition } from '../../../score/position-label.js';
 import { scoreMeasureChoices } from './property-fields.js';
 import type { ScoreSection } from '../../../score/section-mark.js';
-import { scoreBarChoiceLabels, scorePositionLabel, scorePartLabel, harmonyKindLabel, noteValueLabel, notePitchLabel, writtenPitchLabel } from './labels.js';
+import { staffSpacesFromTenths, scoreBarChoiceLabels, scorePositionLabel, scorePartLabel, harmonyKindLabel, noteValueLabel, notePitchLabel, writtenPitchLabel } from './labels.js';
 import Fraction from 'fraction.js';
+import { Decimal } from 'decimal.js';
 import { DYNAMIC_SYMBOLS, HARMONY_KINDS, NUMERAL_MODES, type HarmonyNumeral, type HarmonyChordView, type AnnotationEndpoint, type DirectionPosition, type DynamicMark, type HarmonyDegree, type Placement, type ScoreAnnotation, type ScoreDirection, type Syllabic } from '../../../score/annotation-types.js';
 import { NOTE_VALUES, SCORE_ARTICULATIONS, type ScoreEdit, type ScoreOwnerEdit, type ScoreNote, type ScorePosition, type WrittenDuration, type WrittenPitch } from '../../../score/types.js';
 import { isImeKeyboardEvent } from '../ime-keyboard.js';
@@ -91,7 +92,8 @@ export function createAnnotationProperties(options: {
   const nativeHarmony = kind === 'harmony' && target
     ? options.index.annotations.annotations.find(entry => entry.view.kind === 'harmony' && entry.view.id === target.id)?.element
     : undefined;
-  const fields = target && 'editableFields' in target ? new Set(target.editableFields) : undefined;
+  const annotation = options.section ? undefined : target;
+  const fields = annotation && 'editableFields' in annotation ? new Set(annotation.editableFields) : undefined;
   const duplicate = target?.diagnostics.some(value => value.code === 'duplicate-id') ?? false;
   let read: () => ScoreOwnerEdit[] = () => [], picking: 'start' | 'end' | undefined, endpointPreview = !target, generation = 0;
   let pickNote: (note: ScoreNote) => boolean = () => false;
@@ -157,7 +159,35 @@ export function createAnnotationProperties(options: {
     };
   } else if (kind === 'words' || kind === 'rehearsal') {
     const text = input('text', target && 'text' in target ? target.text : options.preset?.kind === kind ? options.preset.text : '', 'Text'); text.className = 'score-annotation-text'; permit(text, 'text');
-    read = () => target ? patch({ kind, text: text.value }) : [{ type: 'insert-annotation', annotation: { kind, position: position!.value(), placement: placement!.value as Placement, text: text.value } }];
+    if (kind === 'words') {
+      read = () => target ? patch({ kind, text: text.value }) : [{ type: 'insert-annotation', annotation: { kind, position: position!.value(), placement: placement!.value as Placement, text: text.value } }];
+    } else {
+      const mark = target && 'kind' in target && target.kind === 'rehearsal' ? target : undefined;
+      const initialText = text.value;
+      const offsets = document.createElement('div'); offsets.className = 'score-property-group';
+      function offset(key: 'relativeX' | 'relativeY', name: string, title: string) {
+        if (fields && !fields.has(key)) return;
+        const original = mark?.[key] ?? null;
+        const node = input(name, original === null ? '' : staffSpacesFromTenths(original), title, 'number', offsets);
+        const initial = node.value;
+        node.step = 'any';
+        // Infinity serializes as null, which removes the native offset.
+        node.max = String(Number.MAX_VALUE / 10); node.min = '-' + node.max;
+        const translate = () => { node.placeholder = t('Automatic'); };
+        translate(); translations.push(translate);
+        return () => node.value === initial ? original : node.value ? new Decimal(node.valueAsNumber).mul(10).toNumber() : null;
+      }
+      const x = offset('relativeX', 'relative-x', 'Right (staff spaces)');
+      const y = offset('relativeY', 'relative-y', 'Up (staff spaces)');
+      if (x || y) group.append(offsets);
+      read = () => {
+        const relativeX = x?.(), relativeY = y?.();
+        if (mark) return patch({ kind, ...(text.value !== initialText && { text: text.value }),
+          ...(relativeX !== undefined && { relativeX }), ...(relativeY !== undefined && { relativeY }) });
+        return [{ type: 'insert-annotation', annotation: { kind, position: position!.value(), placement: placement!.value as Placement,
+          text: text.value, ...(relativeX != null && { relativeX }), ...(relativeY != null && { relativeY }) } }];
+      };
+    }
   } else if (kind === 'dynamics') {
     const body = document.createElement('div'); body.className = 'score-property-group'; group.append(body);
     const rows: { node: HTMLElement; symbol: HTMLSelectElement; text: HTMLInputElement }[] = [];
@@ -482,17 +512,19 @@ export function createAnnotationProperties(options: {
   const directionId = target && 'kind' in target ? 'directionId' in target ? target.directionId : target.kind === 'dynamics' && target.owner.kind === 'direction' ? target.owner.directionId : undefined : undefined;
   if (directionId && !options.section) button('Entire marking group…', () => options.onTarget(directionId), detail('Marking group'));
   if (target?.diagnostics.length) { const diagnostics = document.createElement('div'); diagnostics.className = 'score-annotation-diagnostics'; for (const diagnostic of target.diagnostics) { const line = document.createElement('p'); line.dataset.label = diagnostic.message.source; line.textContent = t(diagnostic.message.source); diagnostics.append(line); } element.append(diagnostics); }
-  const actions = group;
-  const apply = button('Apply', options.onSubmit, actions), cancel = button('Cancel', options.onCancel, actions), reload = button('Reload annotation fields', options.onReload, actions); reload.hidden = true; apply.dataset.scoreAction = 'apply-annotation'; cancel.dataset.scoreAction = 'cancel-annotation';
-  if (options.onHideWord) button('Hide in this layout', options.onHideWord, actions).dataset.scoreAction = 'hide-layout-word';
-  const stale = document.createElement('output'); stale.dataset.label = 'The score changed. Reload these fields before applying.'; stale.textContent = t(stale.dataset.label); stale.hidden = true; actions.prepend(stale);
+  const actions = document.createElement('div'); actions.className = 'score-form-actions'; group.append(actions);
+  const apply = button('Apply', options.onSubmit, actions), cancel = button('Cancel', options.onCancel, actions);
+  apply.dataset.scoreAction = 'apply-annotation'; cancel.dataset.scoreAction = 'cancel-annotation';
+  const reload = button('Reload annotation fields', options.onReload); reload.hidden = true;
+  if (options.onHideWord) button('Hide in this layout', options.onHideWord).dataset.scoreAction = 'hide-layout-word';
+  const stale = document.createElement('output'); stale.dataset.label = 'The score changed. Reload these fields before applying.'; stale.textContent = t(stale.dataset.label); stale.hidden = true; group.prepend(stale);
   let blocked = false, invalidated = false;
   function refreshDisabled() {
-    const disabled = blocked || invalidated || duplicate || Boolean(target && 'generated' in target && target.generated);
+    const disabled = blocked || invalidated || duplicate || Boolean(annotation && 'generated' in annotation && annotation.generated);
     if (frameFields) frameFields.disabled = disabled;
     for (const control of controls) control.disabled = disabled || locked.has(control);
     cancel.disabled = false; reload.disabled = blocked;
-    apply.disabled ||= target && 'editableFields' in target && !target.editableFields.length && target.kind !== 'endpoint' ? true : false;
+    apply.disabled ||= fields?.size === 0 && kind !== 'endpoint';
     if (!apply.disabled) { try { apply.disabled = changedEdits(read()).length === 0; } catch { /* Invalid field drafts remain available for explicit validation. */ } }
   }
   element.addEventListener('keydown', event => {
@@ -524,7 +556,8 @@ export function createAnnotationProperties(options: {
       if (edit.type !== 'update-annotation' || !('kind' in target)) return [edit];
       if (target.kind === 'harmony') return [edit];
       let original: Record<string, unknown> = {};
-      if (target.kind === 'words' || target.kind === 'rehearsal') original = { text: target.text };
+      if (target.kind === 'words') original = { text: target.text };
+      else if (target.kind === 'rehearsal') original = { text: target.text, relativeX: target.relativeX ?? null, relativeY: target.relativeY ?? null };
       else if (target.kind === 'dynamics') original = { marks: target.marks };
       else if (target.kind === 'tempo') original = { ...target.value };
       else if (target.kind === 'lyric') original = { verse: target.verse, runs: target.runs.map(run => ({ index: run.index, text: run.text })), syllabics: target.syllabics, extend: target.extend };

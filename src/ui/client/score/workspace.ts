@@ -1136,7 +1136,7 @@ export function createScoreWorkspace(options: {
     const annotation = selectedTarget();
     const found = selectedAnnotations();
     deleteLabel.dataset.label = found.length ? 'Delete selected symbols' : annotation ? isDeclaration(annotation) || isProjectTiming(annotation) ? 'Delete symbol' : !('kind' in annotation) ? 'Delete marking group' : annotation.kind === 'endpoint' ? 'Delete endpoint' : 'Delete annotation' : 'Delete note'; deleteLabel.textContent = t(deleteLabel.dataset.label);
-    const canDeleteSymbol = annotation && (isProjectTiming(annotation) || (isDeclaration(annotation)
+    const canDeleteSymbol = annotation && (isProjectTiming(annotation) || projectSection(annotation.id) || (isDeclaration(annotation)
       ? !annotation.generated && annotation.value !== null && !isStaffSpecificTimeSignature(annotation)
       : !('generated' in annotation && annotation.generated) && !annotation.diagnostics.some(value => value.code === 'duplicate-id')));
     const filtered = !layoutAllowsStructure(activeNamedLayout());
