@@ -1251,6 +1251,38 @@ test('model and MCP tools author and edit a named staff and voice selection', as
   assert.deepEqual(JSON.parse((await h.inspect(revised, 'layouts')).content).layouts[0].layout, layout);
 });
 
+test('model staff distribution updates a linked part from the full score and keeps each head’s instrument', async t => {
+  const h = await setup(t);
+  const original = (await h.save({ label: 'Woodwinds', xml: routedPitchedXml })).artifacts![0]!.id;
+  const layout = { id: 'upper', name: 'Upper', partIds: ['P'], partSelections: [{ partId: 'P', staves: [{ staff: 1, voices: ['1'] }] }] };
+  const saved = await h.save({ revisionOf: original, expectedRevision: 0, edits: [{ type: 'set-layout', layout }] });
+  assert.equal(saved.failed, undefined, saved.content);
+  const ref = saved.artifacts![0]!.id;
+  const read = async (id: string, layoutId?: string) => {
+    const result = await h.inspect(id, 'notes', { layoutId });
+    assert.equal(result.failed, undefined, result.content);
+    const page = JSON.parse(result.content) as { documentRevision: number; notes: ScoreNote[] };
+    return { revision: page.documentRevision, heads: page.notes.filter(n => n.at === '0' && n.kind === 'pitched') };
+  };
+  const before = await read(ref, layout.id);
+  const split = { type: 'split-staves', noteIds: [before.heads.find(n => n.chord)!.id], upperStaff: 1, lowerStaff: 2, splitPitch: 64, lowerVoice: '3' };
+  const request = { revisionOf: ref, expectedRevision: before.revision, edits: [split] };
+  assert.equal((await h.save({ ...request, layoutId: layout.id })).failed, true);
+  const result = await h.save(request);
+  assert.equal(result.failed, undefined, result.content);
+  const divided = result.artifacts![0]!.id;
+  assert.deepEqual((await read(divided, layout.id)).heads.map(n => n.id), ['fl-chord']);
+  const { heads, revision } = await read(divided);
+  assert.deepEqual(heads.map(n => [n.id, n.instrumentId, n.staff, n.voice]).sort(), [
+    ['cl-one', 'Cl', 2, '3'], ['fl-chord', 'Fl', 1, '1'], ['other-voice', 'Fl', 1, '2'],
+  ]);
+  const merged = await h.save({ revisionOf: divided, expectedRevision: revision,
+    edits: [{ type: 'merge-staves', noteIds: before.heads.map(n => n.id), staff: 1 }] });
+  assert.equal(merged.failed, undefined, merged.content);
+  assert.deepEqual((await read(merged.artifacts![0]!.id, layout.id)).heads, before.heads);
+  assert.deepEqual(await read(ref, layout.id), before);
+});
+
 test('a named passage save enforces its layout for model and MCP callers', async t => {
   const h = await setup(t);
   const first = await h.save({ label: 'Cross-staff', xml: linkedStaffScore().xml });

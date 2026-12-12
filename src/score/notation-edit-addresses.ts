@@ -31,7 +31,8 @@ export function mapNotationEdit(edit:ScoreEdit,local:(id:string)=>string,positio
     case 'move-declaration': return { ...edit, declarationId:local(edit.declarationId), position:declaration(edit.position) };
     case 'set-beaming': return { ...edit, noteIds: edit.noteIds.map(id => local(id)), change: 'beforeNoteId' in edit.change
       ? { ...edit.change, beforeNoteId: local(edit.change.beforeNoteId) } : edit.change };
-    case 'split-voices': case 'merge-voices': case 'retrograde-events': case 'scale-rhythm': case 'set-duration': return { ...edit, noteIds: edit.noteIds.map(id => local(id)) };
+    case 'split-voices': case 'merge-voices': case 'split-staves': case 'merge-staves':
+    case 'retrograde-events': case 'scale-rhythm': case 'set-duration': return { ...edit, noteIds: edit.noteIds.map(id => local(id)) };
     case 'edit-tuplet': return { ...edit, tupletId:local(edit.tupletId) };
     case 'set-pitch': case 'set-tab': return instrument({ ...edit, noteId:local(edit.noteId) });
     case 'set-unpitched': return {...edit,noteId:local(edit.noteId),input:instrument(edit.input)};

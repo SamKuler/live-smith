@@ -148,6 +148,35 @@ test('voice distribution and instrument changes on a linked chord preserve the c
   assert.deepEqual([h.groups(), h.host.writes(), h.writes(), h.host.setters(), (await h.ledger())!.operations.length], [0, 0, 0, 0, 0]);
 });
 
+test('splitting and merging staves preserves linked Clip notes and their edit targets across undo', async t => {
+  const notes = [
+    { pitch: 48, startTime: 1, duration: 1, velocity: 76, releaseVelocity: 16 },
+    { pitch: 60, startTime: 1, duration: 1, velocity: 75.5, releaseVelocity: 21, probability: 0.8, selected: true },
+    { pitch: 67, startTime: 1, duration: 1, velocity: 94, releaseVelocity: 46 },
+  ];
+  const h = await linkedPassage(t, notes);
+  const [low, middle, high] = h.before;
+  const initial = performanceNotes(await h.midi());
+  assert.deepEqual(h.before.map(n => n.staff), [2, 1, 1]);
+  await h.edit({ type: 'split-staves', noteIds: [low!.id, high!.id], upperStaff: 1, lowerStaff: 2, splitPitch: 67 });
+  const split = await h.read();
+  assert.deepEqual(split.map(n => [n.id, n.staff]), [[low!.id, 2], [middle!.id, 2], [high!.id, 1]]);
+  assert.deepEqual(performanceNotes(await h.midi()), initial);
+  await h.edit({ type: 'merge-staves', noteIds: split.map(n => n.id), staff: 1 });
+  assert.deepEqual((await h.read()).map(n => n.staff), [1, 1, 1]);
+  await h.undo();
+  assert.deepEqual(await h.read(), split);
+  assert.deepEqual([h.groups(), h.host.writes(), h.writes(), h.host.setters(), (await h.ledger())!.operations.length], [0, 0, 0, 0, 0]);
+
+  await h.edit({ type: 'set-note-velocity', noteId: middle!.id, velocity: 89 });
+  assert.deepEqual(h.host.clipData.notes, [notes[0], { ...notes[1], velocity: 89 }, notes[2]]);
+  await h.undo();
+  await h.undo();
+  assert.deepEqual(await h.read(), h.before);
+  assert.deepEqual(h.host.clipData.notes, notes);
+  assert.deepEqual([h.groups(), h.host.writes(), h.writes()], [2, 2, 0]);
+});
+
 test('MIDI controls and their history keep a linked project local until its Clip notes change', async t => {
   const h = await fixture(t);
   const bytes = midiBytes({ tracks: [[...event(0, 0xb0, 11, 64), ...noteTrack()]] });

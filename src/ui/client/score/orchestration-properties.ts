@@ -1,6 +1,9 @@
 import type { indexMusicXml } from '../../../score/index.js';
 import { INSTRUMENT_CHANGE_PRESETS, instrumentChangeAt } from '../../../score/instrument-change-read.js';
-import type { ScoreInstrumentChange, ScoreVoiceDistribution } from '../../../score/types.js';
+import { staffDistributionChanges, type staffDistributionSelection } from '../../../score/staff-distribution-selection.js';
+import type { ScoreInstrumentChange, ScoreStaffDistribution, ScoreVoiceDistribution } from '../../../score/types.js';
+import type { voiceDistributionSelection } from '../../../score/voice-distribution-selection.js';
+import { midiNoteName } from '../midi-piano-roll.js';
 import { createScoreIconButton, removeScoreRowIcon } from './icon-button.js';
 import { scorePartLabel, scorePositionLabel } from './labels.js';
 import { createScorePropertyFields } from './property-fields.js';
@@ -76,7 +79,8 @@ export function createInstrumentChangeProperties(index: ReturnType<typeof indexM
   return { element, refresh, focus: () => picker.focus() };
 }
 
-export function createVoiceDistributionProperties(type: ScoreVoiceDistribution['type'], noteIds: string[], width: number,
+export function createVoiceDistributionProperties(type: ScoreVoiceDistribution['type'], noteIds: string[],
+  { groups, width }: ReturnType<typeof voiceDistributionSelection>,
   t: Translate, submit: (command: ScoreVoiceDistribution) => void, cancel: () => void) {
   const split = type === 'split-voices';
   const form = propertyForm(type, split ? 'Split into voices' : 'Merge voices', cancel, t);
@@ -95,12 +99,20 @@ export function createVoiceDistributionProperties(type: ScoreVoiceDistribution['
   row.append(actions, form.status);
   let busy = false;
   const values = () => targets.map(({ input }) => input.value.trim());
+  function matchesRanks(voices: string[]) {
+    for (const group of groups.values()) {
+      if (group.some(({ view }, i) => view.chord || view.voice !== (automatic ? String(i + 1) : voices[i]))) return false;
+    }
+    return true;
+  }
   function refresh(locked = busy) {
     busy = locked;
     if (automatic) summary.textContent = t('{count} voices', { count: String(width) });
     for (const { input, caption, rank } of targets) input.previousElementSibling!.textContent = t(caption, { rank });
-    const voices = values();
-    form.refresh(busy, voices.every(Boolean), new Set(voices).size !== voices.length ? 'Choose a distinct voice label for each simultaneous pitch.' : '');
+    const voices = values(), valid = voices.every(Boolean);
+    const warning = new Set(voices).size !== voices.length ? 'Choose a distinct voice label for each simultaneous pitch.'
+      : split && valid && matchesRanks(voices) ? 'The selected notes already match this split.' : '';
+    form.refresh(busy, valid, warning);
   }
   element.addEventListener('input', () => refresh());
   element.addEventListener('submit', event => {
@@ -113,5 +125,72 @@ export function createVoiceDistributionProperties(type: ScoreVoiceDistribution['
     const input = targets[0]?.input;
     (input ?? apply).focus();
     input?.select();
+  } };
+}
+
+export function createStaffDistributionProperties(type: ScoreStaffDistribution['type'], noteIds: string[],
+  { notes, staffCount, selectedStaves }: ReturnType<typeof staffDistributionSelection>,
+  t: Translate, submit: (command: ScoreStaffDistribution) => void, cancel: () => void) {
+  const split = type === 'split-staves';
+  const form = propertyForm(type, split ? 'Split across two staves' : 'Merge onto one staff', cancel, t);
+  const { element, row, fields, actions, apply } = form;
+  function numberField(name: string, value: number, caption: string, max: number, group: HTMLElement) {
+    const input = fields.input(name, String(value), caption, 'number', group);
+    input.min = '1'; input.max = String(max); input.required = true;
+    return input;
+  }
+  function target(prefix: string, value: number, staffLabel: string, voiceLabel: string) {
+    const group = document.createElement('div'); group.className = 'score-property-group'; row.append(group);
+    const staff = numberField(prefix + 'staff', value, staffLabel, staffCount, group);
+    const voice = fields.input(prefix + 'voice', '1', voiceLabel, 'text', group);
+    voice.required = true;
+    return { staff, voice };
+  }
+  function splitFields() {
+    const pitch = numberField('pitch', 60, 'Split pitch (MIDI)', 127, row);
+    const hint = document.createElement('output'); row.append(hint);
+    const first = Math.min(selectedStaves[0]!, staffCount - 1);
+    const last = Math.min(staffCount, Math.max(first + 1, selectedStaves.at(-1)!));
+    const upper = target('upper-', first, 'Upper staff', 'Upper voice');
+    const lower = target('lower-', last, 'Lower staff', 'Lower voice');
+    return { pitch, hint, upper, lower };
+  }
+  const pair = split ? splitFields() : undefined;
+  const primary = pair?.upper ?? target('', Math.min(selectedStaves[0]!, staffCount), 'Target staff', 'Target voice');
+  row.append(actions, form.status);
+  let busy = false;
+  function command(): ScoreStaffDistribution {
+    const staff = primary.staff.valueAsNumber, voice = primary.voice.value.trim();
+    return pair
+      ? { type: 'split-staves', noteIds, splitPitch: pair.pitch.valueAsNumber, upperStaff: staff, upperVoice: voice,
+        lowerStaff: pair.lower.staff.valueAsNumber, lowerVoice: pair.lower.voice.value.trim() }
+      : { type: 'merge-staves', noteIds, staff, voice };
+  }
+  function refresh(locked = busy) {
+    busy = locked;
+    if (pair) {
+      const { pitch, hint } = pair;
+      hint.textContent = pitch.validity.valid
+        ? t('Concert {pitch} and above go on the upper staff.', { pitch: midiNoteName(pitch.valueAsNumber, 4) })
+        : t('Enter a whole MIDI number from 1 to 127.');
+    }
+    const valid = !!primary.voice.value.trim() && (!pair || pair.pitch.validity.valid && !!pair.lower.voice.value.trim());
+    let warning = '';
+    if (!primary.staff.validity.valid || pair && !pair.lower.staff.validity.valid)
+      warning = 'Choose an existing staff in the passage.';
+    else if (pair && pair.upper.staff.valueAsNumber >= pair.lower.staff.valueAsNumber)
+      warning = 'Choose the upper staff above the lower staff.';
+    else if (pair && valid && !staffDistributionChanges(notes, command()))
+      warning = 'The selected notes already match this split.';
+    form.refresh(busy, valid, warning);
+  }
+  element.addEventListener('input', () => refresh());
+  element.addEventListener('submit', event => {
+    event.preventDefault();
+    if (!apply.disabled) submit(command());
+  });
+  return { element, refresh, focus() {
+    const input = pair?.pitch ?? primary.staff;
+    input.focus(); input.select();
   } };
 }

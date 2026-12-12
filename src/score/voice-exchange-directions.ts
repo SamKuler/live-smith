@@ -1,3 +1,4 @@
+import type { Element } from '@xmldom/xmldom';
 import Fraction from 'fraction.js';
 import type { IndexedDirection } from './annotation-index.js';
 import type { indexMusicXml, IndexedScoreNote } from './index.js';
@@ -12,7 +13,7 @@ type Index=ReturnType<typeof indexMusicXml>;
 const laneKey=(part:string,voice:string|null,staff:number|null)=>JSON.stringify([part,voice,staff]);
 
 /** Index the actual written owners once for a fixed document, including unvoiced context resets. */
-export function voiceDirectionContext(index:Index) {
+export function voiceDirectionContext(index:Index, padding?: (element: Element) => boolean) {
   const times=new Map([...index.notes.values()].map(note=>[note,new Fraction(note.view.at)]));
   const lanes=new Map<string,IndexedScoreNote[]>(), byVoice=new Map<string,IndexedScoreNote[]>();
   for(const note of index.notes.values()) {
@@ -60,6 +61,8 @@ export function voiceDirectionContext(index:Index) {
       while(cursor<changes.length && directionTimes.get(changes[cursor]!)!.compare(times.get(note)!)<=0) {
         const direction=changes[cursor++]!;for(const family of kinds.get(direction)!.keys())active.set(family,direction);
       }
+      // Rebuilt rest padding carries no sustained dynamics. Explicit point anchors still own their rests.
+      if (note.view.kind === 'rest' && padding?.(note.element)) continue;
       for(const [family,direction] of active)if(direction.view.position.voice!==null && kinds.get(direction)!.get(family)) {
         const families=contexts.get(direction)??new Map<string,IndexedScoreNote[]>(),members=families.get(family)??[];
         members.push(note);families.set(family,members);contexts.set(direction,families);
@@ -120,5 +123,5 @@ export function voiceDirectionContext(index:Index) {
     const staves=new Set([...members.map(note=>note.view.staff),...group.flatMap(direction=>direction.view.position.staff??[])]);
     for(const direction of group) {owners.set(direction,members);staffOwners.set(direction,staves);}
   }
-  return {anchors,contexts,kinds,points,owners,staffOwners};
+  return {anchors,contexts,kinds,points,owners,staffOwners,padding};
 }

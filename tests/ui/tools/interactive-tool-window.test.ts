@@ -2017,6 +2017,40 @@ test('the public SDK reads an instrument change and ossia at the same beat and u
   assert.deepEqual([restored.instrumentChange, restored.role, restored.size], [undefined, before.role, undefined]);
 });
 
+test('the public SDK splits a written part by sounding pitch and reuses the returned selection to merge it', async t => {
+  const { fixture, dom } = await setup(t, false, 'transform');
+  const { createScoreDraft } = await import('../../../src/storage/score-drafts.js');
+  const project = clarinetLayoutProject(), sourceId = project.sources[0]!.id;
+  const draft = await createScoreDraft(fixture.directory, fixture.session.id, { id: 'staff_split', document: project, projectKey: 'fixture' });
+  const { ui, sdk } = await connectAuthoredSdk(t, dom, fixture);
+  await sdk.ready();
+  const editor = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source: { kind: 'score-draft', draftId: draft.id } });
+  t.after(() => editor.dispose());
+  const opened = await editor.ready();
+  const source = await editor.getSourceView(sourceId, opened.workspace.document.revision);
+  const note = inspectScoreDocument(source).notes[0]!;
+  const prepared = await editor.edit([
+    { type: 'add-staff', partId: note.partId, referenceStaff: 1, side: 'below' },
+    { type: 'add-chord-note', noteId: note.id, input: { kind: 'pitched', pitch: { step: 'G', octave: 4 } } },
+  ], source.revision, sourceId, source.pitchView);
+  const layout = { layoutId: 'solo', pitchView: 'written' } as const;
+  const view = await editor.getView(prepared.workspace.document.revision, layout);
+  const heads = inspectScoreDocument(view).notes.filter(n => n.pitch);
+  const split = await editor.edit([{ type: 'split-staves', noteIds: [heads[0]!.id], upperStaff: 1, lowerStaff: 2, splitPitch: 62 }],
+    view.revision, undefined, view.pitchView, layout.layoutId);
+  assert.deepEqual(new Set(split.edit!.selection), new Set(heads.map(n => n.id)));
+  const read = async (revision: number) => inspectScoreDocument(await editor.getView(revision, layout)).notes.filter(n => n.pitch);
+  const divided = await read(split.workspace.document.revision);
+  assert.deepEqual(divided.map(n => [n.pitch!.step, n.midiPitch, n.staff]).sort(), [['D', 60, 2], ['G', 65, 1]]);
+  const merged = await editor.edit([{ type: 'merge-staves', noteIds: split.edit!.selection!, staff: 1 }],
+    split.workspace.document.revision, undefined, view.pitchView, layout.layoutId);
+  assert.deepEqual((await read(merged.workspace.document.revision)).map(n => [n.staff, n.chord]), [[1, false], [1, true]]);
+  const undo = await editor.history('undo', merged.workspace.document.revision);
+  await editor.save(undo.workspace.document.revision);
+  const reopened = await editor.reload();
+  assert.deepEqual(await read(reopened.workspace.document.revision), divided);
+});
+
 test('the public SDK edits a compacted layout staff and exports its selected voice', async t => {
   const { fixture, dom } = await setup(t, false, 'transform');
   const { createScoreDraft } = await import('../../../src/storage/score-drafts.js');

@@ -26,7 +26,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { acceptProjectFeedback, type RoutedEdit } from './project-edit-feedback.js';
 import type { ProjectNode, ProjectNotation } from './project-notation.js';
 import { NOTE_PLAYBACK_FIELDS } from './note-playback.js';
-import { isScoreNotePerformanceEdit, ScoreError, type ScoreEdit, type ScoreLayout } from './types.js';
+import { isDistributionEdit, isScoreNotePerformanceEdit, ScoreError, type ScoreEdit, type ScoreLayout } from './types.js';
 
 export function projectDeclarationPosition<T extends { partId: string; measureIndex: number; offset: string }>(display: T, measures: ProjectNotation['measures'], local: (id: string, occurrence?: string, traversal?: number) => string): T {
   const value=measures.originalPosition(display);
@@ -176,7 +176,7 @@ function addressEdit(projection: ProjectNotation, edit: ProjectedEdit, readOnlyS
     if (!projection.wholeSourceVisit(sourceId) || refs.some(ref=>ref.sourceId!==sourceId || ref.traversal!==undefined))
       throw new ScoreError('invalid-edit','Open the score source to edit a cropped or repeated passage.');
   }
-  if (edit.type === 'scale-rhythm' || edit.type === 'retrograde-events' || edit.type === 'split-voices' || edit.type === 'merge-voices') {
+  if (edit.type === 'scale-rhythm' || edit.type === 'retrograde-events' || isDistributionEdit(edit)) {
     const sourceId=refs[0]!.sourceId;
     const visible=indexScoreView(projection.view,true), native=projection.sourceNativeIndex(sourceId).index;
     if (!projection.wholeSourceVisit(sourceId) || refs.some((ref,i)=>ref.cropOffset && !ref.cropOffset.equals(0) ||

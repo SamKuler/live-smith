@@ -18,7 +18,7 @@ import { writeStaffRole } from './staff-role.js';
 import { writeStaffTuning } from './staff-tuning-write.js';
 import { refingerStaff } from './staff-tuning-fingering.js';
 import { nativePitchEdit, pitchPosition, staffKeyEdits } from './layout-pitch-edits.js';
-import type { ScorePitchView } from './types.js';
+import { isDistributionEdit, type ScorePitchView } from './types.js';
 import { layoutWordLookup } from './layout-words.js';
 import { layoutPartMeasures, pruneLayouts } from './layouts.js';
 import { applyTimeEdit, isTimeEdit } from './time-edit.js';
@@ -45,7 +45,7 @@ import { markedTuplets } from './rhythm-tuplets.js';
 import { addWrittenRoute, createSourceScoreTransaction, type RecordingRouteImpact } from './source-sync.js';
 import { playbackBindingKey } from './playback-bindings.js';
 import { finishPlayback } from './finish-playback.js';
-import { recordingAdmissionSteps } from './midi-export-mixed.js';
+import { recordingAdmissionSteps, recordingControlSends } from './midi-export-mixed.js';
 import { localGroupBindings } from './performance-groups.js';
 import { createMidiScoreTransaction } from './midi-sync.js';
 import { snapshotScoreDocument } from './snapshot.js';
@@ -235,11 +235,13 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
     }
     hasFeedback = true;
     annotationSelection = undefined; declarationSelection = undefined;
-    if (edit.type === 'swap-voices' || edit.type === 'split-voices' || edit.type === 'merge-voices') {
+    if (edit.type === 'swap-voices' || isDistributionEdit(edit)) {
       retainedSelection.clear();
       const result = edit.type === 'swap-voices'
         ? exchangeVoices(next, edit, sourceTransaction.soundTieSource)
-        : applyVoiceDistribution(next, edit, sourceTransaction.soundTieSource);
+        : applyVoiceDistribution(next, edit, sourceTransaction.soundTieSource,
+          partId => recordingControlSends({ format: working.format, version: working.version, revision: working.revision,
+            defaults: working.defaults, ...sourceTransaction.finish(), xml: serializeMusicXml(next) }, partId));
       effect = { removedNoteIds: [], sustains: [], ...result };
       feedback?.(result); return;
     }

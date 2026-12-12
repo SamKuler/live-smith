@@ -8,6 +8,8 @@ import { survivingSpans, type OverwriteSpan } from './overwrite-intervals.js';
 import { rewriteMeasure, type PlannedNote } from './rhythm-edit.js';
 import { decimalText, onWrittenGrid, spellDuration } from './rhythm-time.js';
 import { measureDivisions, normalizeMeasureDivisions, restoreInheritedDivisions } from './rhythm-xml.js';
+import { appendOrderedNoteChild } from './score-xml-structure.js';
+import type { DistributionLane } from './staff-distribution-selection.js';
 import { ScoreError } from './types.js';
 import { plainVoiceSpace, writeVoice } from './voice-exchange.js';
 import type { voiceDirectionContext } from './voice-exchange-directions.js';
@@ -15,7 +17,7 @@ import { captureReferenceTargets } from './xml-bookmarks.js';
 import { appendElement, child, childElements, childText, replaceText } from './xml.js';
 
 type Index = ReturnType<typeof indexMusicXml>;
-type Lane = { staff: number; voice: string; attacks: OverwriteSpan[]; occupied: OverwriteSpan[]; active: boolean };
+type Lane = DistributionLane & { attacks: OverwriteSpan[]; occupied: OverwriteSpan[]; active: boolean; template?: Element };
 const byStart = (a: OverwriteSpan, b: OverwriteSpan) => a.start.compare(b.start);
 const attached = (): never => { throw new ScoreError('invalid-edit', 'Move the attached MusicXML before changing this chord or rest.'); };
 
@@ -27,7 +29,8 @@ function remainder(span: OverwriteSpan, cuts: OverwriteSpan[]) {
 /** Reuse the first surviving rest, with independent identities for additional metrical pieces. */
 function restPlans(measure: IndexedScoreMeasure, lane: Lane, span: OverwriteSpan, source?: Element, reuse = true): PlannedNote[] {
   const start = span.start.sub(measure.start), end = span.end.sub(measure.start);
-  const pieces = onWrittenGrid(start) && onWrittenGrid(end)
+  const wholeMeasure = start.equals(0) && end.equals(measure.span);
+  const pieces = !wholeMeasure && onWrittenGrid(start) && onWrittenGrid(end)
     ? spellDuration(start, end, measure.meterGroups)
     : [{ at: start, beats: end.sub(start) }];
   return pieces.map((piece, i) => {
@@ -45,9 +48,10 @@ function restPlans(measure: IndexedScoreMeasure, lane: Lane, span: OverwriteSpan
   });
 }
 
-function writeMeasure(measure: IndexedScoreMeasure, notes: IndexedScoreNote[], assignments: ReadonlyMap<string, string>,
+function writeMeasure(measure: IndexedScoreMeasure, notes: IndexedScoreNote[], assignments: ReadonlyMap<string, DistributionLane>,
   anchored: ReadonlySet<Element>, principals: ReadonlySet<string>, next?: IndexedScoreMeasure) {
   const lanes = new Map<string, Lane>(), plans: PlannedNote[] = [], carriers: PlannedNote[] = [], replaced = new Set<string>();
+  const blank = new Map<number, Lane>(), vacated = new Map<number, Lane>();
   const key = (staff: number, voice: string) => JSON.stringify([staff, voice]);
   const laneFor = (staff: number, voice: string) => {
     const id = key(staff, voice), lane = lanes.get(id) ?? { staff, voice, attacks: [], occupied: [], active: false };
@@ -55,22 +59,35 @@ function writeMeasure(measure: IndexedScoreMeasure, notes: IndexedScoreNote[], a
     return lane;
   };
   for (const { view, element } of notes) {
-    const voice = assignments.get(view.id);
-    if (!voice) continue;
+    const destination = assignments.get(view.id);
+    if (!destination) continue;
+    const { staff, voice } = destination;
     if (view.grace) {
       if (voice !== view.voice) writeVoice(element, voice);
+      if (staff !== view.staff) replaceText(child(element, 'staff') ?? appendOrderedNoteChild(element, 'staff'), String(staff));
       continue;
     }
     const chord = child(element, 'chord');
     if (chord && (anchored.has(chord) || chord.attributes.length || !isEmptyScoreMark(chord))) attached();
-    laneFor(view.staff, view.voice);
-    const lane = laneFor(view.staff, voice), at = new Fraction(view.at), duration = new Fraction(view.duration);
+    const source = laneFor(view.staff, view.voice);
+    const lane = laneFor(staff, voice), at = new Fraction(view.at), duration = new Fraction(view.duration);
+    if (staff !== view.staff) {
+      blank.set(staff, lane);
+      vacated.set(view.staff, source);
+    }
     lane.active = true;
     lane.attacks.push({ start: at, end: at.add(duration) });
     const target = principals.has(view.id) || child(element, 'beam') ? carriers : plans;
-    target.push({ element, measure, at, duration, voice, staff: view.staff, group: String(view.staff), leader: false, anchor: element });
+    target.push({ element, measure, at, duration, voice, staff, group: String(staff), leader: false, anchor: element });
     replaced.add(view.id);
   }
+  // A silent staff owns one layer of padding, including when its template uses a different voice.
+  for (const { view } of notes) {
+    if (view.grace || view.kind === 'rest') continue;
+    blank.delete(view.staff);
+    vacated.delete(assignments.get(view.id)?.staff ?? view.staff);
+  }
+  for (const lane of vacated.values()) lane.active = true;
   for (const lane of lanes.values()) {
     let previous: OverwriteSpan | undefined;
     for (const attack of lane.attacks.sort(byStart)) {
@@ -80,15 +97,14 @@ function writeMeasure(measure: IndexedScoreMeasure, notes: IndexedScoreNote[], a
     }
     lane.occupied.push(...lane.attacks);
   }
-  for (const { view, element } of notes) {
-    const lane = lanes.get(key(view.staff, view.voice));
-    if (!lane || replaced.has(view.id) || view.grace) continue;
+  function retainSpace({ view, element }: IndexedScoreNote, lane: Lane, cuts: OverwriteSpan[]) {
     const start = new Fraction(view.at), span = { start, end: start.add(view.duration) };
-    const kept = remainder(span, lane.attacks);
+    const kept = remainder(span, cuts);
     if (!kept) {
       if (view.kind !== 'rest') lane.active = true;
+      else if (lane.voice !== view.voice && blank.has(view.staff)) writeVoice(element, lane.voice);
       lane.occupied.push(span);
-      continue;
+      return;
     }
     if (view.kind !== 'rest')
       throw new ScoreError('invalid-edit', 'Select the notes occupying the destination voice or choose another voice.');
@@ -96,6 +112,21 @@ function writeMeasure(measure: IndexedScoreMeasure, notes: IndexedScoreNote[], a
     replaced.add(view.id);
     for (const [i, piece] of kept.entries()) plans.push(...restPlans(measure, lane, piece, element, !i));
     lane.occupied.push(...kept);
+  }
+  const placeholders: { note: IndexedScoreNote; lane: Lane }[] = [];
+  for (const note of notes) {
+    const { view, element } = note;
+    if (replaced.has(view.id) || view.grace) continue;
+    const empty = vacated.get(view.staff);
+    const lane = empty ?? lanes.get(key(view.staff, view.voice));
+    if (empty && !anchored.has(element) && plainVoiceSpace(element)) {
+      empty.template ??= element;
+      replaced.add(view.id);
+    } else if (lane) retainSpace(note, lane, lane.attacks);
+    else {
+      const target = blank.get(view.staff);
+      if (target && !anchored.has(element) && plainVoiceSpace(element)) placeholders.push({ note, lane: target });
+    }
   }
 
   // Retire plain padding on vacated voices while keeping addressed and decorated rests.
@@ -118,7 +149,8 @@ function writeMeasure(measure: IndexedScoreMeasure, notes: IndexedScoreNote[], a
       measure.element.removeChild(element);
       return [];
     }
-    const lane = lanes.get(key(Number(childText(element, 'staff') ?? 1), voice));
+    const staff = Number(childText(element, 'staff') ?? 1);
+    const lane = vacated.get(staff) ?? lanes.get(key(staff, voice));
     if (!lane) return [entry];
     const span = { start: measure.start.add(entry.before), end: measure.start.add(entry.after) };
     const kept = remainder(span, lane.attacks);
@@ -134,23 +166,29 @@ function writeMeasure(measure: IndexedScoreMeasure, notes: IndexedScoreNote[], a
     });
   });
 
+  // Keep uncovered rests from the blank staff after the destination voice's own rests and forwards.
+  for (const { note, lane } of placeholders) retainSpace(note, lane, lane.occupied.sort(byStart));
   for (const lane of lanes.values()) {
     if (!lane.active) continue;
     const occupied = lane.occupied.sort(byStart);
+    let reuse = true;
     const edges = [measure.start, ...measure.contexts.slice(1).filter((context, i) =>
       (context.staffCount >= lane.staff) !== (measure.contexts[i]!.staffCount >= lane.staff)
     ).map(context => measure.start.add(context.at)), measure.start.add(measure.span)];
     for (const [i, end] of edges.slice(1).entries()) {
       const start = edges[i]!;
       if (contextAt(measure, start.sub(measure.start), lane.staff).staffCount < lane.staff) continue;
-      for (const gap of survivingSpans({ start, end }, occupied)) plans.push(...restPlans(measure, lane, gap));
+      for (const gap of survivingSpans({ start, end }, occupied)) {
+        plans.push(...restPlans(measure, lane, gap, lane.template, reuse));
+        reuse = false;
+      }
     }
   }
   // Prefer written grace principals and beamed stems as the stream anchor among equal-length heads.
   rewriteMeasure(measure, [...carriers, ...plans], replaced, divisions, notes);
 }
 
-export function writeDistributedMeasures(document: Document, index: Index, assignments: ReadonlyMap<string, string>,
+export function writeDistributedMeasures(document: Document, index: Index, assignments: ReadonlyMap<string, DistributionLane>,
   directions: ReturnType<typeof voiceDirectionContext>, principals: ReadonlySet<string>) {
   const root = document.documentElement!;
   const refs = captureReferenceTargets(root), anchored = new Set(refs.targets.values());

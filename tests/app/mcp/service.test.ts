@@ -149,7 +149,7 @@ test("actual MCP service authors, inspects and revises immutable scores under it
   assert.deepEqual(h.writes, []); assert.equal(h.song.tempo, 120); assert.deepEqual(h.opened, []);
 });
 
-test("MCP splits and merges a chord while preserving an instrument change and ossia", async t => {
+async function setupScoreTools(t: test.TestContext) {
   const h = await setup(t);
   const save = async (args: Record<string, unknown>) => {
     const result = await h.result("save_score_artifact", args);
@@ -161,6 +161,30 @@ test("MCP splits and merges a chord while preserving an instrument change and os
     assert.equal(page.status, "completed", JSON.stringify(page));
     return page.result as { documentRevision: number; notes: ScoreNote[] };
   };
+  return { ...h, save, notes };
+}
+
+test("MCP distributes a phrase across staves and merges it into a named voice", async t => {
+  const h = await setupScoreTools(t);
+  const first = await h.save({ label: "Hands", xml: twoNotePhrase });
+  const initial = await h.notes(first);
+  const phrase = initial.notes.filter(n => n.pitch), noteIds = phrase.map(n => n.id);
+  const split = await h.save({ revisionOf: first, expectedRevision: initial.documentRevision, edits: [
+    { type: "add-staff", partId: phrase[0]!.partId, referenceStaff: 1, side: "below" },
+    { type: "split-staves", noteIds, upperStaff: 1, lowerStaff: 2, splitPitch: 62, upperVoice: "right", lowerVoice: "left" },
+  ] });
+  const divided = await h.notes(split);
+  const heads = divided.notes.filter(n => n.pitch);
+  assert.deepEqual(heads.map(n => [n.midiPitch, n.staff, n.voice]).sort(), [[60, 2, "left"], [62, 1, "right"]]);
+  const merged = await h.save({ revisionOf: split, expectedRevision: divided.documentRevision,
+    edits: [{ type: "merge-staves", noteIds: heads.map(n => n.id), staff: 2, voice: "solo" }] });
+  assert.deepEqual((await h.notes(merged)).notes.filter(n => n.pitch), phrase.map(n => ({ ...n, staff: 2, voice: "solo" })));
+  assert.deepEqual(h.writes, []);
+});
+
+test("MCP splits and merges a chord while preserving an instrument change and ossia", async t => {
+  const h = await setupScoreTools(t);
+  const { save, notes } = h;
   const first = await save({ label: "Divisi", xml: twoNotePhrase });
   const initial = await notes(first);
   const noteId = initial.notes[0]!.id;

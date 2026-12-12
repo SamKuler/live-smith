@@ -259,6 +259,13 @@ export interface LyricFlowEdit {
 export type ScoreVoiceDistribution =
   | { type: 'split-voices'; noteIds: string[]; voices?: string[] }
   | { type: 'merge-voices'; noteIds: string[]; voice?: string };
+export type ScoreStaffDistribution =
+  | { type: 'split-staves'; noteIds: string[]; upperStaff: number; lowerStaff: number; splitPitch: number; upperVoice?: string; lowerVoice?: string }
+  | { type: 'merge-staves'; noteIds: string[]; staff: number; voice?: string };
+export type ScoreDistribution = ScoreVoiceDistribution | ScoreStaffDistribution;
+export function isDistributionEdit(edit: Pick<ScoreOwnerEdit, 'type'>): edit is ScoreDistribution {
+  return edit.type === 'split-voices' || edit.type === 'merge-voices' || edit.type === 'split-staves' || edit.type === 'merge-staves';
+}
 export interface ScoreVoiceExchange {
   type: 'swap-voices';
   range: {
@@ -271,7 +278,7 @@ export interface ScoreVoiceExchange {
 export type ScoreRetrograde = { type: 'retrograde-events'; noteIds: string[] };
 export type ScoreRhythmScale = { type: 'scale-rhythm'; noteIds: string[]; factor: 'double' | 'half' };
 export type ScoreEdit = ScoreNotePerformanceEdit | ScoreRhythmScale | LyricFlowEdit | ScoreBeamEdit | ScoreStructureEdit | AnnotationEdit | ScoreTupletEdit
-  | ScoreEventTransform | ScoreIntervalEdit | ScoreRetrograde | ScoreVoiceExchange | ScoreVoiceDistribution
+  | ScoreEventTransform | ScoreIntervalEdit | ScoreRetrograde | ScoreVoiceExchange | ScoreDistribution
   | { type: 'delete-events'; noteIds: string[]; insertion?: ScoreInsertion }
   | { type: 'create-tuplet'; position: ScorePosition; actual: number; normal: number; unit: WrittenDuration }
   | { type: 'set-duration'; insertion?: ScoreInsertion; noteIds: string[]; duration: WrittenDuration }
@@ -342,7 +349,7 @@ export interface ScoreEditFeedback { midiControlSelection?: string; staffChanges
 export type ScoreEditResult = { document: ScoreDocument } & Partial<ScoreEditFeedback>;
 export type ScoreEditResultWithFeedback = { document: ScoreDocument } & ScoreEditFeedback;
 export type ScoreAnnotationEdit = AnnotationEdit | Extract<ScoreEdit, {type: 'set-lyric' | 'set-articulation' | 'flow-lyrics'}>;
-export type ScoreSourceEdit = Exclude<ScoreEdit, ScoreAnnotationEdit | ScoreStructureEdit | ScoreBeamEdit | ScoreVoiceExchange | ScoreVoiceDistribution | ScoreNotePerformanceEdit>;
+export type ScoreSourceEdit = Exclude<ScoreEdit, ScoreAnnotationEdit | ScoreStructureEdit | ScoreBeamEdit | ScoreVoiceExchange | ScoreDistribution | ScoreNotePerformanceEdit>;
 
 export class ScoreError extends UiMessageError {
   constructor(readonly code: 'invalid-musicxml' | 'unsupported-musicxml' | 'missing-note' | 'revision-conflict' | 'invalid-edit', message: string | UiMessageDescriptor) {

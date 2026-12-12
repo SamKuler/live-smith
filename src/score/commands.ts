@@ -14,7 +14,7 @@ import { Validator, type Schema } from '@cfworker/json-schema';
 import { cloneJsonValue } from '../model/json-clone.js';
 import { NOTE_PLAYBACK_FIELDS } from './note-playback.js';
 import { scoreClefSettingProperties } from './clefs.js';
-import { MAX_SCORE_EDIT_COMMANDS, REVIEW_RESOLUTIONS, NOTE_VALUES, SCORE_NOTEHEADS, SCORE_ARTICULATIONS, WRITTEN_PITCH_STEPS, ScoreError, isReviewCommentEdit, isLayoutEdit, isArrangementEdit, type ScoreEdit, type ScoreOwnerEdit } from './types.js';
+import { MAX_SCORE_EDIT_COMMANDS, REVIEW_RESOLUTIONS, NOTE_VALUES, SCORE_NOTEHEADS, SCORE_ARTICULATIONS, WRITTEN_PITCH_STEPS, ScoreError, isReviewCommentEdit, isLayoutEdit, isArrangementEdit, type ScoreDistribution, type ScoreEdit, type ScoreOwnerEdit } from './types.js';
 
 export { MAX_SCORE_EDIT_COMMANDS } from './types.js';
 const noteId: Schema = { type: 'string', minLength: 1 };
@@ -74,11 +74,16 @@ const instrumentChange: Schema = {
   },
   if: { required: ['label'] }, then: { properties: { presetId: { type: 'string' } } },
 };
-const distributeVoices: Schema[] = [
+const distributionEdits: Schema[] = [
   { type: 'object', additionalProperties: false, required: ['type', 'noteIds'],
     properties: { type: { const: 'split-voices' }, noteIds, voices: { type: 'array', minItems: 2, maxItems: 128, uniqueItems: true, items: voiceLabel } } },
   { type: 'object', additionalProperties: false, required: ['type', 'noteIds'],
     properties: { type: { const: 'merge-voices' }, noteIds, voice: voiceLabel } },
+  { type: 'object', additionalProperties: false, required: ['type', 'noteIds', 'upperStaff', 'lowerStaff', 'splitPitch'],
+    properties: { type: { const: 'split-staves' }, noteIds, upperStaff: string, lowerStaff: string, upperVoice: voiceLabel, lowerVoice: voiceLabel,
+      splitPitch: { type: 'integer', minimum: 1, maximum: 127, description: 'Sounding MIDI pitch at and above which notes go to the upper staff.' } } },
+  { type: 'object', additionalProperties: false, required: ['type', 'noteIds', 'staff'],
+    properties: { type: { const: 'merge-staves' }, noteIds, staff: string, voice: voiceLabel } },
 ];
 const staffTuningEdit: Schema = {
   type:'object', additionalProperties:false, required:['type','position'], anyOf:[{required:['strings']},{required:['capo']}],
@@ -101,7 +106,7 @@ const notePlaybackEdit: Schema = {
 const actual: Schema={type:'integer',minimum:2,maximum:32}, normal: Schema={type:'integer',minimum:1,maximum:32};
 const meterGroups: Schema = {type:'array',minItems:1,maxItems:128,items:{type:'object',additionalProperties:false,required:['beats','beatType'],properties:{beats:{type:'integer',minimum:1,maximum:255},beatType:{enum:[1,2,4,8,16,32,64,128]}}}};
 const bpm: Schema = { type:'number',exclusiveMinimum:0 };
-const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type'] | ScoreMidiControlEdit['type'] | 'set-staff-role' | 'set-instrument-change' | 'split-voices' | 'merge-voices' | 'set-staff-tuning' | 'add-part' | 'set-note-playback'>, Record<string, Schema>> = {
+const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type'] | ScoreMidiControlEdit['type'] | 'set-staff-role' | 'set-instrument-change' | ScoreDistribution['type'] | 'set-staff-tuning' | 'add-part' | 'set-note-playback'>, Record<string, Schema>> = {
   'add-review-comment': {text:reviewText,target:reviewTarget},
   'delete-review-comment': {commentId:noteId},
   'update-review-comment': {commentId:noteId,text:reviewText,target:reviewTarget,resolution:{enum:[...REVIEW_RESOLUTIONS]}},
@@ -200,7 +205,7 @@ function scoreEditsSchema(includePrivatePresets:boolean): Schema {
   return {
   type: 'array', minItems: 1, maxItems: MAX_SCORE_EDIT_COMMANDS,
   description: 'Submit layout edits together in their own owner-level batch. Submit a document information edit separately. Submit native MIDI controls, notation and arrangement in separate batches.',
-  items: { oneOf: [...ANNOTATION_EDIT_SCHEMAS, ...MIDI_CONTROL_EDIT_SCHEMAS, ...distributeVoices, instrumentChange, staffRoleEdit, staffTuningEdit, notePlaybackEdit, ...(includePrivatePresets ? [customPart] : []), {
+  items: { oneOf: [...ANNOTATION_EDIT_SCHEMAS, ...MIDI_CONTROL_EDIT_SCHEMAS, ...distributionEdits, instrumentChange, staffRoleEdit, staffTuningEdit, notePlaybackEdit, ...(includePrivatePresets ? [customPart] : []), {
     type: 'object', additionalProperties: false, required: ['type', 'partId', 'presetId', 'referencePartId', 'referenceStaff'],
     properties: { type: { const: 'add-part' }, partId: noteId, presetId: { enum: [...SCORE_INSTRUMENT_PRESET_IDS] },
       name: { type: 'string' }, referencePartId: noteId, referenceStaff: { type: 'integer', minimum: 1 } },

@@ -225,6 +225,8 @@ await editor.saveVersion(state.workspace.document.revision);
 
 `split-voices` 和 `merge-voices` 均使用 `noteIds`，选中一个音头即包含整个和弦。拆分时可传 `voices` 指定从高音到低音的声部名称，数量至少覆盖最大的同时起音组。合并时用 `voice` 指定目标声部，默认值为 `"1"`。返回的 `edit.selection` 包含编辑后的音符 ID，可继续用于下一次编辑。选区跨越裁切或反复位置时，在对应的 `sourceId` 下使用来源音符 ID。
 
+跨谱表命令沿用 `noteIds` 和 `edit.selection`，选区限定在同一分部，谱表编号从 1 开始。以钢琴为例，先提交 `{type: 'split-staves', noteIds, upperStaff: 1, lowerStaff: 2, splitPitch: 60}`。分界 `splitPitch` 是 1–127 的整数，按实音比较，等于分界的音归上方。可用 `upperVoice`、`lowerVoice` 分别指定声部，默认均为 `"1"`。合并时从至少两个谱表选音，提交 `{type: 'merge-staves', noteIds, staff: 1, voice: '1'}`，省略 `voice` 时使用 `"1"`。目标谱表须在乐段中存在。覆盖目标音符、破坏连音或改变录音控制路由的修改会使整批操作回滚。
+
 工程视图可带 `sourceFingerings`，以显示音符 ID 为键，值为 `{ sourceId, localNoteId, measureIndex, staff }`。它标识无法在裁切位置表示、因而显示为括号来源指法的续音；`measureIndex` 是来源小节的零基序号，`staff` 是一基谱表号。该映射用于显示参考和定位原音符，弦品编辑仍提交当前可见 ID，由宿主按片段上下文映射。读取来源后，可用其 `localNoteId` 和 `sourceId` 编辑原起音。普通音符和来源视图省略该映射。
 
 `state.workspace.occurrences` 列出各出现项的 `id`、`sourceId`、`at` 和可选 `laneId`、`sourceStart`、`sourceEnd`。在整谱调用 `editor.edit([{ type: "move-occurrence", occurrenceId, at: "5/2" }], revision)` 可设置起拍。以 `place-occurrence` 提交 `sourceId` 和 `at` 放置一次，加入 `laneId: original.laneId ?? original.id` 可沿用原谱表。以 `set-occurrence-window` 提交 `occurrenceId` 和一对精确的来源演奏端点，可设置半开区间 `[sourceStart, sourceEnd)`。两个端点都传 `null` 时恢复完整来源。`place-occurrence` 也接受一对来源端点。以 `remove-occurrence` 提交 `occurrenceId` 可移除片段。编排命令单独成批提交。聊天工具用 `inspect_score_artifact` 的 `occurrences` 分页获取同一组标识。

@@ -133,7 +133,7 @@ export function captureVoiceRelations(original:Index, originalDirections:ReturnT
   const identities=new Map<Element,number>();
   const id=(element:Element)=>{let value=identities.get(element);if(value===undefined){value=identities.size;identities.set(element,value);}return value;};
   const ordered=(notes:readonly IndexedScoreNote[])=>notes.map(n=>n.view.id).sort();
-  function relations(index:Index,directions=voiceDirectionContext(index)) {
+  function relations(index:Index,directions=voiceDirectionContext(index, originalDirections.padding)) {
     const entries=new Map<string,Relation>(), notes=[...index.notes.values()];
     const add=(kind:string,owners:readonly (Element|string)[],members:readonly IndexedScoreNote[],detail:unknown=[],direction?:Direction,positions?:ScoreDeclarationPosition[])=>{
       const value=JSON.stringify([ordered(members),detail]);
@@ -199,10 +199,12 @@ export function captureVoiceRelations(original:Index, originalDirections:ReturnT
     for(const direction of index.annotations.directions) {
       const p=direction.view.position;if(p.voice===null)continue;
       const persistent=directions.kinds.get(direction)!;
+      // A staff-specific direction may travel with its owners but must keep exactly the same anchors.
+      const scope = [p.partId, p.staff !== null];
       if(directions.points.has(direction))
-        add('voice direction',[direction.element],directions.anchors.get(direction)??[],[p.partId,p.staff],direction);
+        add('voice direction',[direction.element],directions.anchors.get(direction)??[],scope,direction);
       for(const family of persistent.keys())
-        add('voice direction',[String(id(direction.element))+':'+family],directions.contexts.get(direction)?.get(family)??[],[p.partId,p.staff],direction);
+        add('voice direction',[String(id(direction.element))+':'+family],directions.contexts.get(direction)?.get(family)??[],scope,direction);
     }
     return entries;
   }

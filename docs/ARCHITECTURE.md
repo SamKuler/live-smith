@@ -131,6 +131,8 @@ MusicXML 的 `frame` 与 `print-frame` 由整项 harmony 持有。多个 chord g
 
 `voice-distribution.ts` 将和弦展开为完整音头，按分部、谱表和精确起音分组。`split-voices` 按实音从高到低分配声部，`merge-voices` 使用最长音符作为和弦的时值载体。`voice-distribution-time.ts` 复用小节重写和时值拼写，在谱表有效范围内处理休止和空拍。重排前后校验延音、装饰音、手动符杠、歌词和标记的归属，录音绑定沿用原始音符身份。
 
+`split-staves` 和 `merge-staves` 将同一分部的音头分配到目标谱表和声部，沿用上述重写流程。`staff-distribution-selection.ts` 供界面与事务共同解析分界音和谱表范围。`staff-distribution.ts` 以起音处的有效移调换算书写音，并在每次演奏遍历中核对继承力度。与声部绑定的指示跟随完整的归属音符移动。录音上的谱表踏板由 `staff-recording-controls.ts` 比较改动前后的实际接收轨道、端口、通道、时间与事件顺序。
+
 `transform-events` 以具体记谱片段为锚点，同时移动或复制完整选区。`event-transform.ts`
 解析目标时位、乐器分部/谱表/声部映射、音程和整批 TAB 分弦，节奏规划分别记录源与目标
 跨度，并在全部目标确定后处理占用、休止与和弦承载音。整组选区使用同一共享位移，

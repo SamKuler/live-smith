@@ -3,10 +3,11 @@ import type { PassagePreviewMode, PassagePreviewContent } from '../../../score/p
 import { createMidiControlDialog } from './midi-control-dialog.js';
 import type { ScoreMidiControlInspection, ScoreMidiControlQuery, ScoreMidiControlScope } from '../../../score/midi-control-types.js';
 import { createVoiceExchangeProperties } from './voice-exchange-properties.js';
-import type { ScoreVoiceDistribution, ScoreVoiceExchange } from '../../../score/types.js';
+import type { ScoreDistribution, ScoreVoiceExchange } from '../../../score/types.js';
+import { staffDistributionSelection } from '../../../score/staff-distribution-selection.js';
 import { voiceDistributionSelection } from '../../../score/voice-distribution-selection.js';
 import { isInstrumentChangeElement, supportsInstrumentChanges } from '../../../score/instrument-change-read.js';
-import { createInstrumentChangeProperties, createVoiceDistributionProperties } from './orchestration-properties.js';
+import { createInstrumentChangeProperties, createStaffDistributionProperties, createVoiceDistributionProperties } from './orchestration-properties.js';
 import { declaredScoreInstruments, scoreMeasureChoices, setInstrumentChoices } from './property-fields.js';
 import { createDocumentInfoProperties } from './document-info-properties.js';
 import { readScoreDocumentInfo } from '../../../score/document-info.js';
@@ -272,10 +273,10 @@ export function createScoreWorkspace(options: {
   if (options.toolbar) documentBar.append(options.toolbar);
   const swapVoices = commandButton('swapVoices', () => openVoiceExchange());
   swapVoices.prepend(createScoreIcon('M4 7h14m-4-4 4 4-4 4M20 17H6m4-4-4 4 4 4'));
-  const splitVoices = menuIconButton('Split into voices…', 'M3 12h4c5 0 4-7 9-7h5m-3-3 3 3-3 3M7 12c5 0 4 7 9 7h5m-3-3 3 3-3 3');
-  const mergeVoices = menuIconButton('Merge voices…', 'M3 5h4c5 0 4 7 9 7h5m-4-4 4 4-4 4M3 19h4c5 0 4-7 9-7');
-  splitVoices.addEventListener('click', () => openVoiceDistribution('split-voices'));
-  mergeVoices.addEventListener('click', () => openVoiceDistribution('merge-voices'));
+  const splitVoices = distributionButton('split-voices', 'Split into voices…', 'M3 12h4c5 0 4-7 9-7h5m-3-3 3 3-3 3M7 12c5 0 4 7 9 7h5m-3-3 3 3-3 3');
+  const mergeVoices = distributionButton('merge-voices', 'Merge voices…', 'M3 5h4c5 0 4 7 9 7h5m-4-4 4 4-4 4M3 19h4c5 0 4-7 9-7');
+  const splitStaves = distributionButton('split-staves', 'Split across two staves…', 'M2 9h5M2 12h5M2 15h5M10 9l3 3-3 3M16 3h6M16 6h6M16 9h6M16 15h6M16 18h6M16 21h6');
+  const mergeStaves = distributionButton('merge-staves', 'Merge onto one staff…', 'M2 3h6M2 6h6M2 9h6M2 15h6M2 18h6M2 21h6M11 9l3 3-3 3M17 9h5M17 12h5M17 15h5');
   const scaleRhythm = button('Scale rhythm…'), retrograde = button('Retrograde…');
   const addStaffButton = button('Add staff…'), deleteStaffButton = button('Delete staff…');
   const move = button('Move…'), copy = button('Copy to…'), partsButton = button('Parts…'), addPartButton = button('Add part…'), deletePartButton = button('Delete part…'), insertMeasuresButton = button('Insert measures…');
@@ -327,7 +328,8 @@ export function createScoreWorkspace(options: {
     { button: pasteClipboard, onActivate: event => { if (event.isTrusted && options.actions.clipboard) acceptPaste(options.actions.clipboard.read()); } },
     { button: pasteCue, onActivate: event => { if (event.isTrusted && options.actions.clipboard) acceptPaste(options.actions.clipboard.read(), undefined, {}); } },
     savePassage, insertPassage, 'separator', selectAll, remove, menuFind, menuFindSymbols, 'separator',
-    ...transposeItems, 'separator', cueNote, beaming, midiButton, move, copy, swapVoices, splitVoices, mergeVoices, scaleRhythm, retrograde, split]);
+    ...transposeItems, 'separator', cueNote, beaming, midiButton, move, copy, swapVoices, splitVoices, mergeVoices,
+    splitStaves, mergeStaves, scaleRhythm, retrograde, split]);
   const documentInfoButton = button('Score information…');
   documentInfoButton.addEventListener('click', openDocumentInfo);
   const newLayout = button('New part layout…'), layoutSettings = button('Layout settings…'), pageViewButton = button('Page view');
@@ -684,6 +686,7 @@ export function createScoreWorkspace(options: {
   }
   const currentBeamSelection = inspectSelectedNotes(2, beamSelection);
   const currentVoiceSelection = inspectSelectedNotes(1, voiceDistributionSelection);
+  const currentStaffSelection = inspectSelectedNotes(1, staffDistributionSelection);
   let instrumentPart: { index: typeof indexed; partId: string; supported: boolean } | undefined;
   function supportsChanges(partId: string) {
     if (instrumentPart?.index !== indexed || instrumentPart.partId !== partId)
@@ -1234,9 +1237,13 @@ export function createScoreWorkspace(options: {
     insertPassage.disabled = busy || readOnly || !!historyPending;
     pasteCue.disabled = pasteClipboard.disabled = !options.actions.clipboard || busy || readOnly || !!historyPending;
     swapVoices.disabled = entering || busy || readOnly || !!historyPending || !notes.length;
-    const distribution = !filtered && !swapVoices.disabled ? currentVoiceSelection() : undefined;
+    const canDistribute = !filtered && !swapVoices.disabled;
+    const distribution = canDistribute ? currentVoiceSelection() : undefined;
     splitVoices.disabled = !distribution || distribution.width < 2;
     mergeVoices.disabled = !distribution?.multipleVoices;
+    const staves = canDistribute ? currentStaffSelection() : undefined;
+    splitStaves.disabled = !staves || staves.staffCount < 2;
+    mergeStaves.disabled = !staves || staves.selectedStaves.length < 2;
     retrograde.disabled = scaleRhythm.disabled = move.disabled = copy.disabled = busy || readOnly || !!historyPending || !notes.length;
     newLayout.hidden = layoutSettings.hidden = !!selectedSource;
     newLayout.disabled = layoutSettings.disabled = busy || readOnly || !!historyPending;
@@ -1280,6 +1287,8 @@ export function createScoreWorkspace(options: {
     const structureHint = filtered ? t('Open the full score or its source to change the score structure.') : '';
     splitVoices.title = structureHint || (splitVoices.disabled ? t('Select simultaneous notes on the same staff to split voices.') : '');
     mergeVoices.title = structureHint || (mergeVoices.disabled ? t('Select notes from at least two voices on the same staff to merge.') : '');
+    splitStaves.title = structureHint || (splitStaves.disabled ? t('Select pitched notes in one multi-staff part.') : '');
+    mergeStaves.title = structureHint || (mergeStaves.disabled ? t('Select notes on two or more staves in the same part.') : '');
     for (const control of [partsButton, addPartButton, deletePartButton, staffRoleButton, arrange, projectMeter, projectTempo]) {
       control.disabled ||= filtered;
       control.title = structureHint;
@@ -3584,11 +3593,22 @@ export function createScoreWorkspace(options: {
     if (!position || readOnly || disposed || instrumentChangeRestriction()) return;
     openSelectionForm((submit, cancel) => createInstrumentChangeProperties(indexed, position, t, submit, cancel));
   }
-  function openVoiceDistribution(type: ScoreVoiceDistribution['type']) {
-    if ((type === 'split-voices' ? splitVoices : mergeVoices).disabled || selection.kind !== 'notes') return;
-    const width = currentVoiceSelection()!.width;
-    const ids = [...selection.ids].filter(id => indexed.notes.get(id)!.view.kind !== 'rest');
-    openSelectionForm((submit, cancel) => createVoiceDistributionProperties(type, ids, width, t, submit, cancel));
+  function distributionButton(type: ScoreDistribution['type'], label: string, path: string) {
+    const item = menuIconButton(label, path);
+    const acrossStaves = type === 'split-staves' || type === 'merge-staves';
+    if (acrossStaves) item.dataset.commandLabel = label + ' staff staves';
+    item.addEventListener('click', () => {
+      if (item.disabled || selection.kind !== 'notes') return;
+      const ids = [...selection.ids].filter(id => indexed.notes.get(id)!.view.kind !== 'rest');
+      if (acrossStaves) {
+        const staves = currentStaffSelection()!;
+        openSelectionForm((submit, cancel) => createStaffDistributionProperties(type, ids, staves, t, submit, cancel));
+      } else {
+        const voices = currentVoiceSelection()!;
+        openSelectionForm((submit, cancel) => createVoiceDistributionProperties(type, ids, voices, t, submit, cancel));
+      }
+    });
+    return item;
   }
   async function submitSelectionForm(form: NonNullable<typeof tupletDraft | typeof selectionForm>, edits: ScoreEdit | ScoreEdit[], focusedControl: HTMLElement | undefined) {
     const current = () => form === tupletDraft || form === selectionForm;

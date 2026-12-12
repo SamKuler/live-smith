@@ -727,6 +727,27 @@ export function projectScorePerformance(document: ScoreDocument, options: ScoreP
   return yieldPlayback(scorePerformanceSteps(document, options, output), options.signal);
 }
 
+/** Resolve authored sends after routing and attack inheritance, including their order among recorded events. */
+export function recordingControlSends(document: ScoreDocument, partId: string) {
+  const { tracks } = finishPlayback(scorePerformanceSteps(document, { omitTempo: true, projectMeter: 'omit' }, 'midi', { sources: new Set() }));
+  const sends = new Map<string, { at: string; order: number; status: number; data: number[] }[]>();
+  for (const track of tracks) {
+    const positions = new Map<string, number>();
+    for (const point of orderedTrackSends(track)) {
+      const { event } = point;
+      if (event.kind !== 'channel') continue;
+      const key = JSON.stringify([track.id, point.port, event.status & 15]);
+      const order = positions.get(key) ?? 0;
+      positions.set(key, order + 1);
+      if (point.recordingCheck?.authored?.part !== partId) continue;
+      const stream = sends.get(key) ?? [];
+      stream.push({ at: point.at.toFraction(), order, status: event.status, data: event.data });
+      sends.set(key, stream);
+    }
+  }
+  return sends;
+}
+
 function validateTrackMaps(result: PlaybackTrack[], end: Fraction) {
   const maps: MapValue[] = [];
   for (const track of result) for (const value of track.events) {
