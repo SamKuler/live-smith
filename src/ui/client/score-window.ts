@@ -1,7 +1,7 @@
 import { ScoreTrackRetryError, type ScoreTrackRetry } from '../score-state.js';
 import { ScoreError } from '../../score/types.js';
 import { createActionPreview } from './action-preview.js';
-import type { NewScoreOptions, ScorePassagePreviewReply, ScoreDocumentConfiguration, ScorePublicationInput, ScorePublishSlotChoice, ScoreTrackFormMethod, ScoreTrackFormReply, ScoreLaneFormReply, ScoreWindowCommandResult, ScoreWindowSnapshot } from '../score-state.js';
+import type { NewScoreOptions, ScoreMidiControlsReply, ScorePassagePreviewReply, ScoreDocumentConfiguration, ScorePublicationInput, ScorePublishSlotChoice, ScoreTrackFormMethod, ScoreTrackFormReply, ScoreLaneFormReply, ScoreWindowCommandResult, ScoreWindowSnapshot } from '../score-state.js';
 import type { UiMessage } from '../../i18n/ui-message.js';
 import type { UiLocale } from '../../i18n/languages.js';
 import { createNewScoreForm } from './score/new-score-form.js';
@@ -43,7 +43,8 @@ let closeTask: Promise<void> | undefined, exportController: AbortController | un
 let fileIdle: Promise<void> = Promise.resolve(), importController: AbortController | undefined;
 let stopPanelPositioning: (() => void) | undefined, panelGeneration = 0;
 let favorite: { draftId: string; revision: number } | undefined;
-const pending = new Map<string, { method: string; resolve(value: ScoreWindowCommandResult | ScoreTrackFormReply | ScoreLaneFormReply | ScorePassagePreviewReply): void; reject(reason: Error): void }>();
+type WindowReply = ScoreWindowCommandResult | ScoreTrackFormReply | ScoreLaneFormReply | ScorePassagePreviewReply | ScoreMidiControlsReply;
+const pending = new Map<string, { method: string; resolve(value: WindowReply): void; reject(reason: Error): void }>();
 
 const controls = document.createElement('div'); controls.className = 'score-file-controls';
 const fileControl = document.createElement('div'); fileControl.className = 'score-file-control';
@@ -332,6 +333,10 @@ function apply(next: ScoreWindowSnapshot) {
           const result = await request('source_view', { sourceId, expectedRevision, pitchView, layoutId, draftId: next.draft.id });
           return result.workspace;
         },
+        async inspectMidiControls(query, expectedRevision, scope) {
+          const result = await request('midi_controls', { ...scope, draftId: next.draft.id, expectedRevision, query });
+          return result.midiControls;
+        },
         async inspectStaffRole(position, expectedRevision, scope) {
           const result = await request('staff_role', { ...scope, draftId: next.draft.id, expectedRevision, position });
           return result.staffRole!;
@@ -390,11 +395,12 @@ function apply(next: ScoreWindowSnapshot) {
   drafts.value = next.draft.id;
   translate(); updateControls();
 }
+function request(method: 'midi_controls', params: unknown): Promise<ScoreMidiControlsReply>;
 function request(method: 'passage_preview', params: unknown): Promise<ScorePassagePreviewReply>;
 function request(method: ScoreTrackFormMethod, params: unknown): Promise<ScoreTrackFormReply>;
 function request(method: 'live_publish_lanes', params: unknown): Promise<ScoreLaneFormReply>;
 function request(method: string, params?: unknown): Promise<ScoreWindowCommandResult>;
-function request(method: string, params: unknown = {}): Promise<ScoreWindowCommandResult | ScoreTrackFormReply | ScoreLaneFormReply | ScorePassagePreviewReply> {
+function request(method: string, params: unknown = {}): Promise<WindowReply> {
   if (workspace?.sourceId && (method === 'edit' || method === 'history' || (method.startsWith('clipboard_') || method.startsWith('passage_')))) params = { ...params as object, sourceId: workspace.sourceId };
   if (!connected || socket.readyState !== 1) return Promise.reject(new Error(t('This score window has disconnected. Reopen the score editor.')));
   const id = String(++serial);
@@ -881,7 +887,7 @@ fileControl.addEventListener('keydown', event => {
 socket.addEventListener('open', () => { connected = true; updateControls(); void request('state').catch(showError); });
 socket.addEventListener('message', event => {
   try {
-    const reply = JSON.parse(String(event.data)) as { id?: string; result?: ScoreWindowCommandResult | ScoreTrackFormReply | ScoreLaneFormReply | ScorePassagePreviewReply; state?: ScoreWindowSnapshot; passagesChanged?: boolean; error?: UiMessage; trackRetry?: ScoreTrackRetry; errorCode?: ScoreError['code'] };
+    const reply = JSON.parse(String(event.data)) as { id?: string; result?: WindowReply; state?: ScoreWindowSnapshot; passagesChanged?: boolean; error?: UiMessage; trackRetry?: ScoreTrackRetry; errorCode?: ScoreError['code'] };
     const waiter = reply.id ? pending.get(reply.id) : undefined;
     if (reply.passagesChanged === true) workspace?.invalidatePassages();
     if (reply.state) apply(reply.state);

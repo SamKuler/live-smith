@@ -6,7 +6,7 @@
 .score-review-marker circle { fill:var(--color-accent); stroke:var(--color-foreground,#333); stroke-width:1px; }
 .score-review-marker text { fill:#272522; font:600 10px sans-serif; }
 .score-review-marker:focus-visible circle { stroke:currentColor; stroke-width:3px; }
-.score-shortcut-dialog {
+.score-shortcut-dialog, .score-midi-dialog {
   width: min(42rem, calc(100vw - 2rem));
   max-height: calc(100dvh - 2rem);
   overflow: auto;
@@ -16,9 +16,9 @@
   border: 1px solid var(--color-border-hover);
   border-radius: var(--radius-panel);
 }
-.score-shortcut-dialog::backdrop { background: var(--color-scrim, rgb(0 0 0 / 50%)); }
-.score-shortcut-header { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-3); }
-.score-shortcut-header h2 { margin: 0; font-size: var(--text-heading); }
+.score-shortcut-dialog::backdrop, .score-midi-dialog::backdrop { background: var(--color-scrim, rgb(0 0 0 / 50%)); }
+.score-shortcut-header, .score-midi-dialog > header { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-3); }
+.score-shortcut-header h2, .score-midi-dialog h2 { margin: 0; font-size: var(--text-heading); }
 .score-shortcut-help h2 { margin: 0 0 var(--spacing-3); font-size: var(--text-heading); }
 .score-shortcut-help h3 { margin: var(--spacing-4) 0 var(--spacing-2); font-size: var(--text-label); }
 .score-shortcut-help dl { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--spacing-2) var(--spacing-4); margin: 0; }
@@ -38,6 +38,54 @@
   gap: var(--spacing-2);
 }
 .score-shortcut-status { margin-bottom: 0; }
+
+.score-midi-dialog { font-variant-numeric: tabular-nums; }
+.score-midi-dialog > header { margin-bottom: var(--spacing-3); }
+.score-midi-dialog > header span, .score-midi-actions span, .score-midi-footer output { color: var(--color-muted); font-size: var(--text-label); }
+.score-midi-dialog > header span { flex: 1; }
+.score-midi-dialog .icon-button { flex: none; }
+.score-midi-dialog fieldset { display: grid; gap: var(--spacing-2); min-width: 0; padding: 0; border: 0; }
+.score-midi-dialog fieldset:disabled { opacity: .65; }
+.score-midi-filters, .score-midi-details { display: flex; align-items: end; flex-wrap: wrap; gap: var(--spacing-2); }
+.score-midi-filters label, .score-midi-details label, .score-midi-footer label {
+  display: grid; gap: var(--spacing-1); flex: 1 1 4.5rem; min-width: 0; font-size: var(--text-label); color: var(--color-muted);
+}
+.score-midi-dialog label:has(> [name="midi-track"]) { flex: 3 1 12rem; }
+.score-midi-dialog label:has(> [name="midi-kind"], > [name="midi-filter-kind"], > [name="midi-value"]) { flex: 2 1 9rem; }
+.score-midi-dialog label:has(> [name="midi-tick"]) { flex-basis: 7rem; }
+.score-midi-dialog :is(input[type="number"], select) { min-width: 0; height: var(--spacing-control-compact); font-size: var(--text-body); }
+.score-midi-list {
+  overflow: auto; height: clamp(7rem, 28dvh, 14rem); scroll-padding-block-start: var(--spacing-control-compact);
+  background: var(--color-field); border-radius: var(--radius-control);
+}
+.score-midi-list p { display: grid; place-items: center; height: calc(100% - var(--spacing-control-compact)); margin: 0; color: var(--color-muted); }
+.score-midi-columns, .score-midi-list label {
+  display: grid; position: relative; gap: var(--spacing-2); padding: var(--spacing-1) var(--spacing-3); align-items: center;
+  grid-template-columns: 1.3fr 1.5fr .65fr .9fr 2fr 1fr; min-height: var(--spacing-control-compact);
+}
+.score-midi-columns { position: sticky; top: 0; z-index: 1; font-size: var(--text-label); background: var(--color-chrome); color: var(--color-muted); }
+.score-midi-list label { cursor: pointer; }
+.score-midi-list label:hover { background: var(--color-surface-hover-soft); }
+.score-midi-list label:has(:checked) { background: var(--color-accent-soft); color: var(--color-accent); }
+.score-midi-list label:has(:focus-visible) { outline: 1px solid var(--color-focus); outline-offset: -1px; text-decoration: none; }
+.score-midi-list input { position: absolute; width: 1px; height: 1px; opacity: 0; scroll-margin-block: 3rem; }
+.score-midi-list span { min-width: 0; overflow-wrap: anywhere; }
+.score-midi-list span:last-child { text-align: end; }
+.score-midi-actions, .score-midi-footer { display: flex; gap: var(--spacing-1); align-items: center; }
+.score-midi-actions span { margin-inline-end: var(--spacing-2); }
+.score-midi-actions [data-icon-label="New event"] { margin-inline-start: auto; }
+.score-midi-footer { gap: var(--spacing-3); flex-wrap: wrap; }
+.score-midi-footer label { align-items: center; grid-template-columns: auto minmax(0, 1fr); }
+.score-midi-footer button { margin-inline-start: auto; }
+.score-midi-dialog .score-error { padding: var(--spacing-2) 0; overflow-wrap: anywhere; }
+@media (max-width: 36rem) {
+  .score-midi-dialog { padding: var(--spacing-3); }
+  .score-midi-dialog label:has(> [name="midi-track"]), .score-midi-footer label:has(> select) { flex-basis: 100%; }
+  .score-midi-columns, .score-midi-list label { grid-template-columns: 1.3fr .7fr 1fr 2fr .9fr; gap: var(--spacing-1); padding-inline: var(--spacing-2); }
+  .score-midi-list span:nth-of-type(2) { display: none; }
+  .score-midi-footer output { flex: 1; }
+  .score-midi-footer label { order: -1; }
+}
 
 .score-workspace {
   display: grid;
@@ -313,7 +361,7 @@
 
 .score-fingering-reference { display: inline-flex; align-items: center; gap: var(--spacing-1); max-width: 100%; font-size: var(--text-label); }
 .score-workspace-toolbar .icon-button, .score-find-actions .icon-button, .score-fingering-reference .icon-button, .score-tuning-field .icon-button, .score-staff-role-properties .icon-button, .score-shortcut-header .icon-button { flex: 0 0 auto; }
-.score-workspace-toolbar .icon-button svg, .score-find-actions .icon-button svg, .score-fingering-reference .icon-button svg, .score-tuning-field .icon-button svg, .score-staff-role-properties .icon-button svg, .score-shortcut-dialog .icon-button svg, .score-lyric-rows .icon-button svg, .score-review-comments .icon-button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.score-workspace-toolbar .icon-button svg, .score-find-actions .icon-button svg, .score-fingering-reference .icon-button svg, .score-tuning-field .icon-button svg, .score-staff-role-properties .icon-button svg, .score-shortcut-dialog .icon-button svg, .score-midi-dialog .icon-button svg, .score-lyric-rows .icon-button svg, .score-review-comments .icon-button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .score-note-properties.score-review-comments {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

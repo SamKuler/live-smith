@@ -5,6 +5,7 @@ import type { InstrumentChoice, InstrumentPage, InstrumentDefinition, Instrument
 import type { ScoreWorkspaceState } from '../score/workspace-state.js';
 import type { ScoreDraftSummary } from '../storage/score-drafts.js';
 import type { ScoreEditFeedback } from '../score/types.js';
+import type { ScoreMidiControlInspection } from '../score/midi-control-types.js';
 import type { ScoreStaffRoleInspection } from '../score/staff-role-types.js';
 import type { ScoreStaffTuningInspection } from '../score/staff-tuning-types.js';
 import type { ScoreTemplateDetails, ScoreTemplatePage, ScoreTemplateReference } from '../score/ensemble-template-contract.js';
@@ -35,6 +36,12 @@ export interface ScorePassagePreviewReply {
   id: string;
   passagePreview: import('../score/passage-preview.js').PassagePreviewContent;
 }
+
+export interface ScoreMidiControlsReply {
+  midiControls: ScoreMidiControlInspection;
+}
+
+export type ScoreOperationReply<Method extends string> = Method extends 'midi_controls' ? ScoreMidiControlsReply : ScoreWindowCommandResult;
 
 export interface ScoreWindowCommandResult extends ScoreWindowSnapshot {
   edit?: Partial<ScoreEditFeedback>;

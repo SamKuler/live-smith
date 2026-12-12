@@ -15,7 +15,7 @@ import { startScoreWindowBridge } from '../../../../src/app/score/window-bridge.
 import { createSession } from '../../../../src/storage/sessions.js';
 import { formatUiMessage, type UiMessage } from '../../../../src/i18n/ui-message.js';
 import type { renderScoreDocument } from '../../../../src/ui/score-document.js';
-import type { ScoreDocumentConfiguration, ScoreWindowCommandResult, ScoreWindowSnapshot } from '../../../../src/ui/score-state.js';
+import type { ScoreDocumentConfiguration, ScoreOperationReply, ScoreWindowSnapshot } from '../../../../src/ui/score-state.js';
 
 let shell: Promise<Uint8Array> | undefined;
 export async function scoreDocumentFixture(directory: string) {
@@ -60,7 +60,7 @@ export async function scoreWindowFixture(t: Pick<TestContext, 'after'>, initial:
 
 }
 
-export interface ScoreReply { id?: string; trackRetry?: import('../../../../src/ui/score-state.js').ScoreTrackRetry; result?: ScoreWindowCommandResult; error?: UiMessage; state?: ScoreWindowSnapshot }
+export interface ScoreReply<Result = unknown> { id?: string; trackRetry?: import('../../../../src/ui/score-state.js').ScoreTrackRetry; result?: Result; error?: UiMessage; state?: ScoreWindowSnapshot }
 export function channelUrl(url: string): URL { const endpoint = new URL(url); endpoint.pathname = '/channel'; endpoint.protocol = 'ws:'; return endpoint; }
 export async function connectScoreWindow(url: string, instanceId: string) {
   const socket = new WebSocket(channelUrl(url), { origin: new URL(url).origin });
@@ -74,11 +74,12 @@ export async function connectScoreWindow(url: string, instanceId: string) {
   });
   socket.on('close', () => { for (const call of pending.values()) call.reject(new Error('Score socket closed')); pending.clear(); });
   await new Promise<void>((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject); });
+  function request<Method extends string>(method: Method, params?: unknown): Promise<ScoreReply<ScoreOperationReply<Method>>>;
   function request(method: string, params: unknown = {}): Promise<ScoreReply> {
     const current = String(++id);
     return new Promise((resolve, reject) => { pending.set(current, { resolve, reject }); socket.send(JSON.stringify({ id: current, instanceId, method, params })); });
   }
-  return { socket, messages, request, async call(method: string, params: unknown = {}) {
+  return { socket, messages, request, async call<Method extends string>(method: Method, params: unknown = {}) {
     const reply = await request(method, params);
     if (reply.error) throw new Error(formatUiMessage(reply.error));
     if (!reply.result) throw new Error('Score response has no result');

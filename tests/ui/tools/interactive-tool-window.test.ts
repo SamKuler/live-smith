@@ -814,6 +814,52 @@ for (const cancel of ['source', 'version', 'disconnect'] as const) test(`pending
   assert.deepEqual(errors, []);
 });
 
+test('the score SDK and mounted editor share MIDI control edits without changing the algorithm input', async t => {
+  const { fixture, dom } = await setup(t, false, 'transform');
+  const picker = dom.window.document.getElementById('input') as HTMLSelectElement;
+  picker.selectedIndex = 1; picker.dispatchEvent(new dom.window.Event('change'));
+  await waitForCondition(() => Boolean(fixture.state.snapshot().input));
+  const { ui, sdk } = await connectAuthoredSdk(t, dom, fixture);
+  await sdk.ready(); await waitForCondition(() => Boolean(sdk.getState().input));
+  const input = sdk.getState().input!;
+  const handle = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source: { kind: 'midi-input', artifactRef: input.ref.id } });
+  const before = await handle.ready(); t.after(() => handle.dispose());
+  assert.equal(before.workspace.hasMidiTracks, true);
+  const revision = before.workspace.document.revision;
+  let notices = 0;
+  handle.onStateChange(() => { notices++; });
+  const { groupId, trackId, total } = await handle.getMidiControls({}, revision, { layoutId: 'full-score' });
+  assert.equal(total, 0);
+  await assert.rejects(handle.getMidiControls({}, revision, { layoutId: 'other' }));
+  assert.equal(notices, 0);
+  const event = { type: 'insert-midi-control' as const, groupId, trackId, tick: 120, channel: 1, control: { kind: 'cc' as const, controller: 11, value: 91 } };
+  const saved = await handle.edit([event], revision);
+  const current = saved.workspace.document.revision;
+  await assert.rejects(handle.getMidiControls({}, revision));
+  await assert.rejects(handle.edit([event], revision));
+  const pane = scoreDoc(handle.element), child = pane.defaultView!;
+  Object.assign(child.HTMLDialogElement.prototype, {
+    showModal(this: HTMLDialogElement) { this.open = true; },
+    close(this: HTMLDialogElement) { this.open = false; this.dispatchEvent(new child.Event('close')); },
+  });
+  const menu = pane.querySelector<HTMLElement>('[role=menu][aria-label="Edit"]')!;
+  const button = menu.querySelector('[data-label="MIDI events…"]')!.closest('button')!;
+  await waitForCondition(() => !button.hidden && !button.disabled);
+  (menu.previousElementSibling as HTMLButtonElement).click();
+  button.click();
+  const value = () => pane.querySelector<HTMLInputElement>('[name=midi-value]');
+  await waitForCondition(() => value()?.value === '91');
+  value()!.value = '84';
+  value()!.dispatchEvent(new child.Event('input', { bubbles: true }));
+  value()!.form!.requestSubmit();
+  await waitForCondition(() => handle.getState().workspace.document.revision === current + 1);
+  const reread = await handle.getMidiControls({ groupId, trackId, kind: 'cc', controller: 11 }, current + 1);
+  assert.equal(reread.total, 1);
+  assert.equal(reread.events[0]!.eventId, saved.edit?.midiControlSelection);
+  assert.equal(reread.events[0]!.control.value, 84);
+  assert.deepEqual(sdk.getState().input, input);
+});
+
 test('embedded score workspace edits shared host drafts with independent selection and trusted complete exports', async t => {
   const { fixture, dom, errors } = await setup(t, false, 'transform');
   const picker = dom.window.document.getElementById('input') as HTMLSelectElement;

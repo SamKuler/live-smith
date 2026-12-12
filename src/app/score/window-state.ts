@@ -33,6 +33,7 @@ import { parsePasteCue } from '../../score/clipboard-cue.js';
 import type { ClipboardLaneMapping } from '../../score/clipboard-paste.js';
 import { exportScoreExcerptView, exportScoreOwnerXml, importPortableScoreWithView, scoreLayoutPitchView, scoreOwnerStructure, type ScoreProjectV3, type ScoreOwnerDocument } from '../../score/project.js';
 import type { ScoreEditFeedback, ScorePasteTarget } from '../../score/types.js';
+import type { ScoreMidiControlQuery } from '../../score/midi-control-types.js';
 import type { ScoreStaffRolePosition } from '../../score/staff-role-types.js';
 import { createScoreOwnerEditor, type ScoreEditorWork } from '../../score/editor.js';
 import { importScoreFile, MAX_SCORE_FILE_BYTES } from '../../score/files.js';
@@ -53,7 +54,7 @@ import { MAX_SEARCH_QUERY_LENGTH } from '../session/search-contracts.js';
 import { MaterialLibraryError, readLibraryPassage, saveLibraryPassage, saveLibraryMaterial } from '../../storage/material-library.js';
 import { listSessions } from '../../storage/sessions.js';
 import { invalidateSessionState } from '../session/session-state-events.js';
-import type { NewScoreOptions, ScorePassagePreviewReply, ScorePublicationInput, ScorePublicationTrackForm, ScorePublicationView, ScoreTrackFormMethod, ScoreTrackFormReply, ScoreLaneFormReply, ScoreWindowCommandResult, ScoreWindowDraft, ScoreWindowSnapshot } from '../../ui/score-state.js';
+import type { NewScoreOptions, ScoreMidiControlsReply, ScoreOperationReply, ScorePassagePreviewReply, ScorePublicationInput, ScorePublicationTrackForm, ScorePublicationView, ScoreTrackFormMethod, ScoreTrackFormReply, ScoreLaneFormReply, ScoreWindowCommandResult, ScoreWindowDraft, ScoreWindowSnapshot } from '../../ui/score-state.js';
 import { operateInstrumentLibrary, resolveEditInstruments } from './instrument-library.js';
 import { captureScoreEnsemble } from '../../score/ensemble-template.js';
 import { changeScoreTemplateInTransaction } from '../../storage/score-templates.js';
@@ -138,9 +139,10 @@ function clipboardTarget(value: unknown, laneValues: unknown) {
     }
   }
 }
-function editResponse({selection, createdCommentIds, projectTimingSelection, declarationSelection, annotationSelection, tupletSelection, cursor, staffChanges}: Partial<ScoreEditFeedback>): ScoreWindowCommandResult['edit'] {
+function editResponse({selection, midiControlSelection, createdCommentIds, projectTimingSelection, declarationSelection, annotationSelection, tupletSelection, cursor, staffChanges}: Partial<ScoreEditFeedback>): ScoreWindowCommandResult['edit'] {
   const selected = selection ?? (createdCommentIds ? [] : undefined);
   const edit = {
+    ...(midiControlSelection && {midiControlSelection}),
     ...(selected === undefined ? {} : {selection:selected}), ...(createdCommentIds ? {createdCommentIds} : {}),
     ...(projectTimingSelection ? {projectTimingSelection} : {}), ...(declarationSelection ? {declarationSelection} : {}),
     ...(annotationSelection ? {annotationSelection} : {}), ...(tupletSelection ? {tupletSelection} : {}),
@@ -303,7 +305,7 @@ export async function createScoreWindowState(options: {
     if (expected) selected(expected);
   }
   function selected(params: Record<string, unknown>, revision = true) {
-    if (params.draftId !== summary.id || revision && params.expectedRevision !== editor.documentView().revision) {
+    if (params.draftId !== summary.id || revision && params.expectedRevision !== editor.revision) {
       throw new ScoreError('revision-conflict', 'The score revision changed. Reload before editing.');
     }
   }
@@ -410,7 +412,11 @@ export async function createScoreWindowState(options: {
       remember(committed.summary);
     }
   }
-  function operate(method: string, value: unknown, authority?: () => void, assertConnection?: () => void): Promise<ScoreWindowCommandResult> {
+  function localOperate<Method extends string>(method: Method, value: unknown, assertConnection?: () => void): Promise<ScoreOperationReply<Method>>;
+  function localOperate(method: string, value: unknown, assertConnection?: () => void) {
+    return operate(method, value, undefined, assertConnection);
+  }
+  function operate(method: string, value: unknown, authority?: () => void, assertConnection?: () => void): Promise<ScoreWindowCommandResult | ScoreMidiControlsReply> {
       if (method === 'passage_list' || method === 'passage_sources' || method === 'passage_inspect') {
         return (async () => {
           const fields = method === 'passage_list' ? ['query', 'offset'] : method === 'passage_sources' ? ['noteIds', 'anchorNoteId'] : ['id', 'target'];
@@ -439,10 +445,12 @@ export async function createScoreWindowState(options: {
           return { ...snapshot(), clipboard: editor.inspectClipboard(text, input.target as ScorePasteTarget, input.lanes as ClipboardLaneMapping[] | undefined, Number(input.expectedRevision), clipboardScope(input), parsePasteCue(input.cue)) };
         })();
       }
-      if (method === 'source_view' || method === 'staff_tuning' || method === 'staff_role') {
+      if (method === 'source_view' || method === 'staff_tuning' || method === 'staff_role' || method === 'midi_controls') {
         return (async () => {
-          const hasPosition = method !== 'source_view';
-          const input = record(cloneJsonValue(value), ['draftId', 'expectedRevision', ...(hasPosition ? ['position'] : [])], ['sourceId', 'pitchView', 'layoutId']);
+          const hasPosition = method === 'staff_tuning' || method === 'staff_role';
+          const fields = hasPosition ? ['position'] : method === 'midi_controls' ? ['query'] : [];
+          const scopeFields = method === 'midi_controls' ? ['sourceId', 'layoutId'] : ['sourceId', 'pitchView', 'layoutId'];
+          const input = record(cloneJsonValue(value), ['draftId', 'expectedRevision', ...fields], scopeFields);
           const { sourceId, pitchView, layoutId, position } = input;
           if (Object.hasOwn(input, 'sourceId') && !isSafeStorageId(sourceId) ||
               Object.hasOwn(input, 'pitchView') && !isScorePitchView(pitchView) ||
@@ -453,9 +461,10 @@ export async function createScoreWindowState(options: {
           if (closing) throw new UiMessageError(uiMessage('This score window has closed. Reopen it to continue.'));
           selected(input);
           if (sourceId !== undefined && !editor.isProject) throw invalid();
-          if (!hasPosition) return snapshot(sourceId as string | undefined, pitchView as ScorePitchView | undefined, layoutId as string | undefined);
+          if (method === 'source_view') return snapshot(sourceId as string | undefined, pitchView as ScorePitchView | undefined, layoutId as string | undefined);
           const scope = { ...(typeof sourceId === 'string' ? { sourceId } : {}), ...(typeof layoutId === 'string' ? { layoutId } : {}),
             ...(isScorePitchView(pitchView) ? { pitchView } : {}) };
+          if (method === 'midi_controls') return { midiControls: editor.inspectMidiControls(input.query as ScoreMidiControlQuery, scope) };
           const at = position as ScoreStaffRolePosition;
           if (method === 'staff_role') return { ...snapshot(), staffRole: editor.staffRoleAt(at, scope) };
           return { ...snapshot(), staffTuning: editor.staffTuningAt(at, scope) };
@@ -723,11 +732,12 @@ export async function createScoreWindowState(options: {
       if (generation !== liveGeneration || closing) throw new UiMessageError(uiMessage('This score window has disconnected. Reopen the score editor.'));
     };
   }
+  function trustedOperate(method: 'midi_controls', value: unknown, assertConnection?: () => void): Promise<ScoreMidiControlsReply>;
   function trustedOperate(method: 'passage_preview', value: unknown, assertConnection?: () => void): Promise<ScorePassagePreviewReply>;
   function trustedOperate(method: ScoreTrackFormMethod, value: unknown, assertConnection?: () => void): Promise<ScoreTrackFormReply>;
   function trustedOperate(method: 'live_publish_lanes', value: unknown, assertConnection?: () => void): Promise<ScoreLaneFormReply>;
   function trustedOperate(method: string, value: unknown, assertConnection?: () => void): Promise<ScoreWindowCommandResult>;
-  function trustedOperate(method: string, value: unknown, assertConnection?: () => void): Promise<ScoreWindowCommandResult | ScoreTrackFormReply | ScoreLaneFormReply | ScorePassagePreviewReply> {
+  function trustedOperate(method: string, value: unknown, assertConnection?: () => void): Promise<ScoreWindowCommandResult | ScoreTrackFormReply | ScoreLaneFormReply | ScorePassagePreviewReply | ScoreMidiControlsReply> {
       const authority = trustedAuthority(assertConnection);
       try { value = cloneJsonValue(value); } catch { return Promise.reject(invalid()); }
       if (method === 'passage_preview') return (async () => {
@@ -1019,8 +1029,8 @@ export async function createScoreWindowState(options: {
       }, callerSignal, assertConnection);
     },
     exportMidi(value: unknown, signal?: AbortSignal): Promise<Uint8Array> { return this.exportFile(value, 'midi', signal); },
-    operate(method: string, value: unknown, assertConnection?: () => void) { return operate(method, value, undefined, assertConnection); },
-    clipboardOperate(method: string, value: unknown, assertConnection: () => void) { return operate(method, value, undefined, assertConnection); },
+    operate: localOperate,
+    clipboardOperate(method: string, value: unknown, assertConnection: () => void) { return localOperate(method, value, assertConnection); },
     importFile(name: string, input: Uint8Array, appendTo?: { draftId: string; expectedRevision: number }, assertConnection?: () => void): Promise<ScoreWindowSnapshot> {
       if (typeof name !== 'string' || !name || !isUint8Array(input) || !input.byteLength || input.byteLength > MAX_SCORE_FILE_BYTES) return Promise.reject(invalid());
       const bytes = Buffer.from(input);

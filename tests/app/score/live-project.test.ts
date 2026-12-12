@@ -1,3 +1,4 @@
+import { event, midiBytes, noteTrack } from '../../attachments/support/midi-test-helpers.js';
 import { StatementSync } from 'node:sqlite';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -69,6 +70,30 @@ function update(h: Awaited<ReturnType<typeof fixture>>, steps: ('C' | 'D' | 'E' 
 async function status(h: Awaited<ReturnType<typeof fixture>>, expected: string) {
   await waitForScore(() => h.window.snapshot().live?.status === expected, JSON.stringify(h.window.snapshot().live));
 }
+test('MIDI controls and their history keep a linked project local until its Clip notes change', async t => {
+  const h = await fixture(t);
+  const bytes = midiBytes({ tracks: [[...event(0, 0xb0, 11, 64), ...noteTrack()]] });
+  const project = await h.window.importFile('Keys.mid', bytes, h.params());
+  const sourceId = project.workspace.sources!.at(-1)!.id;
+  await h.window.trustedOperate('live_enable', h.params());
+  await status(h, 'synced');
+  const read = async () => (await h.window.trustedOperate('midi_controls', { ...h.params(), sourceId, query: {} })).midiControls;
+  const { groupId, trackId, events } = await read();
+  const edit = { type: 'remove-midi-control', groupId, trackId, eventId: events[0]!.eventId };
+  const changed = await h.window.trustedOperate('edit', { ...h.params(), sourceId, edits: [edit] });
+  assert.equal(changed.live?.status, 'synced');
+  assert.equal((await read()).total, 0);
+  for (const direction of ['undo', 'redo']) {
+    const result = await h.window.trustedOperate('history', { ...h.params(), direction, sourceId });
+    assert.equal(result.live?.linked, true);
+    assert.equal(result.live?.status, 'synced');
+    assert.equal((await read()).total, direction === 'undo' ? 1 : 0);
+  }
+  assert.deepEqual([h.groups(), h.host.writes(), h.writes()], [0, 0, 0]);
+  await update(h, ['D']); await status(h, 'synced');
+  assert.deepEqual([h.groups(), h.host.writes(), h.writes()], [1, 1, 0]);
+});
+
 test('one saved gesture writes both exact Clips in a synchronous Live undo group, score undo restores both', async t => {
   const h = await fixture(t), a = structuredClone(h.host.clipData.notes), b = structuredClone(h.other.notes);
   await h.window.trustedOperate('live_enable', h.params());

@@ -1,5 +1,7 @@
 import { createPassagePreview } from './passage-preview.js';
 import type { PassagePreviewMode, PassagePreviewContent } from '../../../score/passage-preview.js';
+import { createMidiControlDialog } from './midi-control-dialog.js';
+import type { ScoreMidiControlInspection, ScoreMidiControlQuery, ScoreMidiControlScope } from '../../../score/midi-control-types.js';
 import { createVoiceExchangeProperties } from './voice-exchange-properties.js';
 import type { ScoreVoiceExchange } from '../../../score/types.js';
 import { declaredScoreInstruments, scoreMeasureChoices, setInstrumentChoices } from './property-fields.js';
@@ -150,6 +152,7 @@ export interface ScoreWorkspaceActions {
     list(query: string, offset: number, revision: number, selectedId?: string): Promise<Awaited<ReturnType<typeof import('../../../app/score/passage-library.js').listPassages>>>;
   };
   sourceView?(id: string | undefined, revision: number, pitchView?: ScorePitchView, layoutId?: string): Promise<ScoreWorkspaceState>;
+  inspectMidiControls?(query: ScoreMidiControlQuery, revision: number, scope: ScoreMidiControlScope): Promise<ScoreMidiControlInspection>;
   inspectStaffRole?(position: ScoreStaffRolePosition, revision: number, scope: ScoreStaffRoleScope): Promise<ScoreStaffRoleInspection>;
   inspectStaffTuning?(position: ScoreStaffTuningPosition, revision: number, scope: ScoreStaffTuningScope): Promise<ScoreStaffTuningInspection>;
   edit(edits: readonly ScoreOwnerEdit[], revision: number, pitchView?: ScorePitchView, layoutId?:string): Promise<ScoreWorkspaceUpdate>;
@@ -293,6 +296,10 @@ export function createScoreWorkspace(options: {
   const deleteLabel = remove.querySelector<HTMLElement>('[data-label]')!;
   const beaming = button('Beaming…');
   const velocityButton = button('Velocity…');
+  const midiButton = menuIconButton('MIDI events…', 'M3 6h5m4 0h9M3 12h10m4 0h4M3 18h2m4 0h12M8 4v4h4V4zM13 10v4h4v-4zM5 16v4h4v-4z');
+  midiButton.setAttribute('aria-haspopup', 'dialog');
+  midiButton.addEventListener('click', openMidiControls);
+  let midiControls: ReturnType<typeof createMidiControlDialog> | undefined;
   const cueNote = button('Cue note');
   cueNote.setAttribute('role','menuitemcheckbox');
   cueNote.addEventListener('click', () => {
@@ -311,7 +318,7 @@ export function createScoreWorkspace(options: {
     { button: pasteClipboard, onActivate: event => { if (event.isTrusted && options.actions.clipboard) acceptPaste(options.actions.clipboard.read()); } },
     { button: pasteCue, onActivate: event => { if (event.isTrusted && options.actions.clipboard) acceptPaste(options.actions.clipboard.read(), undefined, {}); } },
     savePassage, insertPassage, 'separator', selectAll, remove, menuFind, menuFindSymbols, 'separator',
-    ...transposeItems, 'separator', cueNote, beaming, move, copy, swapVoices, scaleRhythm, retrograde, split]);
+    ...transposeItems, 'separator', cueNote, beaming, midiButton, move, copy, swapVoices, scaleRhythm, retrograde, split]);
   const documentInfoButton = button('Score information…');
   documentInfoButton.addEventListener('click', openDocumentInfo);
   const newLayout = button('New part layout…'), layoutSettings = button('Layout settings…'), pageViewButton = button('Page view');
@@ -1224,6 +1231,8 @@ export function createScoreWorkspace(options: {
       control.disabled = busy || readOnly || !!historyPending || fullProject() || !indexed.measures.length;
       control.title = fullProject() ? t('Choose a score source to change its structure.') : '';
     }
+    midiButton.hidden = !state.hasMidiTracks || !!namedLayoutId() || !options.actions.inspectMidiControls;
+    midiButton.disabled = busy || readOnly || !!historyPending;
     tuningButton.hidden = !options.actions.inspectStaffTuning;
     tuningButton.disabled = busy || readOnly || !!historyPending || !inputPosition() && !tuningPosition();
     staffRoleButton.hidden = !options.actions.inspectStaffRole;
@@ -1583,10 +1592,13 @@ export function createScoreWorkspace(options: {
       commitTransform(command, ticket, prior, { partId: drop.partId, staff: drop.staff, sharedAt: at.toFraction() });
     } catch (reason) { showError(reason); }
   }
-  function showError(reason: unknown) {
+  function errorText(reason: unknown) {
     const display = reason && typeof reason === 'object' && 'displayMessage' in reason && isUiMessage(reason.displayMessage) ? reason.displayMessage : undefined;
-    error.textContent = display === undefined ? t(reason instanceof Error ? reason.message : 'The score could not be updated. Try again.')
+    return display === undefined ? t(reason instanceof Error ? reason.message : 'The score could not be updated. Try again.')
       : window.LiveSmithI18n?.format?.(display) ?? formatUiMessage(display);
+  }
+  function showError(reason: unknown) {
+    error.textContent = errorText(reason);
     error.hidden = false; feedback.hidden = false;
   }
   function clearError() { error.hidden = true; error.textContent = ''; feedback.hidden = diagnostic.hidden; }
@@ -1841,7 +1853,46 @@ export function createScoreWorkspace(options: {
   function closeDeletePart() { deletePartForm?.dispose(); deletePartForm = undefined; deletePartStale = false; }
   function closeSelectionForm() { selectionForm?.element.remove(); selectionForm = undefined; }
   function closeTuplet() { tupletDraft?.element.remove(); tupletDraft = undefined; }
-  function closeContextDrafts() { cancelNoteNavigation(); closeDocumentInfo(); closeLayout(); pendingSymbol = undefined; pendingSymbolPreview = undefined; sidebar.setPending(undefined); closeClef(); closeStaffProperties(); closeSelectionForm(); closeTuplet(); arrangement.hidden = true; contextIntent++; cancelInteractions(); closeClipboard(); closeTransform(); closeSymbol(); closeParts(); closeAddPart(); closeDeletePart(); closeStaffStructure(); closeInsert(); }
+  function closeContextDrafts() { closeMidiControls(); cancelNoteNavigation(); closeDocumentInfo(); closeLayout(); pendingSymbol = undefined; pendingSymbolPreview = undefined; sidebar.setPending(undefined); closeClef(); closeStaffProperties(); closeSelectionForm(); closeTuplet(); arrangement.hidden = true; contextIntent++; cancelInteractions(); closeClipboard(); closeTransform(); closeSymbol(); closeParts(); closeAddPart(); closeDeletePart(); closeStaffStructure(); closeInsert(); }
+  function closeMidiControls() {
+    midiControls?.dispose();
+    midiControls = undefined;
+  }
+  function openMidiControls() {
+    const inspect = options.actions.inspectMidiControls;
+    if (!inspect || disposed || midiButton.hidden || midiButton.disabled) return;
+    closeContextDrafts(); stopEntry(); clearError(); render();
+    const scope = selectedSource ? { sourceId: selectedSource } : layoutScope();
+    let revision = state.document.revision;
+    const dialog = createMidiControlDialog({
+      t, errorText,
+      inspect: query => inspect(query, revision, scope),
+      async submit(command, onError) {
+        let focusEventId = command.type === 'update-midi-control' ? command.eventId : undefined;
+        const accepted = await run(async () => {
+          const receipt = await submitEdits([command], revision);
+          focusEventId = receipt.edit?.midiControlSelection ?? focusEventId;
+          return receipt;
+        }, { onError(reason) {
+          if (dialog.element.open && revision === state.document.revision) onError(reason);
+          else {
+            if (midiControls === dialog) closeMidiControls();
+            showError(reason);
+          }
+        } });
+        if (!accepted) return false;
+        revision = state.document.revision;
+        return focusEventId ? { focusEventId } : {};
+      },
+      onClose() {
+        closeMidiControls();
+        canvas.element.focus({ preventScroll: true });
+      },
+    });
+    midiControls = dialog;
+    element.append(dialog.element);
+    dialog.open();
+  }
   function focusedStaffPosition() {
     const anchor = selectedAnchor(), note = anchor ? indexed.notes.get(anchor)?.view : selectedNotes()[0];
     return cursor ?? (note && notePosition(indexed, note));
@@ -2348,6 +2399,7 @@ export function createScoreWorkspace(options: {
     return next;
   }
   function run(operation: () => Promise<ScoreWorkspaceUpdate>, context: {
+    onError?(reason: unknown): void;
     entryIntent?: number; cursorEntry?: boolean; historyDirection?: 'undo' | 'redo'; recovery?: CursorCheckpoint | undefined; propertyTargets?: string;
   } = {}): Promise<boolean> {
     const {entryIntent: intent, historyDirection, recovery} = context;
@@ -2396,7 +2448,7 @@ export function createScoreWorkspace(options: {
             clearCursorHistory();
             if (sourceDraft || active.propertyTargets !== undefined) retirePropertyTarget();
           }
-          showError(reason);
+          (context.onError ?? showError)(reason);
         }
         return false;
       }
@@ -2577,6 +2629,7 @@ export function createScoreWorkspace(options: {
     const replaced = viewChanged || ownerReplaced || !advanced && xmlChanged && !ownedProjection && (layoutChanged || !pitchChanged);
     if (replaced || pitchChanged || layoutChanged || advanced && !(inserting && isLocalRevision(next.document.revision))) instrumentChoice = undefined;
     if (replaced || pitchChanged) closeFind();
+    if (replaced || !next.hasMidiTracks || advanced && !isLocalRevision(next.document.revision)) closeMidiControls();
     if (advanced || ownerReplaced || !viewChanged && replaced) cancelNoteNavigation();
     if (advanced || replaced) {
       closeClipboard(); cancelInteractions(); if (!transformSubmitting) closeTransform();
@@ -3045,11 +3098,11 @@ export function createScoreWorkspace(options: {
     canvas.element.focus({ preventScroll: true });
   }
   async function whenIdle() {
-    let pending, action, entry, traversal, navigation, view, paste, staffTask;
+    let pending, action, entry, traversal, navigation, view, paste, staffTask, midiTask;
     do {
-      view = pendingView; paste = readingPaste; pending = work; action = mutation; entry = draining; traversal = historyPending; navigation = noteNavigation; staffTask = staffPropertiesTask;
-      await view?.task; await paste?.done; await traversal; await entry; await action; await pending; await navigation?.task; await staffTask?.done;
-    } while (view !== pendingView || paste !== readingPaste || pending !== work || action !== mutation || entry !== draining || traversal !== historyPending || navigation !== noteNavigation || staffTask !== staffPropertiesTask);
+      view = pendingView; paste = readingPaste; pending = work; action = mutation; entry = draining; traversal = historyPending; navigation = noteNavigation; staffTask = staffPropertiesTask; midiTask = midiControls?.pending;
+      await view?.task; await paste?.done; await traversal; await entry; await action; await pending; await navigation?.task; await staffTask?.done; await midiTask;
+    } while (view !== pendingView || paste !== readingPaste || pending !== work || action !== mutation || entry !== draining || traversal !== historyPending || navigation !== noteNavigation || staffTask !== staffPropertiesTask || midiTask !== midiControls?.pending);
   }
   function pasteFocus(origin: HTMLElement | undefined) {
     const focused = document.activeElement;
@@ -3744,7 +3797,7 @@ export function createScoreWorkspace(options: {
   undo.addEventListener('click', () => history('undo'));
   redo.addEventListener('click', () => history('redo'));
   element.addEventListener('keydown', event => {
-    if (shortcutDialog.open || event.target instanceof Node && commandSearch.element.contains(event.target)) return;
+    if (shortcutDialog.open || midiControls?.element.open || event.target instanceof Node && commandSearch.element.contains(event.target)) return;
     if (!symbolPicker.hidden && event.key === 'Escape' && !event.defaultPrevented && !isImeKeyboardEvent(event) && event.target instanceof Node && symbolPicker.contains(event.target)) {
       event.preventDefault(); event.stopPropagation(); dismissSymbol(); return;
     }
@@ -3802,7 +3855,7 @@ export function createScoreWorkspace(options: {
     return target.closest('input, select, textarea, [contenteditable]:not([contenteditable="false"])');
   }
   element.addEventListener('keydown', event => {
-    if (shortcutDialog.open || event.defaultPrevented || isImeKeyboardEvent(event) || !(event.target instanceof Element)
+    if (shortcutDialog.open || midiControls?.element.open || event.defaultPrevented || isImeKeyboardEvent(event) || !(event.target instanceof Element)
       || scoreTextControl(event.target) || event.target.closest('[role=menu]')) return;
     const command = keyboardCommand(event);
     const onCanvas = canvas.element.contains(event.target);
@@ -3904,7 +3957,7 @@ export function createScoreWorkspace(options: {
       noteTools.translate(); drums.translate(); screenInput.translate();
       sidebar.translate();
       noteFind?.translate(); symbolFind?.translate();
-      shortcutSettings.translate();
+      shortcutSettings.translate(); midiControls?.translate();
       documentInfoForm?.translate(); layoutForm?.translate();
       clefDraft?.translate(); transformDraft?.form.translate(); symbolForm?.translate(); partForm?.translate(); addPartForm?.translate(); deletePartForm?.translate(); staffStructureDraft?.form.translate(); insertForm?.translate(); staffProperties?.form.translate(); translatePicker?.(); translateClipboard?.();
       for (const node of element.querySelectorAll<HTMLElement>('[data-icon-label]')) { node.setAttribute('aria-label', t(node.dataset.iconLabel!)); node.dataset.tooltip = t(node.dataset.iconLabel!); }

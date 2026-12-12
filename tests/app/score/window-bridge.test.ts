@@ -37,6 +37,48 @@ const pitchEdit = (noteId: string, step = 'F') => [{ type: 'set-pitch', noteId, 
 const selected = (state: ReturnType<Awaited<ReturnType<typeof createScoreWindowState>>['snapshot']>) => ({ draftId: state.draft.id, expectedRevision: state.workspace.document.revision });
 const firstNote = (state: ReturnType<Awaited<ReturnType<typeof createScoreWindowState>>['snapshot']>) => inspectScoreDocument(state.workspace.document).notes[0]!.id;
 
+test('MIDI control pages stay local to the requesting window and use its queued draft revision', async t => {
+  const h = await scoreWindowFixture(t), channel = await connectScoreWindow(h.bridge.url, h.configuration.instanceId);
+  const previous = await channel.call('state'); await h.bridge.ready;
+  const bytes = Uint8Array.from(writeMidi({ header: { format: 0, numTracks: 1, ticksPerBeat: 480 }, tracks: [[
+    { type: 'controller', deltaTime: 0, channel: 2, controllerType: 11, value: 72 },
+    { type: 'noteOn', deltaTime: 0, channel: 2, noteNumber: 62, velocity: 81 },
+    { type: 'controller', deltaTime: 120, channel: 2, controllerType: 11, value: 89 },
+    { type: 'noteOff', deltaTime: 360, channel: 2, noteNumber: 62, velocity: 21 },
+    { type: 'endOfTrack', deltaTime: 0 },
+  ]] }));
+  const before = await h.state.importFile('Wind.mid', bytes);
+  await waitForScore(() => channel.messages.some(message => message.state?.draft.id === before.draft.id));
+  const broadcasts = channel.messages.filter(message => !message.id).length;
+  const request = { ...selected(before), layoutId: 'full-score', query: { channel: 3, offset: 1, limit: 1 } };
+  const { midiControls: page } = await h.state.operate('midi_controls', request);
+  assert.deepEqual(await h.state.trustedOperate('midi_controls', request), { midiControls: page });
+  assert.deepEqual(await channel.call('midi_controls', request), { midiControls: page });
+  assert.equal(page.total, 2);
+  assert.deepEqual(page.events.map(event => [event.tick, event.control]), [[120, { kind: 'cc', controller: 11, value: 89 }]]);
+  for (const changes of [
+    { draftId: previous.draft.id }, { expectedRevision: before.draft.revision + 1 },
+    { pitchView: 'written' }, { sourceId: 'foreign' }, { layoutId: 'desk' },
+    { query: { trackId: page.trackId } }, { query: { limit: 65 } },
+  ]) {
+    const reply = await channel.request('midi_controls', { ...request, ...changes });
+    assert.ok(reply.error);
+    assert.equal(reply.state, undefined);
+  }
+  assert.equal(channel.messages.filter(message => !message.id).length, broadcasts);
+  const edit = { type: 'remove-midi-control', groupId: page.groupId, trackId: page.trackId, eventId: page.events[0]!.eventId };
+  const [saved, reread] = await Promise.all([
+    channel.call('edit', { ...selected(before), edits: [edit] }),
+    channel.call('midi_controls', { ...request, expectedRevision: request.expectedRevision + 1, query: {} }),
+  ]);
+  assert.equal(saved.saveState, 'saved');
+  assert.deepEqual(reread.midiControls.events.map(event => event.tick), [0]);
+  await assert.rejects(channel.call('midi_controls', request));
+  const output = parseMidi(await h.state.exportMidi(selected(saved)));
+  assert.deepEqual(output.tracks.flat().flatMap(e => e.type === 'controller' ? [e.value] : []), [72]);
+  assert.deepEqual((await h.state.exportOriginal(saved.draft.id)).bytes, Buffer.from(bytes));
+});
+
 test('staff tuning RPC resolves the native position without updating or broadcasting window state', async t => {
   const h = await scoreWindowFixture(t), channel = await connectScoreWindow(h.bridge.url, h.configuration.instanceId);
   const previous = await channel.call('state'); await h.bridge.ready;

@@ -8,8 +8,6 @@ import { createScoreCanvas } from './score/canvas.js';
 import { createScoreExportMenu, editorExportChoices, editorExportLabel, editorExportTarget, type EditorExportChoice } from './notation/export-menu.js';
 import type { ToolScoreEditor, ToolScoreMountOptions, ToolScoreSaveResult, ToolScoreState, ToolScoreUpdate } from '../../tools/score-contract.js';
 import type { ScoreClipboardInspection } from '../../score/clipboard-inspect.js';
-import type { ScoreStaffRoleInspection, ScoreStaffRolePosition, ScoreStaffRoleScope } from '../../score/staff-role-types.js';
-import type { ScoreStaffTuningInspection } from '../../score/staff-tuning-types.js';
 import { waitForPromiseWithSignal } from '../../runtime/cancellation.js';
 
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
@@ -48,11 +46,6 @@ export function createToolScoreEditor(options: {
   const fileControl = document.createElement('div'); fileControl.className = 'score-file-control';
   fileControl.append(fileMenu.element, menu.element); controls.append(cancel, status); element.append(error);
   function sourceParams() { return workspace?.sourceId ? { sourceId: workspace.sourceId } : {}; }
-  type StaffReadMethod = 'scoreStaffTuning' | 'scoreStaffRole';
-  function staffReader<Result>(method: StaffReadMethod, { editorId, draftId }: ToolScoreState) {
-    return async (position: ScoreStaffRolePosition, expectedRevision: number, scope?: ScoreStaffRoleScope) =>
-      await options.call(method, { ...scope, editorId, draftId, expectedRevision, position }) as Result;
-  }
   function translate() {
     for (const node of controls.querySelectorAll<HTMLElement>('[data-label]')) node.textContent = t(node.dataset.label!);
     exportButton.textContent = t('Export score');
@@ -85,8 +78,9 @@ export function createToolScoreEditor(options: {
             }) as ToolScoreState;
             return result.workspace;
           },
-          inspectStaffTuning: staffReader<ScoreStaffTuningInspection>('scoreStaffTuning', state),
-          inspectStaffRole: staffReader<ScoreStaffRoleInspection>('scoreStaffRole', state),
+          inspectStaffTuning: handle.getStaffTuning,
+          inspectStaffRole: handle.getStaffRole,
+          inspectMidiControls: handle.getMidiControls,
           async edit(edits, revision, pitchView, layoutId) {
             const next = await command('scoreEdit', { ...sourceParams(), edits, expectedRevision: revision, ...(pitchView !== undefined ? { pitchView } : {}), ...(layoutId !== undefined ? { layoutId } : {}) });
             const current = state!, receipt = next.workspace, latest = current.workspace;
@@ -162,14 +156,13 @@ export function createToolScoreEditor(options: {
       expectedRevision, ...(sourceId !== undefined ? { sourceId } : {}), ...(pitchView !== undefined ? { pitchView } : {}),
       ...(layoutId !== undefined ? { layoutId } : {}),
     })).workspace.document;
-  function getStaff<Result>(method: StaffReadMethod) {
-    return async (position: ScoreStaffRolePosition, expectedRevision: number, scope?: ScoreStaffRoleScope) => {
-      const requested = state;
-      await ready;
-      if (disposed) throw new Error('The score editor has been disposed.');
-      if (disconnected) throw new Error('The score editor has disconnected. Reopen it to continue.');
-      return staffReader<Result>(method, requested ?? state!)(position, expectedRevision, scope);
-    };
+  async function inspect<Result>(method: 'scoreStaffTuning' | 'scoreStaffRole' | 'scoreMidiControls', params: Record<string, unknown>): Promise<Result> {
+    const requested = state;
+    await ready;
+    if (disposed) throw new Error('The score editor has been disposed.');
+    if (disconnected) throw new Error('The score editor has disconnected. Reopen it to continue.');
+    const { editorId, draftId } = requested ?? state!;
+    return await options.call(method, { ...params, editorId, draftId }) as Result;
   }
   function captureEditReceipt(revision: number) {
     const origin = workspace, resolveReceipt = origin?.captureEditReceipt(revision);
@@ -187,8 +180,9 @@ export function createToolScoreEditor(options: {
     onStateChange(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     getView,
     getSourceView(sourceId, expectedRevision) { return getView(expectedRevision, { sourceId }); },
-    getStaffTuning: getStaff<ScoreStaffTuningInspection>('scoreStaffTuning'),
-    getStaffRole: getStaff<ScoreStaffRoleInspection>('scoreStaffRole'),
+    getStaffTuning: (position, expectedRevision, scope) => inspect('scoreStaffTuning', { ...scope, position, expectedRevision }),
+    getStaffRole: (position, expectedRevision, scope) => inspect('scoreStaffRole', { ...scope, position, expectedRevision }),
+    getMidiControls: (query, expectedRevision, scope) => inspect('scoreMidiControls', { ...scope, query, expectedRevision }),
     async edit(edits, expectedRevision, sourceId, pitchView, layoutId) {
       const applyReceipt = captureEditReceipt(expectedRevision);
       const next = await command('scoreEdit', { edits, expectedRevision, ...(sourceId !== undefined ? { sourceId } : {}), ...(pitchView !== undefined ? { pitchView } : {}), ...(layoutId !== undefined ? { layoutId } : {}) });

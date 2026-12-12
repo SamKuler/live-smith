@@ -14,6 +14,8 @@ import { saveToolArtifact } from '../../../src/storage/tool-artifacts.js';
 import { createScoreDraft, listScoreDrafts, readScoreOriginal, openToolMidiScoreDraft, readScoreDraft as readScoreOwnerDraft } from '../../../src/storage/score-drafts.js';
 import { createInteractiveWindowState } from '../../../src/app/tools/interactive-window-state.js';
 import { createHostAbortController } from '../../../src/runtime/host.js';
+import { importMidiScore } from '../../../src/score/midi.js';
+import type { ScoreMidiControlInspection } from '../../../src/score/midi-control-types.js';
 import { exportScoreMidi } from '../../../src/score/midi-export.js';
 import { importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
 import { appendScoreSource, projectFromLeaf, scoreOwnerStructure } from '../../../src/score/project.js';
@@ -115,6 +117,29 @@ test('component tuning reads stay bound to the admitted frame and draft after sw
   await h.call('scoreDetach', { editorId: before.editorId });
   await assert.rejects(read());
   assert.equal(h.changes.length, 0);
+});
+
+test('control pages stay bound to the project source, frame and draft without publishing state on failure', async t => {
+  const h = await setup(t);
+  const project = projectFromLeaf((await importMidiScore(h.bytes, { title: 'Keys' })).document);
+  const draft = await createScoreDraft(h.directory, h.session.id, { id: 'control-source', document: project });
+  const opened = await h.call('scoreOpen', { source: { kind: 'score-draft', draftId: draft.id } }) as ToolScoreState;
+  const sourceId = project.sources[0]!.id;
+  const request = { ...selected(opened), sourceId, query: {} };
+  const read = (input: unknown) => h.call('scoreMidiControls', input) as Promise<ScoreMidiControlInspection>;
+  const page = await read(request);
+  assert.equal(page.tracks.find(track => track.trackId === page.trackId)?.ticksPerQuarterNote, 1920);
+  for (const input of [{ ...selected(opened), query: {} }, { ...request, draftId: 'other' }, { ...request, sourceId: 'other' }]) {
+    await assert.rejects(read(input), (error: unknown) => error instanceof ToolScoreOperationError && error.scoreState === undefined);
+  }
+  assert.equal(h.changes.length, 0);
+  const event = { type: 'insert-midi-control', groupId: page.groupId, trackId: page.trackId, channel: 1,
+    tick: 1900, control: { kind: 'pitch-bend', value: -256 } };
+  const saved = await h.call('scoreEdit', { ...selected(opened), sourceId, edits: [event] }) as ToolScoreState;
+  const current = { ...request, ...selected(saved) };
+  assert.deepEqual((await read(current)).events[0]!.control, event.control);
+  await h.state.operate('scoreFrame', { ...h.scope, generation: 2 });
+  await assert.rejects(read(current));
 });
 
 test('embedded staff roles read the admitted source and apply through the shared revision command', async t => {
