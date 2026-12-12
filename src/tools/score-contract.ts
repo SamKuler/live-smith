@@ -20,6 +20,14 @@ export interface ToolScoreDraftSummary {
   draftId: string; title: string; revision: number; updatedAt: string;
   source: ToolMidiScoreSource; toolArtifactId: string; copyNumber: number;
 }
+export const SCORE_ORCHESTRATION_GUIDE =
+  'For staff and instrument changes use the full score or a project source. Pass source.position as position. Project edits use source.sourceId as sourceId and affect every occurrence of that source. ' +
+  'For set-staff-role choose regular, alternate on a staff after the first, or ossia for a silent staff with optional size in percent (integer 50–100, default 75). A null role restores inheritance. ' +
+  'On a single pitched staff with one instrument, use set-instrument-change with a built-in presetId and optional printed label. It adjusts written pitch for all voices until the next change, preserving sounding pitch. Use the same command to revise its label or set presetId to null to remove the change. ' +
+  'For split-voices and merge-voices pass noteIds from the full score or source. Use sourceId and local IDs for cropped or repeated occurrences. ' +
+  'Select measured pitched notes. Each head includes its entire chord. Notes are grouped by staff and onset, skipping rests. ' +
+  'For a split, set voices to distinct labels in descending pitch order (default "1", "2", …). To merge, select at least two voices on the same staff and set voice to the destination label (default "1").';
+
 export interface ToolScoreEditor {
   readonly element: HTMLElement;
   ready(): Promise<ToolScoreState>;

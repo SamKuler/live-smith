@@ -26,6 +26,7 @@ import { withStorageTransaction } from '../../../src/storage/persistence.js';
 import { installNotationDom } from './support/notation-dom.js';
 import { clarinetLayoutProject } from '../../app/score/support/transposing-score.js';
 import { staffRoleXml } from '../../app/score/support/staff-role.js';
+import { twoNotePhrase } from '../../score/support/musicxml.js';
 import { fragmentTuningProject } from '../../score/support/fragment-tuning.js';
 
 const waitForCondition = (condition: () => boolean) => wait(condition, 'Tool state did not update');
@@ -1990,6 +1991,30 @@ test('embedded staff editing uses the chosen project source and preserves siblin
   await a.history('undo',revision + 1);
   await waitForCondition(() => b.getState().workspace.document.revision === revision + 2);
   assert.equal(inspectScoreDocument(await b.getSourceView(target!.id,revision + 2)).notes.find(note => note.id === 'voice')?.staff,2);
+});
+
+test('the public SDK reads an instrument change and ossia at the same beat and undoes them together', async t => {
+  const { fixture, dom } = await setup(t, false, 'transform');
+  const { createScoreDraft } = await import('../../../src/storage/score-drafts.js');
+  const draft = await createScoreDraft(fixture.directory, fixture.session.id, {
+    id: 'doubling', document: importScoreDocument(twoNotePhrase), projectKey: 'fixture',
+  });
+  const { ui, sdk } = await connectAuthoredSdk(t, dom, fixture, true);
+  await sdk.ready();
+  const editor = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source: { kind: 'score-draft', draftId: draft.id } });
+  t.after(() => editor.dispose());
+  const opened = await editor.ready();
+  const position = { partId: 'P', measureIndex: 0, offset: '1/2', staff: 1 };
+  const before = await editor.getStaffRole(position, opened.workspace.document.revision);
+  const updated = await editor.edit([
+    { type: 'set-instrument-change', position: before.source.position, presetId: 'violin', label: 'Vln.' },
+    { type: 'set-staff-role', position: before.source.position, role: 'ossia' },
+  ], before.documentRevision, before.source.sourceId, before.pitchView);
+  const current = await editor.getStaffRole(position, updated.workspace.document.revision);
+  assert.deepEqual([current.instrumentChange?.presetId, current.instrumentChange?.label, current.role, current.size], ['violin', 'Vln.', 'ossia', 75]);
+  const undone = await editor.history('undo', current.documentRevision);
+  const restored = await editor.getStaffRole(position, undone.workspace.document.revision);
+  assert.deepEqual([restored.instrumentChange, restored.role, restored.size], [undefined, before.role, undefined]);
 });
 
 test('the public SDK edits a compacted layout staff and exports its selected voice', async t => {

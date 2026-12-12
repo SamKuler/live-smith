@@ -217,7 +217,13 @@ await editor.saveVersion(state.workspace.document.revision);
 
 `editor.getStaffRole(position, expectedRevision, { sourceId, layoutId, pitchView })` 使用同一谱表坐标读取有效 MusicXML 角色，返回 `documentRevision`、`pitchView`、显示 `position` 和原生 `source`。读取得到的 `role` 可为 `regular`、`alternate`、`cue`、`editorial` 或 `ossia`。未知或冲突的导入值为 `null`，没有角色声明时沿用 `regular`。布尔字段 `declaredHere` 标识原生拍位是否含局部声明。读取可用 `sourceId` 或 `layoutId` 指定视图。
 
-用 `set-staff-role` 提交 `position: inspection.source.position` 与 `role`。可写入 `regular` 或 `alternate`，传 `null` 清除本拍局部声明并恢复继承。`alternate` 用于同一分部内有前一谱表的并列记谱。以 `editor.edit(edits, inspection.documentRevision, inspection.source.sourceId, inspection.pitchView)` 提交。工程写入使用查询返回的原生来源 ID，作用于该来源的各个出现项。
+用 `set-staff-role` 提交 `position: inspection.source.position` 与 `role`。可写入 `regular`、`alternate` 或 `ossia`，传 `null` 清除本拍局部声明并恢复继承。`alternate` 用于同一分部内有前一谱表的并列记谱。以 `editor.edit(edits, inspection.documentRevision, inspection.source.sourceId, inspection.pitchView)` 提交。工程写入使用查询返回的原生来源 ID，作用于该来源的各个出现项。
+
+`role: 'ossia'` 可带整数 `size`，表示标准谱表高度的百分比，范围 50–100，默认 75。`editor.getStaffRole` 在小谱表上返回有效的 `size`，在换乐器的拍位还会返回 `instrumentChange` 的 `presetId` 和 `label`。
+
+`set-instrument-change` 使用同一原谱 `position` 和乐器 `presetId`，可选 `label` 指定 1–120 个字符的谱面标记。可用预设为 `flute`、`clarinet-bb`、`horn-f`、`violin`、`viola`、`cello`。删除时只传位置和 `presetId: null`。独立总谱或工程来源谱的单谱表分部可写入，程序会保留实音并更新书写音与演奏音色。通用文字和谱号操作保留切换标记的整组关联。
+
+`split-voices` 和 `merge-voices` 均使用 `noteIds`，选中一个音头即包含整个和弦。拆分时可传 `voices` 指定从高音到低音的声部名称，数量至少覆盖最大的同时起音组。合并时用 `voice` 指定目标声部，默认值为 `"1"`。返回的 `edit.selection` 包含编辑后的音符 ID，可继续用于下一次编辑。选区跨越裁切或反复位置时，在对应的 `sourceId` 下使用来源音符 ID。
 
 工程视图可带 `sourceFingerings`，以显示音符 ID 为键，值为 `{ sourceId, localNoteId, measureIndex, staff }`。它标识无法在裁切位置表示、因而显示为括号来源指法的续音；`measureIndex` 是来源小节的零基序号，`staff` 是一基谱表号。该映射用于显示参考和定位原音符，弦品编辑仍提交当前可见 ID，由宿主按片段上下文映射。读取来源后，可用其 `localNoteId` 和 `sourceId` 编辑原起音。普通音符和来源视图省略该映射。
 

@@ -20,7 +20,9 @@ import { parseMusicXml } from '../../../src/score/xml.js';
 import { importScoreFile } from '../../../src/score/files.js';
 import { importMidiScore } from '../../../src/score/midi.js';
 import { appendScoreSource, projectFromLeaf, scoreOwnerStructure } from '../../../src/score/project.js';
+import type { ScoreAnnotation } from '../../../src/score/annotation-types.js';
 import type { ScoreMidiControlInspection } from '../../../src/score/midi-control-types.js';
+import type { ScoreStaffRoleInspection } from '../../../src/score/staff-role-types.js';
 import type { ScoreStaffTuningInspection } from '../../../src/score/staff-tuning-types.js';
 import type { ScoreEdit, ScoreNote, WrittenPitch } from '../../../src/score/types.js';
 import { createSession, deleteSession, setSessionArchived } from '../../../src/storage/sessions.js';
@@ -1128,6 +1130,54 @@ test('the model creates a Roman numeral and MCP reads and edits the same numeric
   assert.equal(response.failed,undefined,response.content);
   const view=JSON.parse((await h.inspect(response.artifacts![0]!.id,'annotations')).content).annotations.find((item:{id:string})=>item.id===mark.id);
   assert.deepEqual([view.chords[0].numeral,view.chords[0].numeralText,view.chords[0].inversionText,view.chords[0].symbol],['5','5','⁶','5⁶']);
+});
+
+test('model staff inspection locates a local instrument change from a named project view', async t => {
+  const h = await setup(t);
+  const leaf = importScoreDocument(twoNotePhrase);
+  const project = appendScoreSource(leaf, leaf);
+  const [part, sibling] = scoreOwnerStructure(project).parts;
+  const layoutId = 'solo';
+  project.layouts = [{ id: layoutId, name: 'Solo', partIds: [part!.id] }];
+  const original = await saveScoreArtifact(h.input.storageDirectory, h.input.sessionId, { label: 'Duo', document: project, source: { kind: 'editor' } });
+  const position = { partId: part!.id, measureIndex: 0, staff: 1, offset: '1/2' };
+  const inspect = async (id: string, query: Record<string, unknown> = { position, layoutId }) => {
+    const page = await h.inspect(id, 'staff-role', query);
+    assert.equal(page.failed, undefined, page.content);
+    return (JSON.parse(page.content) as { staffRole: ScoreStaffRoleInspection }).staffRole;
+  };
+  const initial = await inspect(original.id);
+  const { sourceId, position: native } = initial.source;
+  const change = { presetId: 'clarinet-bb', label: 'Cl.' };
+  const edit = { type: 'set-instrument-change', position: native, ...change };
+  const revision = { revisionOf: original.id, expectedRevision: initial.documentRevision };
+  assert.equal((await h.save({ ...revision, layoutId, edits: [{ ...edit, position }] })).failed, true);
+  const saved = await h.save({ ...revision, sourceId, edits: [edit] });
+  assert.equal(saved.failed, undefined, saved.content);
+  const ref = saved.artifacts![0]!.id;
+  const labels = await h.inspect(ref, 'annotations', { layoutId });
+  assert.equal(labels.failed, undefined, labels.content);
+  const mark = (JSON.parse(labels.content) as { annotations: ScoreAnnotation[] }).annotations.find(entry => entry.kind === 'words');
+  assert.ok(mark?.kind === 'words');
+  assert.deepEqual([mark.text, mark.editableFields], [change.label, []]);
+  const { partId, measureIndex, offset, staff } = mark.position;
+  const visible = await inspect(ref, { layoutId, position: { partId, measureIndex, offset, staff } });
+  assert.deepEqual(visible.instrumentChange, change);
+  const rename = await h.save({ revisionOf: ref, expectedRevision: visible.documentRevision, layoutId,
+    edits: [{ type: 'update-annotation', annotationId: mark.id, change: { kind: 'words', text: 'Solo' } }] });
+  assert.equal(rename.failed, true);
+  const written = await h.inspect(ref, 'notes', { layoutId, pitchView: 'written' });
+  assert.equal(written.failed, undefined, written.content);
+  const notes = (JSON.parse(written.content) as { notes: ScoreNote[] }).notes;
+  assert.deepEqual(notes.filter(note => note.kind === 'pitched').map(note => [note.pitch!.step, note.midiPitch]), [['C', 60], ['E', 62]]);
+  assert.deepEqual((await inspect(ref, { sourceId, position: native })).instrumentChange, change);
+  assert.equal((await inspect(ref, { position: { ...position, partId: sibling!.id } })).instrumentChange, undefined);
+  assert.equal((await inspect(ref, { position: { ...position, offset: '1' } })).instrumentChange, undefined);
+  assert.equal((await inspect(original.id)).instrumentChange, undefined);
+  const cleared = await h.save({ revisionOf: ref, expectedRevision: visible.documentRevision, sourceId,
+    edits: [{ type: 'set-instrument-change', position: visible.source.position, presetId: null }] });
+  assert.equal(cleared.failed, undefined, cleared.content);
+  assert.equal((await inspect(cleared.artifacts![0]!.id)).instrumentChange, undefined);
 });
 
 test('model and MCP staff edits publish new source-scoped versions while preserving the original notation file', async t => {

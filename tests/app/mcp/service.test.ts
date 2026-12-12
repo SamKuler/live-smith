@@ -41,7 +41,9 @@ import type { ScoreMidiControlInspection } from "../../../src/score/midi-control
 import { exportScoreOwnerXml } from "../../../src/score/project.js";
 import { event, midiBytes, noteTrack } from "../../attachments/support/midi-test-helpers.js";
 import type { ScoreStaffTuningInspection } from "../../../src/score/staff-tuning-types.js";
-import { annotatedScore } from "../../score/support/musicxml.js";
+import type { ScoreNote } from "../../../src/score/types.js";
+import type { ScoreStaffRoleInspection } from "../../../src/score/staff-role-types.js";
+import { annotatedScore, twoNotePhrase } from "../../score/support/musicxml.js";
 
 async function setup(t: import("node:test").TestContext) {
   const directory = await mkdtemp("/private/tmp/live-smith-service-");
@@ -145,6 +147,43 @@ test("actual MCP service authors, inspects and revises immutable scores under it
   assert.equal(listed.status, "completed");
   assert.deepEqual((listed.result as { artifactRef: string }[]).map(entry => entry.artifactRef).sort(), [first, second].sort());
   assert.deepEqual(h.writes, []); assert.equal(h.song.tempo, 120); assert.deepEqual(h.opened, []);
+});
+
+test("MCP splits and merges a chord while preserving an instrument change and ossia", async t => {
+  const h = await setup(t);
+  const save = async (args: Record<string, unknown>) => {
+    const result = await h.result("save_score_artifact", args);
+    assert.equal(result.status, "completed", JSON.stringify(result));
+    return (result.result as { artifacts: { artifactRef: string }[] }).artifacts[0]!.artifactRef;
+  };
+  const notes = async (artifactRef: string) => {
+    const page = await h.result("inspect_score_artifact", { artifactRef, section: "notes" });
+    assert.equal(page.status, "completed", JSON.stringify(page));
+    return page.result as { documentRevision: number; notes: ScoreNote[] };
+  };
+  const first = await save({ label: "Divisi", xml: twoNotePhrase });
+  const initial = await notes(first);
+  const noteId = initial.notes[0]!.id;
+  const position = { partId: "P", measureIndex: 0, offset: "1/2", staff: 1 };
+  const split = await save({ revisionOf: first, expectedRevision: initial.documentRevision, edits: [
+    { type: "add-chord-note", noteId, input: { kind: "pitched", pitch: { step: "G", octave: 4 } } },
+    { type: "split-voices", noteIds: [noteId], voices: ["upper", "lower"] },
+    { type: "set-instrument-change", position, presetId: "viola" },
+    { type: "set-staff-role", position, role: "ossia", size: 68 },
+  ] });
+  const divided = await notes(split);
+  const heads = divided.notes.filter(n => n.kind === "pitched" && n.at === "0");
+  assert.deepEqual(Object.fromEntries(heads.map(n => [n.pitch!.step, n.voice])), { C: "lower", G: "upper" });
+  const merged = await save({ revisionOf: split, expectedRevision: divided.documentRevision,
+    edits: [{ type: "merge-voices", noteIds: heads.map(n => n.id) }] });
+  const chord = (await notes(merged)).notes.filter(n => n.kind === "pitched" && n.at === "0");
+  assert.deepEqual(chord.map(n => [n.voice, n.chord]), [["1", false], ["1", true]]);
+  const read = await h.result("inspect_score_artifact", { artifactRef: merged, section: "staff-role", position });
+  assert.equal(read.status, "completed", JSON.stringify(read));
+  const { staffRole } = read.result as { staffRole: ScoreStaffRoleInspection };
+  assert.deepEqual([staffRole.role, staffRole.size, staffRole.declaredHere], ["ossia", 68, true]);
+  assert.equal(staffRole.instrumentChange?.presetId, "viola");
+  assert.deepEqual(h.writes, []);
 });
 
 test("MCP reads and revises native MIDI controls with the authorized score client", async t => {
