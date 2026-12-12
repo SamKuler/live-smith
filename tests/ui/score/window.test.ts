@@ -9,12 +9,12 @@ import { createScoreDocument, importScoreDocument, inspectScoreDocument, scoreDo
 import { createScoreOwnerEditor,createScoreEditor } from '../../../src/score/editor.js';
 import { importScoreFile } from '../../../src/score/files.js';
 import { compressMusicXml } from '../../../src/score/mxl-export.js';
-import { appendScoreSource, exportScoreOwnerXml, scoreLayoutView, scoreOwnerView, type ScoreOwnerDocument } from '../../../src/score/project.js';
+import { appendScoreSource, exportScoreExcerptView, exportScoreOwnerXml, scoreLayoutView, scoreOwnerView, type ScoreOwnerDocument } from '../../../src/score/project.js';
 import { scoreWorkspaceState } from '../../../src/score/workspace-state.js';
 import type { ScorePitchView } from '../../../src/score/types.js';
 import type { ScoreWindowCommandResult, ScoreWindowSnapshot } from '../../../src/ui/score-state.js';
 import type { renderScoreDocument } from '../../../src/ui/score-document.js';
-import { measureExcerptXml, type MeasureExcerpt } from '../../../src/score/measure-excerpt.js';
+import type { MeasureExcerpt } from '../../../src/score/measure-excerpt.js';
 import { createMusicXmlScoreFile } from '../../../src/ui/client/notation/export.js';
 import { annotatedScore } from '../../score/support/musicxml.js';
 import { installNotationDom } from '../tools/support/notation-dom.js';
@@ -62,12 +62,15 @@ async function harness(t: test.TestContext, trackPositioning = false, trustedKey
         fetchCall = { url, options };
         const path = new URL(url, window.location.href).pathname;
         if (path === '/export/view' || path === '/export/musicxml' || path === '/export/mxl') {
-          const { layoutId, pitchView, sourceId, excerpt } = JSON.parse(String(options.body)) as { layoutId?: string; pitchView?: ScorePitchView; sourceId?:string;excerpt?:MeasureExcerpt };
+          const request = JSON.parse(String(options.body)) as { layoutId?: string; pitchView?: ScorePitchView; sourceId?:string;excerpt?:MeasureExcerpt };
+          const { layoutId, pitchView, excerpt } = request;
           await notationWait; options.signal?.throwIfAborted();
           const owner = exportOwner();
-          const view=sourceId?scoreOwnerView(owner,sourceId,pitchView):scoreLayoutView(owner,layoutId,pitchView);
-          const xml = excerpt ? measureExcerptXml(view.xml,excerpt) : path === '/export/view' ? view.xml : exportScoreOwnerXml(owner, layoutId, pitchView);
-          const bytes = new TextEncoder().encode(xml);
+          if (path === '/export/view') {
+            const { xml, frontMatter, measureSpacing } = excerpt ? exportScoreExcerptView(owner, excerpt, request) : scoreLayoutView(owner, layoutId, pitchView);
+            return { ok: true, json: async () => ({ xml, frontMatter, measureSpacing }) };
+          }
+          const bytes = new TextEncoder().encode(exportScoreOwnerXml(owner, layoutId, pitchView));
           return { ok: true, arrayBuffer: async () => path === '/export/mxl' ? compressMusicXml(bytes).buffer : bytes.buffer };
         }
         if (path === '/export/midi') {
@@ -821,7 +824,7 @@ test('stale excerpt reads release the standalone export before save and each acc
   const saved = h.files[0]!;
   assert.equal(JSON.parse(String(h.uploadCall()!.options.body)).expectedRevision, 2);
   const stale = h.state(); stale.draft = { ...stale.draft, id: 'obsolete', title: 'Superseded' };
-  reads[0]!.finish(new Response(annotatedScore));
+  reads[0]!.finish(Response.json({ xml: annotatedScore }));
   reads[1]!.finish(Response.json({ state: stale, error: 'Old excerpt failed' }, { status: 409 }));
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(doc.title, 'Theme & variation 🎵 — Live Smith');

@@ -19,7 +19,7 @@ import type { ScoreClipboardInspection } from '../../score/clipboard-inspect.js'
 import type { MeasureExcerpt } from '../../score/measure-excerpt.js';
 import { excerptFileTitle } from './notation/excerpt-form.js';
 import { createMusicXmlScoreFile } from './notation/export.js';
-import { scoreFileName, type ScoreFile } from '../../score/export-contracts.js';
+import { scoreFileName, type ScoreFile, type ScorePrintView } from '../../score/export-contracts.js';
 import { readOriginalScoreFile } from './score/read-original.js';
 import { createScoreExportMenu, editorExportChoices, editorExportLabel, editorExportTarget, type EditorExportChoice, originalChoices, isOriginalChoice, originalChoiceId, originalChoiceLabel, type OriginalChoice } from './notation/export-menu.js';
 import { saveScoreFile } from './notation/save-file.js';
@@ -564,11 +564,13 @@ async function exportScore(choice: EditorExportChoice | OriginalChoice, selected
       if (!signal.aborted && result.state) apply(result.state);
       throw new Error(localization.format(result.error));
     }
-    const bytes = new Uint8Array(await response.arrayBuffer()), baseTitle = scoreTitle(current.draft.title);
+    const baseTitle = scoreTitle(current.draft.title);
     const title = selected ? excerptFileTitle(baseTitle, selected.range) : baseTitle;
-    const frontMatter = selected ? undefined : current.workspace.layouts?.find(item => item.layout.id === target.layoutId)?.layout.frontMatter;
-    return engraved && format !== 'midi' ? createMusicXmlScoreFile(new window.TextDecoder().decode(bytes), format, title, signal, undefined, frontMatter)
-      : { name: scoreFileName(title, format), format, bytes };
+    if (engraved && format !== 'midi') {
+      const view: ScorePrintView = await response.json();
+      return createMusicXmlScoreFile(view, format, title, signal);
+    }
+    return { name: scoreFileName(title, format), format, bytes: new Uint8Array(await response.arrayBuffer()) };
   }
 }
 async function save() {

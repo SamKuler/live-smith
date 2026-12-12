@@ -14,7 +14,7 @@ const layoutLabels: Record<keyof ScoreLayoutDiffValue, string> = {
   cover: "Cover page", blankPages: "Blank pages before music", page: "Page settings", paper: "Paper", orientation: "Orientation", top: "Top margin (mm)", right: "Right margin (mm)",
   bottom: "Bottom margin (mm)", left: "Left margin (mm)", staffSize: "Staff size (mm)", systemDistance: "System distance (mm)",
   "break-mode": "System and page breaks", break: "Layout break", "multi-measure-rests": "Combine silent measures",
-  "rest-split": "Split before measure", "hidden-word": "Text visibility",
+  "rest-split": "Split before measure", "measure-spacing": "Measure spacing", "hidden-word": "Text visibility",
 };
 const changeLabels = { added: "Added", removed: "Removed", modified: "Modified" };
 const annotationFields: Record<ScoreNotationDiffAnnotationField, string> = {
@@ -139,6 +139,10 @@ export function notationDiffLabels(t: Translate) {
       case "blankPages": return String(row[side].value);
       case "cover": case "multi-measure-rests": return t(row[side].value ? "On" : "Off");
       case "rest-split": return layoutPosition(row[side].value) + " · " + t(row[side].value.split ? "Split" : "No split");
+      case "measure-spacing": {
+        const value = row[side].value;
+        return layoutPosition(value) + " · " + (value.percent === null ? t("Unspecified") : value.percent + "%");
+      }
       case "hidden-word": {
         const word = row[side].value;
         return word === null ? t("This version has no matching text.") :
@@ -194,7 +198,7 @@ export function notationDiffLabels(t: Translate) {
     const layout = row.kind === "added" ? row.after : row.kind === "removed" ? row.before : row[side];
     return { target: layout.target, label: () => ({
       title: layoutName(layout),
-      ...(row.field === "break" || row.field === "rest-split"
+      ...(row.field === "break" || row.field === "rest-split" || row.field === "measure-spacing"
         ? { context: layoutPosition(row[side].value) } : {}),
     }) };
   }

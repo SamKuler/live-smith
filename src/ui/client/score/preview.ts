@@ -1,7 +1,7 @@
 import { watchScoreFocus } from './focus-ownership.js';
 import { createReviewCommentPanel,reviewPosition } from './review-comments.js';
 import type { ReviewCommentView } from '../../../score/types.js';
-import { measureExcerptXml, type MeasureExcerpt } from '../../../score/measure-excerpt.js';
+import { measureExcerptView, type MeasureExcerpt } from '../../../score/measure-excerpt.js';
 import { excerptFileTitle } from '../notation/excerpt-form.js';
 import { UiMessageError } from '../../../i18n/ui-message.js';
 import type { ScoreArtifactDiffLocation } from '../../../app/score/artifact-diff.js';
@@ -132,8 +132,10 @@ export function createSavedScorePreview(document: ScoreDocumentView, title: stri
         file = await read(controller.signal);
         if (format === 'mxl' || range) file = { name: scoreFileName(range ? excerptFileTitle(name,range) : name, format), format,
           bytes: format === 'mxl' ? compressMusicXml(file.bytes) : file.bytes };
-      } else file = await createMusicXmlScoreFile(range ? measureExcerptXml(current.xml,range) : current.xml,
-        format, range ? excerptFileTitle(name,range) : name, controller.signal, undefined, range ? undefined : current.frontMatter);
+      } else {
+        const view = range ? measureExcerptView(current.xml, range, { id: 'full-score', name, ...(current.measureSpacing && { measureSpacing: current.measureSpacing }) }) : current;
+        file = await createMusicXmlScoreFile(view, format, range ? excerptFileTitle(name, range) : name, controller.signal);
+      }
       if (!disposed && !controller.signal.aborted) await saveScoreFile(file);
     } catch (reason) { if (!disposed && !controller.signal.aborted) error(reason); }
     finally { if (exporting === controller) exporting = undefined; if (!disposed) menu.update(Boolean(exporting)); }

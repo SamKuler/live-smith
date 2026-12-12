@@ -1,3 +1,4 @@
+import { sameJsonData } from '../wire-contracts/primitives.js';
 import { selectsFocusedScoreItem } from '../../../score/shortcuts.js';
 import { isImeKeyboardEvent } from '../ime-keyboard.js';
 import { uiMessage, formatUiMessage } from '../../../i18n/ui-message.js';
@@ -13,8 +14,8 @@ import { declarationLabel } from './declaration-properties.js';
 import { bindScoreDeclarations, type DeclarationGlyph, type DeclarationBindings } from './declaration-binding.js';
 import Fraction from 'fraction.js';
 import type { OpenSheetMusicDisplay, VexFlowGraphicalNote } from 'opensheetmusicdisplay';
-import type { ScoreDocumentView, ScoreNote, ScorePart, ScorePosition } from '../../../score/types.js';
-import { bindScoreHeads, prepareScoreEngraving, type ScoreEngravingSource, type ScoreHeadBinding } from './binding.js';
+import type { ScoreNote, ScorePart, ScorePosition } from '../../../score/types.js';
+import { bindScoreHeads, measureWidthFactors, prepareScoreEngraving, type ScoreEngravingSource, type ScoreHeadBinding } from './binding.js';
 import type { EngravedWordOwners } from './word-engraving.js';
 import { selectionEngraver, type EngravingGlyph, type DrawnExpression, type DrawnDeclaration } from './engraving-ownership.js';
 import type { ScoreCanvas, ScoreCanvasSelection, ScoreCanvasDecoration, ScoreCanvasInteractions, ScoreTransformTicket, ScoreTransformDrop } from './workspace.js';
@@ -41,7 +42,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
   element.setAttribute('role', 'group'); element.setAttribute('aria-label', t('Score'));
   const canvas = document.createElement('div'); canvas.className = 'score-canvas'; element.append(canvas);
   let renderer: OpenSheetMusicDisplay | undefined, source: ScoreEngravingSource | undefined;
-  let current: Pick<ScoreDocumentView, 'xml' | 'revision' | 'sourceFingerings' | 'rangeStatusOverrides'> | undefined, selected = new Set<string>(), bindings: ScoreHeadBinding[] = [], unresolved: ScoreNote[] = [];
+  let current: Parameters<ScoreCanvas['update']>[0] | undefined, selected = new Set<string>(), bindings: ScoreHeadBinding[] = [], unresolved: ScoreNote[] = [];
   let paginated = false, page: ReturnType<typeof resolveScorePageGeometry> | undefined;
   let expandedRests=false;
   let loadedXml: string | undefined, layoutKey = '', generation = 0, disposed = false, work = Promise.resolve();
@@ -550,14 +551,14 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
         engine.EngravingRules.TabRhythmRendered = true; engine.EngravingRules.TabBeamsRendered = true;
         engine.EngravingRules.AutoBeamTabs = true; engine.EngravingRules.TupletNumbersInTabs = true; engine.EngravingRules.TabTimeSignatureRendered = true;
         if (reload) {
-          source = prepareScoreEngraving(current.xml,expandedRests,options.preserveGaps);
+          source = prepareScoreEngraving(current.xml, expandedRests, options.preserveGaps, current.measureSpacing);
           // An empty OSMD fallback preserves an authored title even when it
           // matches the reader's own placeholder. Covers supply the part names.
           await engine.load(source.xml, frontMatter?.cover ? '' : undefined);
           if (disposed) { engine.clear(); engine.dispose(); return; }
           if (ticket !== generation) return;
           loadedXml = current.xml;
-        }
+        } else source!.widthFactors = measureWidthFactors(source!.measureColumns, current.measureSpacing);
         if (pageView) {
           if (reload || !page) page = resolveScorePageGeometry(current.xml);
           configureScorePage(engine,canvas,page,source!.documentInfo, frontMatter);
@@ -641,7 +642,9 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       const coverChanged = nextDecoration.pageView && nextDecoration.frontMatter?.cover !== decoration.frontMatter?.cover;
       if (coverChanged) loadedXml = undefined;
       const pagesChanged = coverChanged || nextDecoration.pageView && nextDecoration.frontMatter?.blankPages !== decoration.frontMatter?.blankPages;
-      if (viewChanged || pagesChanged || current?.xml !== document.xml || current.revision !== document.revision || !!decoration.pageView !== !!nextDecoration.pageView) { cancelFocusRequest(); cancelInteraction(); generation++; layoutGeneration++; layoutReady = false; }
+      const spacingChanged = !sameJsonData(current?.measureSpacing, document.measureSpacing);
+      if (spacingChanged) layoutKey = '';
+      if (viewChanged || pagesChanged || spacingChanged || current?.xml !== document.xml || current.revision !== document.revision || !!decoration.pageView !== !!nextDecoration.pageView) { cancelFocusRequest(); cancelInteraction(); generation++; layoutGeneration++; layoutReady = false; }
       if (current?.sourceFingerings !== document.sourceFingerings || current?.rangeStatusOverrides !== document.rangeStatusOverrides || decoration.showRangeWarnings !== nextDecoration.showRangeWarnings) labelLanguage = undefined;
       current = document; selected = new Set(drag?.active ? drag.ticket.noteIds : ids); decoration = nextDecoration; return enqueue();
     },

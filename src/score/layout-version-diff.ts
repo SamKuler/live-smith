@@ -5,7 +5,7 @@ import Fraction from 'fraction.js';
 import { layoutTargetKey } from './layout-position.js';
 import { yieldToHost } from '../runtime/host.js';
 import { indexMusicXml } from './index.js';
-import { FULL_SCORE_LAYOUT_ID, namedScoreLayout } from './layouts.js';
+import { FULL_SCORE_LAYOUT_ID, layoutTargetCollections, namedScoreLayout } from './layouts.js';
 import { layoutWordLookup, wordKey } from './layout-words.js';
 import type { ScoreLayoutDiffPosition, ScoreLayoutDiffMeasure, ScoreLayoutDiffPart, ScoreLayoutDiffSide, ScoreLayoutDiffValue, ScoreNotationDiffRow } from './notation-version-diff.js';
 import { projectNotation } from './project-notation.js';
@@ -174,7 +174,8 @@ export async function compareScoreLayouts(
     const full = (layout = implicit) => ({ ...layout, name: implicit.name });
     pairs.unshift({ before: full(priorFull), after: full(currentFull) });
   }
-  const indexed = (layout: StoredScoreLayout) => !!(layout.partIds?.length || layout.partSelections?.length || layout.breaks?.length || layout.multiMeasureRests?.splitBefore.length);
+  const indexed = (layout: StoredScoreLayout) => !!(layout.partIds?.length || layout.partSelections?.length ||
+    layoutTargetCollections(layout).some(rows => rows?.length));
   const needScoreIndex = pairs.some(pair => pair.before && pair.after && (indexed(pair.before) || indexed(pair.after)));
   await yieldToHost(signal);
   const aScore = needScoreIndex ? layoutScoreIndex(before, beforeSources) : undefined;
@@ -296,6 +297,14 @@ export async function compareScoreLayouts(
       modify('rest-split', () => ({ ...position(before,after,true), split: !!before }),
         () => ({ ...position(after,before,false), split: !!after }),
         boundary('rest-split', before,true), boundary('rest-split', after,false));
+    }
+    const spacing = await pairAddresses(a.measureSpacing ?? [], b.measureSpacing ?? [], boundaryKey, signal, boundaryAlignment);
+    for (const [index, { before, after }] of orderedBoundaries(spacing).entries()) {
+      if (index % 256 === 0) await yieldToHost(signal);
+      if (before?.percent === after?.percent) continue;
+      modify('measure-spacing', () => ({ ...position(before,after,true), percent: before?.percent ?? null }),
+        () => ({ ...position(after,before,false), percent: after?.percent ?? null }),
+        boundary('measure-spacing', before,true), boundary('measure-spacing', after,false));
     }
     const afterHidden = new Map((b.hiddenWords ?? []).map(word => [wordKey(word), word]));
     const sourceWord = (indexes: SourceIndexes, key: string | undefined) => {

@@ -45,7 +45,7 @@ test('cover credits and blank leaves precede the same clickable music in page vi
   }
   for (const file of [
     await api.createMusicXmlScoreFile(original.xml, 'svg', 'Parts', undefined, layout),
-    await api.createMusicXmlScoreFile(score.xml, 'svg', 'Parts', undefined, undefined, layout.frontMatter),
+    await api.createMusicXmlScoreFile({ xml: score.xml, frontMatter: layout.frontMatter! }, 'svg', 'Parts'),
   ]) {
     const svg = new window.DOMParser().parseFromString(new TextDecoder().decode(file.bytes), 'image/svg+xml');
     const exported = pages(svg.documentElement);
@@ -72,7 +72,7 @@ test('changing only front matter refreshes page view and leaves continuous editi
   assert.deepEqual(pages(canvas.element).map(words), original);
   await canvas.update(score, [], { frontMatter: layout.frontMatter! });
   assert.ok(pages(canvas.element)[0]!.querySelector('.vf-notehead'));
-  const file = await api.createMusicXmlScoreFile(score.xml, 'musicxml', 'Parts', undefined, undefined, layout.frontMatter);
+  const file = await api.createMusicXmlScoreFile({ xml: score.xml, frontMatter: layout.frontMatter! }, 'musicxml', 'Parts');
   assert.equal(new TextDecoder().decode(file.bytes), score.xml);
 });
 
@@ -109,7 +109,7 @@ test('a cover preserves multilingual creators, licensed rights and composed prin
   const [cover, music] = pages(canvas.element);
   assert.deepEqual(words(cover!), ['曲作者林', 'Spring Suite', '春之组曲', 'Original Lyric Author', 'Copyright 2030 Quartet']);
   assert.deepEqual(words(music!), ['Cello']);
-  const file = await api.createMusicXmlScoreFile(score.xml, 'svg', 'Parts', undefined, undefined, { cover: true });
+  const file = await api.createMusicXmlScoreFile({ xml: score.xml, frontMatter: { cover: true } }, 'svg', 'Parts');
   const svg = new window.DOMParser().parseFromString(new TextDecoder().decode(file.bytes), 'image/svg+xml');
   assert.deepEqual(positions(pages(svg.documentElement)[0]!), positions(cover!));
   await canvas.update(score, [], { pageView: true });

@@ -41,11 +41,16 @@ export function measureExcerptChoices(xml: string, writtenIds: readonly string[]
 
 /** A standalone written excerpt retains whole measures and their XML contents. */
 export function measureExcerptXml(xml: string, range: MeasureExcerpt,layout?:ScoreLayout): string {
+  return measureExcerptView(xml,range,layout).xml;
+}
+
+export function measureExcerptView(xml:string, range:MeasureExcerpt, layout?:ScoreLayout) {
   const document=parseMusicXml(xml,true),root=document.documentElement!;
   let index=indexMusicXml(document),clock=measureTimeline(index);
   if (!isMeasureExcerpt(range) || range.last>=clock.groups.length || range.partIds.some(id=>!index.view.parts.some(p=>p.id===id)))
     throw new ScoreError('invalid-edit','Choose visible parts and a valid measure range.');
   const parts=childElements(root,'part'), chosen=new Set(range.partIds);
+  const spacing=layout?.measureSpacing?.length ? followLayoutMeasures(root,layout.measureSpacing) : undefined;
   const splits=layout?.multiMeasureRests && followLayoutMeasures(root,excerptRestSplits(index,clock,layout.multiMeasureRests,chosen));
   const distance=firstPrintPageFields(parts).get('system-distance');
   const keep=(bar:IndexedScoreMeasure)=>clock.groupIndex(bar)>=range.first&&clock.groupIndex(bar)<=range.last;
@@ -96,9 +101,10 @@ export function measureExcerptXml(xml: string, range: MeasureExcerpt,layout?:Sco
   const first=parts.flatMap(p=>childElements(p,'measure').slice(0,1))[0];
   if (first) excerptTempo(clock,range.first,range.last,first,entryRegion);
   applyLayoutProjection(document,{id:'excerpt',name:'Excerpt',partIds:range.partIds},{zeroMeasures,printOrigins});
-  if (layout && (layout.breaks || splits)) {
+  const measureSpacing=spacing?.();
+  if (layout && (layout.breaks || splits || measureSpacing?.length)) {
     const local:ScoreLayout={id:'full-score',name:layout.name,...(layout.breaks && {breaks:[]}),
-      ...(splits && {multiMeasureRests:{splitBefore:splits()}})};
+      ...(measureSpacing?.length && {measureSpacing}),...(splits && {multiMeasureRests:{splitBefore:splits()}})};
     if (local.multiMeasureRests) {
       const final=indexMusicXml(document);
       writeRestRanges(final,planRestRanges(final,local.multiMeasureRests));
@@ -107,5 +113,5 @@ export function measureExcerptXml(xml: string, range: MeasureExcerpt,layout?:Sco
   }
   const standalone=serializeMusicXml(document);
   refs(parseMusicXml(standalone,true).documentElement!);
-  return standalone;
+  return {xml:standalone,...(measureSpacing?.length && {measureSpacing})};
 }

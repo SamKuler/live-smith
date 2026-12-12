@@ -20,7 +20,7 @@ import { inspectScoreStaffTuning } from './staff-tuning-inspect.js';
 import type { ScoreStaffTuningPosition, ScoreStaffTuningScope, ScoreStaffTuningInspection } from './staff-tuning-types.js';
 import type { ScorePitchView } from './types.js';
 import { layoutWordLookup, layoutWordView } from './layout-words.js';
-import { FULL_SCORE_LAYOUT_ID, namedScoreLayout, editLayouts, layoutPartMeasures, pruneLayouts } from './layouts.js';
+import { FULL_SCORE_LAYOUT_ID, namedScoreLayout, readScoreLayout, printScoreLayout, editLayouts, layoutPartMeasures, pruneLayouts } from './layouts.js';
 import { indexMusicXml } from './index.js';
 import { child, childElements, parseMusicXml, serializeMusicXml } from './xml.js';
 import { measureTimeline } from './measure-timeline.js';
@@ -223,9 +223,12 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
   }
   function documentView(sourceId?:string,pitchView?:ScorePitchView,layoutId?:string):ScoreDocumentView {
     const notation=notationView(sourceId,pitchView,layoutId);
-    const frontMatter = sourceId === undefined && layoutId === undefined
-      ? score.layouts?.find(layout => layout.id === FULL_SCORE_LAYOUT_ID)?.frontMatter : notation.frontMatter;
-    const view={...notation,...(frontMatter && { frontMatter }),...viewPlayback(notation,sourceId,layoutId)};
+    const full = sourceId === undefined && layoutId === undefined
+      ? score.layouts?.find(layout => layout.id === FULL_SCORE_LAYOUT_ID) : undefined;
+    const spacing = full?.measureSpacing?.length
+      ? printScoreLayout(readScoreLayout(full,scoreLayoutResolver(score,'sourceNode' in prepared ? prepared : undefined))).measureSpacing : undefined;
+    const view={...notation,...(full?.frontMatter && {frontMatter:full.frontMatter}),
+      ...(spacing?.length && {measureSpacing:spacing}),...viewPlayback(notation,sourceId,layoutId)};
     return cloneJsonValue(!score.reviewComments?.length ? view :
       {...view,reviewCommentViews:reviewProjection(score,view.xml,sourceId,!sourceId && 'resolve' in prepared?prepared:undefined,layoutId?namedScoreLayout(score.layouts,layoutId):undefined).list()});
   }

@@ -28,7 +28,7 @@ import type { ScoreSection } from './section-mark.js';
 import { scoreSection } from './project-sections.js';
 import { projectNotation, projectVisiblePitch } from './project-notation.js';
 import { materializeScoreNotePlayback } from './note-playback-portable.js';
-import { measureExcerptXml, type MeasureExcerpt } from './measure-excerpt.js';
+import { measureExcerptView, type MeasureExcerpt } from './measure-excerpt.js';
 import { applyLeafScoreEdits } from './leaf-transaction.js';
 import { createStorageId, hasUniqueStorageIds, isSafeStorageId } from '../storage/id.js';
 import { isPlainJsonObject } from '../tools/parameters.js';
@@ -342,6 +342,7 @@ export function publishedScoreView(owner: ScoreOwnerDocument,sourceId?:string): 
   const layout=sourceId===undefined?scoreLayoutContext(owner):undefined;
   const view=layout?.view??scoreOwnerView(owner,sourceId);
   return {...scoreDocumentView(view),...(view.frontMatter && {frontMatter:view.frontMatter}),
+    ...(view.measureSpacing && {measureSpacing:view.measureSpacing}),
     ...(owner.reviewComments?{reviewCommentViews:reviewProjection(owner,view.xml,sourceId,layout?.project).list()}:{})};
 }
 
@@ -378,11 +379,12 @@ export function exportScoreExcerptView(owner:ScoreOwnerDocument, excerpt:Measure
   const {sourceId,layoutId,pitchView}=scope;
   const context=sourceId===undefined?scoreLayoutContext(owner,layoutId,pitchView):undefined;
   const view=context?.view??scoreOwnerView(owner,sourceId,pitchView);
-  const body=parseMusicXml(measureExcerptXml(view.xml,excerpt,context?.view.layout),true);
+  const part=measureExcerptView(view.xml,excerpt,context?.view.layout);
+  const body=parseMusicXml(part.xml,true);
   materializeScoreNotePlayback(body,owner,true,sourceId,context?.project);
   const xml=serializeMusicXml(body);
   assertScoreXmlExportSize(Buffer.byteLength(xml));
-  return {format:view.format,version:view.version,revision:view.revision,pitchView:view.pitchView,xml};
+  return {format:view.format,version:view.version,revision:view.revision,pitchView:view.pitchView,...part,xml};
 }
 
 /** Part exports are stand-alone notation. Full exports retain their performance sources. */

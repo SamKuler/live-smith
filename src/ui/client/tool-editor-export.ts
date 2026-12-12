@@ -36,7 +36,7 @@ export async function exportToolEditor(request: ToolEditorExportRequest, options
     const title=request.excerpt?excerptFileTitle(workTitle,request.excerpt):workTitle;
     const file: ScoreFile = format === 'midi'
       ? { name: scoreFileName(title, 'midi'), format: 'midi', bytes: await options.midi(target, options.signal) }
-      : await createMusicXmlScoreFile(state.workspace.document.xml, format, title, options.signal, undefined, state.workspace.document.frontMatter);
+      : await createMusicXmlScoreFile(state.workspace.document, format, title, options.signal);
     throwIfAborted(options.signal); await options.state(params, options.signal); throwIfAborted(options.signal);
     options.handoff(); return await saveScoreFile(file);
   } catch (error) { if (options.signal.aborted) return 'cancelled'; throw error; }

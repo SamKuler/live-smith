@@ -8,7 +8,7 @@ import { measureTimeline } from '../../src/score/measure-timeline.js';
 import { importScoreDocument } from '../../src/score/document.js';
 import { exportScoreMidi } from '../../src/score/midi-export.js';
 import { parseMidi } from 'midi-file';
-import { scoreLayoutView, appendScoreSource } from '../../src/score/project.js';
+import { scoreLayoutView, appendScoreSource, exportScoreExcerptView, importPortableScore } from '../../src/score/project.js';
 import { createScoreOwnerEditor } from '../../src/score/editor.js';
 
 const setup='<attributes><divisions>2</divisions><key><fifths>2</fifths></key><time><beats>1</beats><beat-type>4</beat-type></time><clef><sign>F</sign><line>4</line></clef></attributes>';
@@ -37,6 +37,23 @@ test('a written excerpt keeps selected voices, internal ties, entry declarations
   const tempos=new Map<number,number>();
   for (const track of smf.tracks) {let tick=0;for(const e of track){tick+=e.deltaTime;if(e.type==='setTempo')tempos.set(tick,e.microsecondsPerBeat);}}
   assert.deepEqual([...tempos],[[0,Math.round(60000000/87)],[smf.header.ticksPerBeat,Math.round(60000000/109)]]);
+});
+
+test('a saved excerpt reanchors spacing to retained measures and leaves the cover with its parent', async () => {
+  const music = (part: string) => [0, 1, 2, 3].map(i => bar((i ? '' : setup) + note(part + i), String(i + 1))).join('');
+  const editor = await createScoreOwnerEditor(importScoreDocument(score(music('A'), music('B'))));
+  await editor.apply([{ type: 'set-layout', layout: { id: 'full-score', name: 'Full score', frontMatter: { cover: true },
+    measureSpacing: [
+      {partId:'A',measureIndex:0,percent:125}, {partId:'A',measureIndex:2,percent:200},
+      {partId:'B',measureIndex:2,percent:150}, {partId:'B',measureIndex:3,percent:175},
+    ] } }], 0);
+  const excerpt = exportScoreExcerptView(editor.snapshot(), {first:1,last:2,partIds:['B']}, {layoutId:'full-score'});
+  assert.equal(excerpt.frontMatter, undefined);
+  const expected = [{partId:'B',measureIndex:1,percent:150}];
+  assert.deepEqual(excerpt.measureSpacing, expected);
+  const reopened = scoreLayoutView(importPortableScore(importScoreDocument(excerpt.xml)));
+  assert.deepEqual(reopened.measureSpacing, expected);
+  assert.deepEqual(indexMusicXml(parseMusicXml(reopened.xml, true)).view.notes.map(n => n.id), ['B1','B2']);
 });
 
 test('an excerpt retains only page declarations anchored in the selected measures',()=>{

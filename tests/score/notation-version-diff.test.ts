@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { importScoreDocument } from '../../src/score/document.js';
+import { createScoreDocument, importScoreDocument } from '../../src/score/document.js';
 import { createScoreOwnerEditor } from '../../src/score/editor.js';
 import { DEFAULT_SCORE_PAGE, FULL_SCORE_LAYOUT_ID } from '../../src/score/layouts.js';
 import { compareScoreVersions } from '../../src/score/note-version-diff.js';
@@ -134,6 +134,52 @@ test('the built-in full score compares page and measure settings against its imp
   const revised = await compareScoreNotationVersions(after,editor.snapshot());
   assert.deepEqual(revised.rows.map(row=>row.category==='layout' && row.kind==='modified' &&
     [row.field,row.before.value,row.after.value]),[['staffSize',7,8]]);
+});
+
+test('full-score measure spacing compares explicit percentages at saved beats in either direction', async () => {
+  const { before } = scoreNotationDiffLeafFixture();
+  const editor = await createScoreOwnerEditor(before);
+  const layout = {id:FULL_SCORE_LAYOUT_ID,name:'Full score',measureSpacing:[
+    {partId:'P1',measureIndex:1,percent:300}, {partId:'P1',measureIndex:0,percent:100},
+  ]};
+  await editor.apply([{type:'set-layout',layout}],before.revision);
+  const after = editor.snapshot();
+  const diff = await compareScoreNotationVersions(before,after);
+  assert.deepEqual(diff.rows.map(row=>row.category==='layout' && row.field==='measure-spacing' && [
+    row.before.value.percent, row.before.target.boundary, row.after.value.percent, row.after.target.boundary,
+  ]), [100,300].map((percent,measureIndex)=>[null,undefined,percent,{kind:'measure-spacing',partId:'P1',measureIndex}]));
+  const reverse = await compareScoreNotationVersions(after,before);
+  assert.deepEqual(reverse.rows,diff.rows.map(row=>row.kind==='modified' && {...row,before:row.after,after:row.before}));
+  await editor.apply([{type:'set-layout',layout:{...layout,measureSpacing:[...layout.measureSpacing].reverse()}}],editor.revision);
+  assert.equal((await compareScoreNotationVersions(after,editor.snapshot())).total,0);
+  assert.ok(after.version===2);
+  assert.equal((await compareScoreNotationVersions(after,projectFromLeaf(after))).total,0);
+});
+
+test('a spacing change follows a named layout and part identity through an insertion, renaming and reordering', async () => {
+  const source = createScoreDocument({title:'Duet',measures:4,meter:{beats:4,beatType:4},
+    parts:[{id:'A',presetId:'flute'},{id:'B',presetId:'flute'}]});
+  const editor = await createScoreOwnerEditor(source);
+  const desk = (id:string,partId:string,measureIndex:number,percent:number) => ({
+    type:'set-layout' as const,layout:{id,name:'Desk',partIds:[partId],measureSpacing:[{partId,measureIndex,percent}]},
+  });
+  await editor.apply([desk('first','A',1,150),desk('second','B',1,100)],0);
+  await editor.apply([{type:'insert-measures',partId:'B',staff:1,beforeMeasureIndex:0,count:1}],1);
+  const before = editor.snapshot();
+  await editor.apply([{type:'set-part-name',partId:'B',name:'Solo'},
+    {type:'add-part',partId:'C',presetId:'oboe',referencePartId:'A',referenceStaff:1},
+    {type:'reorder-parts',partIds:['C','A','B']}],2);
+  await editor.apply([desk('second','B',2,75)],3);
+  const diff = await compareScoreNotationVersions(before,editor.snapshot());
+  assert.equal(diff.total,1);
+  const row = diff.rows[0];
+  assert.ok(row?.category==='layout' && row.field==='measure-spacing');
+  for (const {target,layoutIndex,repeatedName} of [row.before,row.after]) {
+    assert.deepEqual([target.layoutId,layoutIndex,repeatedName],['second',1,true]);
+    assert.deepEqual(target.boundary,{kind:'measure-spacing',partId:'B',measureIndex:2});
+  }
+  assert.deepEqual([row.before,row.after].map(({value})=>'measure' in value &&
+    [value.measure.partName,value.measure.partIndex,value.percent]),[['Flute',1,100],['Solo',2,75]]);
 });
 
 test('the built-in layout leaves named part numbering and duplicate names independent', async () => {

@@ -4,7 +4,7 @@ import { Decimal } from 'decimal.js';
 import { Validator, type Schema } from '@cfworker/json-schema';
 import type { Element } from '@xmldom/xmldom';
 import { cloneJsonValue } from '../model/json-clone.js';
-import { MAX_SCORE_BLANK_PAGES, ScoreError, type ScoreFrontMatter, type ScoreLayout, type ScoreLayoutEdit, type ScoreLayoutPartSelection, type ScoreLayoutBreak, type ScoreLayoutInput, type ScoreLayoutMeasureRef, type ScoreLayoutRead, type ScoreLayoutRowPosition, type ScoreLayoutTarget, type StoredScoreLayout, type ScorePageSettings } from './types.js';
+import { MAX_MEASURE_SPACING_PERCENT, MAX_SCORE_BLANK_PAGES, MIN_MEASURE_SPACING_PERCENT, ScoreError, type ScoreFrontMatter, type ScoreLayout, type ScoreLayoutEdit, type ScoreLayoutPartSelection, type ScoreLayoutBreak, type ScoreLayoutInput, type ScoreLayoutMeasureRef, type ScoreLayoutRead, type ScoreLayoutRowPosition, type ScoreLayoutTarget, type StoredScoreLayout, type ScorePageSettings } from './types.js';
 import { wordKey, type layoutWordLookup } from './layout-words.js';
 import { childElements } from './xml.js';
 
@@ -79,6 +79,7 @@ function layoutSchema(stored:boolean):Schema {
     margins:fields({top:nonnegative,right:nonnegative,bottom:nonnegative,left:nonnegative}),
     staffSize:{type:'number',exclusiveMinimum:0},systemDistance:nonnegative}),
   breaks:{type:'array',items:row({kind:{enum:['system','page']}})},
+  measureSpacing:{type:'array',items:row({percent:{type:'integer',minimum:MIN_MEASURE_SPACING_PERCENT,maximum:MAX_MEASURE_SPACING_PERCENT}})},
   multiMeasureRests:fields({splitBefore:{type:'array',items:row({}),uniqueItems:true}}),
 },['id','name']), not:{properties:{id:{const:FULL_SCORE_LAYOUT_ID}},anyOf:[{required:['partIds']},{required:['partSelections']},{required:['hiddenWords']}] } };
 }
@@ -102,6 +103,10 @@ export function layoutPartMeasures(root:Element) {
   return new Map(childElements(root,'part').map(part=>[part.getAttribute('id')!,childElements(part,'measure').length]));
 }
 
+export function layoutTargetCollections(layout:StoredScoreLayout) {
+  return [layout.breaks,layout.measureSpacing,layout.multiMeasureRests?.splitBefore];
+}
+
 export function snapshotLayouts(value:unknown, measures:ReadonlyMap<string,number>, word:ReturnType<typeof layoutWordLookup>,partFor:LayoutResolver['partFor']=t=>t.kind==='native' && measures.has(t.partId)?t.partId:undefined,
   validateSelection?:(selection:ScoreLayoutPartSelection)=>void):StoredScoreLayout[] {
   if (!validator.validate(value).valid) invalid('Choose valid layout settings.');
@@ -121,7 +126,8 @@ export function snapshotLayouts(value:unknown, measures:ReadonlyMap<string,numbe
       if (!validateSelection) invalid('Choose an existing staff in the source part.');
       validateSelection(selection);
     }
-    for (const rows of [layout.breaks,layout.multiMeasureRests?.splitBefore]) {
+    if (!layout.measureSpacing?.length) delete layout.measureSpacing;
+    for (const rows of layoutTargetCollections(layout)) {
       const seen=new Set<string>();
       for (const {target} of rows??[]) {
         const id=partFor(target), key=layoutTargetKey(target);
@@ -165,32 +171,43 @@ export function pruneLayouts(layouts:readonly StoredScoreLayout[], measures:Read
 }
 
 export function mapLayoutTargets(layout:StoredScoreLayout,move:(t:ScoreLayoutTarget)=>ScoreLayoutTarget|undefined):StoredScoreLayout {
-  const {breaks,multiMeasureRests,...settings}=layout;
+  const {breaks,measureSpacing,multiMeasureRests,...settings}=layout;
   function map<T extends {target:ScoreLayoutTarget}>(rows:readonly T[]) {
     return rows.flatMap(row=>{const target=move(row.target);return target?[{...row,target}]:[];});
   }
-  return {...settings,...(breaks && {breaks:map(breaks)}),...(multiMeasureRests && {multiMeasureRests:{splitBefore:map(multiMeasureRests.splitBefore)}})};
+  const spacing=measureSpacing && map(measureSpacing);
+  return {...settings,...(breaks && {breaks:map(breaks)}),...(spacing?.length && {measureSpacing:spacing}),
+    ...(multiMeasureRests && {multiMeasureRests:{splitBefore:map(multiMeasureRests.splitBefore)}})};
 }
 
 export function readScoreLayout(stored:StoredScoreLayout,resolver:Pick<LayoutResolver,'locate'>):ScoreLayoutRead {
   const layout=cloneJsonValue(stored), locate=(row:{target:ScoreLayoutTarget})=>resolver.locate(row.target);
-  return {layout,positions:{breaks:(layout.breaks??[]).map(locate),splitBefore:(layout.multiMeasureRests?.splitBefore??[]).map(locate)}};
+  return {layout,positions:{breaks:(layout.breaks??[]).map(locate),splitBefore:(layout.multiMeasureRests?.splitBefore??[]).map(locate),
+    ...(layout.measureSpacing?.length && {measureSpacing:layout.measureSpacing.map(locate)})}};
 }
 
 export function printScoreLayout({layout,positions}:ScoreLayoutRead):ScoreLayout {
-  const {breaks,multiMeasureRests,...settings}=layout;
+  const {breaks,measureSpacing,multiMeasureRests,...settings}=layout;
   const lines=new Map<string,ScoreLayoutBreak>(), splits=new Map<string,ScoreLayoutMeasureRef>();
+  const spacing=new Map<string,ScoreLayoutMeasureRef & {percent:number}>();
   const key=(r:ScoreLayoutRowPosition)=>JSON.stringify([r.partId,r.measureIndex]);
   positions.breaks.forEach((r,i)=>{
     const kind=breaks![i]!.kind;
     if (r.measureIndex!==undefined && (kind==='page' || !lines.has(key(r)))) lines.set(key(r),{partId:r.partId,measureIndex:r.measureIndex,kind});
   });
   for(const r of positions.splitBefore) if(r.measureIndex!==undefined) splits.set(key(r),{partId:r.partId,measureIndex:r.measureIndex});
-  return {...settings,...(breaks && {breaks:[...lines.values()]}),...(multiMeasureRests && {multiMeasureRests:{splitBefore:[...splits.values()]}})};
+  // Folded passes share the widest setting until the individual visits are shown again.
+  positions.measureSpacing?.forEach((r,i)=>{
+    if (r.measureIndex===undefined) return;
+    const id=key(r), percent=measureSpacing![i]!.percent, current=spacing.get(id);
+    if (!current || percent>current.percent) spacing.set(id,{partId:r.partId,measureIndex:r.measureIndex,percent});
+  });
+  return {...settings,...(breaks && {breaks:[...lines.values()]}),...(spacing.size && {measureSpacing:[...spacing.values()]}),
+    ...(multiMeasureRests && {multiMeasureRests:{splitBefore:[...splits.values()]}})};
 }
 
 export function acceptScoreLayout(input:ScoreLayoutInput,previous:StoredScoreLayout|undefined,resolver:Pick<LayoutResolver,'capture'|'locate'>):StoredScoreLayout {
-  const {breaks,multiMeasureRests,...settings}=input;
+  const {breaks,measureSpacing,multiMeasureRests,...settings}=input;
   function acceptRow(prior:readonly {target:ScoreLayoutTarget}[]|undefined) {
     const keys=new Set(prior?.map(({target})=>layoutTargetKey(target)));
     return (row:ScoreLayoutMeasureRef|{target:ScoreLayoutTarget})=>{
@@ -199,8 +216,11 @@ export function acceptScoreLayout(input:ScoreLayoutInput,previous:StoredScoreLay
       return input.partIds && !input.partIds.includes(resolver.locate(row.target).partId) ? undefined : row.target;
     };
   }
-  const line=acceptRow(previous?.breaks), split=acceptRow(previous?.multiMeasureRests?.splitBefore);
-  return {...settings,...(breaks && {breaks:breaks.flatMap(row=>{
+  const line=acceptRow(previous?.breaks), space=acceptRow(previous?.measureSpacing), split=acceptRow(previous?.multiMeasureRests?.splitBefore);
+  const spacing=measureSpacing?.flatMap(row=>{
+    const target=space(row);return target?[{percent:row.percent,target}]:[];
+  });
+  return {...settings,...(spacing?.length && {measureSpacing:spacing}),...(breaks && {breaks:breaks.flatMap(row=>{
     const target=line(row);return target?[{kind:row.kind,target}]:[];
   })}),...(multiMeasureRests && {multiMeasureRests:{splitBefore:multiMeasureRests.splitBefore.flatMap(row=>{
     const target=split(row);return target?[{target}]:[];

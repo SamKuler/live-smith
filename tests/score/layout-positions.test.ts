@@ -306,6 +306,52 @@ test('a physical insertion between two simultaneous zero-time measures keeps the
   assert.deepEqual(current.positions.splitBefore.map(row=>row.measureIndex),[1,3]);
 });
 
+const zeroRows=[1,2,3,4].map(measureIndex=>({partId:'P',measureIndex}));
+const zeroLayout={id:'full-score',name:'Score',multiMeasureRests:{splitBefore:zeroRows},
+  breaks:zeroRows.map(r=>({...r,kind:'page' as const})),
+  measureSpacing:zeroRows.map((r,i)=>({...r,percent:120+5*i}))};
+const atBar=(measureIndex:number)=>({partId:'P',staff:1,voice:'1',measureIndex,offset:'0'});
+function zeroBarSource(otherParts:Record<string,number[]>={}) {
+  const source=measuredParts({P:[4,0,0,4,4],...otherParts});
+  let id=0;
+  source.xml=source.xml.replaceAll('<forward><duration>4</duration></forward>',()=>
+    `<note id="n${id++}"><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice></note>`);
+  return source;
+}
+for (const type of ['insert-time','remove-time','delete-events'] as const)
+  test(`${type} retains both zero-time bars while moving the sounding boundaries in source and project layouts`,async()=>{
+    const leaf=await createScoreOwnerEditor(zeroBarSource());
+    await leaf.apply([{type:'set-layout',layout:zeroLayout}],0);
+    const original=leaf.snapshot();assert.equal(original.version,2);
+    const arranged=projectFromLeaf(original,{currentSourceId:'music'}), project=await createScoreOwnerEditor(arranged);
+    const indices=type==='insert-time'?[1,2,4,5]:[1,2,3];
+    for (const editor of [leaf,project]) {
+      const command=type==='delete-events' ? {type,noteIds:['n1'],insertion:{scope:'score' as const}}
+        : {type,scope:'score' as const,position:atBar(3),durationBeats:'4'};
+      const {document}=await editor.apply([command],1,editor===project?{sourceId:'music'}:{});
+      const {layout,positions}=editor.layouts[0]!;
+      for(const rows of [positions.measureSpacing!,positions.breaks,positions.splitBefore])
+        assert.deepEqual(rows.map(r=>r.measureIndex),indices);
+      assert.deepEqual(layout.measureSpacing!.map(r=>r.percent),type==='insert-time'?[120,125,130,135]:[120,125,135]);
+      assert.deepEqual(layout.measureSpacing!.slice(0,2).map(r=>[r.target.at,r.target.zero]),[
+        ['4',{ordinal:0,count:2}],['4',{ordinal:1,count:2}]]);
+      if (document.version===3) assert.deepEqual(document.sources[0]!.document.layouts,leaf.snapshot().layouts);
+      assert.deepEqual(reopen(document,true).layouts,document.layouts);
+    }
+    assert.deepEqual((await leaf.undo(2)).layouts,original.layouts);
+    assert.deepEqual((await project.undo(2)).layouts,arranged.layouts);
+  });
+
+test('materializing another part’s waiting time converts its zero slot into a timed boundary',async()=>{
+  const editor=await createScoreOwnerEditor(zeroBarSource({Q:[4,4,0,4,4]}));
+  await editor.apply([{type:'set-layout',layout:zeroLayout}],0);
+  await editor.apply([{type:'insert-time',scope:'score',position:atBar(1),durationBeats:'4'}],1);
+  const {layout,positions}=editor.layouts[0]!;
+  assert.deepEqual(layout.measureSpacing!.map(({target})=>[target.at,target.zero]),
+    [['8',undefined],['8',{ordinal:0,count:1}],['12',undefined],['16',undefined]]);
+  assert.deepEqual(positions.measureSpacing!.map(r=>r.measureIndex),[3,2,4,5]);
+});
+
 test('padding after a repeated source section follows its performed length across a source insert',async()=>{
   const leaf=sixBars(true);
   leaf.xml=leaf.xml.replace('<note id="Phead0"','<barline location="left"><repeat direction="forward"/></barline><note id="Phead0"')

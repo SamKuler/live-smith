@@ -372,7 +372,7 @@ export function createSourceScoreTransaction(backends: SourceBackend[], defaults
       const afterIndex=indexMusicXml(document);
       const change:TimeChange={scope:'score',at:boundary,delta:new Fraction(effect.durationBeats),position:effect.cursor};
       review?.time(change,beforeIndex,afterIndex,effect.sourceSegments);
-      layoutChanged?.(change,afterIndex,true);
+      layoutChanged?.(change,afterIndex);
       finishGeneratedTies(afterIndex,drumTies(afterIndex,effect.sourceSegments),groups);
       const after=sourceSpans(sourceBindings(),afterIndex);
       for(const source of active) {
@@ -406,7 +406,7 @@ export function createSourceScoreTransaction(backends: SourceBackend[], defaults
       for(const segment of segments){const source=bindings.get(segment.originalId);if(source)bindings.set(segment.noteId,source);}
       const after=reconcile(document);prune();sustainIdentity=undefined;
       review?.time(change,before,after,segments);
-      layoutChanged?.(change,after,false);
+      layoutChanged?.(change,after);
       finishGeneratedTies(after,drumTies(after,segments),groups);
       for(const [source,current] of capture(after,measureTimeline(after))){
         const old=previous.get(source)!;

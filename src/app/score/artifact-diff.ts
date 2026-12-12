@@ -4,7 +4,7 @@ import {
 } from '../../score/note-version-diff.js';
 import { compareScoreNotationVersions, readNativeScoreDiffAnnotation,
   type ScoreNotationVersionDiff } from '../../score/notation-version-diff.js';
-import type { ScoreNotationDiffTarget, ScoreReviewDiffTarget } from '../../score/version-diff-target.js';
+import { SCORE_LAYOUT_DIFF_POSITIONS, type ScoreNotationDiffTarget, type ScoreReviewDiffTarget } from '../../score/version-diff-target.js';
 import { indexMusicXml } from '../../score/index.js';
 import { FULL_SCORE_LAYOUT_ID } from '../../score/layouts.js';
 import { projectNotation } from '../../score/project-notation.js';
@@ -117,8 +117,9 @@ export async function readScoreArtifactDiff(input: ArtifactReadInput): Promise<S
 }
 
 function previewDocument(view: ScoreDocumentView): ScoreDocumentView {
-  const { format, version, revision, xml, pitchView, frontMatter } = view;
-  return { format, version, revision, xml, ...(pitchView === undefined ? {} : { pitchView }), ...(frontMatter && { frontMatter }) };
+  const { format, version, revision, xml, pitchView, frontMatter, measureSpacing } = view;
+  return { format, version, revision, xml, ...(pitchView === undefined ? {} : { pitchView }),
+    ...(frontMatter && { frontMatter }), ...(measureSpacing && { measureSpacing }) };
 }
 
 function notationLocation(owner: ScoreOwnerDocument, target: ScoreNotationDiffTarget, other: ScoreOwnerDocument) {
@@ -151,8 +152,8 @@ function notationLocation(owner: ScoreOwnerDocument, target: ScoreNotationDiffTa
   if (!boundary) return { document };
   const { partId, measureIndex } = boundary;
   const { positions } = scoreLayoutReads(owner, project).find(item => item.layout.id === target.layoutId)!;
-  const rows = boundary.kind === 'break' ? positions.breaks : positions.splitBefore;
-  if (!rows.some(position => position.partId === partId && position.measureIndex === measureIndex)) return;
+  const rows = positions[SCORE_LAYOUT_DIFF_POSITIONS[boundary.kind]];
+  if (!rows?.some(position => position.partId === partId && position.measureIndex === measureIndex)) return;
   const measure = indexMusicXml(parseMusicXml(document.xml, true)).measures
     .find(measure => measure.partId === partId && measure.measureIndex === measureIndex);
   if (!measure) return;

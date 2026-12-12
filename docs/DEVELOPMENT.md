@@ -225,6 +225,8 @@ await editor.saveVersion(state.workspace.document.revision);
 
 布局的 `frontMatter` 独立于纸张设置。通过 `set-layout` 提交完整布局，附加 `frontMatter: { cover: true, blankPages: 1 }` 即可在封面后留一页空白。两个字段均可单独使用。`blankPages` 接受 1–8 的整数，移除对应字段即可取消设置，两个字段都移除时省略 `frontMatter`。分页预览和整份 PDF、SVG 使用选定布局。导出小节选区只保留正文。原生来源视图独立于布局。
 
+通过 `set-layout` 在布局中加入 `measureSpacing: [{ partId: 'P1', measureIndex: 1, percent: 150 }]`，即可调整 P1 的第二小节。比例为 75–300 的整数，100 表示正常间距。读取结果的 `layout.measureSpacing` 存放持久位置和比例，`positions.measureSpacing` 提供当前小节坐标。修改已有行时保留该行的 `target`，删除对应行可移除设置。当前视图只包含可见位置，经裁切的小节坐标从零重新计数。
+
 排练记号的 `insert-annotation` 和 `update-annotation` 支持 `kind: 'rehearsal'`，`relativeX` 和 `relativeY` 分别向右、向上为正，单位是 MusicXML 的十分之一谱间。多段排练记号由首段定位，读取 `editableFields` 确认可写的轴。更新时省略某一轴会保留原值，`0` 表示显式零偏移，`null` 移除该轴的偏移属性。工程段落由工程的段落命令管理。
 
 `set-beaming` 的 `noteIds` 可跨连续小节和谱表，须选齐同一分部、同一书写声部中的连续节奏位置和已有符杠组。`change.kind` 支持 `group`、`auto`、`split-primary` 和 `split-secondary`。断开主杠或次级杠时，用 `change.beforeNoteId` 指定新组首音，使用音符身份区分不同小节的相同拍位。
@@ -259,7 +261,7 @@ await editor.saveVersion(state.workspace.document.revision);
 音符标记、泛音、倚音、延音及演奏线条、小节线、反复与跳转共用 `insert-annotation`、`update-annotation`、`delete-annotation`。具体判别联合由 `src/score/symbol-types.ts` 定义，字段接纳由共享 Schema 提供。修改 imported 对象时先读取 `editableFields` 和诊断，再提交对应字段。
 `set-project-meter` 使用 `at`、`groups`、可选 `eventId` 与 `symbol`；零拍的 `pickup` 和后续位置的 `firstBarLength` 表示首个短小节长度，传 `null` 清除。`set-project-tempo` 使用 `at`、`bpm` 及可选 `ramp: {endAt,endBpm}`；省略 ramp 即普通速度点。`remove-project-timing` 使用 `eventId`。这些工程命令单独成批，在完整工程视图提交，可将独立文档升级为工程。模型以 `inspect_score_artifact` 的 `timing` 分页读取相同事件，组件从 `state.workspace.timing` 取得状态。
 
-工作区的 `layouts` 返回 `ScoreLayoutRead[]`，每项的 `layout` 是可原样回写的作者设置，`positions.breaks` 和 `positions.splitBefore` 分别与作者行一一对应。位置项中的 `measureIndex` 仅在当前可打印时存在，`positionLabel` 描述原位置。通过省略 `sourceId` 的独立批次提交 `set-layout`（完整 `ScoreLayoutInput`）或 `remove-layout`；修改页面或文字显隐时展开读取项的 `layout`，保持其他字段。命名分谱的 `partIds` 使用完整文档中的规范分部 ID，省略时包含所有分部。`full-score` 是保留的总谱 ID。命名分谱的 `hiddenWords` 条目使用普通文字的原生 `annotationId`，工程条目还包含该文字的 `sourceId`。通过 `section="annotations"` 读取叶谱或指定来源的原生 ID；编辑布局时，仅在引用条目内提供来源 ID。移除一条引用即可恢复该文字。模型通过 `inspect_score_artifact(section="layouts")` 列出设置，使用 `section="xml", layoutId` 分页取得同一版本的可移植 MusicXML。
+工作区的 `layouts` 返回 `ScoreLayoutRead[]`，每项的 `layout` 是可原样回写的作者设置，`positions.breaks`、`positions.splitBefore` 和可选的 `positions.measureSpacing` 分别与作者行一一对应。位置项中的 `measureIndex` 仅在当前可打印时存在，`positionLabel` 描述原位置。`foldedPass: true` 表示该目标与另一遍共用同一印刷小节，重新选择该小节会捕获另一遍。通过省略 `sourceId` 的独立批次提交 `set-layout`（完整 `ScoreLayoutInput`）或 `remove-layout`；修改页面或文字显隐时展开读取项的 `layout`，保持其他字段。命名分谱的 `partIds` 使用完整文档中的规范分部 ID，省略时包含所有分部。`full-score` 是保留的总谱 ID。命名分谱的 `hiddenWords` 条目使用普通文字的原生 `annotationId`，工程条目还包含该文字的 `sourceId`。通过 `section="annotations"` 读取叶谱或指定来源的原生 ID；编辑布局时，仅在引用条目内提供来源 ID。移除一条引用即可恢复该文字。模型通过 `inspect_score_artifact(section="layouts")` 列出设置，使用 `section="xml", layoutId` 分页取得同一版本的可移植 MusicXML。
 `ScoreLayoutInput.partSelections?: {partId:string;staves:{staff:number;voices?:string[]}[]}[]` 细化命名分谱中的可见音乐。`partIds` 仍选择分部；未列入 `partSelections` 的可见分部完整保留。`staff` 使用原生一基编号，`voices` 使用区分大小写的原生声部字符串；省略 `voices` 包含整行，明确选择可在部分时段为空。选择数组非空，各层身份唯一。总谱保持完整内容。工程的分部地址使用 lane 的显示 ID，来源视图继续使用原生地址。
 
 从分谱提交音符、拍位、标记、剪贴板和检查请求时传递同一 `layoutId`、修订号及音高视图。宿主将连续的显示谱表编号映射回原生行，再使用既有工程来源路由；返回光标映射到该分谱。`set-layout` 与 `remove-layout` 仍修改 owner 布局。只切换或保存选择不会修改音乐来源。完整文件保留筛选配置，独立分谱文件物化所选内容；MIDI 从来源演奏裁出相应连续段。

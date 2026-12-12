@@ -91,11 +91,17 @@ export async function startScoreWindowBridge(options: {
         try {
           const input = await readJsonBody<unknown>(request, MAX_SCORE_WINDOW_MESSAGE_BYTES);
           const format = url.pathname === '/export/midi' ? 'midi' : url.pathname === '/export/mxl' ? 'mxl' : 'musicxml';
-          const bytes = url.pathname === '/export/view'
-            ? Buffer.from((await options.state.exportNotationView(input, false, undefined, controller.signal)).workspace.document.xml)
-            : format === 'midi' ? await options.state.exportMidi(input, controller.signal) : await options.state.exportFile(input, format, controller.signal);
+          let bytes: Uint8Array, contentType: string;
+          if (url.pathname === '/export/view') {
+            const { xml, frontMatter, measureSpacing } = (await options.state.exportNotationView(input, false, undefined, controller.signal)).workspace.document;
+            bytes = Buffer.from(JSON.stringify({ xml, frontMatter, measureSpacing }));
+            contentType = 'application/json';
+          } else {
+            bytes = format === 'midi' ? await options.state.exportMidi(input, controller.signal) : await options.state.exportFile(input, format, controller.signal);
+            contentType = scoreMediaTypes[format];
+          }
           if (!response.destroyed) {
-            response.writeHead(200, { ...headers, 'Content-Type': scoreMediaTypes[format], 'Content-Length': bytes.byteLength });
+            response.writeHead(200, { ...headers, 'Content-Type': contentType, 'Content-Length': bytes.byteLength });
             response.end(Buffer.from(bytes));
           }
         } finally { response.off('close', cancel); }

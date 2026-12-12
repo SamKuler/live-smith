@@ -102,9 +102,8 @@ function writePage(root:Element,page:ScorePageSettings) {
 
 /** Keep the host's canonical IDs when projecting a whole-score view in the browser. */
 export function projectScoreLayout(view:ScoreDocumentView, layouts:readonly ScoreLayout[]|undefined, layoutId?:string,restBaseline?:RestStyleBaseline[], wordOrigin?:(id:string)=>ScoreLayoutWord | undefined) {
-  const layout=namedScoreLayout(layouts,layoutId);
-  const {frontMatter:_frontMatter, sourceFingerings, noteVelocities, noteReleaseVelocities, soundTieSources, rangeStatusOverrides, soundingPitchOverrides, generatedSymbolIds, ...fields} = view;
-  const xml = layoutXml(view.xml, layout, restBaseline, wordOrigin,splitBefore=>{layout.multiMeasureRests={splitBefore};});
+  const {xml,layout}=projectLayoutXml(view.xml,namedScoreLayout(layouts,layoutId),restBaseline,wordOrigin);
+  const {frontMatter:_frontMatter, measureSpacing:_spacing, sourceFingerings, noteVelocities, noteReleaseVelocities, soundTieSources, rangeStatusOverrides, soundingPitchOverrides, generatedSymbolIds, ...fields} = view;
   let tieSources = soundTieSources, velocities = noteVelocities, releases = noteReleaseVelocities, references = sourceFingerings, rangeOverrides = rangeStatusOverrides, pitches = soundingPitchOverrides, symbols = generatedSymbolIds;
   if ((references || rangeOverrides || pitches || velocities || releases || tieSources || symbols) && (layout.partIds || layout.partSelections)) {
     const root = parseMusicXml(xml, true).documentElement!;
@@ -125,6 +124,7 @@ export function projectScoreLayout(view:ScoreDocumentView, layouts:readonly Scor
     }
   }
   return cloneJsonValue({...fields, xml, ...(layout.frontMatter && {frontMatter:layout.frontMatter}),
+    ...(layout.measureSpacing?.length && {measureSpacing:layout.measureSpacing}),
     ...(symbols?.length ? {generatedSymbolIds:symbols} : {}), ...(tieSources ? {soundTieSources:tieSources} : {}), ...(velocities ? {noteVelocities:velocities} : {}), ...(releases ? {noteReleaseVelocities:releases} : {}), ...(pitches ? {soundingPitchOverrides:pitches} : {}), ...(rangeOverrides ? {rangeStatusOverrides:rangeOverrides} : {}), ...(references ? {sourceFingerings: references} : {}), layout, page:layout.page??DEFAULT_SCORE_PAGE});
 }
 
@@ -302,11 +302,16 @@ function copyPageLayout(page:Element,print:Element) {
   print.insertBefore(copy,print.firstChild);
 }
 
-export function layoutXml(xml:string, layout:ScoreLayout, restBaseline?:RestStyleBaseline[],wordOrigin?:((id:string)=>ScoreLayoutWord | undefined), outputSplits?:(refs:ScoreLayoutMeasureRef[])=>void) {
-  if (layout.id===FULL_SCORE_LAYOUT_ID && !layout.page && !layout.breaks && !layout.partIds && !layout.multiMeasureRests) return xml;
+export function layoutXml(xml:string, layout:ScoreLayout, restBaseline?:RestStyleBaseline[],wordOrigin?:((id:string)=>ScoreLayoutWord | undefined)) {
+  return projectLayoutXml(xml,layout,restBaseline,wordOrigin).xml;
+}
+
+/** The returned addresses refer to the measures in the returned XML. */
+export function projectLayoutXml(xml:string, layout:ScoreLayout, restBaseline?:RestStyleBaseline[],wordOrigin?:((id:string)=>ScoreLayoutWord | undefined)) {
+  if (layout.id===FULL_SCORE_LAYOUT_ID && !layout.page && !layout.breaks && !layout.partIds && !layout.multiMeasureRests) return {xml,layout};
   const document=parseMusicXml(xml,true);
-  applyLayoutProjection(document,layout,{restBaseline,wordOrigin,outputSplits});
-  return serializeMusicXml(document);
+  const projected=applyLayoutProjection(document,layout,{restBaseline,wordOrigin});
+  return {xml:serializeMusicXml(document),layout:projected};
 }
 
 /** Follow retained XML measures across materialization, part filtering and excerpt cuts. */
@@ -325,7 +330,6 @@ export function followLayoutMeasures<T extends ScoreLayoutMeasureRef>(root:Eleme
 export function applyLayoutProjection(document:Document,layout:ScoreLayout, options:{
   restBaseline?:RestStyleBaseline[]|undefined;
   wordOrigin?:((id:string)=>ScoreLayoutWord|undefined)|undefined;
-  outputSplits?:((refs:ScoreLayoutMeasureRef[])=>void)|undefined;
   zeroMeasures?:ReadonlySet<Element>|undefined;
   printOrigins?:ReadonlyMap<Element,LayoutPrintOrigin>|undefined;
 }={}) {
@@ -351,6 +355,8 @@ export function applyLayoutProjection(document:Document,layout:ScoreLayout, opti
   const visible=layout.partIds && new Set(layout.partIds);
   const parts=childElements(root,'part');
   const retained=visible ? parts.filter(part=>visible.has(part.getAttribute('id')!)) : parts;
+  const spacing=layout.measureSpacing?.length && visible && retained.length!==parts.length
+    ? followLayoutMeasures(root,layout.measureSpacing) : undefined;
   if (visible && retained.length!==parts.length) {
     if (!layout.page) inheritFirstPrintSystemDistance(firstPrintPageFields(parts).get('system-distance'),retained);
     if (!zeroMeasures && (layout.breaks?.length || parts.some(part=>childElements(part,'measure')
@@ -405,8 +411,8 @@ export function applyLayoutProjection(document:Document,layout:ScoreLayout, opti
   if (layout.multiMeasureRests) {
     const index=indexMusicXml(document);
     writeRestRanges(index,planRestRanges(index,layout.multiMeasureRests),restBaseline);
-    options.outputSplits?.(layout.multiMeasureRests.splitBefore);
   }
+  return spacing ? {...layout,measureSpacing:spacing()} : layout;
 }
 
 export function writeScoreField(root:Element,name:string,text:string) {

@@ -56,6 +56,7 @@ export interface ScoreLayoutDiffValue {
   break: ScoreLayoutDiffPosition & { kind: ScoreLayoutBreak['kind'] | null };
   'multi-measure-rests': boolean;
   'rest-split': ScoreLayoutDiffPosition & { split: boolean };
+  'measure-spacing': ScoreLayoutDiffPosition & { percent: number | null };
   'hidden-word': { address: ScoreNotationDiffNativeAddress; text: string; hidden: boolean } | null;
 }
 

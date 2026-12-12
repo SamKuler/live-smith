@@ -7,14 +7,14 @@ import { prepareGuitarNotation } from '../../../score/projection/guitar.js';
 import { throwIfAborted, waitForPromiseWithSignal } from '../../../runtime/cancellation.js';
 import { prepareScoreEngraving } from '../score/binding.js';
 import { selectionEngraver } from '../score/engraving-ownership.js';
-import { layoutXml } from '../../../score/layout-xml.js';
+import { projectLayoutXml } from '../../../score/layout-xml.js';
 import { prependScorePages } from './front-matter.js';
-import type { ScoreFrontMatter, ScoreLayout } from '../../../score/types.js';
+import type { ScoreLayout } from '../../../score/types.js';
 import { DEFAULT_SCORE_PAGE, scorePageDimensions } from '../../../score/layouts.js';
 import { configureScorePage, pageEngravingOptions, resolveScorePageGeometry } from './layout-rendering.js';
 import { preparePdfText } from './pdf-text.js';
 import { preparePdfPaint } from './pdf-paint.js';
-import { assertScoreXmlExportSize, scoreFileName, type ScoreFile, type ScoreNotationFormat } from '../../../score/export-contracts.js';
+import { assertScoreXmlExportSize, scoreFileName, type ScoreFile, type ScoreNotationFormat, type ScorePrintView } from '../../../score/export-contracts.js';
 import { compressMusicXml } from '../../../score/mxl-export.js';
 
 export interface ScoreExportOptions { view: ScoreView; grid: StaffScoreGrid; format: ScoreNotationFormat }
@@ -26,23 +26,28 @@ export async function createScoreFile(data: MidiPianoRollData, options: ScoreExp
   return exportDocument(async () => {
     const guitarPositions = options.view === 'guitar-tab' ? prepareGuitarNotation(data) : undefined;
     const score = await completeScore(data, options, signal);
-    return scoreMusicXml(score, { view: options.view, ...(guitarPositions ? { guitarPositions } : {}), title });
+    return { xml: scoreMusicXml(score, { view: options.view, ...(guitarPositions ? { guitarPositions } : {}), title }) };
   }, options.format, title, false, signal);
 }
 
 /** Export the complete canonical document, including its authored metadata and annotations. */
-export function createMusicXmlScoreFile(xml: string, format: ScoreExportOptions['format'], title: string, signal?: AbortSignal, layout?: ScoreLayout, frontMatter = layout?.frontMatter): Promise<ScoreFile> {
-  return exportDocument(async () => layout ? layoutXml(xml, layout) : xml, format, title, true, signal, frontMatter);
+export function createMusicXmlScoreFile(source: string | ScorePrintView, format: ScoreExportOptions['format'], title: string, signal?: AbortSignal, layout?: ScoreLayout): Promise<ScoreFile> {
+  return exportDocument(async () => {
+    const view = typeof source === 'string' ? { xml: source } : source;
+    if (!layout) return view;
+    const printed = projectLayoutXml(view.xml, layout);
+    return { xml: printed.xml, ...printed.layout };
+  }, format, title, true, signal);
 }
 
-async function exportDocument(source: () => Promise<string>, format: ScoreExportOptions['format'], title: string, fullDocument: boolean, signal?: AbortSignal, frontMatter?: ScoreFrontMatter): Promise<ScoreFile> {
+async function exportDocument(source: () => Promise<ScorePrintView>, format: ScoreExportOptions['format'], title: string, fullDocument: boolean, signal?: AbortSignal): Promise<ScoreFile> {
   if (exporting) throw new StaffScoreError('A score export is already in progress.');
   exporting = true;
   const wait = <T>(operation: Promise<T>) => waitForPromiseWithSignal(operation, signal);
   let engine: import('opensheetmusicdisplay').OpenSheetMusicDisplay | undefined, host: HTMLDivElement | undefined;
   try {
     throwIfAborted(signal);
-    const xml = await wait(source());
+    const { xml, frontMatter, measureSpacing } = await wait(source());
     throwIfAborted(signal);
     let bytes: Uint8Array;
     if (format === 'musicxml' || format === 'mxl') {
@@ -64,7 +69,7 @@ async function exportDocument(source: () => Promise<string>, format: ScoreExport
       if (format === 'pdf' && Math.max(paper.width,paper.height) > 5080) {
         throw new StaffScoreError('PDF export supports paper dimensions up to 5080 mm.');
       }
-      const engraving = fullDocument ? prepareScoreEngraving(xml) : undefined;
+      const engraving = fullDocument ? prepareScoreEngraving(xml, false, false, measureSpacing) : undefined;
       const Engine = engraving ? selectionEngraver(library, { getSource: () => engraving, captureGlyphs: false }) : OpenSheetMusicDisplay;
       engine = new Engine(host, { backend: 'svg', autoResize: false, disableCursor: true, autoBeam: true,
         drawTitle: fullDocument, drawSubtitle: fullDocument, drawComposer: fullDocument, drawLyricist: fullDocument, drawPartNames: fullDocument,

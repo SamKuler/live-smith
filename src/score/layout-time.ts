@@ -1,15 +1,15 @@
 import { writtenPlaybackClock } from './project-written-window.js';
 import Fraction from 'fraction.js';
-import type { indexMusicXml } from './index.js';
-import { mapLayoutTargets } from './layouts.js';
-import { zeroTimeSlots } from './layout-position.js';
+import type { indexMusicXml, IndexedScoreMeasure } from './index.js';
+import { layoutTargetCollections, mapLayoutTargets } from './layouts.js';
+import { layoutTargetKey, zeroTimeSlots } from './layout-position.js';
 import { measureTimeline, type MeasureTimeline } from './measure-timeline.js';
 import type { ScoreProjectV3 } from './project.js';
 import { mappedBeat, type TimeChange } from './time-map.js';
-import { ScoreError, type ScoreDocument, type ScoreLayoutTarget } from './types.js';
+import { ScoreError, type ScoreDocument, type ScoreLayoutTarget, type StoredScoreLayout } from './types.js';
 
 type Index=ReturnType<typeof indexMusicXml>;
-export type LayoutTimeChange=(before:Index,clock:MeasureTimeline)=>(change:TimeChange,after:Index,insertedMeasures:boolean)=>void;
+export type LayoutTimeChange=(before:Index,clock:MeasureTimeline)=>(change:TimeChange,after:Index)=>void;
 type Playback=ReturnType<typeof writtenPlaybackClock>;
 function playback(index:Index,clock:MeasureTimeline) {
   try {return writtenPlaybackClock(index,clock);}
@@ -42,8 +42,21 @@ function movePlaybackBeat(change:TimeChange,point:Fraction,before:Playback,after
   return tail ? mapped.add(point.sub(before.end)) : mapped;
 }
 
-function movedTarget(change:TimeChange,before:MeasureTimeline,after:Index,insertedMeasures:boolean,oldPlayback?:Playback) {
-  let oldSlots:ReturnType<typeof zeroTimeSlots>|undefined, newSlots:ReturnType<typeof zeroTimeSlots>|undefined, next:MeasureTimeline|undefined;
+/** Native bars and their project visits use the same source element through a time edit. */
+function retainedZeroBars(before:MeasureTimeline,after:Index) {
+  const keys=new Map([...zeroTimeSlots(before)].map(([bar,zero])=>[
+    bar.element,layoutTargetKey({kind:'native',partId:bar.partId,at:before.start(bar).toFraction(),zero}),
+  ]));
+  const retained=new Map<string,IndexedScoreMeasure>();
+  for(const bar of after.measures) {
+    const key=keys.get(bar.element);
+    if (key) retained.set(key,bar);
+  }
+  return retained;
+}
+
+function movedTarget(change:TimeChange,before:MeasureTimeline,after:Index,oldPlayback?:Playback) {
+  let retained:ReturnType<typeof retainedZeroBars>|undefined, newSlots:ReturnType<typeof zeroTimeSlots>|undefined, next:MeasureTimeline|undefined;
   let nextPlayback:Playback|undefined;
   return (target:ScoreLayoutTarget):ScoreLayoutTarget|undefined=>{
     if (change.scope==='voice' || change.scope==='part' && change.position.partId!==target.partId) return target;
@@ -55,49 +68,52 @@ function movedTarget(change:TimeChange,before:MeasureTimeline,after:Index,insert
         return beat && {...target,at:beat.toFraction()};
       }
     }
-    const beat=timeDestination(change,at);
-    if (!beat) return;
-    if (insertedMeasures && target.zero) {
-      oldSlots??=zeroTimeSlots(before);
-      const prior=[...oldSlots].find(([bar,slot])=>bar.partId===target.partId && before.start(bar).equals(at) &&
-        slot.ordinal===target.zero!.ordinal && slot.count===target.zero!.count);
-      const bar=prior && after.measures.find(m=>m.element===prior[0].element);
+    // A surviving zero-time bar has its own place before the timed events sharing its beat.
+    if (target.zero) {
+      retained??=retainedZeroBars(before,after);
+      const bar=retained.get(layoutTargetKey({kind:'native',partId:target.partId,at:target.at,zero:target.zero}));
       if (bar) {
         next??=measureTimeline(after); newSlots??=zeroTimeSlots(next);
-        const {zero:_,...point}=target, zero=newSlots.get(bar);
-        return {...point,at:next.start(bar).toFraction(),...(zero && {zero})};
+        const zero=newSlots.get(bar);
+        if (zero) return {...target,at:next.start(bar).toFraction(),zero};
+        // Materialized waiting time now owns a regular beat and follows the timed interval.
+        const {zero:_,...point}=target;
+        target=point;
       }
     }
-    return {...target,at:beat.toFraction()};
+    const beat=timeDestination(change,at);
+    return beat && {...target,at:beat.toFraction()};
   };
 }
 
+const hasTargets = (layout:StoredScoreLayout) => layoutTargetCollections(layout).some(rows=>rows?.length);
+
 export function leafLayoutTime(working:ScoreDocument,external?:LayoutTimeChange):LayoutTimeChange|undefined {
-  if (!working.layouts?.some(l=>l.breaks?.length || l.multiMeasureRests?.splitBefore.length)) return external;
+  if (!working.layouts?.some(hasTargets)) return external;
   return (before,clock)=>{
     const send=external?.(before,clock);
-    return (change,after,physical)=>{
+    return (change,after)=>{
       if (change.scope!=='voice') {
-        const move=movedTarget(change,clock,after,physical);
+        const move=movedTarget(change,clock,after);
         working.layouts=working.layouts!.map(l=>mapLayoutTargets(l,move));
       }
-      send?.(change,after,physical);
+      send?.(change,after);
     };
   };
 }
 
 export function projectLayoutTime(project:ScoreProjectV3) {
   let layouts=project.layouts;
-  if (!layouts?.some(l=>l.breaks?.length || l.multiMeasureRests?.splitBefore.length)) return;
+  if (!layouts?.some(hasTargets)) return;
   const sources=new Map(project.occurrences.map(o=>[o.id,o.sourceId]));
   return {get layouts(){return layouts!;}, forSource(sourceId:string|undefined):LayoutTimeChange {
-    const hasPadding=layouts!.some(l=>[...l.breaks??[],...l.multiMeasureRests?.splitBefore??[]].some(({target:t})=>
-      t.kind==='visit-space' && t.role!=='async' && sources.get(t.occurrenceId)===sourceId));
+    const hasPadding=layouts!.some(l=>layoutTargetCollections(l).some(rows=>rows?.some(({target:t})=>
+      t.kind==='visit-space' && t.role!=='async' && sources.get(t.occurrenceId)===sourceId)));
     return (before,clock)=>{
       const oldPlayback=hasPadding ? playback(before,clock):undefined;
-      return (change,after,physical)=>{
+      return (change,after)=>{
         if (change.scope==='voice') return;
-        const move=movedTarget(change,clock,after,physical,oldPlayback);
+        const move=movedTarget(change,clock,after,oldPlayback);
         layouts=layouts!.map(l=>mapLayoutTargets(l,t=>'occurrenceId' in t && sources.get(t.occurrenceId)===sourceId ? move(t):t));
       };
     };

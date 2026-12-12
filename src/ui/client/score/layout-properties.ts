@@ -1,7 +1,8 @@
 import { uiMessage } from '../../../i18n/ui-message.js';
 import { scoreMeasureChoices } from './property-fields.js';
+import { createScoreIconButton, removeScoreRowIcon } from './icon-button.js';
 import { DEFAULT_SCORE_PAGE, FULL_SCORE_LAYOUT_ID, scorePageDimensions } from '../../../score/layouts.js';
-import { MAX_SCORE_BLANK_PAGES } from '../../../score/types.js';
+import { MAX_MEASURE_SPACING_PERCENT, MAX_SCORE_BLANK_PAGES, MIN_MEASURE_SPACING_PERCENT } from '../../../score/types.js';
 import type { ScoreLayoutBreak, ScoreLayoutEdit, ScoreLayoutInput, ScoreLayoutPartChoice, ScoreLayoutPartSelection, ScoreLayoutRead, ScoreLayoutRowPosition, ScoreLayoutTarget, ScorePageSettings, ScorePart, StoredScoreLayout } from '../../../score/types.js';
 import { resolveScorePageGeometry } from '../notation/layout-rendering.js';
 import { isImeKeyboardEvent } from '../ime-keyboard.js';
@@ -10,7 +11,7 @@ import { disambiguateScoreLabels, formatScoreMessage, scorePartLabel } from './l
 
 const papers = ['a4', 'a3', 'letter', 'legal'] as const;
 const sides = ['top', 'right', 'bottom', 'left'] as const;
-const localFields = ['partIds', 'partSelections', 'frontMatter', 'breaks', 'multiMeasureRests'] as const;
+const localFields = ['partIds', 'partSelections', 'frontMatter', 'breaks', 'measureSpacing', 'multiMeasureRests'] as const;
 type LocalLayoutValues = { [Key in (typeof localFields)[number] | 'name']: ScoreLayoutInput[Key] };
 const originalPosition = 'original-position';
 const t = (text: string) => window.LiveSmithI18n?.t(text) ?? text;
@@ -199,17 +200,21 @@ export function createLayoutProperties(options: {
   label(breaks.fields, 'Set layout breaks', customBreaks);
   const rows = document.createElement('div'); rows.className = 'score-layout-breaks'; breaks.fields.append(rows);
   const visible = () => parts.filter((_, i) => full || partChecks[i]!.included());
+  const spacing = group('Measure spacing');
+  const spacingRows = document.createElement('div'); spacingRows.className = rows.className; spacing.fields.append(spacingRows);
   const rests=group('Multi-measure rests');
   const autoRests=document.createElement('input'); autoRests.type='checkbox'; autoRests.name='layout-multi-rests'; autoRests.checked=!!layout.multiMeasureRests;
   label(rests.fields,'Combine silent measures',autoRests);
   const splitRows=document.createElement('div'); splitRows.className=rows.className; rests.fields.append(splitRows);
   const boundaries = new WeakMap<Element, {
     position(): { target: ScoreLayoutTarget } | { partId: string; measureIndex: number };
+    original: ScoreLayoutRowPosition | undefined;
     translate(): void;
   }>();
-  type SavedBoundary = { target: ScoreLayoutTarget; kind?: ScoreLayoutBreak['kind'] };
+  type SavedBoundary = { target: ScoreLayoutTarget; kind?: ScoreLayoutBreak['kind']; percent?: number };
   function addBoundary(parent: HTMLElement, mark?: SavedBoundary, position?: ScoreLayoutRowPosition) {
-    const split=parent===splitRows, prefix=split?'rest-split':'break';
+    const split = parent === splitRows, spaced = parent === spacingRows;
+    const prefix = split ? 'rest-split' : spaced ? 'measure-spacing' : 'break';
     const row = document.createElement('div'); row.className = 'score-layout-fields';
     const part = document.createElement('select'); part.name = prefix+'-part'; part.dataset.boundaryPart='';
     for (const item of visible()) part.append(option(item.id, scorePartLabel(parts, item.id), false));
@@ -237,27 +242,36 @@ export function createLayoutProperties(options: {
     sync(original ? originalPosition : String(base));
     part.addEventListener('change', () => sync(''));
     boundaries.set(row, {
+      original: position,
       position: () => mark && measure.value === originalPosition
         ? { target: mark.target } : { partId: part.value, measureIndex: Number(measure.value) - base },
       translate: () => sync(measure.value),
     });
     label(row, split ? 'Split before measure' : 'Measure', measure);
-    if (!split) {
+    if (spaced) {
+      const percent = document.createElement('input');
+      percent.type = 'number'; percent.name = 'measure-spacing-percent'; percent.required = true;
+      percent.min = String(MIN_MEASURE_SPACING_PERCENT); percent.max = String(MAX_MEASURE_SPACING_PERCENT);
+      percent.value = String(mark?.percent ?? 125);
+      label(row, 'Spacing (%)', percent);
+    } else if (!split) {
       const kind=document.createElement('select'); kind.name='break-kind'; kind.append(option('system','System break'),option('page','Page break')); kind.value=mark?.kind ?? 'system';
       label(row,'Break',kind);
     }
-    const removeLabel=split?'Remove rest split':'Remove break';
-    const remove=document.createElement('button');
-    remove.type='button'; remove.className='icon-button action-tooltip';
-    remove.dataset.iconLabel=removeLabel; remove.dataset.tooltip=t(removeLabel);
-    remove.setAttribute('aria-label',t(removeLabel)); remove.textContent='×';
-    remove.addEventListener('click',()=>{row.remove();refresh();(split?addSplit:add).focus();});
+    const removeLabel = split ? 'Remove rest split' : spaced ? 'Remove measure spacing' : 'Remove break';
+    const remove = createScoreIconButton(t(removeLabel), removeScoreRowIcon);
+    remove.dataset.iconLabel = removeLabel;
+    remove.addEventListener('click', () => { row.remove(); refresh(); (split ? addSplit : spaced ? addSpacing : add).focus(); });
     row.append(remove); parent.append(row); return part;
   }
   layout.breaks?.forEach((mark, index) => addBoundary(rows, mark, positions.breaks[index]!));
+  layout.measureSpacing?.forEach((mark, index) => addBoundary(spacingRows, mark, positions.measureSpacing![index]!));
   layout.multiMeasureRests?.splitBefore.forEach((mark, index) => addBoundary(splitRows, mark, positions.splitBefore[index]!));
   const add=action(breaks.fields,'Add break',()=>{const part=addBoundary(rows);refresh();part.focus();});
   const addSplit=action(rests.fields,'Add rest split',()=>{const part=addBoundary(splitRows);refresh();part.focus();});
+  const addSpacing = action(spacing.fields, 'Add measure spacing', () => { const part = addBoundary(spacingRows); refresh(); part.focus(); });
+  const spacingHint = document.createElement('output');
+  spacingHint.className = 'score-layout-target-hint'; spacingHint.setAttribute('role', 'status'); spacing.fields.append(spacingHint);
   function syncParts() {
     const members = visible();
     for (const node of element.querySelectorAll<HTMLSelectElement>('[data-boundary-part]')) {
@@ -289,12 +303,33 @@ export function createLayoutProperties(options: {
   function visibleRows(container: HTMLElement) {
     return [...container.children].filter(row => !row.hasAttribute('hidden'));
   }
+  function spacingIssue() {
+    const seen = new Set<string>();
+    for (const row of visibleRows(spacingRows)) {
+      const boundary = boundaries.get(row)!, ref = boundary.position();
+      if (!row.querySelector<HTMLSelectElement>('[name=measure-spacing-measure]')!.value) return t('Choose a measure');
+      if (!row.querySelector<HTMLInputElement>('[name=measure-spacing-percent]')!.validity.valid)
+        return formatScoreMessage(uiMessage('Enter a whole percentage from {min} to {max}.', {
+          min: MIN_MEASURE_SPACING_PERCENT, max: MAX_MEASURE_SPACING_PERCENT,
+        }));
+      if ('target' in ref && boundary.original?.foldedPass) continue;
+      const position = 'target' in ref ? boundary.original : ref;
+      if (position?.measureIndex === undefined) continue;
+      const key = JSON.stringify([position.partId, position.measureIndex]);
+      if (seen.has(key)) return t('Choose each measure once per part.');
+      seen.add(key);
+    }
+    return '';
+  }
   function localValues(): LocalLayoutValues {
     const partIds = full || all.checked ? undefined : visible().map(part => part.id);
     const breaks = customBreaks.checked ? visibleRows(rows).map(row => ({
       ...boundaries.get(row)!.position(),
       kind: row.querySelector<HTMLSelectElement>('[name=break-kind]')!.value as ScoreLayoutBreak['kind'],
     })) : undefined;
+    const spacing = visibleRows(spacingRows).map(row => ({
+      ...boundaries.get(row)!.position(), percent: row.querySelector<HTMLInputElement>('[name=measure-spacing-percent]')!.valueAsNumber,
+    }));
     const multiMeasureRests = autoRests.checked ? {
       splitBefore: visibleRows(splitRows).map(row => boundaries.get(row)!.position()),
     } : undefined;
@@ -302,7 +337,8 @@ export function createLayoutProperties(options: {
     const count = blankPages.valueAsNumber;
     const frontMatter: ScoreLayoutInput['frontMatter'] = cover.checked || count
       ? { ...(cover.checked && { cover: true }), ...(count && { blankPages: count }) } : undefined;
-    return { name: name.value, partIds, partSelections: selections.length ? selections : undefined, frontMatter, breaks, multiMeasureRests };
+    return { name: name.value, partIds, partSelections: selections.length ? selections : undefined, frontMatter, breaks,
+      measureSpacing: spacing.length ? spacing : undefined, multiMeasureRests };
   }
   const initialLocal = localValues();
   function value(pageSettings = pageOverride ? pageValue() : undefined): ScoreLayoutInput {
@@ -344,24 +380,26 @@ export function createLayoutProperties(options: {
     for (const control of geometryFields) control.disabled ||= paper.value === 'custom';
     resetPage.disabled ||= !pageOverride;
     const hasVisibleParts = visible().length > 0;
-    for (const [container, enabled, addBoundary] of [[rows, customBreaks.checked, add], [splitRows, autoRests.checked, addSplit]] as const) {
+    for (const [container, enabled, addBoundary] of [[rows, customBreaks.checked, add], [spacingRows, true, addSpacing], [splitRows, autoRests.checked, addSplit]] as const) {
       container.hidden = addBoundary.hidden = !enabled;
       addBoundary.disabled ||= !hasVisibleParts;
       for (const row of container.children) {
         if (enabled && !row.hasAttribute('hidden')) continue;
-        for (const control of row.querySelectorAll<HTMLSelectElement | HTMLButtonElement>('select,button')) control.disabled = true;
+        for (const control of row.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>('input,select,button')) control.disabled = true;
       }
     }
     if (!includesCurrent()) {
       name.disabled = cover.disabled = blankPages.disabled = true;
       if (removeLayout) removeLayout.disabled = true;
-      for (const group of [choices, breaks, rests]) {
+      for (const group of [choices, breaks, spacing, rests]) {
         for (const control of group.fields.querySelectorAll<HTMLInputElement | HTMLButtonElement | HTMLSelectElement>('input,button,select')) control.disabled = true;
       }
     }
     const otherLayouts = selectedOtherLayouts();
     paperHint.hidden = !otherLayouts.length || paper.value !== 'custom';
-    apply.disabled ||= !edits(otherLayouts).length;
+    const issue = includesCurrent() ? spacingIssue() : '';
+    spacingHint.hidden = !issue; spacingHint.textContent = issue;
+    apply.disabled ||= !!issue || !edits(otherLayouts).length;
   }
   element.addEventListener('input', refresh); element.addEventListener('change', refresh);
   element.addEventListener('submit', event => {
@@ -374,5 +412,10 @@ export function createLayoutProperties(options: {
     if (event.key === 'Escape' && !isImeKeyboardEvent(event) && !event.defaultPrevented) { event.preventDefault(); event.stopPropagation(); options.onCancel(); }
   });
   refresh();
-  return { element, translate() { for (const translate of translations) translate(); translateTargets(); for (const row of [...rows.children, ...splitRows.children]) boundaries.get(row)!.translate(); }, focus() { (full ? paper : name).focus({ preventScroll: true }); }, setBusy(value: boolean) { busy = value; refresh(); } };
+  return { element, translate() {
+    for (const translate of translations) translate();
+    translateTargets();
+    for (const row of [...rows.children, ...spacingRows.children, ...splitRows.children]) boundaries.get(row)!.translate();
+    refresh();
+  }, focus() { (full ? paper : name).focus({ preventScroll: true }); }, setBusy(value: boolean) { busy = value; refresh(); } };
 }

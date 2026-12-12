@@ -1248,6 +1248,42 @@ for (const change of ['scope', 'baseline', 'collapse', 'version'] as const) {
   });
 }
 
+test('measure spacing previews open the saved side and its exact measure in the selected same-name part', async t => {
+  const source = scoreVersionDiffLeafFixture().before;
+  const editor = await createScoreOwnerEditor(source);
+  const layout = {id:'desk2',name:'Desk',partIds:['P1']};
+  const spacing = (percent:number) => ({partId:'P1',measureIndex:0,percent});
+  await editor.apply([
+    {type:'set-layout',layout:{id:'desk1',name:'Desk'}},
+    {type:'set-layout',layout:{...layout,measureSpacing:[spacing(100)]}},
+  ],0);
+  const before = editor.snapshot();
+  await editor.apply([{type:'set-layout',layout:{...layout,measureSpacing:[spacing(175)]}}],1);
+  const s = await setup(), { h } = s;
+  const read = await installNotationDifferences(t,s,{before,after:editor.snapshot()});
+  try {
+    s.open(); const canvas = await waitForPreview(h);
+    h.click('.artifact-diff > summary'); h.select(notationScope,notationScopeValue);
+    await waitForCondition(() => !!notationRow(h,/100%.*175%/u),'Expected both saved spacing percentages');
+    const row = notationRow(h,/100%.*175%/u)!;
+    assert.match(row.querySelector('strong')!.textContent!,/Measure spacing · Layout 2 · Desk/u);
+    for (const [i,side,percent] of [[0,'before',100],[1,'after',175]] as const) {
+      row.querySelectorAll('button')[i]!.click();
+      await waitForCondition(()=>read.locations.length===i+1,'Expected the selected spacing boundary');
+      const location = read.locations[i]!;
+      assert.equal(location.request.side,side);
+      assert.deepEqual(location.request.target,{kind:'layout',layoutId:'desk2',boundary:{kind:'measure-spacing',partId:'P1',measureIndex:0}});
+      assert.deepEqual(location.document.measureSpacing,[spacing(percent)]);
+      location.finish();
+      await waitForCondition(()=>canvas.classList.contains('score-page-view') && !!canvas.querySelector('[data-note-id="melody"]'),
+        'Expected the saved layout preview');
+      s.click('Return to score preview');
+      await waitForCondition(()=>!!canvas.querySelector('[data-note-id="bass"]'),'Expected the original preview');
+    }
+    assert.deepEqual(h.errors,[]);
+  } finally { read.locations.forEach(location=>location.finish()); h.close(); }
+});
+
 test('a deleted hidden marking shows the missing text on that side and still opens its saved layout', async t => {
   const versions = await scoreRepeatedTextVersions();
   const s = await setup(), { h } = s;

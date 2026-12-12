@@ -52,12 +52,29 @@ export type ScoreLayoutTarget = { partId: string; at: string; zero?: { ordinal: 
 export interface ScoreLayoutPartSelection { partId:string; staves:{staff:number; voices?:string[]}[] }
 export interface ScoreLayoutPartChoice { partId:string; staves:{staff:number; voices:string[]}[] }
 export const MAX_SCORE_BLANK_PAGES = 8;
+export const MIN_MEASURE_SPACING_PERCENT = 75;
+export const MAX_MEASURE_SPACING_PERCENT = 300;
 export interface ScoreFrontMatter { cover?: true; blankPages?: number }
-export interface ScoreLayout<Row = ScoreLayoutMeasureRef> { hiddenWords?: ScoreLayoutWord[]; id:string; name:string; partIds?:string[]; partSelections?:ScoreLayoutPartSelection[]; page?:ScorePageSettings; frontMatter?:ScoreFrontMatter; breaks?:(Row & {kind:ScoreLayoutBreak['kind']})[]; multiMeasureRests?:{splitBefore:Row[]} }
+export interface ScoreLayout<Row = ScoreLayoutMeasureRef> {
+  id:string; name:string; partIds?:string[]; partSelections?:ScoreLayoutPartSelection[];
+  page?:ScorePageSettings; frontMatter?:ScoreFrontMatter; hiddenWords?:ScoreLayoutWord[];
+  breaks?:(Row & {kind:ScoreLayoutBreak['kind']})[];
+  measureSpacing?:(Row & {percent:number})[];
+  multiMeasureRests?:{splitBefore:Row[]};
+}
 export type StoredScoreLayout = ScoreLayout<{target:ScoreLayoutTarget}>;
 export type ScoreLayoutInput = ScoreLayout<ScoreLayoutMeasureRef | {target:ScoreLayoutTarget}>;
-export interface ScoreLayoutRowPosition { partId: string; measureIndex?: number; positionLabel: UiMessage }
-export interface ScoreLayoutRead { layout: StoredScoreLayout; positions: { breaks: ScoreLayoutRowPosition[]; splitBefore: ScoreLayoutRowPosition[] } }
+export interface ScoreLayoutRowPosition {
+  partId: string;
+  measureIndex?: number;
+  /** The same printed measure captures a different pass when selected anew. */
+  foldedPass?: true;
+  positionLabel: UiMessage;
+}
+export interface ScoreLayoutRead {
+  layout: StoredScoreLayout;
+  positions: { breaks: ScoreLayoutRowPosition[]; measureSpacing?: ScoreLayoutRowPosition[]; splitBefore: ScoreLayoutRowPosition[] };
+}
 /** Layout commands share one owner-level revision and a separate batch from notation and arrangement. */
 export type ScoreLayoutEdit = {type:'set-layout'; layout:ScoreLayoutInput} | {type:'remove-layout'; layoutId:string};
 export function isLayoutEdit(edit:ScoreOwnerEdit):edit is ScoreLayoutEdit { return edit.type==='set-layout' || edit.type==='remove-layout'; }
@@ -128,6 +145,7 @@ export type SoundTieSource = 'recorded' | number;
 export type NoteVelocityState = number | 'mixed' | 'unavailable';
 export interface ScoreDocumentView {
   frontMatter?: ScoreFrontMatter;
+  measureSpacing?: NonNullable<ScoreLayout['measureSpacing']>;
   reviewCommentViews?: ReviewCommentView[];
   pitchView?: ScorePitchView;
   format: 'musicxml';

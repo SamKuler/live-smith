@@ -125,7 +125,7 @@ export type ScoreEntryTarget = { partId: string; staff: number; measureIndex: nu
   & (ScoreNoteInput | { kind: 'rest' });
 export interface ScoreCanvas {
   element: HTMLElement;
-  update(document: Pick<ScoreDocumentView, 'xml' | 'revision' | 'sourceFingerings' | 'rangeStatusOverrides'>, selected: readonly string[], decoration?: ScoreCanvasDecoration): Promise<void>;
+  update(document: Pick<ScoreDocumentView, 'xml' | 'revision' | 'sourceFingerings' | 'rangeStatusOverrides' | 'measureSpacing'>, selected: readonly string[], decoration?: ScoreCanvasDecoration): Promise<void>;
   unresolvedNotes(): readonly ScoreNote[];
   annotationBindings?(): import('./annotation-binding.js').AnnotationBindings;
   declarationBindings?(): import('./declaration-binding.js').DeclarationBindings;

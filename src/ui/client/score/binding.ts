@@ -18,7 +18,7 @@ import { measureTimeline, measureKey } from '../../../score/measure-timeline.js'
 import { alignScoreBoundaries } from '../../../score/measure-structure.js';
 import { insertedMeasureDeclarations, declarationCopy } from '../../../score/measure-declarations.js';
 import { appendOrderedNoteChild, cloneStructure } from '../../../score/score-xml-structure.js';
-import type { ScoreIndex, ScoreNote } from '../../../score/types.js';
+import type { ScoreIndex, ScoreLayout, ScoreNote } from '../../../score/types.js';
 import { appendElement, child, childElements, childText, directText, parseMusicXml, serializeMusicXml } from '../../../score/xml.js';
 import { addScoreSpacingAnchors } from './spacing-anchors.js';
 import { harmonySpacingAnchors } from './harmony-anchors.js';
@@ -47,6 +47,7 @@ export interface ScoreEngravingSource {
   measureNumbers: Map<string, string>;
   measureColumns: Map<string, { left: number; right: number }>;
   staffScales: Map<string, number>;
+  widthFactors: Map<number, number>;
   timeSignatures: Map<string, EngravingTimeSignature | null>;
   clefVisibility: Map<string, boolean>;
   internalTimeColumns: Set<number>;
@@ -56,8 +57,20 @@ export interface ScoreEngravingSource {
 }
 export interface ScoreHeadBinding { sourceNote: Note; note: ScoreNote; fragmentOffset: string; sharedAt: string; graphical: VexFlowGraphicalNote; element: SVGElement }
 
+/** One rendered column can cover a different written bar in each part.
+ * Only explicit settings compete, so a single reduced width can take effect. */
+export function measureWidthFactors(columns: ScoreEngravingSource['measureColumns'], spacing?: ScoreLayout['measureSpacing']) {
+  const factors = new Map<number, number>();
+  for (const { partId, measureIndex, percent } of spacing ?? []) {
+    const range = columns.get(measureKey(partId, measureIndex));
+    if (!range) continue;
+    for (let i = range.left; i <= range.right; i++) factors.set(i, Math.max(factors.get(i) ?? 0, percent / 100));
+  }
+  return factors;
+}
+
 /** Normalize MusicXML's string voices only in the engraver's disposable XML copy. */
-export function prepareScoreEngraving(xml: string, expandRests=false, preserveGaps=false): ScoreEngravingSource {
+export function prepareScoreEngraving(xml: string, expandRests=false, preserveGaps=false, measureSpacing?: ScoreLayout['measureSpacing']): ScoreEngravingSource {
   const nativeDocument = parseMusicXml(xml, true), canonical = indexMusicXml(nativeDocument), index = canonical.view, timeline = measureTimeline(canonical);
   const document = nativeDocument.cloneNode(true) as typeof nativeDocument, working = indexMusicXml(document);
   const lyricSpans = lyricExtensions(canonical).spans;
@@ -364,7 +377,7 @@ export function prepareScoreEngraving(xml: string, expandRests=false, preserveGa
   addScoreSpacingAnchors(document, spacingIndex, anchors);
   if(preserveGaps) separatePassageBeamGaps(anchors.length ? indexMusicXml(document) : spacingIndex, voices);
   const documentInfo = readScoreDocumentInfo(nativeDocument.documentElement!);
-  return { canonical, documentInfo, staffScales: staffScales(spacingIndex.measures), lyricStops, restRanges, index, beamMarks, sharedBeams, ordinaryCueSizeVoices, entryGrid, tuplets:[...brackets.values()].map(group=>group.view), xml: serializeMusicXml(document), voices, renderIndex, rehearsalMarks, fragments, intervals, barlines, leftRepeats, repeatColumns, measureNumbers, measureColumns, timeSignatures, clefVisibility, internalTimeColumns, sliced, separateNumbers, timeline };
+  return { canonical, documentInfo, widthFactors: measureWidthFactors(measureColumns, measureSpacing), staffScales: staffScales(spacingIndex.measures), lyricStops, restRanges, index, beamMarks, sharedBeams, ordinaryCueSizeVoices, entryGrid, tuplets:[...brackets.values()].map(group=>group.view), xml: serializeMusicXml(document), voices, renderIndex, rehearsalMarks, fragments, intervals, barlines, leftRepeats, repeatColumns, measureNumbers, measureColumns, timeSignatures, clefVisibility, internalTimeColumns, sliced, separateNumbers, timeline };
 }
 
 export function writtenCueClass(source: ScoreEngravingSource, note: Note): boolean {

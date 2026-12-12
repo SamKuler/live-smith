@@ -307,7 +307,8 @@ test('a hidden out-of-range part leaves the selected layout readable, editable a
     url.pathname = `/export/${route}`;
     const response = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ ...query, pitchView: 'written' }) });
     assert.equal(response.status, 200);
-    const doc = importScoreFile(new Uint8Array(await response.arrayBuffer()), route === 'mxl' ? 'solo.mxl' : 'solo.musicxml');
+    const file = route === 'view' ? Buffer.from((await response.json()).xml) : new Uint8Array(await response.arrayBuffer());
+    const doc = importScoreFile(file, route === 'mxl' ? 'solo.mxl' : 'solo.musicxml');
     assert.deepEqual(notes(doc).map(note => [note.pitch!.step, note.midiPitch]), [['D', 60]]);
   }
 
@@ -461,7 +462,9 @@ test('notation download selects the same layout and pitch view without packaging
   const project = await h.state.importFile('Clarinet.musicxml', Buffer.from(clarinetScore), selected(imported));
   const clarinet = inspectScoreDocument(project.workspace.document).parts.find(part => part.name === 'B-flat Clarinet')!;
   const layoutId = 'clarinet-layout';
-  const current = await h.state.operate('edit', { ...selected(project), edits: [{ type: 'set-layout', layout: { id: layoutId, name: 'Clarinet', partIds: [clarinet.id] } }] });
+  const measureSpacing = [{ partId: clarinet.id, measureIndex: 0, percent: 150 }];
+  const current = await h.state.operate('edit', { ...selected(project), edits: [{ type: 'set-layout',
+    layout: { id: layoutId, name: 'Clarinet', partIds: [clarinet.id], frontMatter: { cover: true }, measureSpacing } }] });
   const url = new URL(h.bridge.url), headers = { Origin: url.origin, 'Content-Type': 'application/json' };
   const post = (route: string, params: unknown, origin = url.origin) => {
     url.pathname = `/export/${route}`;
@@ -470,9 +473,14 @@ test('notation download selects the same layout and pitch view without packaging
   const read = async (route: string, layoutId: string) => {
     const response = await post(route, { ...selected(current), layoutId, pitchView: 'concert' });
     assert.equal(response.status, 200);
-    assert.equal(response.headers.get('content-type'), 'application/vnd.recordare.musicxml+xml');
+    assert.equal(response.headers.get('content-type'), route === 'view' ? 'application/json' : 'application/vnd.recordare.musicxml+xml');
     const bytes = new Uint8Array(await response.arrayBuffer());
     assert.equal(bytes.byteLength, Number(response.headers.get('content-length')));
+    if (route === 'view') {
+      const { xml, ...settings } = JSON.parse(new TextDecoder().decode(bytes));
+      assert.deepEqual(settings, layoutId === 'full-score' ? {} : { frontMatter: { cover: true }, measureSpacing });
+      return importScoreFile(Buffer.from(xml), 'score.musicxml');
+    }
     return importScoreFile(bytes, 'score.musicxml');
   };
   const part = await read('view', layoutId);
@@ -509,7 +517,7 @@ test('an orchestral excerpt accepts the complete set of project part addresses',
   const response = await fetch(url, { method: 'POST', headers: { Origin: url.origin, 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...selected(current), layoutId: 'full-score', excerpt: { first: 0, last: 0, partIds } }) });
   assert.equal(response.status, 200);
-  const printed = inspectScoreDocument(importScoreDocument(await response.text()));
+  const printed = inspectScoreDocument(importScoreDocument((await response.json()).xml));
   assert.deepEqual(printed.parts.map(part => part.id), partIds);
   assert.ok(printed.parts.every(part => part.measures.length === 1));
 });
@@ -563,7 +571,8 @@ test('accepted unsaved notation remains exportable when Session storage cannot b
       url.pathname = `/export/${route}`;
       const response = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ ...selected(unsaved), layoutId: 'full-score', pitchView: 'concert' }) });
       assert.equal(response.status, 200);
-      const document = importScoreFile(new Uint8Array(await response.arrayBuffer()), 'Recovered.musicxml');
+      const bytes = route === 'view' ? Buffer.from((await response.json()).xml) : new Uint8Array(await response.arrayBuffer());
+      const document = importScoreFile(bytes, 'Recovered.musicxml');
       assert.equal(inspectScoreDocument(document).notes[0]!.midiPitch, 65);
     }
   } finally { unavailable.mock.restore(); }

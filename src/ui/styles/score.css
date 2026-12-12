@@ -360,8 +360,8 @@
 .score-file-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-2); }
 
 .score-fingering-reference { display: inline-flex; align-items: center; gap: var(--spacing-1); max-width: 100%; font-size: var(--text-label); }
-.score-workspace-toolbar .icon-button, .score-find-actions .icon-button, .score-fingering-reference .icon-button, .score-tuning-field .icon-button, :is(.score-staff-role-properties, .score-instrument-change-properties) .icon-button, .score-shortcut-header .icon-button { flex: 0 0 auto; }
-.score-workspace-toolbar .icon-button svg, .score-find-actions .icon-button svg, .score-fingering-reference .icon-button svg, .score-tuning-field .icon-button svg, :is(.score-staff-role-properties, .score-instrument-change-properties) .icon-button svg, .score-shortcut-dialog .icon-button svg, .score-midi-dialog .icon-button svg, .score-lyric-rows .icon-button svg, .score-review-comments .icon-button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.score-workspace-toolbar .icon-button, .score-find-actions .icon-button, .score-fingering-reference .icon-button, .score-tuning-field .icon-button, :is(.score-staff-role-properties, .score-instrument-change-properties, .score-layout-breaks) .icon-button, .score-shortcut-header .icon-button { flex: 0 0 auto; }
+.score-workspace-toolbar .icon-button svg, .score-find-actions .icon-button svg, .score-fingering-reference .icon-button svg, .score-tuning-field .icon-button svg, :is(.score-staff-role-properties, .score-instrument-change-properties, .score-layout-breaks) .icon-button svg, .score-shortcut-dialog .icon-button svg, .score-midi-dialog .icon-button svg, .score-lyric-rows .icon-button svg, .score-review-comments .icon-button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .score-note-properties.score-review-comments {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -587,7 +587,10 @@
 .score-layout-properties details { min-width: 0; max-width: 100%; }
 .score-layout-properties summary { cursor: pointer; font-size: var(--text-label); padding-block: var(--spacing-1); }
 .score-layout-fields { display: flex; flex-wrap: wrap; align-items: end; gap: var(--spacing-2); margin-block: var(--spacing-1); }
-.score-layout-breaks { flex-basis: 100%; }
+.score-layout-breaks { flex-basis: 100%; min-width: 0; }
+.score-layout-breaks:empty { display: none; }
+.score-layout-breaks label { min-width: 0; max-width: 100%; }
+.score-layout-breaks select { text-overflow: ellipsis; }
 .score-layout-fields label:has(input[type='checkbox']) { flex-direction: row; align-items: center; }
 .score-layout-fields.score-layout-parts { display: grid; align-items: start; }
 .score-layout-parts summary label { display: inline-flex; vertical-align: middle; }

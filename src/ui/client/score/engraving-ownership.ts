@@ -132,6 +132,59 @@ export interface DrawnDeclaration {
 }
 interface StaveModifier { getCategory(): string; draw(stave: ReturnType<VexFlowMeasure['getVFStave']>, ...args: unknown[]): unknown }
 
+/** VexFlow combines notes, modifiers and label padding at each shared tick.
+ * Its metrics exclude the elastic padding included in TickContext.getWidth(). */
+function minimumInkWidth(measures: VexFlowMeasure[], unit: number) {
+  const ticks = new Set<ReturnType<VexNote['getTickContext']>>();
+  for (const measure of measures) {
+    if (!measure?.isVisible()) continue;
+    for (const voice of Object.values(measure.vfVoices)) {
+      for (const note of voice.getTickables() as VexNote[]) ticks.add(note.getTickContext());
+    }
+  }
+  let width = 0;
+  for (const tick of ticks) width += tick.getMetrics().width;
+  return width / unit;
+}
+
+/** Apply the shared width after OSMD has measured the column. An elongation
+ * beyond the initial rhythm already represents a minimum for text clearance. */
+function applyMeasureWidths(engine: OpenSheetMusicDisplay, source: ScoreEngravingSource, unit: number, restore: (() => void)[]) {
+  const rules = engine.EngravingRules, width = rules.MultipleRestMeasureDefaultWidth;
+  const calculator = engine.GraphicSheet.GetCalculator, measureWidth = calculator.calculateMeasureWidthFromStaffEntries;
+  const originals = new Map<SourceMeasure, number>();
+  calculator.calculateMeasureWidthFromStaffEntries = function(measures, initial) {
+    const measured = measureWidth.call(this, measures, initial);
+    if (!measured) return measured; // OSMD skips columns without visible staves.
+    const measure = measures[0]!.parentSourceMeasure;
+    const factor = source.widthFactors.get(measure.measureListIndex);
+    if (factor === undefined) return measured;
+    const original = originals.get(measure) ?? measure.WidthFactor;
+    originals.set(measure, original);
+    const minimum = factor < 1 && measured === initial ? Math.min(1, minimumInkWidth(measures as VexFlowMeasure[], unit) / measured) : 1;
+    measure.WidthFactor = original * Math.max(factor, minimum);
+    return measured;
+  };
+  restore.unshift(() => {
+    calculator.calculateMeasureWidthFromStaffEntries = measureWidth;
+    for (const [measure, original] of originals) measure.WidthFactor = original;
+  });
+  // The system builder substitutes a fixed width for each folded rest.
+  // Its widest explicit member governs that width until the group expands.
+  for (const { start, end } of source.restRanges) {
+    const bar = engine.GraphicSheet.MeasureList[start]![0]!;
+    if (!bar.isMultiRestMeasure()) continue;
+    let largest = 0;
+    for (let i = start; i <= end; i++) largest = Math.max(largest, source.widthFactors.get(i) ?? 0);
+    const reset = bar.resetLayout;
+    bar.resetLayout = function() {
+      rules.MultipleRestMeasureDefaultWidth = width * (largest || 1);
+      reset.call(this);
+    };
+    restore.push(() => { bar.resetLayout = reset; rules.MultipleRestMeasureDefaultWidth = width; });
+  }
+}
+
 /** Capture ownership while VexFlow draws: its modifier containers and tie IDs are shared by chord heads. */
 export function selectionEngraver(library: typeof import('opensheetmusicdisplay'), {
   glyphs = [], expressions = [], declarations = [], getSource, captureGlyphs = true, wordOwners,
@@ -325,6 +378,7 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
         restore.push(() => { calculator.calculateRehearsalMark = place; });
       }
       try {
+        if (source?.widthFactors.size) applyMeasureWidths(this, source, library.unitInPixels, restore);
         if (source?.tuplets.length) restore.push(installColumnTuplets(this.GraphicSheet, source.staffScales));
         if (source && (source.staffScales.size || source.sharedBeams.groups.length)) restore.push(installStaffSpacing(this.GraphicSheet, source.staffScales, library));
         super.render();

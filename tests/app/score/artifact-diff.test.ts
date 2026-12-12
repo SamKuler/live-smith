@@ -287,14 +287,15 @@ test('full-score layout differences open both versions, with boundaries only whe
   const before = projectFromLeaf(source), editor = await createScoreOwnerEditor(before);
   const partId = inspectScoreDocument(editor.documentView()).parts[0]!.id;
   const frontMatter = { cover:true, blankPages:2 } as const;
+  const measureSpacing = [{partId,measureIndex:1,percent:100}];
   await editor.apply([{type:'set-layout',layout:{id:'full-score',name:'Conductor',frontMatter,
-    breaks:[{partId,measureIndex:2,kind:'page'}],multiMeasureRests:{splitBefore:[{partId,measureIndex:3}]}}}],before.revision);
+    breaks:[{partId,measureIndex:2,kind:'page'}],measureSpacing,multiMeasureRests:{splitBefore:[{partId,measureIndex:3}]}}}],before.revision);
   const after = editor.snapshot(), left = await h.save(before), right = await h.save(after,left.id);
   const pair = { storageDirectory:h.storageDirectory,sessionId:h.sessionId,signal:h.signal,artifactRef:right.id,baseArtifactRef:left.id };
   const diff = await readScoreArtifactDiff({...pair,scope:'markings-tempo-layouts'});
   assert.ok(isScoreArtifactDiff(JSON.parse(JSON.stringify(diff))));
   assert.deepEqual(diff.rows.map(row=>row.category==='layout' && row.field),
-    ['cover','blankPages','break-mode','break','multi-measure-rests','rest-split']);
+    ['cover','blankPages','break-mode','break','multi-measure-rests','rest-split','measure-spacing']);
   for (const row of diff.rows) {
     assert.ok(row.category==='layout' && row.kind==='modified');
     for (const side of ['before','after'] as const) {
@@ -303,13 +304,16 @@ test('full-score layout differences open both versions, with boundaries only whe
       const location = await readScoreArtifactDiffLocation({...pair,side,target});
       assert.ok(isScoreArtifactDiffLocation(JSON.parse(JSON.stringify(location))));
       assert.deepEqual(location.document.frontMatter,side==='after' ? frontMatter : undefined);
+      assert.deepEqual(location.document.measureSpacing,side==='after' ? measureSpacing : undefined);
       assert.equal(location.document.xml,scoreLayoutView(side==='after' ? after : before).xml);
-      assert.equal(location.position?.measureIndex,side==='after' && row.field==='break' ? 2 :
-        side==='after' && row.field==='rest-split' ? 3 : undefined);
+      const measure: number | undefined = row.field==='measure-spacing' ? 1 : row.field==='break' ? 2 : row.field==='rest-split' ? 3 : undefined;
+      assert.equal(location.position?.measureIndex,side==='after' ? measure : undefined);
     }
     if (row.after.target.boundary)
       await assert.rejects(readScoreArtifactDiffLocation({...pair,side:'before',target:row.after.target}),/location is unavailable/u);
   }
+  await assert.rejects(readScoreArtifactDiffLocation({...pair,side:'after',target:{kind:'layout',layoutId:'full-score',
+    boundary:{kind:'measure-spacing',partId,measureIndex:2}}}),/location is unavailable/u);
 });
 
 test('an unreachable project tempo returns its immutable full score without an approximate anchor', async t => {
@@ -462,7 +466,7 @@ test('saved layout break overrides count their switch separately from their indi
   }
 });
 
-test('dormant layout break and rest split differences cross the wire without approximate jump targets', async t => {
+test('dormant layout boundaries and spacing cross the wire without approximate jump targets', async t => {
   const h = await fixture(t);
   const source = createScoreDocument({ title: 'Position', parts: [{ id: 'P1', name: 'Piano', presetId: 'treble-staff' }],
     measures: 6, meter: { beats: 4, beatType: 4 } });
@@ -470,6 +474,7 @@ test('dormant layout break and rest split differences cross the wire without app
   const partId = inspectScoreDocument(editor.documentView()).parts[0]!.id;
   await editor.apply([{ type: 'set-layout', layout: {
     id: 'desk', name: 'Desk', breaks: [{ kind: 'page', partId, measureIndex: 2 }],
+    measureSpacing: [{ partId, measureIndex: 2, percent: 120 }],
     multiMeasureRests: { splitBefore: [{ partId, measureIndex: 2 }] },
   } }], 0);
   const visible = await h.save(editor.snapshot());
@@ -478,6 +483,7 @@ test('dormant layout break and rest split differences cross the wire without app
   const layout = editor.layouts[0]!.layout;
   await editor.apply([{ type: 'set-layout', layout: {
     ...layout, breaks: [{ ...layout.breaks![0]!, kind: 'system' }], multiMeasureRests: { splitBefore: [] },
+    measureSpacing: [{ ...layout.measureSpacing![0]!, percent: 145 }],
   } }], 2);
   const changed = await h.save(editor.snapshot(), dormant.id);
   const request = { storageDirectory: h.storageDirectory, sessionId: h.sessionId, signal: h.signal, scope: 'markings-tempo-layouts' as const };
@@ -486,13 +492,18 @@ test('dormant layout break and rest split differences cross the wire without app
     ...request, artifactRef: changed.id, baseArtifactRef: visible.id,
   })));
   assert.ok(isScoreArtifactDiff(page) && page.scope === 'markings-tempo-layouts');
-  assert.deepEqual(page.rows.map(row => row.category === 'layout' && row.field), ['break', 'rest-split']);
+  assert.deepEqual(page.rows.map(row => row.category === 'layout' && row.field), ['break', 'rest-split', 'measure-spacing']);
   for (const row of page.rows) {
-    assert.ok(row.category === 'layout' && (row.field === 'break' || row.field === 'rest-split'));
+    assert.ok(row.category === 'layout' && (row.field === 'break' || row.field === 'rest-split' || row.field === 'measure-spacing'));
     assert.ok('measure' in row.before.value);
     assert.equal(row.before.value.measure.measureIndex, 2);
     assert.ok('positionLabel' in row.after.value);
     assert.equal(row.after.target.boundary, undefined);
+    if (row.field === 'measure-spacing') {
+      assert.deepEqual([row.before.value.percent,row.after.value.percent],[120,145]);
+      for (const percent of [74,301,140.5,null])
+        assert.equal(isScoreNotationDiffRow({...row,before:{...row.before,value:{...row.before.value,percent}}}),false);
+    }
     for (const side of ['before', 'after'] as const) {
       const target = row[side].target;
       const location: unknown = JSON.parse(JSON.stringify(await readScoreArtifactDiffLocation({
@@ -500,6 +511,8 @@ test('dormant layout break and rest split differences cross the wire without app
       })));
       assert.ok(isScoreArtifactDiffLocation(location) && 'target' in location && !('comment' in location));
       assert.equal(location.position?.measureIndex, side === 'before' ? 2 : undefined);
+      if (row.field === 'measure-spacing') assert.deepEqual(location.document.measureSpacing,
+        side === 'before' ? [{partId,measureIndex:2,percent:120}] : undefined);
     }
     for (const after of [
       { ...row.after, value: { ...row.after.value, measure: row.before.value.measure } },

@@ -51,7 +51,7 @@ function withoutPass(t:ScoreLayoutTarget):ScoreLayoutTarget {
 }
 function addressDomain({zero:_,...t}: ScoreLayoutTarget) { return layoutTargetKey({...withoutPass(t),at:'0'}); }
 
-/** Both collections and all layouts share an index of the current printed left lines. */
+/** All layout settings share an index of the current printed measure starts. */
 export function indexedLayoutResolver(clock:MeasureTimeline, identify:(m:IndexedScoreMeasure)=>Iterable<LayoutSpan>, partFor:LayoutResolver['partFor'],ownerLabel?:(target:ScoreLayoutTarget)=>UiMessage|undefined):LayoutResolver {
   type Entry=LayoutSpan & {ref:ScoreLayoutMeasureRef;start:Fraction;end:Fraction;includesStart:boolean};
   const originals=new Map<string,ScoreLayoutTarget>(), lines=new Map<string,Entry[]>(), spans=new Map<string,Entry[]>();
@@ -81,10 +81,13 @@ export function indexedLayoutResolver(clock:MeasureTimeline, identify:(m:Indexed
   },locate(target) {
     const position=label(target,ownerLabel?.(target)), at=new Fraction(target.at);
     const pass='writtenPass' in target ? target.writtenPass??0:0;
-    const matches=(entry:Entry)=>entry.representsPass?.(at.sub(entry.start),pass) ??
-      (('writtenPass' in entry.target ? entry.target.writtenPass??0:0)===pass);
+    const entryPass=(entry:Entry)=>'writtenPass' in entry.target ? entry.target.writtenPass??0 : 0;
+    const matches=(entry:Entry)=>entry.representsPass?.(at.sub(entry.start),pass) ?? (entryPass(entry)===pass);
     const exact=lines.get(layoutTargetKey(withoutPass(target)))?.filter(matches);
-    if (exact?.length===1) return {...exact[0]!.ref,positionLabel:position};
+    if (exact?.length===1) {
+      const entry=exact[0]!;
+      return {...entry.ref,positionLabel:position,...(entryPass(entry)!==pass && {foldedPass:true as const})};
+    }
     const inside=spans.get(addressDomain(target))?.some(span=>(span.start.compare(at)<0 || span.includesStart && span.start.equals(at)) && span.end.compare(at)>0 && matches(span));
     return {partId:partFor(target)??target.partId,positionLabel:inside
       ? uiMessage('Inside a measure · {position}',{position}) : uiMessage('Outside the current range · {position}',{position})};

@@ -1,7 +1,13 @@
-import type { ScoreLayoutMeasureRef } from './types.js';
+import type { ScoreLayoutMeasureRef, ScoreLayoutRead } from './types.js';
 
 export const SCORE_NOTATION_DIFF_ANNOTATIONS = ['words', 'rehearsal', 'dynamics', 'lyric', 'tempo'] as const;
 export type ScoreNotationDiffAnnotationKind = typeof SCORE_NOTATION_DIFF_ANNOTATIONS[number];
+export const SCORE_LAYOUT_DIFF_POSITIONS = {
+  break:'breaks', 'rest-split':'splitBefore', 'measure-spacing':'measureSpacing',
+} as const satisfies Record<string,keyof ScoreLayoutRead['positions']>;
+export function isLayoutDiffBoundary(value:unknown):value is keyof typeof SCORE_LAYOUT_DIFF_POSITIONS {
+  return typeof value === 'string' && Object.hasOwn(SCORE_LAYOUT_DIFF_POSITIONS,value);
+}
 
 export interface ScoreNotationDiffAnnotationTarget {
   kind: 'annotation';
@@ -11,7 +17,7 @@ export interface ScoreNotationDiffAnnotationTarget {
 }
 export type ScoreNotationDiffTarget = ScoreNotationDiffAnnotationTarget
   | { kind: 'project-tempo'; eventId: string }
-  | { kind: 'layout'; layoutId: string; boundary?: ScoreLayoutMeasureRef & { kind: 'break' | 'rest-split' } };
+  | { kind: 'layout'; layoutId: string; boundary?: ScoreLayoutMeasureRef & { kind: keyof typeof SCORE_LAYOUT_DIFF_POSITIONS } };
 
 export type ScoreReviewDiffTarget = { kind: 'review-comment'; commentId: string };
 export type ScoreDiffTarget = ScoreNotationDiffTarget | ScoreReviewDiffTarget;
@@ -33,6 +39,6 @@ export function isScoreDiffTarget(value: unknown, isStorageId: (value: unknown) 
   if (value.kind !== 'layout' || !only(value, ['kind', 'layoutId', 'boundary']) || !isStorageId(value.layoutId)) return false;
   const boundary = value.boundary;
   return boundary === undefined || record(boundary) && only(boundary, ['kind', 'partId', 'measureIndex']) &&
-    (boundary.kind === 'break' || boundary.kind === 'rest-split') && typeof boundary.partId === 'string' && boundary.partId.length > 0 &&
+    isLayoutDiffBoundary(boundary.kind) && typeof boundary.partId === 'string' && boundary.partId.length > 0 &&
     ordinal(boundary.measureIndex);
 }

@@ -1,8 +1,8 @@
 import Fraction from "fraction.js";
 import type { ScoreLayoutDiffValue, ScoreNotationDiffNativeAddress, ScoreNotationDiffRow } from "../../../score/notation-version-diff.js";
-import { isScoreDiffTarget } from "../../../score/version-diff-target.js";
+import { isLayoutDiffBoundary, isScoreDiffTarget } from "../../../score/version-diff-target.js";
 import { DYNAMIC_SYMBOLS } from "../../../score/annotation-types.js";
-import { MAX_SCORE_BLANK_PAGES, NOTE_VALUES, type ScorePosition } from "../../../score/types.js";
+import { MAX_MEASURE_SPACING_PERCENT, MAX_SCORE_BLANK_PAGES, MIN_MEASURE_SPACING_PERCENT, NOTE_VALUES, type ScorePosition } from "../../../score/types.js";
 import { hasOnlyWireKeys, includes, isFiniteNumber, isSafeInteger, isWireRecord, isWireStorageId, isWireUiMessage } from "./primitives.js";
 
 const natural = (value: unknown): value is number => isSafeInteger(value) && value >= 0;
@@ -102,13 +102,18 @@ function isLayoutValue(field: keyof ScoreLayoutDiffValue, value: unknown) {
     case "systemDistance": return value === null || isFiniteNumber(value) && value >= 0;
     case "break-mode": return includes(["inherited", "custom"], value);
     case "break":
-    case "rest-split": {
+    case "rest-split":
+    case "measure-spacing": {
       if (!isWireRecord(value)) return false;
-      const kindKey = field === "break" ? "kind" : "split";
+      const kindKey = field === "break" ? "kind" : field === "rest-split" ? "split" : "percent";
       const position = hasOnlyWireKeys(value, ["measure", kindKey]) && isWireRecord(value.measure) &&
           hasOnlyWireKeys(value.measure, measureKeys) && isMeasure(value.measure) ||
         hasOnlyWireKeys(value, ["positionLabel", kindKey]) && isWireUiMessage(value.positionLabel);
-      return position && (field === "break" ? value.kind === null || includes(["system", "page"], value.kind) : typeof value.split === "boolean");
+      if (!position) return false;
+      if (field === "break") return value.kind === null || includes(["system", "page"], value.kind);
+      if (field === "rest-split") return typeof value.split === "boolean";
+      return value.percent === null || isSafeInteger(value.percent) &&
+        value.percent >= MIN_MEASURE_SPACING_PERCENT && value.percent <= MAX_MEASURE_SPACING_PERCENT;
     }
     case "hidden-word": return value === null || isWireRecord(value) && hasOnlyWireKeys(value, ["address", "text", "hidden"]) &&
       isWireRecord(value.address) && hasOnlyWireKeys(value.address, addressKeys) && isNativeAddress(value.address) &&
@@ -121,8 +126,8 @@ function isLayout(value: unknown, field: keyof ScoreLayoutDiffValue) {
       !isScoreDiffTarget(value.target, isWireStorageId) || value.target.kind !== "layout" ||
       !natural(value.layoutIndex) || typeof value.repeatedName !== "boolean" || !address(value.name) || !isLayoutValue(field, value.value)) return false;
   const { boundary } = value.target;
-  if ((field !== "break" && field !== "rest-split") || !isWireRecord(value.value) || !isWireRecord(value.value.measure)) return boundary === undefined;
-  const present = field === "break" ? value.value.kind !== null : value.value.split;
+  if (!isLayoutDiffBoundary(field) || !isWireRecord(value.value) || !isWireRecord(value.value.measure)) return boundary === undefined;
+  const present = field === "break" ? value.value.kind !== null : field === "rest-split" ? value.value.split : value.value.percent !== null;
   return present ? boundary?.kind === field && boundary.partId === value.value.measure.partId && boundary.measureIndex === value.value.measure.measureIndex
     : boundary === undefined;
 }
@@ -147,7 +152,7 @@ export function isScoreNotationDiffRow(value: unknown): value is ScoreNotationDi
         isWireRecord(value.before) && isWireRecord(value.after) && value.before.id === value.after.id);
     case "layout": {
       if (!includes(["layout", "name", "member-mode", "member", "part-selection", "page", "paper", "orientation", "top", "right", "bottom", "left", "staffSize",
-        "systemDistance", "cover", "blankPages", "break-mode", "break", "multi-measure-rests", "rest-split", "hidden-word"] as const, value.field) ||
+        "systemDistance", "cover", "blankPages", "break-mode", "break", "multi-measure-rests", "rest-split", "measure-spacing", "hidden-word"] as const, value.field) ||
         modified === (value.field === "layout") || !hasOnlyWireKeys(value, [...keys, "field"])) return false;
       const { field } = value;
       const hidden = (side: Record<string, unknown>) => isWireRecord(side.value) && side.value.hidden === true;
