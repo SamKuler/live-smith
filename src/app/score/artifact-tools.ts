@@ -365,6 +365,8 @@ function inspectPage(artifact: ScoreArtifact, owner: ScoreOwnerDocument, args: R
   const partPage = section === 'parts' ? boundedScoreItems(index.parts.map(part => ({
     partId:part.id, name:part.name, abbreviation:part.abbreviation, nameDisplay:part.nameDisplay, abbreviationDisplay:part.abbreviationDisplay,
     ...(part.range ? {range:part.range} : {}),
+    ...(part.pitchedInstruments ? {pitchedInstruments:part.pitchedInstruments} : {}),
+    ...(part.requiresNoteInstrument ? {requiresNoteInstrument:true} : {}),
     ...(part.percussion ? {percussion:part.percussion.map(({gmChannel:_channel,...item}) => item)} : {}),
     measureCount:part.measures.length, firstMeasure:part.measures[0], lastMeasure:part.measures.at(-1),
   })), offset, limit, artifact.id, scope) : undefined;

@@ -27,6 +27,7 @@ import { listScoreArtifacts, readScoreArtifact as readOwnerArtifact, readScoreAr
 import { listScoreDrafts, saveScoreDraft } from '../../../src/storage/score-drafts.js';
 import { deleteStoredSessionArtifacts } from '../../../src/storage/delete-artifacts.js';
 import { listStoredEntries } from '../../../src/storage/sqlite.js';
+import { routedClipPitchedScore, routedPitchedMidi, routedPitchedXml } from '../../score/support/pitched-instrument-input.js';
 import { annotatedScore, twoNotePhrase } from '../../score/support/musicxml.js';
 import { fragmentTuningProject } from '../../score/support/fragment-tuning.js';
 import { boundaryRange, rangeBoundaryScore } from '../../score/support/instrument-range.js';
@@ -1136,4 +1137,73 @@ test('a named passage save enforces its layout for model and MCP callers', async
     assert.equal(saved.failed, undefined, saved.content);
     assert.equal(typeof JSON.parse(saved.content).id, 'string');
   }
+});
+
+test('model and MCP use native pitched instrument IDs to revise the same score', async t => {
+  const h = await setup(t);
+  const saved = await h.save({ label: 'Woodwinds', xml: routedPitchedXml });
+  const ref = saved.artifacts![0]!.id;
+  const parts = JSON.parse((await h.inspect(ref, 'parts')).content).parts;
+  assert.deepEqual(parts[0].pitchedInstruments.map((instrument: {id: string}) => instrument.id), ['Cl', 'Fl']);
+  const edit = (instrumentId?: string) => ({
+    type: 'insert-event', position: { partId: 'P', measureIndex: 0, offset: '2', staff: 1, voice: '1' },
+    duration: { value: 'quarter', dots: 0 },
+    content: { kind: 'chord', notes: [{ kind: 'pitched', pitch: { step: 'B', octave: 4 }, ...(instrumentId ? { instrumentId } : {}) }] },
+  });
+  const external = createScoreArtifactToolset({ ...h.input, actor: { kind: 'mcp', clientId: 'score-editor', clientName: 'Score editor' } });
+  const mcp = (instrumentId: string) => external.callTool({ id: 'routed-note', name: 'save_score_artifact',
+    arguments: JSON.stringify({ revisionOf: ref, expectedRevision: 0, edits: [edit(instrumentId)] }) });
+  assert.equal((await h.save({ revisionOf: ref, expectedRevision: 0, edits: [edit()] })).failed, true);
+  assert.equal((await mcp('Keys')).failed, true);
+  assert.equal((await listScoreArtifacts(h.input.storageDirectory, h.input.sessionId)).artifacts.length, 1);
+  const model = await h.save({ revisionOf: ref, expectedRevision: 0, edits: [edit('Cl')] });
+  const client = await mcp('Fl');
+  assert.equal(model.failed, undefined, model.content);
+  assert.equal(client.failed, undefined, client.content);
+  for (const [result, channel, instrumentId] of [[model,0,'Cl'], [client,1,'Fl']] as const) {
+    const revision = result.artifacts![0]!.id;
+    const read = await readScoreArtifact(h.input.storageDirectory, h.input.sessionId, revision);
+    const notes = JSON.parse((await h.inspect(revision, 'notes')).content).notes as ScoreNote[];
+    assert.equal(notes.find(note => note.at === '2' && note.kind === 'pitched')?.instrumentId, instrumentId);
+    assert.deepEqual((await routedPitchedMidi(read.document)).notes.filter(note => note[0] === 2), [[2,channel,71]]);
+  }
+  const conversion = await external.callTool({ id:'convert-rest', name:'save_score_artifact', arguments:JSON.stringify({
+    revisionOf:ref, expectedRevision:0, edits:[{type:'set-pitch',noteId:'gap',pitch:{step:'F',octave:4},instrumentId:'Fl'}],
+  }) });
+  assert.equal(conversion.failed, undefined, conversion.content);
+  const after = JSON.parse((await h.inspect(conversion.artifacts![0]!.id, 'notes')).content).notes as ScoreNote[];
+  const converted = after.find(note => note.id === 'gap');
+  assert.deepEqual([converted?.kind,converted?.instrumentId,converted?.duration], ['pitched','Fl','3']);
+
+  const withAssignment = (await h.save({
+    label:'Assigned rests',
+    xml:routedPitchedXml.replace('id="gap"><rest/><duration>3</duration>', 'id="gap"><rest/><duration>3</duration><instrument id="Fl"/>'),
+  })).artifacts![0]!.id;
+  const inherited = await external.callTool({ id:'inherit-rest',name:'save_score_artifact',arguments:JSON.stringify({
+    revisionOf:withAssignment, expectedRevision:0, edits:[{type:'set-pitch',noteId:'gap',pitch:{step:'F',octave:4}}],
+  }) });
+  assert.equal(inherited.failed,undefined,inherited.content);
+  const native = await readScoreArtifact(h.input.storageDirectory,h.input.sessionId,inherited.artifacts![0]!.id);
+  assert.deepEqual((await routedPitchedMidi(native.document)).notes.filter(note=>note[0]===1),[[1,1,65]]);
+});
+
+test('a model revision reassigns a written Clip note without changing the capture backing', async t => {
+  const h = await setup(t), initial = await routedClipPitchedScore(true), editor = await createScoreEditor(initial);
+  const partId = inspectScoreDocument(initial).parts[0]!.id;
+  const lane = {partId,staff:1,voice:'2'}, at = {partId,measureIndex:0,offset:'1'};
+  const written = await editor.apply([{ type:'insert-event', position:{...lane,...at}, duration:{value:'quarter',dots:0},
+    content:{kind:'chord',notes:[{kind:'pitched',pitch:{step:'D',octave:4},instrumentId:'Fl'}]} }],0);
+  const anchor = written.selection[0]!;
+  const original = await saveScoreArtifact(h.input.storageDirectory,h.input.sessionId,{label:'Clip routes',document:written.document,source:{kind:'editor'}});
+  const next = await h.save({revisionOf:original.id,expectedRevision:1,edits:[{type:'transform-events',mode:'move',noteIds:[anchor],
+    anchorNoteId:anchor,target:{...at,offset:'2'},lanes:[{from:lane,to:{...lane,instrumentId:'Ob'}}]}]});
+  assert.equal(next.failed,undefined,next.content);
+  const saved = await readScoreArtifact(h.input.storageDirectory,h.input.sessionId,next.artifacts![0]!.id);
+  assert.equal(inspectScoreDocument(saved.document).notes.find(note=>note.id===anchor)?.instrumentId,'Ob');
+  assert.deepEqual((await routedPitchedMidi(saved.document)).notes,[[0,0,60],[2,1,62]]);
+  assert.equal(saved.document.version,2);
+  assert.deepEqual(saved.document.groups,initial.groups);
+  assert.deepEqual(saved.document.bindings,initial.bindings);
+  const retained = await readScoreArtifact(h.input.storageDirectory,h.input.sessionId,original.id);
+  assert.deepEqual(retained.document,written.document);
 });
