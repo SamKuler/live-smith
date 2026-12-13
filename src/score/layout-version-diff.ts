@@ -249,6 +249,11 @@ export async function compareScoreLayouts(
       const oldValue = pageField(a.page, field), newValue = pageField(b.page, field);
       if (oldValue !== newValue) modify(field, () => oldValue, () => newValue);
     }
+    const overrides = await pairAddresses(a.pageOverrides ?? [], b.pageOverrides ?? [], page => String(page.pageNumber), signal);
+    const pageNumber = (pair: typeof overrides[number]) => (pair.after ?? pair.before!).pageNumber;
+    for (const { before, after } of overrides.sort((a, b) => pageNumber(a) - pageNumber(b))) {
+      if (!isDeepStrictEqual(before, after)) modify('page-override', () => before ?? null, () => after ?? null);
+    }
     if (a.frontMatter?.cover !== b.frontMatter?.cover)
       modify('cover', () => !!a.frontMatter?.cover, () => !!b.frontMatter?.cover);
     if (a.frontMatter?.blankPages !== b.frontMatter?.blankPages)

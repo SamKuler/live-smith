@@ -3,7 +3,7 @@ import { formatBassFigures } from "../../score/figured-bass-input.js";
 import { FULL_SCORE_LAYOUT_ID } from "../../score/layouts.js";
 import type { ScoreNotationDiffTarget } from "../../score/version-diff-target.js";
 import type { ScoreLayoutDiffMeasure, ScoreLayoutDiffPart, ScoreLayoutDiffPosition, ScoreLayoutDiffSide, ScoreLayoutDiffValue, ScoreNotationDiffAnnotation,
-  ScoreNotationDiffAnnotationField, ScoreNotationDiffAttachment, ScoreNotationDiffContent, ScoreNotationDiffNativeAddress,
+  ScoreNotationDiffAnnotationField, ScoreNotationDiffAttachment, ScoreNotationDiffNativeAddress,
   ScoreNotationDiffRow } from "../../score/notation-version-diff.js";
 import type { ProjectTempoEvent } from "../../score/types.js";
 import { formatScoreMessage, noteValueLabel, staffSpacesFromTenths } from "./score/labels.js";
@@ -11,11 +11,13 @@ import type { ScorePreviewHeading } from "./score/preview.js";
 
 const annotationLabels = {
   words: "Text marking", rehearsal: "Rehearsal mark", dynamics: "Dynamics", lyric: "Lyrics", "figured-bass": "Figured bass", tempo: "Notated tempo",
+  "time-signature": "Time signature",
 };
 const layoutLabels: Record<keyof ScoreLayoutDiffValue, string> = {
   layout: "Named layout", name: "Layout name", "member-mode": "Visible parts", member: "Visible parts", "part-selection": "Visible staves and voices",
   cover: "Cover page", blankPages: "Blank pages before music", page: "Page settings", paper: "Paper", orientation: "Orientation", top: "Top margin (mm)", right: "Right margin (mm)",
   bottom: "Bottom margin (mm)", left: "Left margin (mm)", staffSize: "Staff size (mm)", systemDistance: "System distance (mm)",
+  "page-override": "Page override",
   "break-mode": "System and page breaks", break: "Layout break", "multi-measure-rests": "Combine silent measures",
   "rest-split": "Split before measure", "measure-spacing": "Measure spacing", "hidden-word": "Text visibility",
 };
@@ -61,7 +63,8 @@ export function notationDiffLabels(t: Translate) {
       labels.push(t("Source beat {beat}", { beat: new Fraction(address.at).add(1).toFraction(true) }));
     return labels.join(" · ");
   }
-  function content(value: ScoreNotationDiffContent): string {
+  function content(mark: ScoreNotationDiffAnnotation): string {
+    const value = mark.content;
     switch (value.kind) {
       case "words": return value.text;
       case "rehearsal": return [value.text,
@@ -77,6 +80,13 @@ export function notationDiffLabels(t: Translate) {
         ].join(" · ");
       }
       case "tempo": return `${t(noteValueLabel(value.beat.value))}${".".repeat(value.beat.dots)} = ${value.perMinute}`;
+      case "time-signature": return [
+        value.groups.map(group => `${group.beats}/${group.beatType}`).join(" + "),
+        ...(value.symbol ? [t(value.symbol === "common" ? "Common time" : "Cut time")] : []),
+        mark.staff === null ? t("All staves") : t("Independent barlines") + " " + t(value.independentBarlines ? "On" : "Off"),
+        ...(value.pickup ? [t("Pickup length (quarter notes)") + " " + value.pickup] : []),
+        ...(value.phase ? [t("Local bar offset {beats} beats", { beats: value.phase })] : []),
+      ].join(" · ");
       case "lyric": {
         const syllabicLabels = { single: "Single syllable", begin: "First syllable", middle: "Middle syllable", end: "Last syllable" } as const;
         const extendLabels = { untyped: "Extend", start: "Start", continue: "Continue", stop: "Stop" } as const;
@@ -99,7 +109,8 @@ export function notationDiffLabels(t: Translate) {
       }
     }
   }
-  const attach = (value: ScoreNotationDiffAttachment) => value.kind === "note" ? t("Note {id}", { id: value.noteId }) : t("Score direction");
+  const attach = (value: ScoreNotationDiffAttachment) => value.kind === "note" ? t("Note {id}", { id: value.noteId }) :
+    value.kind === "staff" ? t("Staff") : t("Score direction");
   const placement = (value: ScoreNotationDiffAnnotation["placement"]) => t(value === "above" ? "Above" : value === "below" ? "Below" : "Unspecified");
   function tempo(event: ProjectTempoEvent) {
     return [t("Project beat") + " " + new Fraction(event.at).toFraction(true), `${event.bpm} BPM`,
@@ -118,6 +129,16 @@ export function notationDiffLabels(t: Translate) {
   function layoutPosition(value: ScoreLayoutDiffPosition) {
     return "measure" in value ? layoutMeasure(value.measure) : formatScoreMessage(value.positionLabel);
   }
+  function pageLabel(row: Extract<LayoutRow, { field: "page-override" }>) {
+    const pageNumber = (row.after.value ?? row.before.value!).pageNumber;
+    return { pageNumber, context: t("Page {number}", { number: String(pageNumber) }) };
+  }
+  function paper(value: ScoreLayoutDiffValue["paper"]) {
+    return value === null ? t("Use document page settings") : value === "letter" ? t("Letter") : value === "legal" ? t("Legal") : value.toUpperCase();
+  }
+  function orientation(value: ScoreLayoutDiffValue["orientation"]) {
+    return t(value === null ? "Use document page settings" : value === "portrait" ? "Portrait" : "Landscape");
+  }
   function layoutValue(row: Exclude<LayoutRow, { field: "layout" }>, side: "before" | "after"): string {
     switch (row.field) {
       case "name": return layoutName(row[side]);
@@ -134,11 +155,19 @@ export function notationDiffLabels(t: Translate) {
         ].join(" · ")).join(" / ") : t("All staves")].join(" · ");
       }
       case "page": return t(row[side].value ? "Layout page settings" : "Use document page settings");
-      case "paper": {
-        const value = row[side].value;
-        return value === null ? t("Use document page settings") : value === "letter" ? t("Letter") : value === "legal" ? t("Legal") : value.toUpperCase();
+      case "paper": return paper(row[side].value);
+      case "orientation": return orientation(row[side].value);
+      case "page-override": {
+        const page = row[side].value, other = row[side === "before" ? "after" : "before"].value;
+        if (!page) return t("Use layout defaults");
+        const fields = [];
+        if (page.paper !== other?.paper) fields.push(paper(page.paper));
+        if (page.orientation !== other?.orientation) fields.push(orientation(page.orientation));
+        for (const edge of ["top", "right", "bottom", "left"] as const) {
+          if (page.margins[edge] !== other?.margins[edge]) fields.push(t(layoutLabels[edge]) + " " + page.margins[edge]);
+        }
+        return fields.join(" · ");
       }
-      case "orientation": return t(row[side].value === null ? "Use document page settings" : row[side].value === "portrait" ? "Portrait" : "Landscape");
       case "top": case "right": case "bottom": case "left": case "staffSize": case "systemDistance":
         return row[side].value === null ? t("Use document page settings") : String(row[side].value);
       case "break-mode": return t(row[side].value === "inherited" ? "Use document breaks" : "Set layout breaks");
@@ -168,17 +197,19 @@ export function notationDiffLabels(t: Translate) {
     }
     if (row.category === "project-tempo") return status + " · " + t("Project tempo");
     const anchor = row.kind === "removed" ? row.before : row.after;
-    return [status, t(layoutLabels[row.field]), layoutName(anchor)].join(" · ");
+    return [status, t(layoutLabels[row.field]), layoutName(anchor),
+      ...(row.field === "page-override" ? [pageLabel(row).context] : [])].join(" · ");
   }
   function details(row: ScoreNotationDiffRow): (() => string)[] {
     if (row.category === "annotation") {
       if (row.kind !== "modified") {
         const mark = row.kind === "removed" ? row.before : row.after;
-        return [() => nativePosition(mark), () => [content(mark.content), attach(mark.attachment), placement(mark.placement)].join(" · ")];
+        if (mark.content.kind === "time-signature") return [() => nativePosition(mark), () => content(mark)];
+        return [() => nativePosition(mark), () => [content(mark), attach(mark.attachment), placement(mark.placement)].join(" · ")];
       }
       const { before, after } = row;
       const values = (field: ScoreNotationDiffAnnotationField, mark: ScoreNotationDiffAnnotation, other: ScoreNotationDiffAnnotation) => {
-        if (field === "content") return content(mark.content);
+        if (field === "content") return content(mark);
         if (field === "attachment") return attach(mark.attachment);
         if (field === "placement") return placement(mark.placement);
         return nativePosition(mark, other);
@@ -208,6 +239,7 @@ export function notationDiffLabels(t: Translate) {
     const layout = row.kind === "added" ? row.after : row.kind === "removed" ? row.before : row[side];
     return { target: layout.target, label: () => ({
       title: layoutName(layout),
+      ...(row.field === "page-override" && pageLabel(row)),
       ...(row.field === "break" || row.field === "rest-split" || row.field === "measure-spacing"
         ? { context: layoutPosition(row[side].value) } : {}),
     }) };

@@ -5,10 +5,12 @@ import { hasAnnotationContent, type DirectionPosition, type Placement, type Poin
 import { compareScoreDocumentInfo, type NativeScoreInfo, type ScoreDocumentInfoChangeGroup } from './document-info-version-diff.js';
 import { compareScoreLayouts, type LayoutDiffChange } from './layout-version-diff.js';
 import { wordKey } from './layout-words.js';
+import { completeMeterDuration } from './measure-declarations.js';
+import { independentMeterPhase } from './meter-scope.js';
 import { isScoreNotationDiffAnnotationKind, type ScoreNotationDiffAnnotationKind, type ScoreNotationDiffAnnotationTarget,
   type ScoreNotationDiffTarget } from './version-diff-target.js';
 import type { ScoreOwnerDocument } from './project.js';
-import type { ProjectTempoEvent, ScoreLayoutBreak, ScorePageSettings, ScorePosition, WrittenDuration } from './types.js';
+import type { ProjectTempoEvent, ScoreLayoutBreak, ScoreMeter, ScorePageOverride, ScorePageSettings, ScorePosition, WrittenDuration } from './types.js';
 import { comparisonCanvasPosition, indexVersionDiffSource, nativeDiffAddress, normalizeDiffMarkPosition, pairVersionDiffSources, versionDiffPage, versionDiffSources,
   type ScoreNotationDiffNativeAddress, type ScoreVersionDiffOptions, type VersionDiffSourceIndex } from './version-diff-sources.js';
 
@@ -21,10 +23,11 @@ export type ScoreNotationDiffContent =
   | ({ kind: 'dynamics' } & Pick<Extract<NativeMark, { kind: 'dynamics' }>, 'marks'>)
   | ({ kind: 'lyric' } & Lyric)
   | Pick<Extract<NativeMark, { kind: 'figured-bass' }>, 'kind' | 'figures' | 'duration' | 'parentheses' | 'visible'>
+  | { kind: 'time-signature'; groups: ScoreMeter[]; symbol?: 'common' | 'cut'; pickup?: string; independentBarlines?: true; phase?: string }
   | { kind: 'tempo'; beat: WrittenDuration; perMinute: string };
 
 export type { ScoreNotationDiffNativeAddress } from './version-diff-sources.js';
-export type ScoreNotationDiffAttachment = { kind: 'direction' } | { kind: 'note'; noteId: string };
+export type ScoreNotationDiffAttachment = { kind: 'direction' } | { kind: 'note'; noteId: string } | { kind: 'staff' };
 export interface ScoreNotationDiffAnnotation extends ScoreNotationDiffNativeAddress {
   target: ScoreNotationDiffAnnotationTarget;
   content: ScoreNotationDiffContent;
@@ -51,6 +54,7 @@ export interface ScoreLayoutDiffValue {
   left: number | null;
   staffSize: number | null;
   systemDistance: number | null;
+  'page-override': ScorePageOverride | null;
   cover: boolean;
   blankPages: number;
   'break-mode': 'inherited' | 'custom';
@@ -126,6 +130,29 @@ interface AnnotationEntry {
   unique: boolean;
 }
 
+function annotationEntry(mark: Omit<AnnotationEntry, 'contentKey' | 'offset' | 'positionKey' | 'attachmentKey'>): AnnotationEntry {
+  const { content: value, position, at, attachment } = mark;
+  return { ...mark,
+    contentKey: JSON.stringify(value.kind === 'tempo' ? { ...value, perMinute: new Fraction(value.perMinute.trim()).toFraction() } : value),
+    offset: new Fraction(position.offset), positionKey: JSON.stringify([position.partId, position.measureIndex, position.offset, at, position.staff, position.voice]),
+    attachmentKey: JSON.stringify(attachment) };
+}
+
+function timeSignatureAt(index: VersionDiffSourceIndex, ordinal: number): AnnotationEntry | undefined {
+  const declaration = index.declarations[ordinal];
+  if (declaration?.view.kind !== 'time-signature' || !declaration.view.value) return;
+  const { id, partId, measureIndex, staff, offset, value: { groups, symbol, pickup, independentBarlines } } = declaration.view;
+  const measure = index.parts.get(partId)!.measures[measureIndex]!;
+  const position = normalizeDiffMarkPosition({ partId, measureIndex, staff, offset, voice: null }, measure);
+  if (position.staff !== staff) return;
+  const phase = independentBarlines && independentMeterPhase(declaration.element)!.mod(completeMeterDuration(declaration.element)!);
+  return annotationEntry({ index, ordinal, id, position, at: measure.start.add(offset).toFraction(),
+    placement: null, attachment: { kind: 'staff' }, unique: true,
+    content: { kind: 'time-signature', groups,
+      ...(symbol && symbol !== 'normal' && { symbol }), ...(pickup && { pickup }), ...(independentBarlines && { independentBarlines }),
+      ...(phase && !phase.equals(0) && { phase: phase.toFraction() }) } });
+}
+
 function annotationAt(index: VersionDiffSourceIndex, ordinal: number): AnnotationEntry | undefined {
   const mark = index.annotations.annotations[ordinal]?.view;
   if (!mark || !isScoreNotationDiffAnnotationKind(mark.kind)) return;
@@ -138,11 +165,8 @@ function annotationAt(index: VersionDiffSourceIndex, ordinal: number): Annotatio
   const measure = index.parts.get(entry.position.partId)!.measures[entry.position.measureIndex]!;
   const position = normalizeDiffMarkPosition(entry.position, measure);
   const at = new Fraction(entry.at).toFraction();
-  return { index, ordinal, id: entry.id, content: value,
-    contentKey: JSON.stringify(value.kind === 'tempo' ? { ...value, perMinute: new Fraction(value.perMinute.trim()).toFraction() } : value),
-    position, offset: new Fraction(position.offset), positionKey: JSON.stringify([position.partId, position.measureIndex, position.offset, at, position.staff, position.voice]),
-    at, placement: entry.placement, attachment, attachmentKey: JSON.stringify(attachment),
-    unique: !index.annotations.ambiguousIds.has(entry.id) };
+  return annotationEntry({ index, ordinal, id: entry.id, content: value, position, at, placement: entry.placement,
+    attachment, unique: !index.annotations.ambiguousIds.has(entry.id) });
 }
 
 function presentAnnotation(entry: AnnotationEntry): ScoreNotationDiffAnnotation {
@@ -156,7 +180,7 @@ export function readNativeScoreDiffAnnotation(owner: ScoreOwnerDocument, target:
   const source = versionDiffSources(owner).find(candidate => candidate.id === target.sourceId);
   if (!source) return;
   const index = indexVersionDiffSource(source);
-  const entry = annotationAt(index, target.ordinal);
+  const entry = target.annotationKind === 'time-signature' ? timeSignatureAt(index, target.ordinal) : annotationAt(index, target.ordinal);
   if (!entry || entry.content.kind !== target.annotationKind) return;
   return comparisonCanvasPosition(index.parts.get(entry.position.partId)!.measures[entry.position.measureIndex]!, entry.position);
 }
@@ -167,7 +191,9 @@ type TempoChange = { group: 2; anchor: ProjectTempoEvent } & (
   { kind: 'added' | 'removed' } | { kind: 'modified'; before: ProjectTempoEvent });
 type Change = AnnotationChange | TempoChange | LayoutDiffChange;
 
-function generated(entry: AnnotationEntry) { return /^ls-annotation-\d+$/u.test(entry.id); }
+function generated(entry: AnnotationEntry) {
+  return entry.content.kind === 'time-signature' ? /^ls-declaration-\d+$/u.test(entry.id) : /^ls-annotation-\d+$/u.test(entry.id);
+}
 function markKey(entry: AnnotationEntry) { return JSON.stringify([entry.content.kind, entry.id]); }
 function nativeWordKey(entry: AnnotationEntry) {
   const { id } = entry.index.source;
@@ -176,7 +202,7 @@ function nativeWordKey(entry: AnnotationEntry) {
 function annotationOrder(a: AnnotationEntry, b: AnnotationEntry) {
   return a.index.source.index - b.index.source.index ||
     a.index.parts.get(a.position.partId)!.partIndex - b.index.parts.get(b.position.partId)!.partIndex ||
-    a.position.measureIndex - b.position.measureIndex || a.offset.compare(b.offset) || a.ordinal - b.ordinal;
+    a.position.measureIndex - b.position.measureIndex || a.offset.compare(b.offset) || a.ordinal - b.ordinal || a.content.kind.localeCompare(b.content.kind);
 }
 function changeOrder(a: Change, b: Change) {
   if (a.group !== b.group) return a.group - b.group;
@@ -202,9 +228,15 @@ function presentChange(change: Change): ScoreNotationDiffRow {
 
 async function annotations(index: VersionDiffSourceIndex | undefined, signal?: AbortSignal) {
   const entries = new Set<AnnotationEntry>();
-  if (index) for (const ordinal of index.annotations.annotations.keys()) {
+  if (!index) return entries;
+  for (const ordinal of index.annotations.annotations.keys()) {
     if (ordinal % 256 === 0) await yieldToHost(signal);
     const entry = annotationAt(index, ordinal);
+    if (entry) entries.add(entry);
+  }
+  for (const ordinal of index.declarations.keys()) {
+    if (ordinal % 256 === 0) await yieldToHost(signal);
+    const entry = timeSignatureAt(index, ordinal);
     if (entry) entries.add(entry);
   }
   return entries;

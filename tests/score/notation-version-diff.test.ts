@@ -4,6 +4,7 @@ import { setImmediate } from 'node:timers/promises';
 import { createScoreDocument, importScoreDocument } from '../../src/score/document.js';
 import { createScoreOwnerEditor } from '../../src/score/editor.js';
 import { DEFAULT_SCORE_PAGE, FULL_SCORE_LAYOUT_ID } from '../../src/score/layouts.js';
+import { measureExcerptXml } from '../../src/score/measure-excerpt.js';
 import { compareScoreVersions } from '../../src/score/note-version-diff.js';
 import { compareScoreNotationVersions, readNativeScoreDiffAnnotation } from '../../src/score/notation-version-diff.js';
 import { appendScoreSource, arrangeScore, projectFromLeaf } from '../../src/score/project.js';
@@ -172,6 +173,99 @@ test('the built-in full score compares page and measure settings against its imp
     [row.field,row.before.value,row.after.value]),[['staffSize',7,8]]);
 });
 
+test('page overrides pair by physical page through cover, blank and music sheets', async () => {
+  const { before: source } = scoreNotationDiffLeafFixture();
+  const editor = await createScoreOwnerEditor(source);
+  const layout = { id: 'desk', name: 'Desk', frontMatter: { cover: true, blankPages: 1 } } as const;
+  const sheet = (pageNumber: number) => ({ pageNumber, paper: 'a3', orientation: 'portrait', margins: DEFAULT_SCORE_PAGE.margins } as const);
+  const cover = sheet(1), blank = sheet(2), music = sheet(3);
+  const wider = { ...music, margins: { ...music.margins, left: 23 } };
+  await editor.apply([{ type: 'set-layout', layout: { ...layout, pageOverrides: [music, blank] } }], source.revision);
+  const before = editor.snapshot();
+  await editor.apply([{ type: 'set-layout', layout: { ...layout, pageOverrides: [wider, cover] } }], before.revision);
+  const after = editor.snapshot();
+  const diff = await compareScoreNotationVersions(before, after);
+  assert.ok(diff.rows.every(isScoreNotationDiffRow));
+  assert.deepEqual(diff.rows.map(row => row.category === 'layout' && row.field === 'page-override' &&
+    [row.after.target.layoutId, row.before.value, row.after.value]),
+    [['desk', null, cover], ['desk', blank, null], ['desk', music, wider]]);
+  const reverse = await compareScoreNotationVersions(after, before, { offset: 1, limit: 1 });
+  const [row] = reverse.rows;
+  assert.ok(row?.category === 'layout' && row.field === 'page-override');
+  assert.deepEqual([row.before.value, row.after.value], [null, blank]);
+  assert.equal(isScoreNotationDiffRow({ ...row, before: { ...row.before, value: cover } }), false);
+  assert.equal(isScoreNotationDiffRow({ ...row, after: { ...row.after, value: null } }), false);
+  assert.equal(isScoreNotationDiffRow({ ...row, after: { ...row.after, value: sheet(0) } }), false);
+});
+
+test('independent barline changes follow their staff meter through pitch-neutral edits, source promotion and moves', async () => {
+  const { before: source } = scoreNotationDiffLeafFixture();
+  const editor = await createScoreOwnerEditor(source);
+  const position = { partId: 'P1', measureIndex: 0, staff: 1, offset: '1/3' };
+  const meter = { type: 'set-time-signature' as const, scope: 'staff' as const, ...position, groups: [{ beats: 3, beatType: 4 }] };
+  await editor.apply([meter], source.revision);
+  const before = editor.snapshot();
+  const { document: edited, declarationSelection: declarationId } = await editor.apply([{ ...meter, independentBarlines: true }], before.revision);
+  assert.ok(edited.version === 2);
+  const after = projectFromLeaf(edited);
+  const diff = await compareScoreNotationVersions(before, after);
+  assert.deepEqual(diff.counts, { added: 0, removed: 0, modified: 1 });
+  const [row] = diff.rows;
+  assert.ok(row?.category === 'annotation' && row.kind === 'modified' && isScoreNotationDiffRow(row));
+  assert.deepEqual(row.changed, ['content']);
+  assert.deepEqual(row.before.content, { kind: 'time-signature', groups: meter.groups });
+  assert.deepEqual(row.after.content, { ...row.before.content, independentBarlines: true });
+  assert.equal(row.after.target.sourceId, after.sources[0]!.id);
+  assert.deepEqual(readNativeScoreDiffAnnotation(before, row.before.target), { ...position, voice: '1' });
+  assert.deepEqual(readNativeScoreDiffAnnotation(after, row.after.target), { ...position, voice: '1' });
+  assert.equal((await compareScoreVersions(before, after)).total, 0);
+  assert.equal(isScoreNotationDiffRow({ ...row, after: { ...row.after, staff: null } }), false);
+  assert.equal(isScoreNotationDiffRow({ ...row, after: { ...row.after, content: { ...row.after.content, groups: [] } } }), false);
+  assert.ok(declarationId);
+  const destination = { ...position, measureIndex: 1, offset: '0' };
+  await editor.apply([{ type: 'move-declaration', declarationId, position: destination }], edited.revision);
+  const moved = editor.snapshot();
+  const [move] = (await compareScoreNotationVersions(edited, moved)).rows;
+  assert.ok(move?.category === 'annotation' && move.kind === 'modified');
+  assert.deepEqual(move.changed, ['position']);
+  assert.deepEqual(readNativeScoreDiffAnnotation(moved, move.after.target), { ...destination, voice: '1' });
+  await editor.apply([{ type: 'delete-declaration', declarationId }], moved.revision);
+  assert.deepEqual((await compareScoreNotationVersions(moved, editor.snapshot())).counts, { added: 0, removed: 1, modified: 0 });
+});
+
+test('a shared time signature ending an independent passage opens the correct downbeat', async () => {
+  const source = createScoreDocument({ title: 'Piano', measures: 4, meter: { beats: 4, beatType: 4 }, parts: [{ id: 'K', presetId: 'piano' }] });
+  const editor = await createScoreOwnerEditor(source);
+  const { document: before } = await editor.apply([{ type: 'set-time-signature', scope: 'staff', staff: 2, partId: 'K', measureIndex: 0,
+    offset: '0', groups: [{ beats: 3, beatType: 4 }], independentBarlines: true }], source.revision);
+  const restart = { partId: 'K', measureIndex: 2, offset: '0' };
+  const groups = [{ beats: 4, beatType: 4 }];
+  const { document: after } = await editor.apply([{ type: 'set-time-signature', scope: 'part', ...restart, groups }], before.revision);
+  const diff = await compareScoreNotationVersions(before, after);
+  assert.deepEqual(diff.counts, { added: 1, modified: 0, removed: 0 });
+  const [row] = diff.rows;
+  assert.ok(row?.category === 'annotation' && row.kind === 'added' && isScoreNotationDiffRow(row));
+  assert.deepEqual([row.after.staff, row.after.at, row.after.content], [null, '8', { kind: 'time-signature', groups }]);
+  assert.deepEqual(readNativeScoreDiffAnnotation(after, row.after.target), { ...restart, staff: 1, voice: '1' });
+});
+
+test('identical local meters compare their inherited bar offsets in standalone excerpts', async () => {
+  const source = createScoreDocument({ title: 'Piano', measures: 5, meter: { beats: 4, beatType: 4 }, parts: [{ id: 'K', presetId: 'piano' }] });
+  const editor = await createScoreOwnerEditor(source);
+  const { document } = await editor.apply([{ type: 'set-time-signature', scope: 'staff', staff: 2, partId: 'K', measureIndex: 0,
+    offset: '0', groups: [{ beats: 3, beatType: 4 }], independentBarlines: true }], source.revision);
+  assert.ok(document.version === 2);
+  const excerpt = (i: number) => importScoreDocument(measureExcerptXml(document.xml, { first: i, last: i, partIds: ['K'] }));
+  const first = excerpt(1);
+  const diff = await compareScoreNotationVersions(first, excerpt(2));
+  assert.equal(diff.total, 1);
+  const [row] = diff.rows;
+  assert.ok(row?.category === 'annotation' && row.kind === 'modified' && isScoreNotationDiffRow(row));
+  assert.ok(row.before.content.kind === 'time-signature' && row.after.content.kind === 'time-signature');
+  assert.deepEqual([row.before.staff, row.before.content.phase, row.after.content.phase], [2, '1', '2']);
+  assert.equal((await compareScoreNotationVersions(first, excerpt(4))).total, 0);
+});
+
 test('full-score measure spacing compares explicit percentages at saved beats in either direction', async () => {
   const { before } = scoreNotationDiffLeafFixture();
   const editor = await createScoreOwnerEditor(before);
@@ -207,8 +301,10 @@ test('a spacing change follows a named layout and part identity through an inser
     {type:'reorder-parts',partIds:['C','A','B']}],2);
   await editor.apply([desk('second','B',2,75)],3);
   const diff = await compareScoreNotationVersions(before,editor.snapshot());
-  assert.equal(diff.total,1);
-  const row = diff.rows[0];
+  assert.deepEqual(diff.counts, { added: 1, removed: 0, modified: 1 });
+  const [meter, row] = diff.rows;
+  assert.ok(meter?.category === 'annotation' && meter.kind === 'added');
+  assert.deepEqual([meter.after.partId, meter.after.content], ['C', { kind: 'time-signature', groups: [{ beats: 4, beatType: 4 }] }]);
   assert.ok(row?.category==='layout' && row.field==='measure-spacing');
   for (const {target,layoutIndex,repeatedName} of [row.before,row.after]) {
     assert.deepEqual([target.layoutId,layoutIndex,repeatedName],['second',1,true]);

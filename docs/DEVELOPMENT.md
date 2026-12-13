@@ -225,6 +225,8 @@ await editor.saveVersion(state.workspace.document.revision);
 
 布局的 `frontMatter` 独立于纸张设置。通过 `set-layout` 提交完整布局，附加 `frontMatter: { cover: true, blankPages: 1 }` 即可在封面后留一页空白。两个字段均可单独使用。`blankPages` 接受 1–8 的整数，移除对应字段即可取消设置，两个字段都移除时省略 `frontMatter`。分页预览和整份 PDF、SVG 使用选定布局。导出小节选区只保留正文。原生来源视图独立于布局。
 
+`pageOverrides` 按物理页码保存单页设置。每项包含唯一的正整数 `pageNumber`、`paper`、`orientation` 和毫米单位的 `margins`。例如 `{pageNumber: 2, paper: 'a4', orientation: 'landscape', margins: {top: 15, right: 15, bottom: 15, left: 25}}`。封面和空白页计入页码。各页共用布局的谱表高度与谱行间距。删除最后一项时省略该字段。
+
 通过 `set-layout` 在布局中加入 `measureSpacing: [{ partId: 'P1', measureIndex: 1, percent: 150 }]`，即可调整 P1 的第二小节。比例为 75–300 的整数，100 表示正常间距。读取结果的 `layout.measureSpacing` 存放持久位置和比例，`positions.measureSpacing` 提供当前小节坐标。修改已有行时保留该行的 `target`，删除对应行可移除设置。当前视图只包含可见位置，经裁切的小节坐标从零重新计数。
 
 排练记号的 `insert-annotation` 和 `update-annotation` 支持 `kind: 'rehearsal'`，`relativeX` 和 `relativeY` 分别向右、向上为正，单位是 MusicXML 的十分之一谱间。多段排练记号由首段定位，读取 `editableFields` 确认可写的轴。更新时省略某一轴会保留原值，`0` 表示显式零偏移，`null` 移除该轴的偏移属性。工程段落由工程的段落命令管理。
@@ -259,7 +261,7 @@ await editor.saveVersion(state.workspace.document.revision);
 `insert-event.placement` 可取 `empty` 或 `overwrite`；缺省 `empty`，界面输入使用 `overwrite`。覆盖限于目标谱表和声部的输入时段，延续片段与未覆盖来源保持可追踪。
 `set-clef` 要求 `partId`、一基 `staff`、零基 `measureIndex`、精确四分音符偏移 `offset` 和 `clef`，可选 `octaveChange` 和 `declarationId`。编辑初始谱号时显式提交目标分部的首小节与 `offset: "0"`。`set-key-signature` 指定升降号数、调式和谱表作用域。`set-time-signature` 用 `scope: 'part' | 'score'` 调整分部或来源全谱的小节划分。`move-declaration`、`delete-declaration` 使用 `inspect_score_artifact` 的 `declarations` 段返回的稳定 ID。
 
-为下谱表指定 6/8，可提交 `{ type: 'set-time-signature', scope: 'staff', partId: 'P1', measureIndex: 0, offset: '0', staff: 2, groups: [{ beats: 6, beatType: 8 }] }`。新建时省略 `declarationId`，修改时沿用目标谱表拍号的 ID。局部范围要求一基 `staff`，弱起 `pickup` 由分部或全谱设置。移动时在 `position.staff` 指定目标行。分谱使用当前显示的谱表编号，宿主将其映射回来源。工程拍号生效期间，从来源视图编辑局部拍号。
+为下谱表指定 6/8，可提交 `{ type: 'set-time-signature', scope: 'staff', partId: 'P1', measureIndex: 0, offset: '0', staff: 2, groups: [{ beats: 6, beatType: 8 }] }`。新建时省略 `declarationId`，修改时沿用目标谱表拍号的 ID。局部范围要求一基 `staff`，弱起 `pickup` 由分部或全谱设置。移动时在 `position.staff` 指定目标行。分谱使用当前显示的谱表编号，宿主将其映射回来源。在 `scope: 'staff'` 中设置 `independentBarlines: true` 可按当前谱表的拍号独立划线。编辑时省略此字段保留已有选择，显式传 `false` 恢复共享小节线。工程拍号生效期间，工程视图支持新建和修改可见的独立拍号，其他局部拍号从来源视图编辑。
 音符标记、泛音、倚音、延音及演奏线条、小节线、反复与跳转共用 `insert-annotation`、`update-annotation`、`delete-annotation`。具体判别联合由 `src/score/symbol-types.ts` 定义，字段接纳由共享 Schema 提供。修改 imported 对象时先读取 `editableFields` 和诊断，再提交对应字段。
 `set-project-meter` 使用 `at`、`groups`、可选 `eventId` 与 `symbol`；零拍的 `pickup` 和后续位置的 `firstBarLength` 表示首个短小节长度，传 `null` 清除。`set-project-tempo` 使用 `at`、`bpm` 及可选 `ramp: {endAt,endBpm}`；省略 ramp 即普通速度点。`remove-project-timing` 使用 `eventId`。这些工程命令单独成批，在完整工程视图提交，可将独立文档升级为工程。模型以 `inspect_score_artifact` 的 `timing` 分页读取相同事件，组件从 `state.workspace.timing` 取得状态。
 

@@ -1273,6 +1273,79 @@ test('a saved figured bass row opens the version containing its attached note', 
   } finally { read.locations.forEach(location => location.finish()); h.close(); }
 });
 
+test('saved page changes reveal the physical music sheet or report when that side lacks the sheet', async t => {
+  const source = scoreVersionDiffLeafFixture().before;
+  const editor = await createScoreOwnerEditor(source);
+  const layout = { id: 'desk', name: 'Desk' };
+  await editor.apply([{ type: 'set-layout', layout }], source.revision);
+  const before = editor.snapshot();
+  const sheet = { pageNumber: 3, paper: 'a3', orientation: 'landscape', margins: { top: 4, right: 7, bottom: 8, left: 11 } } as const;
+  await editor.apply([{ type: 'set-layout', layout: { ...layout, frontMatter: { cover: true, blankPages: 1 }, pageOverrides: [sheet] } }], before.revision);
+  const s = await setup(), { h } = s;
+  const read = await installNotationDifferences(t, s, { before, after: editor.snapshot() });
+  const revealed: SVGSVGElement[] = [];
+  Object.defineProperty(h.window.SVGSVGElement.prototype, 'scrollIntoView', { value(this: SVGSVGElement) { revealed.push(this); } });
+  try {
+    s.open(); const canvas = await waitForPreview(h);
+    h.click('.artifact-diff > summary'); h.select(notationScope, notationScopeValue);
+    await waitForCondition(() => !!notationRow(h, /Desk · Page 3/u), 'Expected the override for the music sheet');
+    const row = notationRow(h, /Desk · Page 3/u)!;
+    assert.match(row.textContent!, /Use layout defaults → A3 · Landscape .*Left margin \(mm\) 11/u);
+    for (const [index, side] of ['before', 'after'].entries()) {
+      row.querySelectorAll('button')[index]!.click();
+      await waitForCondition(() => read.locations.length === index + 1, 'Expected the selected saved layout');
+      const location = read.locations[index]!;
+      assert.deepEqual([location.request.side, location.request.target], [side, { kind: 'layout', layoutId: 'desk' }]);
+      location.finish();
+      if (side === 'before') {
+        await waitForCondition(() => !!h.document.querySelector('.artifact-score-preview [role=status]:not([hidden])')?.textContent?.includes('unavailable'),
+          'Expected the short layout to report the missing third sheet');
+        assert.equal(revealed.length, 0);
+      } else {
+        await waitForCondition(() => revealed.length === 1, 'Expected the changed sheet to scroll into view');
+        assert.equal(revealed[0], canvas.querySelector('[data-note-id="melody"]')!.closest('svg'));
+      }
+      s.click('Return to score preview');
+      await waitForCondition(() => !!canvas.querySelector('[data-note-id="bass"]'), 'Expected the original score');
+    }
+    assert.deepEqual(h.errors, []);
+  } finally { read.locations.forEach(location => location.finish()); h.close(); }
+});
+
+test('a barline toggle opens the local meter on each saved side', async t => {
+  const source = scoreVersionDiffLeafFixture().before;
+  const editor = await createScoreOwnerEditor(source);
+  const meter = { type: 'set-time-signature' as const, scope: 'staff' as const, partId: 'P1', staff: 1,
+    measureIndex: 0, offset: '0', groups: [{ beats: 3, beatType: 4 }] };
+  await editor.apply([meter], source.revision);
+  const before = editor.snapshot();
+  await editor.apply([{ ...meter, independentBarlines: true }], before.revision);
+  const s = await setup(), { h } = s;
+  const read = await installNotationDifferences(t, s, { before, after: editor.snapshot() });
+  try {
+    s.open(); const canvas = await waitForPreview(h);
+    h.click('.artifact-diff > summary'); h.select(notationScope, notationScopeValue);
+    await waitForCondition(() => !!notationRow(h, /Independent barlines/u), 'Expected a local meter comparison');
+    const row = notationRow(h, /Independent barlines/u)!;
+    assert.match(row.textContent!, /3\/4 · Independent barlines Off → 3\/4 · Independent barlines On/u);
+    for (const [index, side] of ['before', 'after'].entries()) {
+      row.querySelectorAll('button')[index]!.click();
+      await waitForCondition(() => read.locations.length === index + 1, 'Expected a staff meter read');
+      const location = read.locations[index]!;
+      assert.equal(location.request.side, side);
+      const local = inspectScoreDocument(location.document).declarations.find(d => d.kind === 'time-signature' && d.staff === 1);
+      assert.ok(local?.kind === 'time-signature' && local.value);
+      assert.equal(!!local.value.independentBarlines, side === 'after');
+      location.finish();
+      await waitForCondition(() => !!h.document.querySelector('.artifact-score-preview [role=status]:not([hidden])') &&
+        !!h.document.querySelector('.artifact-score-preview-heading')?.textContent?.includes('staff 1'), 'Expected the saved meter location');
+      s.click('Return to score preview');
+      await waitForCondition(() => !!canvas.querySelector('[data-note-id="bass"]'), 'Expected the original score');
+    }
+    assert.deepEqual(h.errors, []);
+  } finally { read.locations.forEach(location => location.finish()); h.close(); }
+});
+
 test('measure spacing previews open the saved side and its exact measure in the selected same-name part', async t => {
   const source = scoreVersionDiffLeafFixture().before;
   const editor = await createScoreOwnerEditor(source);

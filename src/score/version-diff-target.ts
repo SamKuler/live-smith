@@ -1,6 +1,6 @@
 import type { ScoreLayoutMeasureRef, ScoreLayoutRead } from './types.js';
 
-export const SCORE_NOTATION_DIFF_ANNOTATIONS = ['words', 'rehearsal', 'dynamics', 'lyric', 'figured-bass', 'tempo'] as const;
+export const SCORE_NOTATION_DIFF_ANNOTATIONS = ['words', 'rehearsal', 'dynamics', 'lyric', 'figured-bass', 'tempo', 'time-signature'] as const;
 export type ScoreNotationDiffAnnotationKind = typeof SCORE_NOTATION_DIFF_ANNOTATIONS[number];
 export const SCORE_LAYOUT_DIFF_POSITIONS = {
   break:'breaks', 'rest-split':'splitBefore', 'measure-spacing':'measureSpacing',
@@ -13,6 +13,7 @@ export interface ScoreNotationDiffAnnotationTarget {
   kind: 'annotation';
   sourceId?: string;
   annotationKind: ScoreNotationDiffAnnotationKind;
+  /** Time signatures index native declarations. Other markings index annotations. */
   ordinal: number;
 }
 export type ScoreNotationDiffTarget = ScoreNotationDiffAnnotationTarget

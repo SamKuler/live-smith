@@ -2,6 +2,8 @@ import Fraction from "fraction.js";
 import type { ScoreLayoutDiffValue, ScoreNotationDiffNativeAddress, ScoreNotationDiffRow } from "../../../score/notation-version-diff.js";
 import { isLayoutDiffBoundary, isScoreDiffTarget } from "../../../score/version-diff-target.js";
 import { DYNAMIC_SYMBOLS } from "../../../score/annotation-types.js";
+import { isScorePageOverrides } from "../../../score/layouts.js";
+import { matchesMeterSymbol, MAX_METER_BEATS, MAX_METER_GROUPS, METER_BEAT_UNITS } from "../../../score/meter-scope.js";
 import { MAX_MEASURE_SPACING_PERCENT, MAX_SCORE_BLANK_PAGES, MIN_MEASURE_SPACING_PERCENT, NOTE_VALUES, type ScorePosition } from "../../../score/types.js";
 import { hasOnlyWireKeys, includes, isFiniteNumber, isSafeInteger, isWireRecord, isWireStorageId, isWireUiMessage } from "./primitives.js";
 
@@ -26,7 +28,7 @@ function isNativeAddress(value: Record<string, unknown>): value is Record<string
   return isMeasure(value) && (value.sourceId === undefined || isWireStorageId(value.sourceId)) && natural(value.sourceIndex) && text(value.sourceName) &&
     fraction(value.offset) && fraction(value.at) && (value.staff === null || natural(value.staff) && value.staff > 0) && optionalText(value.voice);
 }
-function isContent(value: unknown) {
+function isContent(value: unknown, staff: number | null) {
   if (!isWireRecord(value)) return false;
   switch (value.kind) {
     case "words": return hasOnlyWireKeys(value, ["kind", "text"]) && text(value.text);
@@ -47,6 +49,17 @@ function isContent(value: unknown) {
           isWireRecord(figure) && hasOnlyWireKeys(figure, ["prefix", "number", "suffix", "extend"]) &&
           ["prefix", "number", "suffix"].every(key => figure[key] === undefined || text(figure[key])) &&
           (figure.extend === undefined || figure.extend === true || includes(["start", "continue", "stop"], figure.extend)));
+    case "time-signature":
+      return hasOnlyWireKeys(value, ["kind", "groups", "symbol", "pickup", "independentBarlines", "phase"]) &&
+        Array.isArray(value.groups) && value.groups.length > 0 &&
+        value.groups.every(group => isWireRecord(group) && hasOnlyWireKeys(group, ["beats", "beatType"]) &&
+          natural(group.beats) && group.beats > 0 && natural(group.beatType) && group.beatType > 0 &&
+          (staff === null || group.beats <= MAX_METER_BEATS && includes(METER_BEAT_UNITS, group.beatType))) &&
+        (staff === null || value.groups.length <= MAX_METER_GROUPS) &&
+        (value.symbol === undefined || includes(["common", "cut"], value.symbol) && (staff === null || matchesMeterSymbol(value.groups, value.symbol))) &&
+        (value.pickup === undefined || staff === null && signature(value.pickup)) &&
+        (value.independentBarlines === undefined || staff !== null && value.independentBarlines === true) &&
+        (value.phase === undefined || value.independentBarlines === true && signature(value.phase) && value.phase !== "0");
     case "tempo":
       return hasOnlyWireKeys(value, ["kind", "beat", "perMinute"]) && isWireRecord(value.beat) && hasOnlyWireKeys(value.beat, ["value", "dots"]) &&
         includes(NOTE_VALUES, value.beat.value) && natural(value.beat.dots) && value.beat.dots <= 3 &&
@@ -68,9 +81,11 @@ function isAnnotation(value: unknown) {
   if (!isWireRecord(value) || !hasOnlyWireKeys(value, [...addressKeys, "target", "content", "placement", "attachment"]) ||
       !isNativeAddress(value) || !isScoreDiffTarget(value.target, isWireStorageId) || value.target.kind !== "annotation" ||
       value.target.sourceId !== value.sourceId || !isWireRecord(value.content) || value.content.kind !== value.target.annotationKind ||
-      !isContent(value.content) || value.placement !== null && !includes(["above", "below"], value.placement) ||
+      !isContent(value.content, value.staff) || value.placement !== null && !includes(["above", "below"], value.placement) ||
       !isWireRecord(value.attachment)) return false;
   const attached = value.attachment;
+  if (value.content.kind === "time-signature") return value.voice === null && value.placement === null &&
+    hasOnlyWireKeys(attached, ["kind"]) && attached.kind === "staff";
   const noteOnly = value.content.kind === "lyric" || value.content.kind === "figured-bass";
   if (attached.kind === "note") return (noteOnly || value.content.kind === "dynamics") &&
     hasOnlyWireKeys(attached, ["kind", "noteId"]) && address(attached.noteId);
@@ -102,6 +117,7 @@ function isLayoutValue(field: keyof ScoreLayoutDiffValue, value: unknown) {
     case "cover":
     case "multi-measure-rests": return typeof value === "boolean";
     case "blankPages": return natural(value) && value <= MAX_SCORE_BLANK_PAGES;
+    case "page-override": return value === null || isScorePageOverrides([value]);
     case "paper": return value === null || includes(["a4", "a3", "letter", "legal"], value);
     case "orientation": return value === null || includes(["portrait", "landscape"], value);
     case "staffSize": return value === null || positive(value);
@@ -162,17 +178,23 @@ export function isScoreNotationDiffRow(value: unknown): value is ScoreNotationDi
         isWireRecord(value.before) && isWireRecord(value.after) && value.before.id === value.after.id);
     case "layout": {
       if (!includes(["layout", "name", "member-mode", "member", "part-selection", "page", "paper", "orientation", "top", "right", "bottom", "left", "staffSize",
-        "systemDistance", "cover", "blankPages", "break-mode", "break", "multi-measure-rests", "rest-split", "measure-spacing", "hidden-word"] as const, value.field) ||
+        "systemDistance", "page-override", "cover", "blankPages", "break-mode", "break", "multi-measure-rests", "rest-split", "measure-spacing", "hidden-word"] as const, value.field) ||
         modified === (value.field === "layout") || !hasOnlyWireKeys(value, [...keys, "field"])) return false;
       const { field } = value;
       const hidden = (side: Record<string, unknown>) => isWireRecord(side.value) && side.value.hidden === true;
       return sides(side => isLayout(side, field)) && (!modified ||
         isWireRecord(value.before) && isWireRecord(value.before.target) && isWireRecord(value.after) && isWireRecord(value.after.target) &&
         value.before.target.layoutId === value.after.target.layoutId &&
+        (field !== "page-override" || samePhysicalPage(value.before.value, value.after.value)) &&
         (field !== "hidden-word" || hidden(value.before) !== hidden(value.after)));
     }
     default: return false;
   }
+}
+
+function samePhysicalPage(before: unknown, after: unknown) {
+  if (before === null || after === null) return before !== after;
+  return isWireRecord(before) && isWireRecord(after) && before.pageNumber === after.pageNumber;
 }
 
 export function isScoreNotationDiffPosition(value: unknown): value is ScorePosition {
