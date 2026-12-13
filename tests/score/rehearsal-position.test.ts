@@ -68,7 +68,7 @@ test('an inserted mark distinguishes explicit zero from automatic placement and 
   for (const edit of [
     { type:'insert-annotation', annotation:{...annotation,relativeX:null} },
     patch(id,{}), patch(id,{relativeX:Infinity}),
-    { type:'update-annotation', annotationId:'words', change:{kind:'words',relativeX:3} },
+    { type:'update-annotation', annotationId:'slur', change:{kind:'slur',relativeX:3} },
   ]) assert.throws(()=>parseScoreEdits([edit]),{code:'invalid-edit'});
 });
 

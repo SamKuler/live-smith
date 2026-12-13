@@ -1,4 +1,5 @@
 export const scoreMessages: Readonly<Record<string, string>> = {
+  "Choose the first dynamics marking in this group to adjust its position.": "请选择这组力度记号中的第一项来调整位置。",
   "Some page settings could not fit the imported staff size. Those pages use the layout defaults.": "部分页面放不下导入的谱表，已改用布局默认设置。",
   "The music does not fit on page {page}. Choose larger paper, smaller margins or a smaller staff size.": "第 {page} 页放不下当前谱表，请增大纸张、缩小边距或减小谱表尺寸。",
   "Local bar offset {beats} beats": "局部小节偏移 {beats} 拍",
@@ -38,7 +39,7 @@ export const scoreMessages: Readonly<Record<string, string>> = {
   "Cover page": "封面",
   "Right (staff spaces)": "向右（谱间）",
   "Up (staff spaces)": "向上（谱间）",
-  "Choose the first text run to position this rehearsal mark.": "请选择排练记号的首段文字来调整位置。",
+  "Choose the first text run to position this marking.": "请选择这组标记的首段文字来调整位置。",
   "Blank pages before music": "谱前空白页",
   "Select pitched notes from one part.": "请选择同一分部中有音高的音符。",
   "Choose the upper staff above the lower staff.": "上谱表应位于下谱表上方。",

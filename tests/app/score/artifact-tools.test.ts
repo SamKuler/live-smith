@@ -683,15 +683,16 @@ test('model chord text saves inspect the same structure and stable annotation ID
   const h = await setup(t), saved = await h.save(), id = saved.artifacts![0]!.id;
   const notes = JSON.parse((await h.inspect(id, 'notes')).content), note = notes.notes[0];
   const next = await h.save({ revisionOf: id, expectedRevision: notes.documentRevision, edits: [{ type: 'insert-annotation', annotation: {
-    kind: 'harmony', position: { partId: note.partId, measureIndex: note.measureIndex, offset: '0', staff: note.staff }, placement: 'above', symbol: 'F#7(b9)/A#',
+    kind: 'harmony', position: { partId: note.partId, measureIndex: note.measureIndex, offset: '0', staff: note.staff }, placement: 'above', symbol: 'F#7(b9)/A#', relativeX: 4, relativeY: -8.5,
   } }] });
   assert.equal(next.failed, undefined, next.content);
   const ref = next.artifacts![0]!.id, page = JSON.parse((await h.inspect(ref, 'annotations')).content);
   const mark = page.annotations.find((a: { kind: string }) => a.kind === 'harmony');
   assert.equal(mark.chords[0].symbol, 'F#7(b9)/A#'); assert.equal(mark.chords[0].kind, 'dominant'); assert.deepEqual(mark.chords[0].bass, { step: 'A', alter: 1 });
-  const changed = await h.save({ revisionOf: ref, expectedRevision: page.documentRevision, edits: [{ type: 'update-annotation', annotationId: mark.id, change: { kind: 'harmony', chordIndex: 0, symbol: 'C11' } }] });
+  const changed = await h.save({ revisionOf: ref, expectedRevision: page.documentRevision, edits: [{ type: 'update-annotation', annotationId: mark.id, change: { kind: 'harmony', chordIndex: 0, symbol: 'C11', relativeX: null } }] });
   assert.equal(changed.failed, undefined, changed.content);
   const result = JSON.parse((await h.inspect(changed.artifacts![0]!.id, 'annotations')).content).annotations.find((a: { id: string }) => a.id === mark.id);
+  assert.deepEqual([mark.relativeX, mark.relativeY, result.relativeX, result.relativeY], [4, -8.5, undefined, -8.5]);
   assert.equal(result.chords[0].symbol, 'C11'); assert.deepEqual(result.chords[0].degrees, [{ value: 3, alter: 0, type: 'subtract', printObject: false }]);
   assert.equal(JSON.parse((await h.inspect(ref, 'annotations')).content).annotations.find((a: { id: string }) => a.id === mark.id).chords[0].symbol, 'F#7(b9)/A#');
   const bad = await h.save({ revisionOf: ref, expectedRevision: page.documentRevision, edits: [{ type: 'update-annotation', annotationId: mark.id, change: { kind: 'harmony', chordIndex: 0, symbol: 'Cgarbage' } }] });

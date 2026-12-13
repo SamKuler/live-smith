@@ -1,6 +1,6 @@
 import { BAR_STYLES, BREATH_SHAPES, CAESURA_SHAPES, FERMATA_SHAPES, NAVIGATION_SYMBOLS, NOTE_SPANS, ORNAMENT_SYMBOLS, TECHNICAL_SYMBOLS } from './symbol-types.js';
 import type { Schema } from '@cfworker/json-schema';
-import { DYNAMIC_SYMBOLS, HARMONY_KINDS, NUMERAL_MODES } from './annotation-types.js';
+import { DYNAMIC_SYMBOLS, HARMONY_KINDS, NUMERAL_MODES, isPositionableAnnotation } from './annotation-types.js';
 import { NOTE_VALUES, WRITTEN_PITCH_STEPS } from './types.js';
 const id: Schema = { type: 'string', minLength: 1 };
 const integer: Schema = { type: 'integer', minimum: 0 };
@@ -25,7 +25,9 @@ const rate: Schema = { type: 'string', pattern: '^(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-
 const text = { type: 'string' } as const;
 const textDirection = { position, placement, text };
 const relative: Schema = { type: 'number', description: 'MusicXML tenths. Positive X moves right and positive Y moves up.' };
-const relativePatch: Schema = { type: ['number', 'null'], description: 'MusicXML tenths on the first rehearsal run. Positive X moves right and positive Y moves up. Use null to clear this axis.' };
+const relativePatch: Schema = { type: ['number', 'null'], description: 'MusicXML tenths. Positive X moves right and positive Y moves up. Use null to clear this axis.' };
+const offsets = { relativeX: relative, relativeY: relative };
+const offsetPatch = { relativeX: relativePatch, relativeY: relativePatch };
 const strokes: Schema = { type: 'integer', minimum: 0, maximum: 8 };
 const mark: Schema = { oneOf: [
   object({type:{const:'fermata'},shape:{enum:[...FERMATA_SHAPES]}}),
@@ -75,12 +77,12 @@ const figuredBassFields = {
 } satisfies Record<string, Schema>;
 const insertFields: Record<string, Record<string, Schema>> = {
   ...symbolFields,
-  words: textDirection, dynamics: { position, placement, marks }, tempo: { position, placement, beat, perMinute: rate },
+  words: textDirection, rehearsal: textDirection, dynamics: { position, placement, marks }, tempo: { position, placement, beat, perMinute: rate },
   slur: { startNoteId: id, endNoteId: id, placement: nullablePlacement }, wedge: { start: position, end: position, shape: { enum: ['crescendo', 'diminuendo'] }, placement, niente: { type: 'boolean' } },
 };
 const patches: Record<string, Record<string, Schema>> = {
   ...symbolFields,
-  words: { text }, rehearsal: { text, relativeX: relativePatch, relativeY: relativePatch }, dynamics: { marks }, tempo: { beat, perMinute: rate },
+  words: { text }, rehearsal: { text }, dynamics: { marks }, tempo: { beat, perMinute: rate },
   slur: { startNoteId: id, endNoteId: id, placement: nullablePlacement }, wedge: { start: position, end: position, shape: { enum: ['crescendo', 'diminuendo'] }, placement, niente: { type: 'boolean' } },
   'figured-bass': { ...figuredBassFields, duration: { anyOf: [rational, { type: 'null' }] } },
   lyric: { verse: id, runs: { type: 'array', minItems: 1, items: object({ index: integer, text: { type: 'string' } }) }, syllabics: { type: 'array', minItems: 1, items: object({ syllableIndex: integer, value: { enum: ['single', 'begin', 'middle', 'end', null] } }) }, extend: { enum: ['untyped', 'start', 'continue', 'stop', null] } },
@@ -91,24 +93,24 @@ const harmonyType = { kind: { const: 'harmony' } } satisfies Record<string, Sche
 const insertHarmony = { ...harmonyType, position: harmonyPosition, placement };
 const changeHarmony = { ...harmonyType, chordIndex: integer };
 const harmonyInsertSchemas = Object.entries({ root: pitch, numeral: object(numeralFields, ['value']) })
-  .map(([field, schema]) => object({ ...insertHarmony, ...harmonyFields, [field]: schema },
+  .map(([field, schema]) => object({ ...insertHarmony, ...offsets, ...harmonyFields, [field]: schema },
     ['kind', 'position', 'placement', field, 'kindValue', 'bass', 'degrees']));
 const harmonyChangeSchema: Schema = {
-  ...patch({ ...harmonyFields, root: pitch, numeral: { ...object(numeralFields, []), minProperties: 1 } }, changeHarmony),
+  ...patch({ ...offsetPatch, ...harmonyFields, root: pitch, numeral: { ...object(numeralFields, []), minProperties: 1 } }, changeHarmony),
   not: { required: ['root', 'numeral'] },
 };
 export const ANNOTATION_EDIT_SCHEMAS: Schema[] = [
   object({ type: { const: 'insert-annotation' }, annotation: { oneOf: [
-    ...Object.entries(insertFields).map(([kind, fields]) => object({ kind: { const: kind }, ...fields })),
-    object({ kind: { const: 'rehearsal' }, ...textDirection, relativeX: relative, relativeY: relative }, ['kind', ...Object.keys(textDirection)]),
-    object({ kind: { const: 'figured-bass' }, noteId: id, ...figuredBassFields, duration: rational }, ['kind', 'noteId', 'figures']),
+    ...Object.entries(insertFields).map(([kind, fields]) => object({ kind: { const: kind }, ...fields,
+      ...(isPositionableAnnotation({ kind }) && offsets) }, ['kind', ...Object.keys(fields)])),
+    object({ kind: { const: 'figured-bass' }, noteId: id, ...figuredBassFields, duration: rational, ...offsets }, ['kind', 'noteId', 'figures']),
     ...harmonyInsertSchemas,
-    object({ ...insertHarmony, symbol, ...frameFields, ...inversionFields }, [...Object.keys(insertHarmony), 'symbol']),
+    object({ ...insertHarmony, symbol, ...frameFields, ...inversionFields, ...offsets }, [...Object.keys(insertHarmony), 'symbol']),
   ] } }),
   object({ type: { const: 'update-annotation' }, annotationId: id, change: { oneOf: [
-    ...Object.entries(patches).map(([kind, fields]) => patch(fields, { kind: { const: kind } })),
+    ...Object.entries(patches).map(([kind, fields]) => patch({ ...fields, ...(isPositionableAnnotation({ kind }) && offsetPatch) }, { kind: { const: kind } })),
     harmonyChangeSchema,
-    object({ ...changeHarmony, symbol, ...frameFields, ...inversionFields }, [...Object.keys(changeHarmony), 'symbol']),
+    object({ ...changeHarmony, symbol, ...frameFields, ...inversionFields, ...offsetPatch }, [...Object.keys(changeHarmony), 'symbol']),
   ] } }),
   object({ type: { const: 'delete-annotation' }, annotationId: id }),
   patch({ position, placement: nullablePlacement }, { type: { const: 'update-direction' }, directionId: id }),

@@ -13,7 +13,7 @@ import { NOTE_VALUES } from './types.js';
 import { readHarmonyFrame } from './harmony-frame.js';
 import { harmonyAccidental, harmonyQualitySymbol, harmonyDisplay } from './harmony-display.js';
 import { harmonyDegreeAlteration } from './harmony-kinds.js';
-import { DYNAMIC_SYMBOLS, REHEARSAL_OFFSETS, type DynamicMark, type AnnotationBase, type AnnotationDiagnostic, type AnnotationEndpoint, type DirectionPosition, type HarmonyChordView, type PitchClass, type Placement, type PointAnnotation, type ScoreAnnotation, type ScoreDirection, type SpanAnnotation, type Syllabic } from './annotation-types.js';
+import { ANNOTATION_OFFSETS, DYNAMIC_SYMBOLS, isPositionableAnnotation, type DynamicMark, type AnnotationBase, type AnnotationDiagnostic, type AnnotationEndpoint, type DirectionPosition, type HarmonyChordView, type PitchClass, type Placement, type PointAnnotation, type ScoreAnnotation, type ScoreDirection, type SpanAnnotation, type Syllabic } from './annotation-types.js';
 export interface IndexedAnnotation {
   element: Element;
   view: ScoreAnnotation;
@@ -41,6 +41,26 @@ export function annotationText(element: Element): string {
   let value = '';
   for (let node = element.firstChild; node; node = node.nextSibling) if (node.nodeType === 3 || node.nodeType === 4) value += node.nodeValue ?? '';
   return value;
+}
+/** A direction-type keeps its first native run even if a layout hides its text.
+ * Each dynamics element under notations is an independent marking. */
+function ownsOffsets(element: Element): boolean {
+  if (element.parentElement?.localName !== 'direction-type') return true;
+  for (let run = element.previousSibling; run; run = run.previousSibling)
+    if (run.nodeType === 1 && run.namespaceURI === element.namespaceURI && run.localName === element.localName) return false;
+  return true;
+}
+function indexAppearance(element: Element, view: ScoreAnnotation): void {
+  if (isPositionableAnnotation(view)) {
+    if (ownsOffsets(element)) for (const [field, attribute] of ANNOTATION_OFFSETS) {
+      view.editableFields.push(field);
+      const value = element.getAttribute(attribute)?.trim();
+      if (value && Number.isFinite(Number(value))) view[field] = Number(value);
+    }
+  } else if (element.hasAttribute('default-x')) {
+    view.diagnostics.push(diagnostic('fixed-position', 'This annotation has a fixed engraving position.'));
+  }
+  if (view.diagnostics.some(value => value.code === 'duplicate-id')) view.editableFields = [];
 }
 export function placement(element: Element): Placement | null { const value = element.getAttribute('placement'); return value === 'above' || value === 'below' ? value : null; }
 export function harmonyGroups(element: Element): Element[][] {
@@ -158,8 +178,6 @@ export function indexAnnotations(document: Document, measures: IndexedScoreMeasu
     const diagnostics: AnnotationDiagnostic[] = [];
     if (ambiguousIds.has(element.getAttribute('id')!))
       diagnostics.push(diagnostic('duplicate-id', 'This annotation ID belongs to more than one XML element.'));
-    if (element.localName !== 'rehearsal' && element.hasAttribute('default-x'))
-      diagnostics.push(diagnostic('fixed-position', 'This annotation has a fixed engraving position.'));
     return { id: element.getAttribute('id')!, position, at: measure.start.add(position.offset).toFraction(), placement: place, editableFields: [], diagnostics };
   }
   function add(element: Element, position: DirectionPosition, measure: IndexedScoreMeasure, direction?: Element, note?: IndexedScoreNote) {
@@ -169,17 +187,8 @@ export function indexAnnotations(document: Document, measures: IndexedScoreMeasu
     const navigation = direction && readNavigation(element,direction);
     const span = spanKind(element);
     if (navigation) view = { ...common, kind:'navigation', directionId:direction!.getAttribute('id')!, ...navigation, editableFields:['position','placement','symbol','target'] };
-    else if (name === 'words' || name === 'rehearsal') {
+    else if (name === 'words' || name === 'rehearsal')
       view = { ...common, kind: name, directionId: direction!.getAttribute('id')!, text: annotationText(element), editableFields: ['text'] };
-      // A direction-type prints its formatted rehearsal runs together at the first run's position.
-      if (view.kind === 'rehearsal' && child(element.parentNode!, 'rehearsal') === element) {
-        for (const [field, attribute] of REHEARSAL_OFFSETS) {
-          view.editableFields.push(field);
-          const value = element.getAttribute(attribute)?.trim();
-          if (value && Number.isFinite(Number(value))) view[field] = Number(value);
-        }
-      }
-    }
     else if (name === 'dynamics')
       view = { ...common, kind: 'dynamics', owner: direction ? { kind: 'direction', directionId: direction.getAttribute('id')! } : { kind: 'note', noteId: note!.view.id }, marks: childElements(element).flatMap<DynamicMark>(mark => mark.namespaceURI !== element.namespaceURI ? [] : mark.localName === 'other-dynamics' ? [{ text: annotationText(mark) }] : DYNAMIC_SYMBOLS.includes(mark.localName as typeof DYNAMIC_SYMBOLS[number]) ? [{ symbol: mark.localName as typeof DYNAMIC_SYMBOLS[number] }] : []), editableFields: ['marks'] };
     else if (name === 'metronome') {
@@ -221,8 +230,8 @@ export function indexAnnotations(document: Document, measures: IndexedScoreMeasu
       view={...common,kind:'note-mark',noteId:note.view.id,mark,editableFields:mark?['noteId','mark']:[]};
     }
     else return;
+    indexAppearance(element, view);
     if (!view.editableFields.length && view.kind !== 'endpoint' && !view.diagnostics.length) view.diagnostics.push(diagnostic('complex-symbol','This imported symbol retains its original notation.'));
-    if (view.diagnostics.some(value => value.code === 'duplicate-id')) view.editableFields = [];
     if (view.kind === 'words' && direction && isInstrumentChangeElement(direction)) {
       // The printed label belongs to a staff. Its sound direction remains part-wide, including during ossias.
       view.position = { ...position, staff: position.staff ?? 1 };
@@ -245,9 +254,10 @@ export function indexAnnotations(document: Document, measures: IndexedScoreMeasu
         for (const element of columns) {
           const common = base(element, { partId, measureIndex, staff, voice, offset: offset.toFraction() }, measure);
           const column = readFiguredBass(element, divisions.get(element)!);
-          if (!ambiguousIds.has(common.id)) common.editableFields = ['figures', 'duration', 'placement', 'parentheses', 'visible'];
-          annotations.push({ element, note, order: order.get(element)!,
-            view: { ...common, kind: 'figured-bass', noteId: id, ...column } });
+          const view: PointAnnotation = { ...common, kind: 'figured-bass', noteId: id, ...column,
+            editableFields: ['figures', 'duration', 'placement', 'parentheses', 'visible'] };
+          indexAppearance(element, view);
+          annotations.push({ element, note, order: order.get(element)!, view });
           if (column.duration) offset = offset.add(column.duration);
         }
       }

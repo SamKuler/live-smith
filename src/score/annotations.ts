@@ -19,19 +19,20 @@ import { appendOrderedNoteChild } from './operations.js';
 import { readLyric, readTempo } from './annotation-index.js';
 import { createDirection, failAnnotation, identify, moveTimedElement, numberText, orderedChild, removeAnnotationElement, replaceText, setPlacement } from './annotation-xml.js';
 import { assignSpanNumber, deleteSpan, insertSpan, uniqueAnnotation, updateSpan } from './annotation-spans.js';
-import { DYNAMIC_SYMBOLS, REHEARSAL_OFFSETS, type AnnotationChange, type AnnotationEndpoint, type AnnotationInsert, type HarmonyPosition, type DynamicMark, type SpanAnnotation } from './annotation-types.js';
+import { ANNOTATION_OFFSETS, DYNAMIC_SYMBOLS, isPositionableAnnotation, type AnnotationChange, type AnnotationEndpoint, type AnnotationInsert, type AnnotationOffsetPatch, type HarmonyPosition, type DynamicMark, type SpanAnnotation } from './annotation-types.js';
 import { ScoreError, type ScoreAnnotationEdit, type ScoreEdit, type ScoreEditFeedback } from './types.js';
 import { notationChildren } from './notations.js';
 export function isAnnotationEdit(edit: ScoreEdit): edit is ScoreAnnotationEdit { return ['flow-lyrics', 'set-lyric', 'set-articulation', 'insert-annotation', 'update-annotation', 'delete-annotation', 'update-direction', 'move-harmony', 'delete-direction', 'resolve-annotation-span', 'delete-annotation-endpoint'].includes(edit.type); }
-function writeTextMark(element: Element, value: Extract<AnnotationChange, { kind:'words' | 'rehearsal' }>, editable?: string[]) {
-  if (value.kind === 'rehearsal') for (const [field, attribute] of REHEARSAL_OFFSETS) {
+function writeOffsets(element: Element, value: AnnotationOffsetPatch, editable?: string[]): void {
+  for (const [field, attribute] of ANNOTATION_OFFSETS) {
     const offset = value[field];
     if (offset === undefined) continue;
-    if (editable && !editable.includes(field)) failAnnotation('Choose the first text run to position this rehearsal mark.');
+    if (editable && !editable.includes(field)) failAnnotation(element.localName === 'dynamics'
+      ? 'Choose the first dynamics marking in this group to adjust its position.'
+      : 'Choose the first text run to position this marking.');
     if (offset === null) element.removeAttribute(attribute);
     else element.setAttribute(attribute, numberText(offset));
   }
-  if (value.text !== undefined) replaceText(element, value.text);
 }
 function marks(element: Element, values: DynamicMark[]): void {
   const existing = childElements(element).filter(value => value.namespaceURI === element.namespaceURI && (value.localName === 'other-dynamics' || DYNAMIC_SYMBOLS.includes(value.localName as typeof DYNAMIC_SYMBOLS[number])));
@@ -152,13 +153,13 @@ function insert(document: Document, value: AnnotationInsert, authored?: Authored
   if (value.kind === 'slur' || value.kind === 'wedge')
     return insertSpan(document, value);
   if ('startNoteId' in value || 'start' in value) return insertPaired(document,value);
-  if (value.kind === 'figured-bass') return insertFiguredBass(document, value);
   if (value.kind==='note-mark') return insertMark(document,value);
   if (value.kind==='grace') return insertGrace(document,value);
   if (value.kind==='barline' || value.kind==='repeat') return insertBar(document,value);
   if (value.kind==='navigation') return insertNavigation(document,value);
   let element: Element;
-  if (value.kind === 'harmony') {
+  if (value.kind === 'figured-bass') element = insertFiguredBass(document, value);
+  else if (value.kind === 'harmony') {
     element = identify(document.createElement('harmony'));
     initializeHarmony(element, value, authored ?? atHarmonyPosition(document, value.position));
     setPlacement(element, value.placement);
@@ -168,7 +169,7 @@ function insert(document: Document, value: AnnotationInsert, authored?: Authored
     const direction = createDirection(document, value.position, value.placement);
     element = identify(appendElement(child(direction, 'direction-type')!, value.kind === 'tempo' ? 'metronome' : value.kind));
     if (value.kind === 'words' || value.kind === 'rehearsal')
-      writeTextMark(element, value);
+      replaceText(element, value.text);
     else if (value.kind === 'dynamics')
       marks(element, value.marks);
     else {
@@ -176,6 +177,7 @@ function insert(document: Document, value: AnnotationInsert, authored?: Authored
       child(direction, 'offset')!.setAttribute('sound', 'yes');
     }
   }
+  writeOffsets(element, value);
   return element.getAttribute('id')!;
 }
 function uniqueDirection(document: Document, id: string) {
@@ -343,16 +345,17 @@ export function applyAnnotationEdit(document: Document, edit: ScoreAnnotationEdi
   const change = edit.change;
   if (change.kind !== view.kind)
     failAnnotation('The annotation kind does not match its target.');
+  if (isPositionableAnnotation(change)) writeOffsets(entry.element, change, view.editableFields);
   switch (change.kind) {
     case 'words':
     case 'rehearsal':
-      writeTextMark(entry.element, change, view.editableFields);
+      if (change.text !== undefined) replaceText(entry.element, change.text);
       break;
     case 'dynamics':
-      marks(entry.element, change.marks);
+      if (change.marks) marks(entry.element, change.marks);
       break;
     case 'tempo':
-      tempo(entry.element, change);
+      if (change.beat || change.perMinute !== undefined) tempo(entry.element, change);
       break;
     case 'harmony':
       writeHarmony(entry.element, change, authored ?? atHarmonyPosition(document, view.position));

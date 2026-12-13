@@ -229,7 +229,7 @@ await editor.saveVersion(state.workspace.document.revision);
 
 通过 `set-layout` 在布局中加入 `measureSpacing: [{ partId: 'P1', measureIndex: 1, percent: 150 }]`，即可调整 P1 的第二小节。比例为 75–300 的整数，100 表示正常间距。读取结果的 `layout.measureSpacing` 存放持久位置和比例，`positions.measureSpacing` 提供当前小节坐标。修改已有行时保留该行的 `target`，删除对应行可移除设置。当前视图只包含可见位置，经裁切的小节坐标从零重新计数。
 
-排练记号的 `insert-annotation` 和 `update-annotation` 支持 `kind: 'rehearsal'`，`relativeX` 和 `relativeY` 分别向右、向上为正，单位是 MusicXML 的十分之一谱间。多段排练记号由首段定位，读取 `editableFields` 确认可写的轴。更新时省略某一轴会保留原值，`0` 表示显式零偏移，`null` 移除该轴的偏移属性。工程段落由工程的段落命令管理。
+`insert-annotation` 和 `update-annotation` 可为 `words`、`rehearsal`、`dynamics`、`tempo`、`harmony` 和 `figured-bass` 指定印刷偏移。已有的 `lyric` 也可更新偏移。字段 `relativeX` 向右为正，`relativeY` 向上为正，单位为十分之一谱间。文字组和力度组由首项定位，和弦更新时传入 `chordIndex`，偏移作用于整个和弦符号。读取 `editableFields` 确认可写的轴。更新时省略某一轴会保留原值，`0` 表示显式零偏移，`null` 移除该轴的偏移属性。工程段落由工程的段落命令管理。
 
 `set-beaming` 的 `noteIds` 可跨连续小节和谱表，须选齐同一分部、同一书写声部中的连续节奏位置和已有符杠组。`change.kind` 支持 `group`、`auto`、`split-primary` 和 `split-secondary`。断开主杠或次级杠时，用 `change.beforeNoteId` 指定新组首音，使用音符身份区分不同小节的相同拍位。
 

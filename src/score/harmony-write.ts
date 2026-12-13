@@ -2,7 +2,7 @@ import { numeralMeaning, requireNumeralKey, romanInversion, setDisplayText, writ
 import type { Element } from '@xmldom/xmldom';
 import { writeHarmonyFrame } from './harmony-frame.js';
 import { harmonyGroups, readHarmony } from './annotation-index.js';
-import type { AnnotationInsert, AnnotationChange, HarmonyDegree, PitchClass } from './annotation-types.js';
+import { HARMONY_SHARED_FIELDS, type AnnotationInsert, type AnnotationChange, type HarmonyDegree, type PitchClass } from './annotation-types.js';
 import { harmonyDegreeAlteration } from './harmony-kinds.js';
 import { resolveHarmonyWrite } from './harmony-symbol.js';
 import { numberText } from './rhythm-time.js';
@@ -36,7 +36,7 @@ export function writeHarmony(element: Element, input: Extract<AnnotationChange, 
   const groups = harmonyGroups(element), group = groups[change.chordIndex];
   if (!group) throw new ScoreError('invalid-edit', 'Choose an existing harmony group.');
   writeHarmonyFrame(element, change);
-  if (Object.keys(change).every(field => ['kind', 'chordIndex', 'frame', 'printFrame'].includes(field))) return;
+  if (Object.keys(change).every(field => field === 'kind' || field === 'chordIndex' || HARMONY_SHARED_FIELDS.has(field))) return;
   const numeral = group[0]!.localName === 'numeral' ? group[0] : undefined;
   if (group[0]!.localName === 'function' || change.numeral && !numeral || change.root && numeral)
     throw new ScoreError('invalid-edit', 'Choose a harmony group with the matching root type.');

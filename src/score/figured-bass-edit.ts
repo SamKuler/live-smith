@@ -71,7 +71,7 @@ function writeAppearance(element: Element, change: ColumnEdit): void {
   if (change.visible !== undefined) element.setAttribute('print-object', change.visible ? 'yes' : 'no');
 }
 
-export function insertFiguredBass(document: Document, value: Extract<AnnotationInsert, { kind: 'figured-bass' }>): string {
+export function insertFiguredBass(document: Document, value: Extract<AnnotationInsert, { kind: 'figured-bass' }>): Element {
   const index = indexMusicXml(document), target = index.notes.get(value.noteId);
   if (!target) failAnnotation('The selected note is no longer in this score.');
   const note = index.notes.get(target.chordLeaderId)!;
@@ -81,7 +81,7 @@ export function insertFiguredBass(document: Document, value: Extract<AnnotationI
   writeTiming(index, note, column, value);
   writeAppearance(column, value);
   measure.insertBefore(column, referenceMarkerPrefix(note.element, measure.namespaceURI)[0] ?? note.element);
-  return column.getAttribute('id')!;
+  return column;
 }
 
 export function updateFiguredBass(document: Document, column: Element, note: IndexedScoreNote, change: Extract<AnnotationChange, { kind: 'figured-bass' }>): void {

@@ -17,6 +17,7 @@ import { isRhythmEdit } from './rhythm-edit.js';
 import { matchesDeclarationPosition } from './declaration-index.js';
 import { isDeclarationEdit } from './declaration-edit.js';
 import { staffMeterPosition } from './meter-scope.js';
+import { HARMONY_SHARED_FIELDS } from './annotation-types.js';
 import { isAnnotationEdit } from './annotations.js';
 import type { ScoreDeclarationEdit, ScoreDeclarationPosition } from './declaration-types.js';
 import { editSoundingPitch } from './operations.js';
@@ -76,6 +77,17 @@ function localEdit(edit: ProjectedEdit, local: (id: string, occurrence?: string,
   },offset=>anchor?.sustainOffset ? anchor.sustainOffset.add(offset).toFraction() : offset);
 }
 
+/** Match corresponding printed marks across visits before comparing their offsets. */
+function directionInsertKey(edit: ScoreEdit) {
+  if (edit.type !== 'insert-annotation') return;
+  const mark = edit.annotation;
+  if (mark.kind !== 'words' && mark.kind !== 'rehearsal' && mark.kind !== 'tempo' && mark.kind !== 'dynamics') return;
+  const { partId, measureIndex, offset, staff, voice } = mark.position;
+  const content = mark.kind === 'tempo' ? [mark.beat.value, mark.beat.dots, mark.perMinute]
+    : mark.kind === 'dynamics' ? mark.marks : mark.text;
+  return JSON.stringify([mark.kind, partId, measureIndex, rational(offset).toFraction(), staff, voice, mark.placement, content]);
+}
+
 /** Group new harmonies by their admitted source position, musical structure and print settings. */
 function harmonyInsertKey(edit: ScoreEdit): string | undefined {
   if (edit.type !== 'insert-annotation' || edit.annotation.kind !== 'harmony') return;
@@ -99,7 +111,7 @@ function harmonyFields(change: HarmonyChange, spelling: boolean): [string,unknow
   const fields: [string,unknown][] = [];
   function add(name: string, value: unknown) {
     if (spelling === harmonySpellingFields.has(name))
-      fields.push([name === 'frame' || name === 'printFrame' ? name : change.chordIndex + ':' + name, value]);
+      fields.push([HARMONY_SHARED_FIELDS.has(name) ? name : change.chordIndex + ':' + name, value]);
   }
   for (const [field,value] of Object.entries(change)) {
     if (field === 'kind' || field === 'chordIndex') continue;
@@ -610,14 +622,15 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly P
     if (fields) assign(primary, targets[0]!, fields, visit);
     // Each visit appends a sequence to the same native chord, whichever tone was selected.
     const figure = nativeCommand.type === 'insert-annotation' && nativeCommand.annotation.kind === 'figured-bass' ? nativeCommand.annotation : undefined;
-    const insertKey = figure?.kind ?? harmonyInsertKey(nativeCommand);
+    const insertKey = figure?.kind ?? harmonyInsertKey(nativeCommand) ?? directionInsertKey(nativeCommand);
     let value: unknown = nativeCommand.type==='set-time-signature' ? {...nativeCommand,declarationId:declarationKey} : nativeCommand;
     if (figure && nativeNote) {
       targets[0] = nativeNote.chordLeaderId;
       value = [figure.figures, figure.duration == null ? null : rational(figure.duration).toFraction(),
-        figure.placement, figure.parentheses ?? false, figure.visible ?? true];
+        figure.placement, figure.parentheses ?? false, figure.visible ?? true, figure.relativeX ?? null, figure.relativeY ?? null];
     } else if (nativeCommand.type === 'insert-annotation' && nativeCommand.annotation.kind === 'harmony')
-      value = [insertKey, nativeCommand.annotation.frame ?? null, nativeCommand.annotation.printFrame ?? true];
+      value = [insertKey, nativeCommand.annotation.frame ?? null, nativeCommand.annotation.printFrame ?? true,
+        nativeCommand.annotation.relativeX ?? null, nativeCommand.annotation.relativeY ?? null];
     if (native.type === 'insert-event' && nativeCommand.type === 'insert-event') {
       if (native.content.kind === 'chord') {
         let context: ReturnType<typeof pitchPosition> | undefined;

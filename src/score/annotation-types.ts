@@ -96,16 +96,24 @@ export type AnnotationOwner = {
   kind: 'note';
   noteId: string;
 };
-export const REHEARSAL_OFFSETS = [['relativeX','relative-x'], ['relativeY','relative-y']] as const;
-type TextMark = { kind: 'words' } | { kind: 'rehearsal'; relativeX?: number; relativeY?: number };
-export type PointAnnotation = AnnotationBase & (
-  | FiguredBass
+export const ANNOTATION_OFFSETS = [['relativeX', 'relative-x'], ['relativeY', 'relative-y']] as const;
+export type AnnotationOffsets = Partial<Record<typeof ANNOTATION_OFFSETS[number][0], number>>;
+export type AnnotationOffsetPatch = Partial<Record<keyof AnnotationOffsets, number | null>>;
+/** These fields belong to the entire harmony, across all of its chord groups. */
+export const HARMONY_SHARED_FIELDS: ReadonlySet<string> = new Set(['frame', 'printFrame', ...ANNOTATION_OFFSETS.map(([field]) => field)]);
+export const POSITIONABLE_ANNOTATION_KINDS = ['words', 'rehearsal', 'dynamics', 'tempo', 'harmony', 'lyric', 'figured-bass'] as const;
+export function isPositionableAnnotation<T extends { kind: string }>(mark: T): mark is T & { kind: typeof POSITIONABLE_ANNOTATION_KINDS[number] } {
+  return POSITIONABLE_ANNOTATION_KINDS.some(kind => mark.kind === kind);
+}
+type TextMark = { kind: 'words' } | { kind: 'rehearsal' };
+export type PointAnnotation = PositionableAnnotation | AnnotationBase & (
   | { kind: 'note-mark'; noteId: string; mark: NoteMark | null }
   | { kind: 'grace'; noteId: string | null; graceNoteId: string; pitch: WrittenPitch | null; style: 'acciaccatura' | 'appoggiatura' }
   | { kind: 'barline'; barPosition: BarPosition; style: string }
   | { kind: 'repeat'; barPosition: BarPosition; direction: string; times: number }
   | { kind: 'navigation'; directionId: string; symbol: Extract<SymbolInsert, {kind:'navigation'}>['symbol']; target: string }
-  | TextMark & {
+);
+export type PositionableAnnotation = AnnotationBase & AnnotationOffsets & (FiguredBass | TextMark & {
   directionId: string;
   text: string;
 } | {
@@ -206,7 +214,7 @@ export interface ScoreDirection {
   } | null;
   diagnostics: AnnotationDiagnostic[];
 }
-export type AnnotationInsert = SymbolInsert | (FiguredBass & { placement?: Placement }) | TextMark & {
+type PointInsert = (FiguredBass & { placement?: Placement }) | TextMark & {
   position: DirectionPosition;
   placement: Placement;
   text: string;
@@ -225,7 +233,8 @@ export type AnnotationInsert = SymbolInsert | (FiguredBass & { placement?: Place
   kind: 'harmony';
   position: HarmonyPosition;
   placement: Placement;
-} & HarmonyFrameFields & (HarmonyStructure | NumeralHarmonyStructure | { symbol: string; root?: never; numeral?: never } & HarmonyInversion) | {
+} & HarmonyFrameFields & (HarmonyStructure | NumeralHarmonyStructure | { symbol: string; root?: never; numeral?: never } & HarmonyInversion);
+export type AnnotationInsert = SymbolInsert | AnnotationOffsets & PointInsert | {
   kind: 'slur';
   startNoteId: string;
   endNoteId: string;
@@ -238,24 +247,18 @@ export type AnnotationInsert = SymbolInsert | (FiguredBass & { placement?: Place
   placement: Placement;
   niente: boolean;
 };
-export type AnnotationChange = SymbolChange | {
+type PointChange = {
   kind: 'figured-bass';
   figures?: BassFigure[];
   duration?: string | null;
   parentheses?: boolean;
   placement?: Placement;
   visible?: boolean;
-} | {
-  kind: 'words';
-  text: string;
-} | {
-  kind: 'rehearsal';
+} | TextMark & {
   text?: string;
-  relativeX?: number | null;
-  relativeY?: number | null;
 } | {
   kind: 'dynamics';
-  marks: DynamicMark[];
+  marks?: DynamicMark[];
 } | {
   kind: 'tempo';
   beat?: WrittenDuration;
@@ -273,18 +276,6 @@ export type AnnotationChange = SymbolChange | {
   kindText?: string | null;
   symbol?: string;
 } & HarmonyInversion | {
-  kind: 'slur';
-  startNoteId?: string;
-  endNoteId?: string;
-  placement?: Placement | null;
-} | {
-  kind: 'wedge';
-  start?: DirectionPosition;
-  end?: DirectionPosition;
-  shape?: 'crescendo' | 'diminuendo';
-  placement?: Placement;
-  niente?: boolean;
-} | {
   kind: 'lyric';
   verse?: string;
   runs?: {
@@ -296,6 +287,19 @@ export type AnnotationChange = SymbolChange | {
     value: Syllabic | null;
   }[];
   extend?: null | 'untyped' | 'start' | 'continue' | 'stop';
+};
+export type AnnotationChange = SymbolChange | AnnotationOffsetPatch & PointChange | {
+  kind: 'slur';
+  startNoteId?: string;
+  endNoteId?: string;
+  placement?: Placement | null;
+} | {
+  kind: 'wedge';
+  start?: DirectionPosition;
+  end?: DirectionPosition;
+  shape?: 'crescendo' | 'diminuendo';
+  placement?: Placement;
+  niente?: boolean;
 };
 export type AnnotationEdit = {
   type: 'insert-annotation';
