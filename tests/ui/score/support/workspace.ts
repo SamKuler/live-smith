@@ -2,7 +2,9 @@ import { readFileSync } from 'node:fs';
 import type test from 'node:test';
 import { JSDOM } from 'jsdom';
 import { build } from 'esbuild';
+import Fraction from 'fraction.js';
 import { importScoreDocument, inspectScoreDocument } from '../../../../src/score/document.js';
+import { contextAt, indexScoreView } from '../../../../src/score/index.js';
 import { createScoreEditor } from '../../../../src/score/editor.js';
 import type { ScoreDocument, ScoreOwnerEdit, ScorePosition } from '../../../../src/score/types.js';
 import { scoreWorkspaceState, type ScoreWorkspaceState } from '../../../../src/score/workspace-state.js';
@@ -64,14 +66,19 @@ export async function scoreWorkspaceHarness(t: test.TestContext, initial: ScoreD
       renderedXml = document.xml;
       if (xml !== document.xml) {
         xml = document.xml; element.replaceChildren();
-        const score = inspectScoreDocument(document);
+        const { view: score, measures } = indexScoreView(document);
         for (const note of score.notes) {
           const button = dom.window.document.createElement('button'); button.textContent = note.id; button.dataset.noteId = note.id;
           button.addEventListener('click', event => onSelect({ noteId: note.id, additive: event.metaKey || event.ctrlKey, range: event.shiftKey })); element.append(button);
         }
         for (const declaration of score.declarations) {
-          const button = dom.window.document.createElement('button'); button.textContent = declaration.id; button.dataset.declarationId = declaration.id;
-          button.addEventListener('click', () => onSelect({ declarationIds: [declaration.id] })); element.append(button);
+          const shared = declaration.kind === 'time-signature' && declaration.staff === null;
+          const count = shared ? contextAt(measures.find(m => m.partId === declaration.partId && m.measureIndex === declaration.measureIndex)!, new Fraction(declaration.offset), 1).staffCount : 1;
+          for (let staff = 1; staff <= count; staff++) {
+            const button = dom.window.document.createElement('button'); button.textContent = declaration.id; button.dataset.declarationId = declaration.id;
+            if (shared) button.dataset.declarationStaff = String(staff);
+            button.addEventListener('click', () => onSelect({ declarationIds: [declaration.id], ...(shared ? { staff } : {}) })); element.append(button);
+          }
         }
         for (const annotation of score.annotations) {
           const button = dom.window.document.createElement('button'); button.textContent = annotation.id; button.dataset.annotationId = annotation.id;

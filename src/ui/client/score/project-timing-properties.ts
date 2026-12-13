@@ -50,7 +50,7 @@ export function createProjectTimingProperties(options: {
   let read: () => ScoreOwnerEdit[];
   if (kind === 'project-meter') {
     const value = target?.kind === kind ? target.value : undefined, preset = options.preset?.kind === kind ? options.preset : undefined;
-    const meter = createMeterFields({ parent: group, fields, value: value ?? { groups: preset?.groups ?? [{ beats: 4, beatType: 4 }], ...(preset?.symbol ? { symbol: preset.symbol } : {}) }, onChange: () => { generation++; } });
+    const meter = createMeterFields({ parent: group, fields, value, preset, onChange: () => { generation++; } });
     const pickup = () => { try { meter.showPickup(true, new Fraction(at.value).equals(0) ? 'Pickup length (quarter notes)' : 'First bar length (quarter notes)'); } catch { meter.showPickup(false); } };
     at.addEventListener('input', pickup); pickup();
     read = () => {

@@ -99,7 +99,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     const declarations = new Map(source.index.declarations.map(value => [value.id, value]));
     for (const glyph of declarationBindings.glyphs) {
       const labels = glyph.ids.map(id => declarationLabel(declarations.get(id)!, source!.canonical));
-      glyph.element.setAttribute('aria-label', labels.join(' / '));
+      glyph.element.setAttribute('aria-label', labels.join(' / ') + (glyph.staff ? ` · ${t('Staff')} ${glyph.staff}` : ''));
     }
     for (const target of focusTargets) {
       if (target.tuplet) target.element.setAttribute('aria-label', t('Tuplet') + ' ' + target.tuplet.label);
@@ -351,7 +351,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     else if (target.clef) {
       if (hasCurrentGeometry()) options.clef?.(target.clef);
     } else if (target.tuplet) onSelect?.({tupletId:target.tuplet.id});
-    else if (target.declaration) onSelect?.({ declarationIds: target.declaration.ids });
+    else if (target.declaration) onSelect?.({ declarationIds: target.declaration.ids, ...(target.declaration.staff ? { staff: target.declaration.staff } : {}) });
     else if (target.annotation) onSelect?.({ annotationIds: target.annotation.ids });
     else if (target.note) {
       if (event instanceof MouseEvent && document.activeElement !== target.element) target.element.focus({ preventScroll: true });

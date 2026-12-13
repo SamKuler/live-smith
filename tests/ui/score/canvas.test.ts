@@ -1507,6 +1507,99 @@ test('a mid-bar meter declaration behind a backup produces a visible OSMD time s
   assert.equal(doc.xml, importScoreDocument(readFileSync('tests/score/support/async-measures/midbar-meter.musicxml', 'utf8')).xml);
 });
 
+test('grand-staff meter changes and their courtesy signs select the written staff without changing the part clock', async t => {
+  const h = harness(t);
+  Object.defineProperty(h.canvas.element.querySelector('.score-canvas')!, 'offsetWidth', { value: 960 });
+  const opening = attributes.replace('<time>', '<time id="shared">')
+    .replace('</time>', '</time><time id="lower" number="2"><beats>3</beats><beat-type>4</beat-type></time>');
+  const bar = (n: number) => note('upper' + n, 'C', { duration: 16, type: 'whole' }) + '<backup><duration>16</duration></backup>'
+    + note('bass' + n, 'D', { duration: 16, type: 'whole', voice: '2', staff: 2 });
+  const doc = score(bar(1)
+    + '</measure><measure number="2"><print new-system="yes"/><attributes><time id="change" number="2"><beats>6</beats><beat-type>8</beat-type></time></attributes>' + bar(2)
+    + '</measure><measure number="3"><print new-page="yes"/><attributes><time id="reset"><beats>4</beats><beat-type>4</beat-type></time></attributes>' + bar(3), '', opening);
+  await h.canvas.update(doc, [], { pageView: true });
+  const engine = h.globals.scoreEngines.at(-1)!;
+  assert.deepEqual(Array.from(engine.Sheet.SourceMeasures, m => m.ActiveTimeSignature.toString()), ['4/4', '4/4', '4/4']);
+  assert.equal(engine.GraphicSheet.MusicPages.length, 2);
+  const lines = engine.GraphicSheet.MusicPages.flatMap(page => page.MusicSystems.flatMap(system => system.StaffLines));
+  const printed = Array.from(lines, line => Array.from(line.Measures, measure => {
+    const signature = measure.getSVGGElement().querySelector('.vf-timesignature');
+    if (!signature) return null;
+    const prior = h.selections.length;
+    signature.querySelector('path')!.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true }));
+    assert.equal(h.selections.length, prior + 1);
+    return h.selections.at(-1);
+  }));
+  const lowerChange = { declarationIds: ['change'] }, reset = { declarationIds: ['reset'] };
+  assert.deepEqual(printed, [
+    [{ declarationIds: ['shared'], staff: 1 }, null], [{ declarationIds: ['lower'] }, lowerChange],
+    [null, { ...reset, staff: 1 }], [lowerChange, { ...reset, staff: 2 }],
+    [{ ...reset, staff: 1 }], [{ ...reset, staff: 2 }],
+  ]);
+});
+
+function meterNumerals(measure: VexFlowMeasure) {
+  const signature = measure.getVFStave().getModifiers(undefined, 'timesignatures')[0] as import('vexflow').Flow.TimeSignature;
+  const { topGlyphs, botGlyphs } = signature.getTimeSig().glyph as unknown as { topGlyphs: { code: string }[]; botGlyphs: { code: string }[] };
+  return [topGlyphs, botGlyphs].map(digits => digits.map(glyph => glyph.code).join(''));
+}
+
+test('equal upper and lower fractions retain separate owners while the original playback meter stays hidden', async t => {
+  const h = harness(t);
+  const opening = attributes.replace('<time>', '<time id="shared">')
+    .replace('</time>', '</time><time id="native" number="1"><beats>3</beats><beat-type>4</beat-type></time>');
+  const editor = await createScoreEditor(score(note('a', 'C', { duration: 16, type: 'whole' }), '', opening));
+  const { document } = await editor.apply([{ type: 'set-time-signature', scope: 'staff', staff: 1, partId: 'P1',
+    measureIndex: 0, offset: '0', declarationId: 'native', groups: [{ beats: 4, beatType: 4 }] }], 0);
+  await h.canvas.update(document, []);
+  const engine = h.globals.scoreEngines.at(-1)!;
+  assert.equal(engine.Sheet.SourceMeasures[0]!.ActiveTimeSignature.toString(), '3/4');
+  for (const measure of engine.GraphicSheet.MeasureList[0]!) {
+    assert.deepEqual(meterNumerals(measure as VexFlowMeasure), ['v4', 'v4']);
+    measure.getSVGGElement().querySelector('.vf-timesignature path')!.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true }));
+  }
+  assert.deepEqual(h.selections, [{ declarationIds: ['native'] }, { declarationIds: ['shared'], staff: 2 }]);
+});
+
+test('a mid-bar staff meter and the next downbeat keep distinct printed fractions when the bar is split for layout', async t => {
+  const h = harness(t);
+  const doc = score(note('a', 'C', { duration: 16, type: 'whole' }) + '</measure><measure number="2">' + note('b', 'D', { duration: 16, type: 'whole' }));
+  const editor = await createScoreEditor(doc);
+  const meter = { type: 'set-time-signature', scope: 'staff', partId: 'P1' } as const;
+  const { document } = await editor.apply([
+    { ...meter, staff: 2, measureIndex: 0, offset: '2', groups: [{ beats: 5, beatType: 8 }] },
+    { ...meter, staff: 1, measureIndex: 1, offset: '0', groups: [{ beats: 7, beatType: 8 }] },
+  ], 0);
+  await h.canvas.update(document, []);
+  const engine = h.globals.scoreEngines.at(-1)!;
+  const meters = inspectScoreDocument(document).declarations.filter(d => d.kind === 'time-signature');
+  const printed = Array.from(engine.GraphicSheet.MeasureList, row => Array.from(row, measure => {
+    const glyph = measure.getSVGGElement().querySelector('.vf-timesignature');
+    if (!glyph) return null;
+    const hit = h.canvas.declarationBindings().glyphs.find(value => value.element.contains(glyph));
+    const owner = meters.find(value => value.id === hit?.ids[0])!;
+    return [owner.staff, owner.measureIndex, owner.offset, ...meterNumerals(measure as VexFlowMeasure)];
+  }));
+  assert.deepEqual(printed, [
+    [[null, 0, '0', 'v4', 'v4'], [null, 0, '0', 'v4', 'v4']],
+    [null, [2, 0, '2', 'v5', 'v8']],
+    [[1, 1, '0', 'v7', 'v8'], null],
+  ]);
+  assert.deepEqual(Array.from(engine.Sheet.SourceMeasures, m => m.ActiveTimeSignature.toString()), ['4/4', '4/4', '4/4']);
+});
+
+test('a staff meter on a grace-only measure selects its own declaration ahead of the next downbeat', async t => {
+  const h = harness(t);
+  const opening = attributes.replace(/<time>.*?<\/time>/, '<time><senza-misura/></time><time id="lower" number="2"><beats>3</beats><beat-type>4</beat-type></time>');
+  const doc = score(note('g', 'D', { grace: true }) + '</measure><measure number="2"><attributes><time id="shared"><beats>4</beats><beat-type>4</beat-type></time></attributes>'
+    + note('next', 'C', { duration: 16, type: 'whole' }), '', opening);
+  await h.canvas.update(doc, []);
+  const rows = h.globals.scoreEngines.at(-1)!.GraphicSheet.MeasureList;
+  for (const row of rows) row[1]!.getSVGGElement().querySelector('.vf-timesignature path')!
+    .dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true }));
+  assert.deepEqual(h.selections, [{ declarationIds: ['lower'] }, { declarationIds: ['shared'], staff: 2 }]);
+});
+
 test('multiple missing zero columns retain the next part meter and every original grace owner', async t => {
   const h = harness(t), xml = `<score-partwise version="4.0"><part-list><score-part id="P"><part-name>P</part-name></score-part><score-part id="Q"><part-name>Q</part-name></score-part></part-list>
   <part id="P"><measure number="1"><attributes><divisions>1</divisions><time><senza-misura/></time><clef><sign>G</sign><line>2</line></clef></attributes><note id="g1"><grace/><pitch><step>D</step><octave>4</octave></pitch><voice>1</voice><type>eighth</type></note></measure><measure number="2" non-controlling="yes"><note id="g2"><grace/><pitch><step>E</step><octave>4</octave></pitch><voice>1</voice><type>eighth</type></note></measure><measure number="3" non-controlling="yes"><note id="p"><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type></note></measure></part>

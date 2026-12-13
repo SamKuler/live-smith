@@ -17,6 +17,8 @@ import { indexMusicXml } from '../../../score/index.js';
 import { measureTimeline, measureKey } from '../../../score/measure-timeline.js';
 import { alignScoreBoundaries } from '../../../score/measure-structure.js';
 import { insertedMeasureDeclarations, declarationCopy } from '../../../score/measure-declarations.js';
+import { isClockMeter, measureTimes } from '../../../score/meter-scope.js';
+import { readMeterGroups } from '../../../score/declaration-index.js';
 import { appendOrderedNoteChild, cloneStructure } from '../../../score/score-xml-structure.js';
 import type { ScoreIndex, ScoreLayout, ScoreNote } from '../../../score/types.js';
 import { appendElement, child, childElements, childText, directText, parseMusicXml, serializeMusicXml } from '../../../score/xml.js';
@@ -50,7 +52,6 @@ export interface ScoreEngravingSource {
   widthFactors: Map<number, number>;
   timeSignatures: Map<string, EngravingTimeSignature | null>;
   clefVisibility: Map<string, boolean>;
-  internalTimeColumns: Set<number>;
   sliced: boolean;
   separateNumbers: boolean;
   timeline: ReturnType<typeof measureTimeline>;
@@ -76,18 +77,15 @@ export function prepareScoreEngraving(xml: string, expandRests=false, preserveGa
   const lyricSpans = lyricExtensions(canonical).spans;
   const brackets=markedTuplets(canonical.notes.values()),entryGrid=tupletEntryGrid(canonical.notes.values(),brackets.values());
   const measures = new Set(working.measures.map(measure => measure.element)), originalByElement = new Map(working.measures.map(measure => [measure.element, measure]));
-  const timeCuts = new Map<number, Map<string, Fraction>>(), internalTimes: { at: Fraction; groupIndex: number }[] = [];
+  const timeCuts = new Map<number, Map<string, Fraction>>();
   for (const measure of canonical.measures) {
-    const addCut = (offset: Fraction, meter: boolean) => {
+    const addCut = (offset: Fraction) => {
       const at = timeline.start(measure).add(offset), groupIndex = timeline.groupIndex(measure), group = timeline.groups[groupIndex]!;
       if (at.compare(group.start) <= 0 || at.compare(group.end) >= 0) return;
       const cuts = timeCuts.get(groupIndex) ?? new Map<string, Fraction>(); cuts.set(at.toFraction(), at); timeCuts.set(groupIndex, cuts);
-      if (meter && offset.compare(0) > 0 && offset.compare(measure.span) < 0) internalTimes.push({ at, groupIndex });
     };
-    for (const entry of measure.entries) {
-      if (entry.node.nodeType === 1 && (entry.node as XmlElement).localName === 'attributes' && childElements(entry.node, 'time').length) addCut(entry.before, true);
-    }
-    for (const offset of staffSizeChanges(measure)) addCut(offset, false);
+    for (const { offset } of measureTimes(measure)) addCut(offset);
+    for (const offset of staffSizeChanges(measure)) addCut(offset);
   }
   const orderedTimeCuts = new Map([...timeCuts].map(([group, values]) => [group, [...values.values()].sort((a, b) => a.compare(b))]));
   function lowerBound(values: readonly Fraction[], at: Fraction) { let left = 0, right = values.length; while (left < right) { const mid = (left + right) >>> 1; if (values[mid]!.compare(at) < 0) left = mid + 1; else right = mid; } return left; }
@@ -129,7 +127,6 @@ export function prepareScoreEngraving(xml: string, expandRests=false, preserveGa
     const at = side === 'left' ? timeline.start(measure) : timeline.rightBoundary(measure), key = boundaryKey(timeline.groupIndex(measure), at);
     return (side === 'left' ? starts : ends).get(key) ?? -1;
   };
-  const internalTimeColumns = new Set(internalTimes.map(({ at, groupIndex }) => starts.get(boundaryKey(groupIndex, at)) ?? -1));
   const barlines = new Map<string, { style: string; repeat: boolean }>(), leftRepeats = new Set<string>(), repeatColumns = new Set<number>(), measureNumbers = new Map<string, string>(), measureColumns = new Map<string, { left: number; right: number }>();
   const sliced = index.parts.some(part => part.measures.length !== intervals.length);
   for (const measure of canonical.measures) {
@@ -267,18 +264,20 @@ export function prepareScoreEngraving(xml: string, expandRests=false, preserveGa
     rehearsalMarks.set(measureIndex, marks);
   }
   const timeSignatures = new Map<string, EngravingTimeSignature | null>();
-  for (const measure of rendered.measures) for (const entry of measure.entries) {
-    if (!entry.before.equals(0) || entry.node.nodeType !== 1 || (entry.node as XmlElement).localName !== 'attributes') continue;
-    const attributes = entry.node as XmlElement;
-    for (const time of childElements(attributes, 'time')) {
+  for (const measure of rendered.measures) {
+    for (const { element: time, offset, primary } of measureTimes(measure)) {
+      // OSMD assigns one active rhythm to the entire instrument during load.
+      // Keep its clock in MusicXML and restore the written signatures at layout.
+      if (!primary) time.parentNode!.removeChild(time);
+      if (!offset.equals(0) || isClockMeter(time)) continue;
+      const parts = readMeterGroups(time);
       let signature: EngravingTimeSignature | null = null;
-      if (!child(time, 'senza-misura')) {
-        const elements = childElements(time), parts = elements.flatMap((value, i) => value.localName === 'beats' ? [{ beats: (value.textContent ?? '').split('+').map(Number), denominator: Number(elements[i + 1]?.textContent) }] : []);
-        const denominator = parts.reduce((value, part) => value.lcm(part.denominator), new Fraction(1));
-        const groups = parts.flatMap(part => part.beats.map(beats => Number(denominator.div(part.denominator).mul(beats).valueOf())));
+      if (parts) {
+        const denominator = parts.reduce((value, part) => value.lcm(part.beatType), new Fraction(1));
+        const groups = parts.map(part => denominator.div(part.beatType).mul(part.beats).valueOf());
         signature = { numerator: groups.reduce((sum, value) => sum + value, 0), denominator: denominator.valueOf(), ...(groups.length > 1 ? { groups } : {}), symbol: time.getAttribute('symbol') === 'common' ? 'common' : time.getAttribute('symbol') === 'cut' ? 'cut' : 'normal', visible: time.getAttribute('print-object') !== 'no' };
       }
-      const number = Number(time.getAttribute('number') ?? 0), staffCount = measure.contexts.filter(value => value.at.equals(0)).at(-1)?.staffCount ?? 1;
+      const number = Number(time.getAttribute('number') ?? 0), staffCount = measure.contexts.findLast(value => value.at.equals(0))!.staffCount;
       for (let staff = 1; staff <= staffCount; staff++) if (!number || number === staff) timeSignatures.set(JSON.stringify([measure.partId, staff, measure.measureIndex]), signature);
     }
   }
@@ -377,7 +376,7 @@ export function prepareScoreEngraving(xml: string, expandRests=false, preserveGa
   addScoreSpacingAnchors(document, spacingIndex, anchors);
   if(preserveGaps) separatePassageBeamGaps(anchors.length ? indexMusicXml(document) : spacingIndex, voices);
   const documentInfo = readScoreDocumentInfo(nativeDocument.documentElement!);
-  return { canonical, documentInfo, widthFactors: measureWidthFactors(measureColumns, measureSpacing), staffScales: staffScales(spacingIndex.measures), lyricStops, restRanges, index, beamMarks, sharedBeams, ordinaryCueSizeVoices, entryGrid, tuplets:[...brackets.values()].map(group=>group.view), xml: serializeMusicXml(document), voices, renderIndex, rehearsalMarks, fragments, intervals, barlines, leftRepeats, repeatColumns, measureNumbers, measureColumns, timeSignatures, clefVisibility, internalTimeColumns, sliced, separateNumbers, timeline };
+  return { canonical, documentInfo, widthFactors: measureWidthFactors(measureColumns, measureSpacing), staffScales: staffScales(spacingIndex.measures), lyricStops, restRanges, index, beamMarks, sharedBeams, ordinaryCueSizeVoices, entryGrid, tuplets:[...brackets.values()].map(group=>group.view), xml: serializeMusicXml(document), voices, renderIndex, rehearsalMarks, fragments, intervals, barlines, leftRepeats, repeatColumns, measureNumbers, measureColumns, timeSignatures, clefVisibility, sliced, separateNumbers, timeline };
 }
 
 export function writtenCueClass(source: ScoreEngravingSource, note: Note): boolean {

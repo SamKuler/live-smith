@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createScoreDocument, importScoreDocument, inspectScoreDocument, scoreDocumentView } from '../../../src/score/document.js';
 import { createScoreEditor, createScoreOwnerEditor } from '../../../src/score/editor.js';
-import { appendScoreSource } from '../../../src/score/project.js';
-import { indexMusicXml } from '../../../src/score/index.js';
+import { appendScoreSource, projectFromLeaf } from '../../../src/score/project.js';
+import { indexMusicXml, indexScoreView } from '../../../src/score/index.js';
 import { measureDeclarations } from '../../../src/score/measure-declarations.js';
 import { child, childElements, parseMusicXml } from '../../../src/score/xml.js';
 import type { ScoreEdit } from '../../../src/score/types.js';
@@ -1223,47 +1223,140 @@ function twoStaffMeterScore(staffSpecific: boolean) {
   </score-partwise>`);
 }
 
-test('staff-specific time signatures can be located and inspected without submitting edits', async t => {
-  const h = await harness(t, twoStaffMeterScore(true));
-  const before = h.editor.snapshot();
-  await chooseAnnotation(h, 'target-meter');
-  assert.equal(h.decoration().declarationId, 'target-meter');
-  assert.equal(h.decoration().revealAnnotation, 'target-meter');
-  const form = h.view.element.querySelector<HTMLElement>('.score-annotation-properties')!;
-  const beats = form.querySelector<HTMLInputElement>('[name=declaration-beats]')!;
-  const move = form.querySelector<HTMLButtonElement>('button[data-label="Move…"]')!;
-  const apply = h.control('Apply annotation');
-  const editMenu = h.view.element.querySelector<HTMLElement>('[aria-label=Edit][role=menu]')!;
-  const remove = editMenu.querySelector<HTMLButtonElement>('[data-score-command=delete]')!;
-  assert.equal(beats.value, '3');
+function chooseStaffMeter(h: Awaited<ReturnType<typeof harness>>) {
+  const scope = change(h, 'declaration-apply-scope', 'staff');
+  scope.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
+  assert.equal(scope.value, 'staff');
+  return h.view.element.querySelector<HTMLInputElement>('[name=declaration-staff]')!;
+}
 
-  beats.value = '2';
-  beats.dispatchEvent(new h.dom.window.Event('input', { bubbles: true }));
+test('a shared piano meter can be overridden on the clicked lower staff and restored through history', async t => {
+  const h = await harness(t, twoStaffMeterScore(false));
+  await h.view.whenIdle();
+  const before = h.editor.snapshot(), original = inspectScoreDocument(before);
+  h.view.element.querySelector<HTMLButtonElement>('[data-declaration-id=initial-meter][data-declaration-staff="2"]')!.click();
+  const pickup = change(h, 'declaration-pickup', '1');
+  const staff = chooseStaffMeter(h);
+  assert.equal(staff.value, '2');
+  assert.equal(staff.closest('[hidden]'), null);
+  assert.ok(pickup.closest('[hidden]'));
+  await h.key('Delete');
+  assert.equal(h.calls.length, 0);
+  change(h, 'declaration-beats', '5');
+  change(h, 'declaration-beat-type', '8');
+  h.control('Apply annotation').click(); await h.view.whenIdle();
+  assert.deepEqual(JSON.parse(JSON.stringify(h.calls)), [{ revision: 0, edits: [{
+    type: 'set-time-signature', scope: 'staff', staff: 2, partId: 'P1', measureIndex: 0, offset: '0',
+    groups: [{ beats: 5, beatType: 8 }], symbol: 'normal',
+  }] }]);
+  const after = h.editor.snapshot(), current = inspectScoreDocument(after);
+  const added = current.declarations.find(value => value.id === h.decoration().declarationId)!;
+  assert.equal(added.staff, 2);
+  assert.deepEqual(added.value, { groups: [{ beats: 5, beatType: 8 }], symbol: 'normal' });
+  assert.deepEqual(current.declarations.filter(value => value.id !== added.id), original.declarations);
+  assert.deepEqual(current.notes, original.notes);
+  assert.deepEqual(current.parts[0]!.measures, original.parts[0]!.measures);
+  h.control('Undo').click(); await h.view.whenIdle();
+  assert.equal(h.editor.snapshot().xml, before.xml);
+  assert.equal(chooseStaffMeter(h).value, '2');
+  h.control('Redo').click(); await h.view.whenIdle();
+  assert.equal(h.editor.snapshot().xml, after.xml);
+  assert.equal(h.decoration().declarationId, added.id);
+});
+
+test('the clicked meter staff and voice guide the status bar and subsequent note entry', async t => {
+  const piano = createScoreDocument({ title: 'Piano', parts: [{ id: 'P1', name: 'Piano', presetId: 'piano' }], measures: 2, meter: { beats: 4, beatType: 4 } });
+  const h = await harness(t, piano);
+  await h.view.whenIdle();
+  h.view.element.querySelector<HTMLButtonElement>('[data-declaration-staff="2"]')!.click();
+  const status = h.view.element.querySelector<HTMLOutputElement>('.score-current-position')!;
+  assert.match(status.value, /Staff 2 · Voice 2/);
+  chooseStaffMeter(h);
+  change(h, 'declaration-staff', '1');
+  assert.match(status.value, /Staff 1 · Voice 1/);
+  change(h, 'declaration-staff', '2');
+  assert.match(status.value, /Staff 2 · Voice 2/);
+  h.control('Note input').click(); await h.view.whenIdle();
+  assert.deepEqual(h.reveals.at(-1), { partId: 'P1', measureIndex: 0, offset: '0', staff: 2, voice: '2' });
+});
+
+test('an imported staff meter can be found, edited, moved to another staff and deleted by identity', async t => {
+  const h = await harness(t, twoStaffMeterScore(true));
+  const current = () => inspectScoreDocument(h.editor.snapshot());
+  const target = () => current().declarations.find(value => value.id === 'target-meter');
+  const original = current();
+  await chooseAnnotation(h, 'target-meter');
+  assert.equal(h.decoration().revealAnnotation, 'target-meter');
+  const beats = change(h, 'declaration-beats', '5');
+  change(h, 'declaration-beat-type', '8');
   beats.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
   await h.view.whenIdle();
-  apply.click();
-  await h.view.whenIdle();
-  move.click();
-  await h.view.whenIdle();
-  if (h.view.element.querySelector('[name=declaration-beat]')) {
-    change(h, 'declaration-beat', '2');
-    h.control('Apply annotation').click();
-    await h.view.whenIdle();
-  }
-  (editMenu.previousElementSibling as HTMLButtonElement).click();
-  remove.click();
-  h.view.element.querySelector<HTMLElement>('[data-canvas]')!.focus();
-  await h.view.whenIdle();
-  await h.key('Delete');
-  await h.key('Backspace');
+  assert.deepEqual(target()?.value, { groups: [{ beats: 5, beatType: 8 }], symbol: 'normal' });
+  assert.equal(target()?.staff, 2);
+  assert.equal(h.decoration().declarationId, 'target-meter');
 
-  assert.deepEqual(h.calls.map(call => call.edits.map(edit => edit.type)), []);
+  h.view.element.querySelector<HTMLButtonElement>('.score-annotation-properties button[data-label="Move…"]')!.click();
+  change(h, 'declaration-beat', '2');
+  change(h, 'declaration-staff', '3');
+  h.control('Apply annotation').click(); await h.view.whenIdle();
+  assert.equal(h.calls.length, 1);
+  change(h, 'declaration-staff', '1');
+  h.control('Apply annotation').click(); await h.view.whenIdle();
+  assert.equal(target()?.staff, 1);
+  assert.equal(target()?.offset, '1');
+  assert.equal(target()?.measureIndex, 1);
+  assert.deepEqual(current().notes, original.notes);
+  assert.deepEqual(current().parts[0]!.measures.map(m => [m.at, m.duration]), original.parts[0]!.measures.map(m => [m.at, m.duration]));
+
+  await h.key('Delete');
+  assert.equal(target(), undefined);
+  assert.deepEqual(current().declarations, original.declarations.filter(value => value.id !== 'target-meter'));
+  assert.deepEqual(JSON.parse(JSON.stringify(h.calls)), [
+    { revision: 0, edits: [{ type: 'set-time-signature', declarationId: 'target-meter', partId: 'P1',
+      measureIndex: 1, offset: '0', groups: [{ beats: 5, beatType: 8 }], scope: 'staff', staff: 2, symbol: 'normal' }] },
+    { revision: 1, edits: [{ type: 'move-declaration', declarationId: 'target-meter',
+      position: { partId: 'P1', measureIndex: 1, offset: '1', staff: 1 } }] },
+    { revision: 2, edits: [{ type: 'delete-declaration', declarationId: 'target-meter' }] },
+  ]);
+});
+
+test('a staff-specific free meter keeps its native notation when selected from the picker or palette', async t => {
+  const score = importScoreDocument(twoStaffMeterScore(true).xml.replace('<beats>3</beats><beat-type>4</beat-type>', '<senza-misura/>'));
+  const h = await harness(t, score);
+  await chooseAnnotation(h, 'target-meter');
+  await h.key('Delete');
+  await placeMeterPreset(h);
+  assert.equal(h.decoration().declarationId, 'target-meter');
+  assert.equal(h.view.element.querySelector('[data-score-action=apply-annotation]'), null);
+  await h.key('Backspace');
+  assert.deepEqual(h.calls, []);
+  assert.deepEqual(h.editor.snapshot(), score);
+});
+
+test('a staff meter inherited at a project crop remains selectable and read-only', async t => {
+  const score = twoStaffMeterScore(true);
+  const owner = await createScoreOwnerEditor(projectFromLeaf(score, {
+    playback: { current: { sourceStart: '5', sourceEnd: '7' } },
+  }));
+  const state = scoreWorkspaceState(owner);
+  const declarations = indexScoreView(state.document, true).view.declarations;
+  const target = declarations.find(value => value.kind === 'time-signature' && value.staff === 2)!;
+  assert.ok(target.generated && target.value);
+  let writes = 0;
+  const h = await harness(t, score, undefined, { workspace: state, actions: {
+    async edit() { writes++; return state; }, async history() { return state; },
+  } });
+  await h.view.whenIdle();
+  h.control('Select annotation…').click();
+  const picker = h.view.element.querySelector<HTMLSelectElement>('[name=annotation-selection]')!;
+  picker.value = String(declarations.indexOf(target));
+  picker.dispatchEvent(new h.dom.window.Event('change', { bubbles: true })); await h.view.whenIdle();
+  assert.equal(h.decoration().declarationId, target.id);
+  const beats = change(h, 'declaration-beats', '7');
   assert.equal(beats.disabled, true);
-  assert.equal(apply.disabled, true);
-  assert.equal(move.hidden, true);
-  assert.equal(form.isConnected, true);
-  assert.equal(remove.disabled, true);
-  assert.deepEqual(h.editor.snapshot(), before);
+  beats.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  h.control('Apply annotation').click(); await h.key('Delete');
+  assert.equal(writes, 0);
 });
 
 test('part-wide time signatures can be edited, moved and deleted from a two-staff score', async t => {
@@ -1299,31 +1392,113 @@ test('part-wide time signatures can be edited, moved and deleted from a two-staf
   ]);
 });
 
-async function placeCutTimeOnExistingMeter(h: Awaited<ReturnType<typeof harness>>) {
+async function placeMeterPreset(h: Awaited<ReturnType<typeof harness>>, preset = 'cut', target = '[data-declaration-id=target-meter]') {
   await h.view.whenIdle();
   h.control('Sidebar').click();
   h.view.element.querySelector<HTMLButtonElement>('[data-symbol-category=meters]')!.click();
-  h.view.element.querySelector<HTMLButtonElement>('[data-symbol-id=meter-cut]')!.click();
-  h.view.element.querySelector<HTMLButtonElement>('[data-canvas] [data-declaration-id=target-meter]')!.click();
+  h.view.element.querySelector<HTMLButtonElement>(`[data-symbol-id=meter-${preset}]`)!.click();
+  h.view.element.querySelector<HTMLButtonElement>(`[data-canvas] ${target}`)!.click();
   await h.view.whenIdle();
 }
 
-test('a palette preset on a staff-specific meter displays the stored groups and appearance', async t => {
+test('a palette preset changes an existing staff meter without replacing the shared meter', async t => {
   const h = await harness(t, twoStaffMeterScore(true));
-  const before = h.editor.snapshot();
-  await placeCutTimeOnExistingMeter(h);
-  const field = (name: string) => h.view.element.querySelector<HTMLInputElement | HTMLSelectElement>(`[name="declaration-${name}"]`)!;
+  const before = inspectScoreDocument(h.editor.snapshot());
+  await placeMeterPreset(h);
   assert.equal(h.decoration().declarationId, 'target-meter');
-  assert.deepEqual([field('beats').value, field('beat-type').value, field('symbol').value], ['3', '4', 'normal']);
+  assert.deepEqual(h.calls, []);
   h.control('Apply annotation').click();
   await h.view.whenIdle();
-  assert.deepEqual(h.calls, []);
-  assert.deepEqual(h.editor.snapshot(), before);
+  const current = inspectScoreDocument(h.editor.snapshot());
+  assert.deepEqual(current.declarations.find(value => value.id === 'target-meter'), {
+    ...before.declarations.find(value => value.id === 'target-meter'),
+    value: { groups: [{ beats: 2, beatType: 2 }], symbol: 'cut' },
+  });
+  assert.deepEqual(current.declarations.find(value => value.id === 'initial-meter'), before.declarations.find(value => value.id === 'initial-meter'));
+});
+
+test('a staff meter checks the beat count and symbol before sending grouped notation', async t => {
+  const h = await harness(t, twoStaffMeterScore(true));
+  await placeMeterPreset(h);
+  h.control('Add group').click();
+  h.control('Apply annotation').click(); await h.view.whenIdle();
+  assert.equal(h.calls.length, 0);
+  change(h, 'declaration-symbol', 'normal');
+  change(h, 'declaration-beats', '256');
+  h.control('Apply annotation').click(); await h.view.whenIdle();
+  assert.equal(h.calls.length, 0);
+  change(h, 'declaration-beats', '2');
+  h.control('Apply annotation').click(); await h.view.whenIdle();
+  assert.deepEqual(inspectScoreDocument(h.editor.snapshot()).declarations.find(d => d.id === 'target-meter')?.value,
+    { groups: [{ beats: 2, beatType: 2 }, { beats: 3, beatType: 8 }], symbol: 'normal' });
+});
+
+test('placing a palette meter on a lower staff note starts a new staff declaration at that position', async t => {
+  const h = await harness(t, twoStaffMeterScore(false));
+  await placeMeterPreset(h, '7-8', '[data-note-id=lower]');
+  assert.equal(chooseStaffMeter(h).value, '2');
+  change(h, 'declaration-beat', '3/2');
+  h.control('Apply annotation').click();
+  await h.view.whenIdle();
+  const current = inspectScoreDocument(h.editor.snapshot());
+  const added = current.declarations.find(value => value.id === h.decoration().declarationId)!;
+  assert.equal(added.staff, 2);
+  assert.equal(added.measureIndex, 1);
+  assert.equal(added.offset, '1/2');
+  assert.deepEqual(added.value, { groups: [{ beats: 7, beatType: 8 }], symbol: 'normal' });
+});
+
+test('a meter at a bar boundary can use a staff introduced on the following downbeat', async t => {
+  const score = importScoreDocument(twoStaffMeterScore(false).xml
+    .replace('<staves>2</staves>', '')
+    .replace('<time id="target-meter">', '<staves>2</staves><time id="target-meter">'));
+  const h = await harness(t, score);
+  await placeMeterPreset(h, '6-8', '[data-note-id=upper]');
+  chooseStaffMeter(h);
+  change(h, 'declaration-staff', '2');
+  h.control('Apply annotation').click(); await h.view.whenIdle();
+  assert.equal(h.calls.length, 0);
+  change(h, 'declaration-beat', '5');
+  h.control('Apply annotation').click(); await h.view.whenIdle();
+  const added = inspectScoreDocument(h.editor.snapshot()).declarations.find(value => value.staff === 2)!;
+  assert.equal(added.measureIndex, 1);
+  assert.equal(added.offset, '0');
+  assert.deepEqual(added.value, { groups: [{ beats: 6, beatType: 8 }], symbol: 'normal' });
+});
+
+test('a meter preset edits the project event in the full score and uses the staff scope in its source', async t => {
+  const piano = createScoreDocument({ title: 'Piano', parts: [{ id: 'P1', name: 'Piano', presetId: 'piano' }], measures: 2, meter: { beats: 4, beatType: 4 } });
+  const owner = await createScoreOwnerEditor(piano);
+  await owner.apply([{ type: 'set-project-meter', at: '0', groups: [{ beats: 3, beatType: 4 }] }], 0);
+  const meterId = owner.timing!.meter![0]!.id, sourceId = owner.projectSources![0]!.id;
+  const h = await harness(t, piano, undefined, { workspace: scoreWorkspaceState(owner), actions: {
+    async sourceView(id, _revision, pitchView, layoutId) { return scoreWorkspaceState(owner, id, pitchView, layoutId); },
+    async edit(edits, revision) {
+      const sourceId = h.view.sourceId;
+      await owner.apply(JSON.parse(JSON.stringify(edits)), revision, sourceId ? { sourceId } : {});
+      return scoreWorkspaceState(owner, sourceId);
+    },
+    async history(direction, revision) { await owner[direction](revision); return scoreWorkspaceState(owner, h.view.sourceId); },
+  } });
+  await placeMeterPreset(h, 'cut', '[data-declaration-staff="2"]');
+  assert.equal(h.view.element.querySelector('[name=declaration-apply-scope]'), null);
+  h.control('Apply annotation').click(); await h.view.whenIdle();
+  const project = owner.timing!.meter!;
+  assert.equal(project[0]!.id, meterId);
+  assert.deepEqual(project[0]!.groups, [{ beats: 2, beatType: 2 }]);
+  assert.equal(project[0]!.symbol, 'cut');
+  await h.view.editSourceMeter(sourceId);
+  chooseStaffMeter(h);
+  change(h, 'declaration-staff', '2'); change(h, 'declaration-beats', '3');
+  h.control('Apply annotation').click(); await h.view.whenIdle();
+  const meters = inspectScoreDocument(owner.documentView(sourceId)).declarations.filter(value => value.kind === 'time-signature');
+  assert.deepEqual(meters.map(value => [value.staff, value.value?.groups]), [[null, [{ beats: 4, beatType: 4 }]], [2, [{ beats: 3, beatType: 4 }]]]);
+  assert.deepEqual(owner.timing!.meter, project);
 });
 
 test('a palette preset on an editable part-wide meter updates the selected declaration on Apply', async t => {
   const h = await harness(t, twoStaffMeterScore(false));
-  await placeCutTimeOnExistingMeter(h);
+  await placeMeterPreset(h);
   const field = (name: string) => h.view.element.querySelector<HTMLInputElement | HTMLSelectElement>(`[name="declaration-${name}"]`)!;
   assert.deepEqual([field('beats').value, field('beat-type').value, field('symbol').value], ['2', '2', 'cut']);
   assert.deepEqual(h.calls, []);

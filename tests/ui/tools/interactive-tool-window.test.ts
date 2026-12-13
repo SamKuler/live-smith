@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { importPortableScore, scoreOwnerStructure, scoreOwnerView } from '../../../src/score/project.js';
 import { importScoreFile } from '../../../src/score/files.js';
 import { exportScoreMidi } from '../../../src/score/midi-export.js';
-import { importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
+import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
 import { saveMidiArtifact } from "../../../src/storage/midi-artifacts.js";
 import { createHostAbortController } from "../../../src/runtime/host.js";
 import { waitForPromiseWithSignal } from '../../../src/runtime/cancellation.js';
@@ -2049,6 +2049,46 @@ test('the public SDK splits a written part by sounding pitch and reuses the retu
   await editor.save(undo.workspace.document.revision);
   const reopened = await editor.reload();
   assert.deepEqual(await read(reopened.workspace.document.revision), divided);
+});
+
+test('the public SDK returns a reusable staff meter ID in a one-staff layout of a piano score', async t => {
+  const { fixture, dom } = await setup(t, false, 'transform');
+  const { createScoreDraft } = await import('../../../src/storage/score-drafts.js');
+  const score = createScoreDocument({
+    title: 'Piano', parts: [{ id: 'P', name: 'Piano', presetId: 'piano' }], measures: 2, meter: { beats: 4, beatType: 4 },
+  });
+  const layout = { id: 'left', name: 'Left hand', partSelections: [{ partId: 'P', staves: [{ staff: 2 }] }] };
+  const draft = await createScoreDraft(fixture.directory, fixture.session.id, {
+    id: 'staff_meter', document: { ...score, layouts: [layout] }, projectKey: 'fixture',
+  });
+  const { ui, sdk } = await connectAuthoredSdk(t, dom, fixture);
+  await sdk.ready();
+  const editor = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source: { kind: 'score-draft', draftId: draft.id } });
+  t.after(() => editor.dispose());
+  const opened = await editor.ready(), scope = { layoutId: layout.id };
+  const view = await editor.getView(opened.workspace.document.revision, scope);
+  const position = { partId: 'P', measureIndex: 0, offset: '0', staff: 1 };
+  const groups = [{ beats: 5, beatType: 8 }];
+  const result = await editor.edit([{ type: 'set-time-signature', scope: 'staff', ...position, groups }],
+    view.revision, undefined, view.pitchView, layout.id);
+  const declarationId = result.edit?.declarationSelection;
+  assert.ok(declarationId);
+  const find = (document: { xml: string }) => inspectScoreDocument(document).declarations.find(d => d.id === declarationId);
+  const updated = await editor.getView(result.workspace.document.revision, scope);
+  assert.deepEqual(find(updated), { ...position, id: declarationId, kind: 'time-signature', value: { groups } });
+  assert.equal(find(result.workspace.document)?.staff, 2);
+  assert.deepEqual(inspectScoreDocument(result.workspace.document).parts, inspectScoreDocument(opened.workspace.document).parts);
+
+  const moved = await editor.edit([{ type: 'move-declaration', declarationId, position: { ...position, measureIndex: 1, offset: '1/2' } }],
+    updated.revision, undefined, updated.pitchView, layout.id);
+  assert.equal(moved.edit?.declarationSelection, declarationId);
+  await editor.save(moved.workspace.document.revision);
+  const reopened = await editor.reload();
+  assert.deepEqual(find(reopened.workspace.document), {
+    ...position, measureIndex: 1, offset: '1/2', staff: 2, id: declarationId, kind: 'time-signature', value: { groups },
+  });
+  const deleted = await editor.edit([{ type: 'delete-declaration', declarationId }], reopened.workspace.document.revision);
+  assert.deepEqual(inspectScoreDocument(deleted.workspace.document).declarations, inspectScoreDocument(opened.workspace.document).declarations);
 });
 
 test('the public SDK edits a compacted layout staff and exports its selected voice', async t => {

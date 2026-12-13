@@ -132,6 +132,28 @@ export interface DrawnDeclaration {
 }
 interface StaveModifier { getCategory(): string; draw(stave: ReturnType<VexFlowMeasure['getVFStave']>, ...args: unknown[]): unknown }
 
+/** Keep VexFlow's full tie curve, leaving a quarter-space clearance around a meter it crosses. */
+function clearMeterTies(measure: VexFlowMeasure, scales: ReadonlyMap<string, number>, unit: number) {
+  const group = measure.getSVGGElement();
+  const meter = group?.querySelector<SVGGraphicsElement>('.vf-timesignature')?.getBBox?.();
+  if (!meter) return;
+  const gap = unit / 4, halfWidth = meter.width * staffFrame(measure, scales).scale / 2 + gap;
+  const center = meter.x + meter.width / 2, left = center - halfWidth, right = center + halfWidth;
+  const top = meter.y - gap, bottom = meter.y + meter.height + gap;
+  const ties = [...group.querySelectorAll<SVGGElement>('.vf-stavetie')].filter(tie => {
+    const box = tie.getBBox();
+    return box.x < left && box.x + box.width > right && box.y < bottom && box.y + box.height > top;
+  });
+  if (!ties.length) return;
+  const clip = document.createElementNS('http://www.w3.org/2000/svg', 'clipPath');
+  const path = document.createElementNS(clip.namespaceURI, 'path'), box = group.getBBox();
+  clip.id = 'score-meter-' + window.crypto.randomUUID();
+  path.setAttribute('clip-rule', 'evenodd');
+  path.setAttribute('d', `M${box.x} ${box.y}h${box.width}v${box.height}h${-box.width}Z M${left} ${top}H${right}V${bottom}H${left}Z`);
+  clip.append(path); group.ownerSVGElement!.append(clip);
+  for (const tie of ties) tie.setAttribute('clip-path', `url(#${clip.id})`);
+}
+
 /** VexFlow combines notes, modifiers and label padding at each shared tick.
  * Its metrics exclude the elastic padding included in TickContext.getWidth(). */
 function minimumInkWidth(measures: VexFlowMeasure[], unit: number) {
@@ -280,41 +302,37 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
           } else if (owner) this.writtenBeamLevels.set(voice,{owner,levels:mark});
         }
       }
-      // A temporary interior cut is not a pickup: its following authored meter remains visible.
-      if (source) for (const column of source.internalTimeColumns) {
-        const previous = this.GraphicSheet.MeasureList[column - 1]?.[0]?.parentSourceMeasure;
-        if (!previous) continue;
-        const implicit = previous.ImplicitMeasure; previous.ImplicitMeasure = false;
-        restore.push(() => { previous.ImplicitMeasure = implicit; });
-      }
       if (source) for (const row of this.GraphicSheet.MeasureList) {
-        const present = row.filter(measure => measure?.parentSourceMeasure);
-        const declarations = present.map(measure => {
-          const staff = measure.ParentStaff, column = measure.parentSourceMeasure.measureListIndex;
-          const key = JSON.stringify([staff.ParentInstrument.IdString, staff.Id, column]);
-          return source.timeSignatures.has(key) ? JSON.stringify(source.timeSignatures.get(key)) : undefined;
+        const meters = row.filter(measure => measure?.parentSourceMeasure).map(measure => {
+          const owner = measure.ParentStaff, column = measure.parentSourceMeasure.measureListIndex;
+          const signature = source.timeSignatures.get(JSON.stringify([owner.ParentInstrument.IdString, owner.Id, column]));
+          return { owner, signature, parent: measure.parentSourceMeasure };
         });
-        if (new Set(declarations).size <= 1) continue;
-        const parent = present[0]?.parentSourceMeasure, previousPrinted = parent?.RhythmPrinted;
-        if (parent) restore.push(() => { parent.RhythmPrinted = previousPrinted!; });
-        for (const measure of present) {
-        const owner = measure.ParentStaff, column = measure.parentSourceMeasure.measureListIndex;
-        const key = JSON.stringify([owner.ParentInstrument.IdString, owner.Id, column]), entries = measure.parentSourceMeasure.FirstInstructionsStaffEntries;
-        const existing = entries[owner.idInMusicSheet], hasDeclaration = source.timeSignatures.has(key), signature = source.timeSignatures.get(key);
-        if (!hasDeclaration && !existing?.Instructions.some(value => value instanceof library.RhythmInstruction)) continue;
-        const previous = existing?.Instructions;
-        const entry = existing ?? new library.SourceStaffEntry(undefined as never, owner);
-        if (!existing) entries[owner.idInMusicSheet] = entry;
-        entry.Instructions = (previous ?? []).filter(value => !(value instanceof library.RhythmInstruction));
-        if (signature) {
-          const symbol = signature.symbol === 'common' ? library.RhythmSymbolEnum.COMMON : signature.symbol === 'cut' ? library.RhythmSymbolEnum.CUT : library.RhythmSymbolEnum.NONE;
-          const rhythm = new library.RhythmInstruction(new library.Fraction(signature.numerator, signature.denominator, 0, false), symbol, signature.groups);
-          rhythm.PrintObject = signature.visible; rhythm.Parent = entry; entry.Instructions.push(rhythm);
-        } else if (!hasDeclaration && column === 0) {
-          const inherited = previous?.find(value => value instanceof library.RhythmInstruction) as import('opensheetmusicdisplay').RhythmInstruction | undefined;
-          if (inherited) { const rhythm = inherited.clone(); rhythm.PrintObject = false; rhythm.Parent = entry; entry.Instructions.push(rhythm); }
+        if (meters.every(value => value.signature === undefined)) continue;
+        const { parent } = meters[0]!, previousPrinted = parent.RhythmPrinted;
+        restore.push(() => { parent.RhythmPrinted = previousPrinted; });
+        // OSMD can classify both halves of a split bar as pickups. Either can precede a written meter.
+        const preceding = this.Sheet.SourceMeasures[parent.measureListIndex - 1];
+        if (preceding?.ImplicitMeasure && meters.some(value => value.signature?.visible)) {
+          preceding.ImplicitMeasure = false;
+          restore.push(() => { preceding.ImplicitMeasure = true; });
         }
-        restore.push(() => { if (existing) existing.Instructions = previous!; else entries[owner.idInMusicSheet] = undefined as never; });
+        for (const { owner, signature } of meters) {
+          const entries = parent.FirstInstructionsStaffEntries, existing = entries[owner.idInMusicSheet];
+          const previous = existing?.Instructions;
+          const inherited = previous?.find(value => value instanceof library.RhythmInstruction);
+          if (!signature && !inherited) continue;
+          const entry = existing ?? new library.SourceStaffEntry(undefined as never, owner);
+          if (!existing) entries[owner.idInMusicSheet] = entry;
+          entry.Instructions = (previous ?? []).filter(value => !(value instanceof library.RhythmInstruction));
+          if (signature) {
+            const symbol = signature.symbol === 'common' ? library.RhythmSymbolEnum.COMMON : signature.symbol === 'cut' ? library.RhythmSymbolEnum.CUT : library.RhythmSymbolEnum.NONE;
+            const rhythm = new library.RhythmInstruction(new library.Fraction(signature.numerator, signature.denominator, 0, false), symbol, signature.groups);
+            rhythm.PrintObject = signature.visible; rhythm.Parent = entry; entry.Instructions.push(rhythm);
+          } else if (inherited && parent.measureListIndex === 0) {
+            const rhythm = inherited.clone(); rhythm.PrintObject = false; rhythm.Parent = entry; entry.Instructions.push(rhythm);
+          }
+          restore.push(() => { if (existing) existing.Instructions = previous!; else entries[owner.idInMusicSheet] = undefined as never; });
         }
       }
       if (source?.separateNumbers) {
@@ -446,8 +464,23 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
             restore.push(() => { native.drawTremoloBetweenTwoNotes = draw; });
           }
           if (getSource?.()?.beamMarks.size) applyWrittenBeamLevels(sheet,written,restore);
-          if (captureGlyphs) for (const page of sheet.MusicPages) for (const system of page.MusicSystems) for (const line of system.StaffLines) {
+          const systems = captureGlyphs ? sheet.MusicPages.flatMap(page => page.MusicSystems) : [];
+          const declarationKinds: Record<string, DrawnDeclaration['kind']> = { clefs: 'clef', keysignatures: 'key-signature', timesignatures: 'time-signature' };
+          for (const [index, system] of systems.entries()) for (const line of system.StaffLines) {
             const part = line.ParentStaff.ParentInstrument.IdString, staff = line.ParentStaff.Id;
+            for (const measure of line.Measures) {
+              // A courtesy measure previews the following system, including across page breaks.
+              const parent = measure.IsExtraGraphicalMeasure ? systems[index + 1]?.GraphicalMeasures[0]?.[0]?.parentSourceMeasure : measure.parentSourceMeasure;
+              if (!parent) continue;
+              const stave = (measure as VexFlowMeasure).getVFStave();
+              for (const position of [library.StavePositionEnum.BEGIN, library.StavePositionEnum.END]) {
+                for (const modifier of stave.getModifiers(position)) {
+                  const kind = declarationKinds[modifier.getCategory()]; if (!kind || kind === 'clef' && endClefVisibility.get(modifier) === false) continue;
+                  const begin = position === library.StavePositionEnum.BEGIN;
+                  captureDeclaration(modifier as unknown as StaveModifier, { partId: part, staff, column: parent.measureListIndex, kind, offset: begin ? '0' : 'end', inherited: begin && !measure.IsExtraGraphicalMeasure }, () => stave.getContext() as ReturnType<Drawable['getContext']>);
+                }
+              }
+            }
             for (const value of line.OctaveShifts as import('opensheetmusicdisplay').VexFlowOctaveShift[]) {
               const ids = spanIds('octave-shift', part, staff, value.getOctaveShift.ParentStartMultiExpression); if (!ids.length) continue;
               const get = value.getTextBracket;
@@ -481,13 +514,6 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
             if (!captureGlyphs) continue;
             const stave = (measure as VexFlowMeasure).getVFStave();
             const owner = { partId: measure.ParentStaff.ParentInstrument.IdString, staff: measure.ParentStaff.Id, column: measure.parentSourceMeasure.measureListIndex };
-            const declarationKinds: Record<string, DrawnDeclaration['kind']> = { clefs: 'clef', keysignatures: 'key-signature', timesignatures: 'time-signature' };
-            for (const position of [library.StavePositionEnum.BEGIN, library.StavePositionEnum.END]) {
-              for (const modifier of stave.getModifiers(position)) {
-                const kind = declarationKinds[modifier.getCategory()]; if (!kind || kind === 'clef' && endClefVisibility.get(modifier) === false) continue;
-                captureDeclaration(modifier as unknown as StaveModifier, { ...owner, kind, offset: position === library.StavePositionEnum.END ? 'end' : '0', inherited: position === library.StavePositionEnum.BEGIN }, () => stave.getContext() as ReturnType<Drawable['getContext']>);
-              }
-            }
             for (const entry of measure.staffEntries) {
               const native = entry as import('opensheetmusicdisplay').VexFlowStaffEntry;
               const time = entry.relInMeasureTimestamp, offset = time.GetExpandedNumerator() * 4 + '/' + time.Denominator;
@@ -516,9 +542,12 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
               if (tuplet) capture(tuplet,'tuplet',tuplet.getNotes().map(note=>({note,index:0})));
             }
           }
-          const scales = getSource?.()?.staffScales;
+          const source = getSource?.(), scales = source?.staffScales;
           if (scales?.size) prepareStaffSizes(sheet, scales, restore);
           const result = drawSheet.call(this, sheet);
+          if (source?.timeSignatures.size) for (const row of sheet.MeasureList) for (const measure of row as VexFlowMeasure[]) {
+            if (measure?.vfTies.length) clearMeterTies(measure, source.staffScales, library.unitInPixels);
+          }
           if (scales?.size) engraveStaffSizes(sheet, scales, library.unitInPixels);
           return result;
         } catch (error) { glyphs.length = 0; declarations.length = 0; throw error; }

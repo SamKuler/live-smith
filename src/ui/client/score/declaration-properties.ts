@@ -1,4 +1,6 @@
-import type { indexMusicXml } from '../../../score/index.js';
+import { contextAt, type indexMusicXml } from '../../../score/index.js';
+import { measureKey, measureTimeline, type MeasureTimeline } from '../../../score/measure-timeline.js';
+import { staffMeterPosition } from '../../../score/meter-scope.js';
 import { formatScoreMessage, scorePartLabel, scorePositionLabel } from './labels.js';
 import { nativeDeclarationSummary } from './native-declaration-summary.js';
 import Fraction from 'fraction.js';
@@ -19,8 +21,8 @@ const majorKeys = ['C♭', 'G♭', 'D♭', 'A♭', 'E♭', 'B♭', 'F', 'C', 'G'
 const minorKeys = ['A♭', 'E♭', 'B♭', 'F', 'C', 'G', 'D', 'A', 'E', 'B', 'F♯', 'C♯', 'G♯', 'D♯', 'A♯'];
 const t = (text: string) => window.LiveSmithI18n?.t(text) ?? text;
 
-export function isStaffSpecificTimeSignature(target: ScoreDeclaration): boolean {
-  return target.kind === 'time-signature' && target.staff !== null;
+export function editableDeclaration(target: ScoreDeclaration): boolean {
+  return !target.generated && target.value !== null;
 }
 
 export function declarationLabel(target: ScoreDeclaration, index: ReturnType<typeof indexMusicXml>): string {
@@ -40,8 +42,9 @@ export type DeclarationPreset =
 /** One declaration edit or move is one submitted transaction. */
 export function createDeclarationProperties(options: {
   index: ReturnType<typeof indexMusicXml>; category: DeclarationCategory; position: ScorePosition; target?: ScoreDeclaration | undefined;
-  preset?: DeclarationPreset | undefined; fullProject?: boolean; moving?: boolean;
+  preset?: DeclarationPreset | undefined; fullProject?: boolean; moving?: boolean; clock?: MeasureTimeline;
   projectBeatAt?: ((position: ScoreDeclarationPosition) => string) | undefined;
+  onMeterStaff?(staff: number): void;
   onSubmit(): void; onCancel(): void; onReload(): void; onMove(): void;
 }) {
   const element = document.createElement('div'); element.className = 'score-annotation-properties';
@@ -50,19 +53,19 @@ export function createDeclarationProperties(options: {
   const { controls, input, select, button } = fields;
   const translations: (() => void)[] = [];
   const target = options.target, kind = target?.kind ?? options.category;
-  const readonly = !!target && (target.generated === true || target.value === null
-    || isStaffSpecificTimeSignature(target) || target.kind === 'clef' && target.additional === true);
+  const readonly = !!target && !editableDeclaration(target);
+  const localStaff = target?.kind === 'time-signature' ? target.staff : null;
   const summaryOnly = target?.value === null;
   const draftPreset = readonly ? undefined : options.preset;
+  let meterScope: HTMLSelectElement | undefined;
+  const createsMeter = () => meterScope?.value === 'staff' || meterScope?.value === 'project';
   let busy = false, stale = false, generation = 0;
   const where: ScoreDeclarationPosition = target ?? { ...options.position, staff: kind === 'clef' ? options.position.staff : null };
   const title = document.createElement('output'); group.append(title);
   translations.push(() => { title.textContent = target ? declarationLabel(target, options.index) : t(DECLARATION_LABELS[kind]); });
   if (summaryOnly) return finish(() => []);
   const location = document.createElement('div'); location.className = 'score-property-group';
-  const part = select('part', options.index.view.parts.map(part => [part.id, part.name || part.id]), where.partId, 'Part', location);
-  // Part names are user content, so their option labels never pass through the UI catalog.
-  for (const option of part.options) delete option.dataset.label;
+  const part = select('part', options.index.view.parts.map(part => [part.id, part.name || part.id]), where.partId, 'Part', location, false);
   const measure = select('measure', [], '', 'Measure', location);
   const choices = scoreMeasureChoices(measure);
   const editingLocation = !target || options.moving;
@@ -70,20 +73,53 @@ export function createDeclarationProperties(options: {
   if (editingLocation) { syncMeasure(String(where.measureIndex + 1)); translations.push(() => syncMeasure()); }
   const beat = input('beat', new Fraction(where.offset).add(1).toFraction(), 'Quarter beat', 'text', location);
   const staff = input('staff', String(where.staff ?? options.position.staff), 'Staff', 'number', location); staff.min = '1'; staff.step = '1';
-  const scope = select('staff-scope', [['part', 'Part'], ['staff', 'Staff']], where.staff === null ? 'part' : 'staff', 'Scope', location);
-  const updateLocation = () => {
-    staff.closest('label')!.hidden = kind === 'time-signature' || kind === 'key-signature' && scope.value === 'part';
-    scope.closest('label')!.hidden = kind !== 'key-signature';
-  };
-  part.addEventListener('change', () => { syncMeasure(); updateLocation(); }); scope.addEventListener('change', updateLocation); updateLocation();
+  const staffLabel = staff.closest('label')!;
+  const keyScope = kind === 'key-signature'
+    ? select('staff-scope', [['part', 'Part'], ['staff', 'Staff']], where.staff === null ? 'part' : 'staff', 'Scope', location)
+    : undefined;
+  part.addEventListener('change', () => syncMeasure());
+  if (keyScope) {
+    const update = () => { staffLabel.hidden = keyScope.value === 'part'; };
+    keyScope.addEventListener('change', update); update();
+  }
   if (editingLocation) group.append(location);
   function position(): ScoreDeclarationPosition {
     if (!editingLocation) return { partId: where.partId, measureIndex: where.measureIndex, offset: where.offset, staff: where.staff };
     return { partId: part.value, measureIndex: Number(measure.value) - 1, offset: new Fraction(beat.value).sub(1).toFraction(),
-      staff: kind === 'time-signature' || kind === 'key-signature' && scope.value === 'part' ? null : Number(staff.value) };
+      staff: staffLabel.hidden ? null : Number(staff.value) };
+  }
+  function bindMeterPosition(meter?: ReturnType<typeof createMeterFields>) {
+    const clock = options.clock ?? measureTimeline(options.index);
+    const applyScope = meterScope;
+    staff.required = true;
+    if (applyScope) group.append(staffLabel);
+    const update = () => {
+      const local = localStaff !== null || applyScope?.value === 'staff';
+      staffLabel.hidden = !local;
+      (applyScope ?? title).title = local ? t('Only the notation changes. Barlines and playback stay the same.') : '';
+      let first = false;
+      try {
+        const at = position();
+        first = at.measureIndex === 0 && at.offset === '0';
+        if (local && (editingLocation || applyScope)) {
+          const destination = staffMeterPosition(clock, at);
+          const bar = clock.measureMap.get(measureKey(destination.partId, destination.measureIndex))!;
+          staff.max = String(contextAt(bar, new Fraction(destination.offset), 1).staffCount);
+        }
+      } catch { staff.removeAttribute('max'); }
+      meter?.showPickup(!local && first);
+    };
+    applyScope?.addEventListener('change', update); part.addEventListener('change', update);
+    measure.addEventListener('change', update); beat.addEventListener('input', update); translations.push(update);
+    if (applyScope && target && !readonly) {
+      const focusStaff = () => options.onMeterStaff?.(applyScope.value === 'staff' && staff.validity.valid ? staff.valueAsNumber : options.position.staff);
+      applyScope.addEventListener('change', focusStaff);
+      staff.addEventListener('input', focusStaff);
+    }
   }
   let read: () => ScoreOwnerEdit[] = () => [];
   if (target && options.moving) {
+    if (kind === 'time-signature') bindMeterPosition();
     read = () => {
       const next = position();
       return Object.entries(next).every(([key, value]) => target[key as keyof ScoreDeclarationPosition] === value)
@@ -107,17 +143,22 @@ export function createDeclarationProperties(options: {
   } else {
     const preset = draftPreset?.kind === kind ? draftPreset : undefined;
     const value = target?.kind === kind ? target.value : undefined;
-    const meter = createMeterFields({ parent: group, fields, value: { groups: preset?.groups ?? value?.groups ?? [{ beats: 4, beatType: 4 }],
-      ...(preset?.symbol || value?.symbol ? { symbol: preset?.symbol ?? value!.symbol! } : {}), ...(value?.pickup ? { pickup: value.pickup } : {}) }, onChange: () => { generation++; } });
-    const applyScope = select('apply-scope', options.fullProject ? [['part', 'Part'], ...(options.projectBeatAt ? [['project', 'Entire project'] as const] : [])] : [['part', 'Part'], ['score', 'Entire score']], 'part', 'Apply to');
-    const pickupVisibility = () => { let first = false; try { first = (editingLocation ? Number(measure.value) === 1 : where.measureIndex === 0) && new Fraction(beat.value).equals(1); } catch { /* An unfinished location has no pickup. */ } meter.showPickup(first); };
-    part.addEventListener('change', pickupVisibility); measure.addEventListener('change', pickupVisibility); beat.addEventListener('input', pickupVisibility); pickupVisibility();
+    const meter = createMeterFields({ parent: group, fields, value: value ?? undefined, preset, onChange: () => { generation++; } });
+    const scopes: [string, string][] = [['part', 'Part'], ['staff', 'Single staff']];
+    if (!options.fullProject) scopes.push(['score', 'Entire score']);
+    else if (options.projectBeatAt) scopes.push(['project', 'Entire project']);
+    if (localStaff === null) meterScope = select('apply-scope', scopes, 'part', 'Apply to');
+    bindMeterPosition(meter);
     read = () => {
       const next = meter.read();
-      if (applyScope.value === 'project') return [{ type: 'set-project-meter', at: options.projectBeatAt!(position()), ...next }];
-      if (value && JSON.stringify(next.groups) === JSON.stringify(value.groups) && next.symbol === (value.symbol ?? 'normal') && (next.pickup ?? null) === (value.pickup ?? null) && applyScope.value === 'part') return [];
+      const selected = meterScope?.value ?? 'staff';
+      if (selected === 'project') return [{ type: 'set-project-meter', at: options.projectBeatAt!(position()), ...next }];
+      if (value && selected === (localStaff === null ? 'part' : 'staff') && JSON.stringify(next.groups) === JSON.stringify(value.groups)
+        && next.symbol === (value.symbol ?? 'normal') && (next.pickup ?? null) === (value.pickup ?? null)) return [];
       const { staff: _, ...where } = position();
-      return [{ type: 'set-time-signature', ...where, ...next, scope: applyScope.value as 'part' | 'score', ...(target ? { declarationId: target.id } : {}) }];
+      if (selected === 'staff') return [{ type: 'set-time-signature', ...where, scope: 'staff', staff: localStaff ?? Number(staff.value),
+        groups: next.groups, symbol: next.symbol, ...(target && localStaff !== null ? { declarationId: target.id } : {}) }];
+      return [{ type: 'set-time-signature', ...where, ...next, scope: selected as 'part' | 'score', ...(target ? { declarationId: target.id } : {}) }];
     };
   }
   return finish(read);
@@ -126,7 +167,9 @@ export function createDeclarationProperties(options: {
     const actions = document.createElement('div'); actions.className = 'score-property-group'; element.append(actions);
     const apply = button('Apply', options.onSubmit), cancel = button(summaryOnly ? 'Close' : 'Cancel', options.onCancel), reload = button('Reload fields', options.onReload);
     apply.dataset.scoreAction = 'apply-annotation'; cancel.dataset.scoreAction = 'cancel-annotation';
-    const move = button('Move…', options.onMove); move.hidden = !target || options.moving === true || readonly;
+    const move = button('Move…', options.onMove);
+    const showMove = () => { move.hidden = !target || options.moving === true || readonly || createsMeter(); };
+    meterScope?.addEventListener('change', showMove); showMove();
     reload.hidden = true;
     if (!summaryOnly) actions.append(move, apply);
     actions.append(cancel, reload);
@@ -144,8 +187,8 @@ export function createDeclarationProperties(options: {
     function translate() { for (const fn of translations) fn(); }
     translate(); refresh();
     return {
-      element, category: kind, targetId: target?.id, summaryOnly,
-      edits(): ScoreOwnerEdit[] { if (apply.disabled) return []; for (const control of controls) if (control.isConnected && !control.disabled && (control instanceof HTMLInputElement || control instanceof HTMLSelectElement) && !control.reportValidity()) return []; return read(); },
+      element, category: kind, targetId: target?.id, summaryOnly, createsMeter,
+      edits(): ScoreOwnerEdit[] { if (apply.disabled) return []; for (const control of controls) if (control.isConnected && !control.disabled && (control instanceof HTMLInputElement || control instanceof HTMLSelectElement) && !control.closest('[hidden]') && !control.reportValidity()) return []; return read(); },
       generation: () => generation, translate,
       setBusy(value: boolean) { busy = value; refresh(); },
       invalidate() { stale = true; reload.hidden = status.hidden = false; refresh(); },

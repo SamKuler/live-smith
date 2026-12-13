@@ -43,7 +43,7 @@ import { createTransformProperties, createScoreSnap } from './transform-properti
 import { deriveTransformAnchorPitch, projectEventTransform, type ProjectedTransformNote } from '../../../score/event-transform-preview.js';
 import { disambiguateScoreLabels, formatScoreMessage, scoreBarChoiceLabels, scorePositionLabel, noteValueLabel, scorePartLabel, notePitchLabel, sourceFingeringLabel, rangeWarningLabel } from './labels.js';
 import { createSymbolProperties, isDeclaration, isNoteOwnedSymbol, symbolLabel, symbolPosition, type ScoreSymbolCategory, type ScoreSymbolTarget, type ScoreSymbolProperties, type ScoreSymbolPreset } from './symbol-properties.js';
-import { isStaffSpecificTimeSignature } from './declaration-properties.js';
+import { editableDeclaration } from './declaration-properties.js';
 import { createNoteInputTools } from './note-input-tools.js';
 import { createScreenNoteInput, screenInputIcons, screenInputLabels, spellScreenPitch, type ScreenNoteInput, type ScreenNoteInputKind } from './screen-note-input.js';
 import { createScoreSidebar } from './sidebar.js';
@@ -91,7 +91,7 @@ import { indexScoreSymbolFind, strokeEdits } from './symbol-find.js';
 import { createSymbolFindPanel, type SymbolFindAction } from './symbol-find-panel.js';
 import { isScoreFocusTarget, watchScoreFocus } from './focus-ownership.js';
 
-export type ScoreCanvasSelection = { noteId: string; additive: boolean; range: boolean } | { annotationIds: readonly string[] } | { declarationIds: readonly string[] } | { tupletId:string };
+export type ScoreCanvasSelection = { noteId: string; additive: boolean; range: boolean } | { annotationIds: readonly string[] } | { declarationIds: readonly string[]; staff?: number } | { tupletId:string };
 export interface ScoreCanvasDecoration { reviewComments?: readonly ReviewCommentView[]; showRangeWarnings?: boolean; viewId?: string; pageView?: boolean; frontMatter?: ScoreFrontMatter; tupletId?: string; annotationId?: string; annotationIds?: readonly string[]; declarationId?: string; projectSymbolIds?: readonly string[]; endpointNoteIds?: readonly string[]; revealAnnotation?: string }
 interface ScoreSelectionTicket { revision: number; xml: string; noteIds: readonly string[]; anchorNoteId: string }
 export interface ScoreTransformTicket extends ScoreSelectionTicket { mode: 'move' | 'copy'; snap: string; fragmentOffset?: string }
@@ -469,6 +469,9 @@ export function createScoreWorkspace(options: {
     onOpen(value) { scoreBody.dataset.sidebar = String(value); },
     onChoose(choice, preview) {
       if (busy || readOnly || historyPending) return;
+      if (choice.preset?.kind === 'time-signature' && fullProject() && state.timing?.meter) {
+        choice = { ...choice, kind: 'project-meter', preset: { ...choice.preset, kind: 'project-meter' } };
+      }
       closeContextDrafts(); stopEntry();
       pendingSymbol = choice; pendingSymbolPreview = preview; sidebar.setPending(choice.id); render(); canvas.element.focus({ preventScroll: true });
     },
@@ -1137,7 +1140,7 @@ export function createScoreWorkspace(options: {
     const found = selectedAnnotations();
     deleteLabel.dataset.label = found.length ? 'Delete selected symbols' : annotation ? isDeclaration(annotation) || isProjectTiming(annotation) ? 'Delete symbol' : !('kind' in annotation) ? 'Delete marking group' : annotation.kind === 'endpoint' ? 'Delete endpoint' : 'Delete annotation' : 'Delete note'; deleteLabel.textContent = t(deleteLabel.dataset.label);
     const canDeleteSymbol = annotation && (isProjectTiming(annotation) || projectSection(annotation.id) || (isDeclaration(annotation)
-      ? !annotation.generated && annotation.value !== null && !isStaffSpecificTimeSignature(annotation)
+      ? editableDeclaration(annotation) && !(symbolForm && 'createsMeter' in symbolForm && symbolForm.createsMeter())
       : !('generated' in annotation && annotation.generated) && !annotation.diagnostics.some(value => value.code === 'duplicate-id')));
     const filtered = !layoutAllowsStructure(activeNamedLayout());
     const sourceRequired = instrumentChangeRestriction();
@@ -1681,7 +1684,7 @@ export function createScoreWorkspace(options: {
     const note = head ?? (isNoteOwnedSymbol(choice.kind) ? index.notes.find(note => note.partId === position.partId && note.staff === position.staff && note.voice === voice && new Fraction(note.at).equals(at)) : undefined);
     selection = { kind: 'notes', ids: new Set(note ? [note.id] : []), ...(note ? { anchor: note.id } : {}) };
     const replace = target && 'kind' in target && target.kind === choice.kind && !(isDeclaration(target) && target.generated) ? target : undefined;
-    openSymbol(choice.kind, replace, false, undefined, choice.preset); symbolForm?.focus();
+    openSymbol(choice.kind, replace, { preset: choice.preset, staff: position.staff }); symbolForm?.focus();
   }
   function closeSymbol(restore = false) {
     symbolIntent++; symbolForm?.dispose(); symbolForm = undefined; symbolPicker.hidden = true; symbolPicker.replaceChildren(); translatePicker = undefined; pickingEndpoint = false; symbolStale = false;
@@ -1702,7 +1705,16 @@ export function createScoreWorkspace(options: {
       onSubmit: submitSymbol, onCancel: dismissSymbol, onReload: next => openLyricFlow(position, noteIds, verse, next) });
     properties.append(symbolForm.element); render(); symbolForm.focus();
   }
-  function openSymbol(category: ScoreSymbolCategory = 'words', target?: ScoreSymbolTarget, preservePrior = false, initialVerse?: string, preset?: ScoreSymbolPreset, moving = false) {
+  function meterCursor({ partId, measureIndex, offset }: Pick<ScorePosition, 'partId' | 'measureIndex' | 'offset'>, staff: number) {
+    const at = { partId, measureIndex, offset, staff };
+    cursor = { ...at, voice: entryVoice(at) };
+    positionDirty = false;
+    return cursor;
+  }
+  function openSymbol(category: ScoreSymbolCategory = 'words', target?: ScoreSymbolTarget, draft: {
+    preservePrior?: boolean; initialVerse?: string; preset?: ScoreSymbolPreset | undefined; moving?: boolean; staff?: number | undefined;
+  } = {}) {
+    const { preservePrior = false, initialVerse, preset, moving = false } = draft;
     const projectTiming = category === 'project-meter' || category === 'project-tempo' || target && isProjectTiming(target);
     const allowsStructure = layoutAllowsStructure(activeNamedLayout()), section = target && projectSection(target.id);
     if (selectedSource && projectTiming) { showError(new Error('Open the project view to edit project timing.')); return; }
@@ -1713,7 +1725,11 @@ export function createScoreWorkspace(options: {
     closeContextDrafts(); symbolPrior = previous; symbolMenuOrigin = menuOrigin; symbolRevision = state.document.revision;
     if (entering) { stopEntry(); }
     const anchor = selectedAnchor(), note = anchor ? index.notes.find(note => note.id === anchor) : undefined;
-    const where = target ? symbolPosition(target) : inputPosition(); if (!where) return;
+    let where = target ? symbolPosition(target) : inputPosition(); if (!where) return;
+    if (target && isDeclaration(target) && target.kind === 'time-signature') {
+      const here = cursor?.partId === where.partId && cursor.measureIndex === where.measureIndex && cursor.offset === where.offset;
+      where = meterCursor(where, target.staff ?? draft.staff ?? (here ? cursor!.staff : 1));
+    }
     const change = target && instrumentMarker(target);
     if (change && target) {
       selection = { kind: 'symbol', id: target.id };
@@ -1735,24 +1751,25 @@ export function createScoreWorkspace(options: {
       : undefined;
     const ref = wordTarget(target);
     const toggle = ref && wordVisibilityAction(ref, false);
-    symbolForm = createSymbolProperties({ index: indexed, target, onHideWord:toggle, category, initialVerse, preset, moving, fullProject: fullProject(), onMove: () => openSymbol(category, target, true, undefined, undefined, true), projectBeat, section, position: { ...where, staff: where.staff ?? 1, voice: where.voice ?? '1' }, note,
+    symbolForm = createSymbolProperties({ index: indexed, clock, target, onHideWord:toggle, category, initialVerse, preset, moving, fullProject: fullProject(), onMove: () => openSymbol(category, target, { preservePrior: true, moving: true }), projectBeat, section, position: { ...where, staff: where.staff ?? 1, voice: where.voice ?? '1' }, note,
+      onMeterStaff: staff => { meterCursor(where, staff); refreshControls(); },
       projectBeatAt: allowsStructure && fullProject() ? position => { const measure = clock.measureMap.get(JSON.stringify([position.partId, position.measureIndex])); if (!measure) throw new Error('Choose an existing score measure.'); return clock.start(measure).add(position.offset).toFraction(); } : undefined,
-      onCategory: next => { openSymbol(next, undefined, true); symbolForm?.focus(); },
+      onCategory: next => { openSymbol(next, undefined, { preservePrior: true }); symbolForm?.focus(); },
       onSubmit: submitSymbol, onCancel: dismissSymbol,
       onReload: () => {
         const id = symbolForm?.targetId, current = id ? uniqueTarget(id) : undefined;
         if (id && !current) { closeSymbol(); showError(new Error('This symbol is no longer in the score. Select another symbol.')); render(); return; }
-        openSymbol(symbolForm?.category ?? category, current, true, undefined, preset, moving);
+        openSymbol(symbolForm?.category ?? category, current, { ...draft, preservePrior: true });
       },
       onPick: active => { pickingEndpoint = active; if (active) canvas.element.focus({ preventScroll: true }); render(); },
-      onTarget: id => { const next = uniqueTarget(id); if (next) openSymbol('words', next, true); },
+      onTarget: id => { const next = uniqueTarget(id); if (next) openSymbol('words', next, { preservePrior: true }); },
       onLyricFlow: verse => openLyricFlow(target ? lyricPosition : inputPosition() ?? lyricPosition,
         lyricSelection.length ? lyricSelection : lyricNote ? [lyricNote.id] : [], verse),
       onNextLyric: nextLyricNote ? verse => { void submitSymbol().then(accepted => {
         if (!accepted || disposed || readOnly || symbolStale || !indexed.notes.has(nextLyricNote.id)) return;
         select({ noteId: nextLyricNote.id, additive: false, range: false });
         const lyrics = index.annotations.filter(value => value.kind === 'lyric' && value.noteId === nextLyricNote.id && value.verse === verse);
-        openSymbol('lyric', lyrics.length === 1 ? lyrics[0] : undefined, false, verse); symbolForm?.focus();
+        openSymbol('lyric', lyrics.length === 1 ? lyrics[0] : undefined, { initialVerse: verse }); symbolForm?.focus();
       }); } : undefined,
     });
     properties.append(symbolForm.element); render();
@@ -1766,7 +1783,7 @@ export function createScoreWorkspace(options: {
     const choices = [
       ...targets.map(target => ({
         label: () => pickerLabel(target) + (unrendered.has(target.id) ? ' · ' + t('Not displayed') : ''),
-        open() { revealAnnotation = target.id; openSymbol('words', target, true); symbolForm?.focus(); },
+        open() { revealAnnotation = target.id; openSymbol('words', target, { preservePrior: true }); symbolForm?.focus(); },
       })),
       ...(ids ? [] : state.document.layoutWords?.hidden ?? []).map(word => ({
         label: () => hiddenWordLabel(word), open() { showMarkingSummary(() => hiddenWordLabel(word), word.ref, true); },
@@ -1963,6 +1980,7 @@ export function createScoreWorkspace(options: {
   function focusedStaffPosition() {
     const target = selectedTarget();
     if (target) {
+      if (isDeclaration(target) && target.kind === 'time-signature' && cursor) return cursor;
       const position = symbolPosition(target);
       return { ...position, staff: position.staff ?? 1, voice: position.voice ?? '1' };
     }
@@ -2411,8 +2429,9 @@ export function createScoreWorkspace(options: {
     if ('annotationIds' in hit || 'declarationIds' in hit) {
       const ids = [...new Set(('annotationIds' in hit ? hit.annotationIds : hit.declarationIds).map(id => state.timingGlyphs?.[id] ?? id))];
       const target = ids.length === 1 ? uniqueTarget(ids[0]!) : undefined;
-      if (pendingSymbol && target) { const position = symbolPosition(target); placeSymbol({ ...position, staff: position.staff ?? 1 }, target); return; }
-      if (target) openSymbol('words', target); else chooseSymbols(ids);
+      const staff = 'declarationIds' in hit ? hit.staff : undefined;
+      if (pendingSymbol && target) { const position = symbolPosition(target); placeSymbol({ ...position, staff: position.staff ?? staff ?? 1 }, target); return; }
+      if (target) openSymbol('words', target, { staff }); else chooseSymbols(ids);
       return;
     }
     if (!indexed.notes.has(hit.noteId)) return;

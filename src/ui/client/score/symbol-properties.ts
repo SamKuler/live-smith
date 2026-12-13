@@ -33,6 +33,8 @@ export function symbolLabel(target: ScoreSymbolTarget, index: Parameters<typeof 
 export function createSymbolProperties(options: Omit<Parameters<typeof createAnnotationProperties>[0], 'target' | 'category' | 'onCategory' | 'preset'> & {
   target?: ScoreSymbolTarget | undefined; category: ScoreSymbolCategory; onCategory(category: ScoreSymbolCategory): void;
   preset?: ScoreSymbolPreset | undefined; fullProject?: boolean; moving?: boolean; onMove(): void;
+  clock: import('../../../score/measure-timeline.js').MeasureTimeline;
+  onMeterStaff(staff: number): void;
   projectBeatAt?: Parameters<typeof createDeclarationProperties>[0]['projectBeatAt'];
 }) {
   if (options.target && isProjectTiming(options.target) || options.category === 'project-meter' || options.category === 'project-tempo') {
