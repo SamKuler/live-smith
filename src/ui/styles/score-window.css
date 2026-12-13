@@ -72,5 +72,7 @@
 .score-file-controls > [role='status'] { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .score-file-panel:has(.score-live-review:not([hidden])) { width: min(520px, calc(100vw - 32px)); }
 .score-live-review .action-preview { margin: 0 0 var(--spacing-2); }
+.score-live-review .score-form-actions { flex-wrap: wrap; }
+.score-live-review .primary.stop { color: var(--color-accent-ink); }
 .score-set-preview { display: grid; gap: var(--spacing-2); padding: 0; margin: 0 0 var(--spacing-3); list-style: none; font-size: var(--text-label); overflow-wrap: anywhere; }
 .score-file-controls button[aria-pressed="true"] { border-color: var(--color-accent); color: var(--color-accent); }

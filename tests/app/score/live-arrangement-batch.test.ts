@@ -70,9 +70,9 @@ test('a part requiring two simultaneous Clips blocks all existing tracks before 
   assert.equal(h.writes.create, 0);
 });
 
-test('a matching Clip on the last track blocks the batch and renewed tokens preserve the map for an adjacent range', async t => {
+test('a partial overlap on the last track blocks the batch and renewed tokens preserve the map for an adjacent range', async t => {
   const h = await fixture(t);
-  const neighbor = await h.second.createMidiClip(16, 8);
+  const neighbor = await h.second.createMidiClip(17, 7);
   neighbor.name = 'Bass';
   const writes = {...h.writes};
   const tokens = (await h.choices()).choices.map(c => c.token);
@@ -90,7 +90,7 @@ test('a matching Clip on the last track blocks the batch and renewed tokens pres
   await h.confirm();
   assert.equal(h.first.arrangementClips[0]!.startTime, 24);
   assert.equal(h.first.arrangementClips[0]!.name, 'Piano');
-  assert.deepEqual(h.second.arrangementClips.map(c => [c.startTime, c.endTime]), [[16, 24], [24, 32]]);
+  assert.deepEqual(h.second.arrangementClips.map(c => [c.startTime, c.endTime]), [[17, 24], [24, 32]]);
   assert.deepEqual(neighbor.notes, []);
 });
 
@@ -243,4 +243,111 @@ test('reopening a failed second publication shows the pending revision instead o
   const live = reopened.snapshot().live!;
   assert.equal(live.status, 'unconfirmed');
   assert.deepEqual(live.lastResult, {revision: pending.revision, status: 'pending', targets: []});
+});
+
+test('overwriting an exact Clip is explicit even in Accept Everything and keeps its identity in a mixed batch', async t => {
+  const h = await fixture(t);
+  await updateSession(h.dir, h.session.id, {approvalMode: 'everything', editScopes: ['midi']});
+  const old = await h.second.createMidiClip(16, 8);
+  old.name = 'Keep this name';
+  old.notes = [{pitch: 36, startTime: 0, duration: 1, velocity: 74}];
+  const before = {...h.writes};
+  const review = (await h.publish()).live!.preview!;
+  assert.deepEqual(review.overwrites, [{partIndex: 1, clipName: old.name, noteCount: 1}]);
+  assert.deepEqual(h.writes, before);
+  await h.call('live_cancel_project', { token: review.token });
+  await assert.rejects(h.call('live_confirm_project', {token: review.token}));
+  assert.deepEqual(h.writes, before);
+  await h.publish();
+  await h.confirm();
+  assert.deepEqual(h.writes, {create: 2, name: 2, notes: 3});
+  assert.equal(h.second.arrangementClips[0], old);
+  assert.equal(old.name, 'Keep this name');
+  assert.deepEqual(old.notes.map(n => n.pitch), [48,48]);
+  assert.equal((await h.ledger())!.targets[1]!.baseline.identity.clip, String(old.handle.id));
+  await h.call('live_enable');
+  const linked = await h.publish();
+  assert.equal(linked.live?.preview, undefined);
+  assert.equal(linked.live?.linked, true);
+  assert.deepEqual(h.writes, {create: 2, name: 2, notes: 3});
+  await h.call('edit', {edits: [{type: 'set-pitch', noteId: 'note-P2', pitch: {step: 'D', octave: 3}}]});
+  await waitForScore(() => h.window.snapshot().live?.status === 'synced');
+  assert.deepEqual(old.notes.map(n => n.pitch), [50,50]);
+  await h.call('history', {direction:'undo'});
+  await waitForScore(() => h.window.snapshot().live?.status === 'synced');
+  assert.deepEqual(old.notes.map(n => n.pitch), [48,48]);
+});
+
+for (const change of ['replaced', 'notes', 'renamed', 'overlap', 'scope'] as const)
+test('overwrite confirmation stops the entire batch before any write after a change to ' + change, async t => {
+  const h = await fixture(t);
+  const clip = await h.second.createMidiClip(16, 8);
+  await h.publish();
+  if (change === 'replaced') {
+    h.second.arrangementClips.splice(0,1);
+    await h.second.createMidiClip(16, 8);
+  }
+  if (change === 'notes') clip.notes = [{pitch: 44, startTime: 0, duration: 1}];
+  if (change === 'renamed') clip.name = 'New name';
+  if (change === 'overlap') await h.second.createMidiClip(23, 2);
+  if (change === 'scope') await updateSession(h.dir,h.session.id,{editScopes:[]});
+  const before = {...h.writes};
+  await assert.rejects(h.confirm());
+  assert.deepEqual(h.writes,before);
+  assert.equal(h.first.arrangementClips.length,0);
+  assert.equal((await h.ledger())?.publication,undefined);
+});
+
+for (const lost of [true, false]) test('overwrite recovery after ' + (lost ? 'lost acknowledgement' : 'rejected write') + ' is read-only', async t => {
+  const h = await fixture(t);
+  const before = await h.first.createMidiClip(16, 8);
+  before.notes = [{pitch: 30, startTime: 0, duration: 1}];
+  await h.publish();
+  if (lost) h.failNotes(true);
+  else h.rejectNotes(true);
+  await assert.rejects(h.confirm());
+  const writes = {...h.writes};
+  const draftId = h.params().draftId;
+  await h.window.close();
+  const next = await createScoreWindowState({...h.options,source:{kind:'draft',id:draftId}});
+  t.after(() => next.close());
+  await next.trustedOperate('live_recheck',{draftId});
+  const ledger = (await h.ledger())!;
+  assert.equal(ledger.publicationReceipts!.at(-1)!.status, lost ? 'partial' : 'cancelled');
+  assert.deepEqual(ledger.targets.map(t=>t.baseline.identity.clip), lost ? [String(before.handle.id)] : []);
+  assert.deepEqual(h.writes,writes);
+});
+
+test('a matching range with notes outside its visible interval cannot be overwritten', async t => {
+  const h = await fixture(t);
+  const clip = await h.first.createMidiClip(16, 8);
+  clip.notes = [{pitch: 55, startTime: 7, duration: 3}];
+  const before = {...h.writes};
+  await assert.rejects(h.publish(),/outside the selection/);
+  assert.deepEqual(h.writes, before);
+  assert.equal(h.window.snapshot().live!.preview, undefined);
+});
+
+test('a Clip changed during the reservation stays untouched and rechecking retires the uncalled overwrite', async t => {
+  const h = await fixture(t);
+  const existing = await h.first.createMidiClip(16, 8);
+  await h.publish();
+  const external = [{pitch: 38, startTime: 1, duration: 2}];
+  const restore = onReservation(t, 0, () => { existing.notes = external; });
+  try { await assert.rejects(h.confirm()); } finally { restore(); }
+  await h.window.trustedOperate('live_recheck', {draftId: h.params().draftId});
+  assert.deepEqual(existing.notes, external);
+  assert.equal(h.second.arrangementClips.length, 0);
+  assert.equal((await h.ledger())!.publicationReceipts!.at(-1)!.status, 'cancelled');
+});
+
+test('an exact Clip plus a second overlap blocks every overwrite', async t => {
+  const h = await fixture(t);
+  await h.first.createMidiClip(16, 8);
+  await h.second.createMidiClip(16, 8);
+  await h.second.createMidiClip(21, 1);
+  const before = {...h.writes};
+  await assert.rejects(h.publish(), ScoreTrackRetryError);
+  assert.equal(h.window.snapshot().live!.preview, undefined);
+  assert.deepEqual(h.writes, before);
 });

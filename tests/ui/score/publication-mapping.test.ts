@@ -67,14 +67,107 @@ async function openWindow(t: test.TestContext, names: string[]) {
     control.value = value;
     control.dispatchEvent(new window.Event(control === title ? 'input' : 'change', { bubbles: true }));
   }
-  async function open(kind = 'new-scene') {
+  async function openForm() {
     button('Live').click(); button('Send to Live…').click();
     await waitForScore(() => !destination.closest('[hidden]') && !destination.disabled);
+  }
+  const closeForm = () => doc.querySelector<HTMLButtonElement>('#scoreFilePanel header button')!.click();
+  async function open(kind = 'new-scene') {
+    await openForm();
     change(destination, kind);
     return next('live_publish_mapped_tracks');
   }
-  return { doc, open, requestList: requests, reply, tracks, next, receive, state, button, change, destination, title, checks, selects, submit, refresh, editor };
+  return { doc, open, openForm, closeForm, requestList: requests, reply, tracks, next, receive, state, button, change, destination, title, checks, selects, submit, refresh, editor };
 }
+
+test('the two mapped destinations share one track read and reopen with fresh tokens for the chosen tracks', async t => {
+  const h = await openWindow(t, ['Lead', 'Keys', 'Pad']);
+  const read = await h.open();
+  h.change(h.destination, 'arrangement-tracks');
+  assert.deepEqual(h.requestList, []);
+  const choices = (keys: string[], prefix: string) => ({ saved: [], choices: keys.map((trackKey, trackIndex) => ({
+    token: prefix + trackIndex, trackKey, trackName: 'Strings', trackIndex,
+  })) });
+  h.tracks(read, choices(['a', 'b', 'c'], 'old'));
+  await waitForScore(() => !h.refresh.disabled);
+  const start = h.destination.form!.querySelector<HTMLInputElement>('[name=publish-start-beat]')!;
+  h.change(start, '12.5'); h.checks()[1]!.click();
+  h.change(h.selects()[0]!, 'old1'); h.change(h.selects()[2]!, 'old2');
+  h.change(h.destination, 'new-scene');
+  assert.deepEqual(h.requestList, []);
+  assert.deepEqual(h.selects().map(track => track.value), ['old1', '', 'old2']);
+  assert.equal(h.title.disabled, false); assert.equal(h.submit.disabled, false);
+  h.change(h.title, 'Chorus');
+  h.change(h.destination, 'arrangement-tracks');
+  assert.equal(h.title.disabled, true); assert.equal(start.value, '12.5');
+  h.closeForm(); await h.openForm();
+  assert.equal(h.destination.value, 'arrangement-tracks'); assert.equal(start.value, '12.5');
+  assert.equal(h.submit.disabled, true);
+  h.tracks(await h.next('live_publish_mapped_tracks'), choices(['c', 'a', 'b'], 'new'));
+  await waitForScore(() => !h.refresh.disabled);
+  assert.deepEqual(h.checks().map(check => check.checked), [true, false, true]);
+  assert.deepEqual(h.selects().map(track => track.value), ['new2', '', 'new0']);
+  h.change(h.destination, 'new-scene');
+  assert.equal(h.title.value, 'Chorus');
+  h.refresh.click();
+  h.tracks(await h.next('live_publish_mapped_tracks'), choices(['c', 'a', 'd'], 'fresh'));
+  await waitForScore(() => !h.refresh.disabled);
+  assert.deepEqual(h.selects().map(track => track.value), ['', '', 'fresh0']);
+  assert.equal(h.submit.disabled, true);
+  h.change(h.selects()[0]!, 'fresh1'); h.submit.click();
+  assert.deepEqual((await h.next('live_publish_prepare')).params, {
+    draftId: 'draft', expectedRevision: 0, layoutId: 'full-score', partIds: ['P1', 'P3'],
+    destination: { kind: 'new-scene', name: 'Chorus', trackTokens: ['fresh1', 'fresh0'] },
+  });
+});
+
+test('publication history preselects only the visible parts of the matching view and yields to unsent choices', async t => {
+  const h = await openWindow(t, ['Lead', 'Bass']);
+  const lastPublication = { kind: 'arrangement-tracks' as const, layoutId: 'full-score', partIds: ['P2'], startBeat: 8 };
+  h.receive({ state: h.state({ live: { ...live, lastPublication } }) });
+  await h.openForm();
+  assert.equal(h.destination.value, 'arrangement-tracks');
+  const start = h.destination.form!.querySelector<HTMLInputElement>('[name=publish-start-beat]')!;
+  assert.equal(start.value, '8');
+  assert.deepEqual(h.checks().map(check => check.checked), [false, true]);
+  const tracks = { choices: [{ token: 'saved', trackKey: 's', trackIndex: 0, trackName: 'Strings' }],
+    saved: [{ partId: 'P2', trackLabel: 'Strings', choiceToken: 'saved' }] };
+  h.tracks(await h.next('live_publish_mapped_tracks'), tracks);
+  await waitForScore(() => !h.refresh.disabled);
+  assert.equal(h.submit.disabled, false);
+  h.change(h.destination, 'new-scene'); h.closeForm(); await h.openForm();
+  assert.equal(h.destination.value, 'new-scene');
+  h.tracks(await h.next('live_publish_mapped_tracks'), tracks);
+  await waitForScore(() => !h.refresh.disabled);
+  h.closeForm();
+  h.receive({ state: h.state({ live: { ...live, lastPublication: { ...lastPublication, layoutId: 'desk' } } }) });
+  await h.openForm();
+  assert.equal(h.destination.value, 'new-tracks');
+  assert.equal(start.value, '0'); assert.deepEqual(h.requestList, []);
+});
+
+test('the last Session destination restores its part while each opening requires a current empty slot', async t => {
+  const h = await openWindow(t, ['Lead', 'Bass']);
+  const lastPublication = { kind: 'session' as const, layoutId: 'full-score', partIds: ['P2'] };
+  const state = () => h.state({ live: { ...live, lastPublication } });
+  h.receive({ state: state() });
+  const slot = h.destination.form!.querySelector<HTMLSelectElement>('[name=publish-slot]')!;
+  const part = h.destination.form!.querySelector<HTMLSelectElement>('[name=publish-session-part]')!;
+  for (const [slotIndex, token] of ['previous', 'fresh'].entries()) {
+    await h.openForm();
+    assert.equal(h.destination.value, 'session'); assert.equal(part.value, 'P2');
+    const read = await h.next('live_publish_slots');
+    h.reply(read, { ...state(), publicationSlots: [{ token, trackIndex: 2, trackName: 'Lead', slotIndex, sceneName: 'Verse' }] });
+    await waitForScore(() => !slot.disabled);
+    assert.equal(slot.value, ''); assert.equal(h.submit.disabled, true);
+    h.change(slot, token);
+    if (!slotIndex) h.closeForm();
+  }
+  h.submit.click();
+  assert.deepEqual((await h.next('live_publish_prepare')).params, {
+    draftId: 'draft', expectedRevision: 0, layoutId: 'full-score', partIds: ['P2'], destination: { kind: 'session', token: 'fresh' },
+  });
+});
 
 test('a new Scene pairs checked parts with distinct tracks and reviews the prepared Scene in order', async t => {
   const h = await openWindow(t, ['Violin', 'Viola', 'Cello']);
@@ -230,6 +323,68 @@ test('new Scene choices follow the full visible parts of the active layout and e
   h.tracks(read, { choices: [{ token: 'expired', trackName: 'Cello', trackIndex: 0 }], saved: [] });
   await waitForScore(() => !!h.destination.closest('[hidden]'));
   h.reply(await h.next('source_view'), h.state({ workspace: scoreWorkspaceState(h.editor, undefined, undefined, 'desk') }));
+  assert.deepEqual(h.requestList, []);
+});
+
+test('a mixed Arrangement review keeps its form and renews choices and consent after cancellation', async t => {
+  const h = await openWindow(t, ['Lead', 'Bass', 'Pad', 'Flute']);
+  const choices = (prefix: string) => ({ saved: [], choices: ['One', 'Two', 'Three'].map((trackName, trackIndex) =>
+    ({ trackName, trackIndex, token: prefix + trackIndex, trackKey: 'track-' + trackIndex })) });
+  h.tracks(await h.open('arrangement-tracks'), choices('old'));
+  await waitForScore(() => !h.refresh.disabled);
+  const start = h.destination.form!.querySelector<HTMLInputElement>('[name=publish-start-beat]')!;
+  h.change(start, '4'); h.checks()[1]!.click();
+  h.change(h.selects()[0]!, 'old1'); h.change(h.selects()[2]!, 'old0'); h.change(h.selects()[3]!, 'old2');
+  const panel = h.doc.getElementById('scoreFilePanel')!;
+  const title = panel.getAttribute('aria-label');
+  const actions = ['Lead', 'Pad', 'Flute'].map(name => ({ type: 'create_midi_clip' as const, name, startBeat: 4, durationBeats: 8,
+    notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 88 }] }));
+  const review = (token: string): ScoreLiveView => ({ ...live, status: 'review', preview: {
+    purpose: 'publish', token, revision: 0, actions, previews: [],
+    arrangementDestinations: [{ trackIndex: 1, trackName: 'Two' }, { trackIndex: 0, trackName: 'One' }, { trackIndex: 2, trackName: 'Three' }],
+    overwrites: [{ partIndex: 1, clipName: 'Original', noteCount: 8 }, { partIndex: 2, clipName: 'Solo', noteCount: 1, unchanged: true }],
+  } });
+  h.submit.click();
+  h.reply(await h.next('live_publish_prepare'), h.state({ live: review('first') }));
+  const apply = panel.querySelector<HTMLButtonElement>('.score-live-review .primary')!;
+  await waitForScore(() => !apply.disabled && !apply.closest('[hidden]'));
+  assert.equal(panel.getAttribute('aria-label'), title);
+  assert.ok(h.submit.disabled && h.submit.closest('[hidden]'));
+  assert.notEqual(h.doc.activeElement, apply);
+  const rows = () => [...panel.querySelectorAll('.score-set-preview li')].map(row => row.textContent!);
+  assert.match(rows()[1]!, /Create.*Lead.*Track 2 Two/);
+  assert.match(rows()[2]!, /Pad.*Track 1 One.*Overwrite.*Original.*8 → 1/);
+  assert.match(rows()[3]!, /Flute.*Track 3 Three.*Keep.*Solo.*unchanged.*1 note/);
+  assert.match(apply.textContent!, /Overwrite 1.*Create 1/);
+  h.receive({ state: h.state({ live: review('first'), uiLanguage: 'zh-CN' }) });
+  assert.match(rows()[2]!, /Pad.*轨道 1 One.*覆盖.*Original.*8 → 1/);
+  assert.match(rows()[3]!, /Flute.*轨道 3 Three.*保留.*Solo.*1 个音符/);
+  assert.match(apply.textContent!, /覆盖 1.*新建 1/);
+  panel.querySelector<HTMLButtonElement>('.score-live-review [data-text=Cancel]')!.click();
+  const cancel = await h.next('live_cancel_project');
+  assert.equal(cancel.params.token, 'first');
+  h.reply(cancel, h.state());
+  const refresh = await h.next('live_publish_mapped_tracks');
+  assert.ok(apply.disabled && apply.closest('[hidden]'));
+  apply.click(); assert.ok(h.submit.disabled); assert.deepEqual(h.requestList, []);
+  h.tracks(refresh, choices('new'));
+  await waitForScore(() => !h.submit.disabled);
+  assert.equal(start.value, '4');
+  h.submit.click();
+  const retry = await h.next('live_publish_prepare');
+  assert.deepEqual(retry.params.partIds, ['P1', 'P3', 'P4']);
+  assert.deepEqual(retry.params.destination, { kind: 'arrangement-tracks', trackTokens: ['new1', 'new0', 'new2'] });
+  const next = review('second');
+  next.preview!.overwrites!.push({ partIndex: 0, clipName: 'Melody', noteCount: 6 });
+  h.reply(retry, h.state({ live: next }));
+  await waitForScore(() => !apply.disabled && !apply.closest('[hidden]'));
+  assert.equal(apply.textContent, 'Overwrite 2 Clips');
+  assert.match(rows()[1]!, /Lead.*Track 2 Two.*Melody.*6 → 1/);
+  apply.click(); apply.click();
+  const confirm = await h.next('live_confirm_project');
+  assert.deepEqual(confirm.params, { draftId: 'draft', expectedRevision: 0, token: 'second' });
+  h.reply(confirm, h.state());
+  await waitForScore(() => panel.hidden);
   assert.deepEqual(h.requestList, []);
 });
 

@@ -853,7 +853,10 @@ test('a fractional Arrangement publication validates absolute SDK endpoints and 
   const clip=track.arrangementClips[0]!;
   assert.equal(clip.startTime,32);assert.equal(clip.endTime,32+1/3);assert.notEqual(clip.duration,1/3);
   assert.deepEqual(h.writes,{create:1,name:1,notes:1});
-  for(const start of [32,31.9,32.1])await assert.rejects(send(start),/not empty/i);
+  const exact = (await send(32)).live!.preview!;
+  assert.deepEqual(exact.overwrites, [{partIndex: 0, clipName: clip.name, noteCount: 1, unchanged: true}]);
+  await h.call('live_cancel_project', {token: exact.token});
+  for(const start of [31.9,32.1])await assert.rejects(send(start),/not empty/i);
   assert.deepEqual(h.writes,{create:1,name:1,notes:1});
   await send(clip.endTime);await h.confirm();assert.equal(track.arrangementClips[1]!.startTime,clip.endTime);
   assert.equal((await h.ledger())!.publicationReceipts!.at(-1)!.status,'applied');

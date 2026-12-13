@@ -110,7 +110,8 @@ export class ScoreTrackRetryError extends UiMessageError {
   constructor(message: UiMessage, readonly retry: ScoreTrackRetry | ScoreMappedTrackRetry) { super(message); }
 }
 export interface ScorePublishTracks {
-  choices: Pick<ScorePublishSlotChoice, 'token' | 'trackIndex' | 'trackName'>[];
+  choices: (Pick<ScorePublishSlotChoice, 'token' | 'trackIndex' | 'trackName'> & { trackKey?: string })[];
+  suggestedToken?: string;
   saved?: { trackLabel: string; choiceToken?: string; clearToken: string };
 }
 export type ScorePublicationView = { sourceId?: string; layoutId?: string };
@@ -146,7 +147,14 @@ export type ScoreLivePlanAction = ScoreSetAction | Extract<import('../agent/acti
   type: 'create_midi_track' | 'create_midi_clip' | 'create_session_midi_clip' | 'create_scene';
 }>;
 export type ScoreLiveSourceContext = Omit<import('../live/score-binding.js').ScoreClipSnapshot, 'notes' | 'trackName' | 'clipName' | 'location' | 'duration'>;
+export interface ScorePublicationSelection extends ScorePublicationView {
+  kind: 'new-tracks' | NonNullable<ScorePublicationInput['destination']>['kind'];
+  startBeat?: number;
+  partIds: string[];
+}
+export interface ScorePublicationOverwrite { partIndex: number; clipName: string; noteCount: number; unchanged?: true }
 export interface ScoreLiveView {
+  lastPublication?: ScorePublicationSelection;
   canPublish?: boolean;
   canCaptureSource?: boolean;
   canSetTempo?: boolean;
@@ -166,6 +174,7 @@ export interface ScoreLiveView {
   preview?: {
     purpose: 'tempo' | 'locators' | 'notes' | 'publish';
     actions?: ScoreLivePlanAction[];
+    overwrites?: ScorePublicationOverwrite[];
     arrangementDestinations?: ScoreMappedDestination[];
     arrangementDestination?: Pick<ScorePublishSlotChoice, 'trackIndex' | 'trackName'>;
     takeLaneDestination?: Pick<ScorePublishSlotChoice, 'trackIndex' | 'trackName'> & Pick<ScorePublishLaneChoice, 'takeLaneIndex' | 'laneName'>;

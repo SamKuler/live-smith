@@ -80,6 +80,11 @@ const snapshotSchema: Schema = { type: 'object', additionalProperties: false,
 const baselineSchema: Schema = { type: 'object', additionalProperties: false, required: ['projectKey', 'identity', 'sourceRevision', 'documentRevision', 'snapshot', 'sources'], properties: {
   projectKey: { type: 'string', minLength: 1 }, identity: identitySchema, sourceRevision: integer, documentRevision: integer, snapshot: snapshotSchema, sources: sourcesSchema,
 } };
+const snapshotValidator = new Validator(snapshotSchema);
+export function validateScoreClipSnapshot(snapshot: ScoreClipSnapshot) {
+  if (!snapshotValidator.validate(snapshot).valid) throw new Error('Saved Live score state is invalid.');
+  snapshot.notes.forEach(captureClipNote);
+}
 const baselineValidator = new Validator(baselineSchema);
 function validateBaselineNotes(baseline: ScoreLiveBaseline) {
   baseline.snapshot.notes.forEach(captureClipNote);

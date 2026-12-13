@@ -2066,7 +2066,8 @@ test('Take Lane review shows the actual destination and cancel consumes the revi
   const change = (control: HTMLSelectElement, value: string) => {control.value = value; control.dispatchEvent(new h.dom.window.Event('change', {bubbles: true}));};
   await wait(() => !destination.closest('[hidden]')); change(destination, 'take-lane');
   const tracks = await h.next('live_publish_tracks');
-  h.reply(tracks, {draftId: 'first', expectedRevision: 0, publicationTracks: {choices: [{token: 'track', trackIndex: 2, trackName: 'Keys'}]}});
+  const trackChoice = {token: 'track', trackKey: 'keys', trackIndex: 2, trackName: 'Keys'};
+  h.reply(tracks, {draftId: 'first', expectedRevision: 0, publicationTracks: {choices: [trackChoice]}});
   await wait(() => !track.disabled); change(track, 'track');
   const lanes = await h.next('live_publish_lanes');
   h.reply(lanes, {draftId: 'first', expectedRevision: 0, publicationLanes: [{token: 'lane', takeLaneIndex: 1, laneName: 'Alternate'}]});
@@ -2084,6 +2085,32 @@ test('Take Lane review shows the actual destination and cancel consumes the revi
   h.dom.window.document.querySelector<HTMLButtonElement>('.score-live-review [data-text="Cancel"]')!.click();
   const cancel = await h.next('live_cancel_project');
   assert.deepEqual(cancel.params, {draftId: 'first', expectedRevision: 0, token: 'review-lane'}); h.reply(cancel, state());
-  await wait(() => !!lane.closest('[hidden]'));
+  h.reply(await h.next('live_publish_tracks'), {draftId: 'first', expectedRevision: 0,
+    publicationTracks: {choices: [{...trackChoice, token: 'fresh-track'}]}});
+  const fresh = await h.next('live_publish_lanes');
+  assert.equal(fresh.params.token, 'fresh-track');
+  h.reply(fresh, {draftId: 'first', expectedRevision: 0, publicationLanes: [{token: 'fresh-lane', takeLaneIndex: 1, laneName: 'Alternate'}]});
+  await wait(() => !lane.disabled && !lane.closest('[hidden]'));
+  assert.equal(lane.value, '');
+  assert.equal(h.button('Create Take Lane Clip').disabled, true);
   assert.equal(h.requests.some(request => request.method === 'live_confirm_project'), false);
+});
+
+test('reopened Take Lane overwrites keep the lane and Clip visible and require explicit confirmation', async t => {
+  const h = await harness(t), doc = h.dom.window.document;
+  h.socket.receive({state: h.state({live: {status: 'review', linked: false, canChoose: true, canPublish: true, preview: {
+    purpose: 'publish', token: 'replace-take', revision: 0, previews: [],
+    takeLaneDestination: {trackIndex: 2, trackName: 'Keys', takeLaneIndex: 1, laneName: 'Alternate'},
+    overwrites: [{partIndex: 0, clipName: 'Previous take', noteCount: 4}],
+    actions: [{type: 'create_midi_clip', name: 'Phrase', startBeat: 16, durationBeats: 4, laneIndex: 1, requireEmpty: false,
+      notes: [{pitch: 60, startTime: 0, duration: 1}]}],
+  }}})});
+  const panel = doc.getElementById('scoreFilePanel')!, apply = h.button('Overwrite 1 Clip');
+  panel.querySelector<HTMLButtonElement>('header button')!.click();
+  assert.ok(apply.disabled && panel.hidden);
+  h.button('Live').click(); h.button('Review changes').click();
+  assert.equal(apply.disabled, false); assert.notEqual(doc.activeElement, apply);
+  assert.match(panel.querySelector('.score-set-preview')!.textContent!, /16–20.*Phrase.*Track 3 Keys.*Take Lane 2 Alternate.*Previous take.*4 → 1/);
+  apply.click();
+  assert.deepEqual((await h.next('live_confirm_project')).params, {draftId: 'first', expectedRevision: 0, token: 'replace-take'});
 });

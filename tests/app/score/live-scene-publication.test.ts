@@ -65,10 +65,9 @@ test('Scene review maps parts in request order, appends one row and links edits 
   const before = structuredClone(h.clipData.notes);
   const {choices, saved} = await h.choices();
   assert.deepEqual(saved, []);
-  assert.deepEqual(choices, [
-    {trackIndex: 0, trackName: 'Lead', token: choices[0]!.token},
-    {trackIndex: 2, trackName: 'Bass', token: choices[1]!.token},
-  ]);
+  assert.deepEqual(choices.map(c => [c.trackIndex, c.trackName]), [[0, 'Lead'], [2, 'Bass']]);
+  assert.ok(choices.every(c => c.trackKey));
+  assert.notEqual(choices[0]!.trackKey, choices[1]!.trackKey);
   const order = {...full, partIds: ['P2', 'P1']};
   const preview = (await h.prepare(choices.map(choice => choice.token), order, '  Chorus  ')).live!.preview!;
   assert.deepEqual(preview.sceneDestination, {sceneIndex: 1, sceneName: 'Chorus',
@@ -103,6 +102,10 @@ test('Scene review maps parts in request order, appends one row and links edits 
   assert.deepEqual((await readScoreDraft(h.dir, h.session.id, h.params().draftId)).document, original);
   assert.equal((await readScoreOriginal(h.dir, h.session.id, h.params().draftId))!.bytes.toString(), publicationScore);
   await h.reopen();
+  assert.deepEqual(h.window.snapshot().live!.lastPublication, {...order, kind: 'new-scene'});
+  const restored = await h.choices();
+  assert.deepEqual(restored.saved.map(s => [s.partId, s.choiceToken]),
+    [['P1', restored.choices[1]!.token], ['P2', restored.choices[0]!.token]]);
   await h.call('live_enable');
   await h.call('edit', {edits: [{type: 'set-pitch', noteId: 'note-P1', pitch: {step: 'D', octave: 4}}]});
   await waitForScore(() => h.window.snapshot().live?.status === 'synced');

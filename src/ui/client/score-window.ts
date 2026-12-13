@@ -13,7 +13,7 @@ import { createScoreCanvas } from './score/canvas.js';
 import { createScoreActionMenu } from './score/action-menu.js';
 import { createPublicationTrackPicker } from './score/publication-tracks.js';
 import { createPublicationLanePicker } from './score/publication-lanes.js';
-import { createPublicationMappingPicker } from './score/publication-mapping.js';
+import { createPublicationMappingPicker, type PublicationMappingMemory } from './score/publication-mapping.js';
 import { disambiguateScoreLabels } from './score/labels.js';
 import { createScoreLiveContext, liveClipStatus, liveClipLocation, liveClipAddress, liveTargetSummary } from './score/live-context.js';
 import { actionDiffGroups } from '../action-diff.js';
@@ -110,6 +110,7 @@ readLive.hidden = appendLive.hidden = true;
 let clipChoiceDraft: { draftId: string; expectedRevision: number } | undefined;
 const liveReview = document.createElement('div'); liveReview.className = 'score-live-review'; liveReview.hidden = true;
 const actionPreview = createActionPreview(), previewContent = document.createElement('div');
+previewContent.tabIndex = -1;
 const syncLive = button('Sync current changes'), keepOffline = button('Continue offline');
 syncLive.className = 'primary';
 const reviewActions = document.createElement('div'); reviewActions.className = 'score-form-actions'; reviewActions.append(keepOffline, syncLive);
@@ -158,7 +159,12 @@ const publishHint = document.createElement('p'); publishHint.setAttribute('role'
 publishHint.dataset.text = publicationRestriction; publishHint.className = 'score-layout-target-hint';
 publishForm.append(field('Destination', publishDestination), publishParts, publishSessionPartField, publishSlotField, trackPicker.element, lanePicker.element, mappingPicker.element, publishStartField, publishError, publishTempoField, publishHint, createPublication);
 panel.append(tempoForm, sourceForm, publishForm);
-type PublishTarget = { input: Pick<ScorePublicationInput, 'draftId' | 'expectedRevision' | 'sourceId'>; layoutId: string; restrictedParts: ReadonlySet<string> };
+type PublishTarget = {
+  input: Pick<ScorePublicationInput, 'draftId' | 'expectedRevision' | 'sourceId'>;
+  layoutId: string; restrictedParts: ReadonlySet<string>; memory: PublicationMappingMemory;
+  destination: string; reviewToken?: string;
+};
+let publishMemory: PublicationMappingMemory & { scope: string } | undefined;
 let publishTarget: PublishTarget | undefined;
 let publishSlots: ScorePublishSlotChoice[] | Promise<ScoreWindowCommandResult> | undefined;
 let sourceRead: { method: 'live_reload' | 'live_capture_new'; draftId: string; expectedRevision: number } | undefined;
@@ -207,7 +213,7 @@ function numberInput(name: string, value: string, min: number, max: number): HTM
 }
 function showError(reason: unknown) {
   const message = reason instanceof Error ? reason.message : typeof reason === 'string' ? reason : t('The score could not be updated. Try again.');
-  if (panelMode === 'publish') {
+  if (panelMode === 'publish' && !publishForm.hidden) {
     publishError.textContent = message; publishError.hidden = false;
     publishError.scrollIntoView?.({block:'nearest'});
   } else if (workspace) workspace.showError(new Error(message));
@@ -237,7 +243,8 @@ function updateControls() {
   importLocators.hidden = !live?.canImportLocators;
   chooseLive.hidden = !live?.canChoose; rereadLive.hidden = !live?.canReadSource; captureNew.hidden = !live?.canCaptureSource;
   sendLive.hidden = !live?.canPublish;
-  if (panelMode === 'publish' && !ownsPublishTarget(publishTarget)) closePanel();
+  if (panelMode === 'publish' && (!ownsPublishTarget(publishTarget) ||
+      !fileBusy && publishTarget?.reviewToken && publishTarget.reviewToken !== live?.preview?.token)) closePanel();
   updatePublishControls();
   setTempo.hidden = !live?.canSetTempo; syncLocators.hidden = !live?.canSyncLocators;
   reviewLive.hidden = !live?.preview;
@@ -292,13 +299,20 @@ function updateControls() {
   }
   checkLive.hidden = live?.status !== 'unconfirmed'; checkLive.disabled = !connected || !(live?.canRecheck ?? live?.canReadSource) || closing;
   const projectReview = !!live?.preview && live.preview.purpose !== 'notes';
-  syncLive.dataset.text = projectReview ? 'Apply to Live' : 'Sync current changes';
+  const existing = live?.preview?.overwrites ?? [];
+  const count = existing.filter(entry => !entry.unchanged).length;
+  const creates = (live?.preview?.actions?.length ?? 0) - existing.length;
+  syncLive.dataset.text = count
+    ? creates ? 'Overwrite {count} · Create {creates}' : count === 1 ? 'Overwrite 1 Clip' : 'Overwrite {count} Clips'
+    : projectReview ? 'Apply to Live' : 'Sync current changes';
+  syncLive.classList.toggle('stop', count > 0);
+  syncLive.textContent = localization.format({ source: syncLive.dataset.text, values: { count, creates } });
   keepOffline.dataset.text = projectReview ? 'Cancel' : 'Continue offline';
-  syncLive.textContent = t(syncLive.dataset.text); keepOffline.textContent = t(keepOffline.dataset.text);
+  keepOffline.textContent = t(keepOffline.dataset.text);
   if (live?.preview && live.preview.token !== previewToken && !fileBusy && !closing) {
     previewToken = live.preview.token; previewContent.replaceChildren(...actionPreview.renderAll(live.preview.previews));
     renderSetPreview();
-    openPanel('review'); syncLive.focus();
+    showReview();
   }
   if (!live?.preview) { previewToken = undefined; previewContent.replaceChildren(); if (panelMode === 'review') closePanel(); }
   updateReviewControls();
@@ -308,9 +322,17 @@ function updateControls() {
   }
   liveContext.update(live, fileBusy || closing || !connected);
 }
+function showReview() {
+  if (publishTarget?.reviewToken === previewToken) updateReviewControls();
+  else openPanel('review');
+  if (snapshot?.live?.preview?.overwrites?.some(entry => !entry.unchanged)) previewContent.focus();
+  else syncLive.focus();
+}
 function updateReviewControls() {
   const preview = snapshot?.live?.preview;
-  liveReview.hidden = panelMode !== 'review' || !preview || preview.token !== previewToken;
+  const inlineToken = publishTarget?.reviewToken;
+  publishForm.hidden = panelMode !== 'publish' || !!inlineToken;
+  liveReview.hidden = !preview || preview.token !== previewToken || (panelMode !== 'review' && inlineToken !== preview.token);
   syncLive.disabled = keepOffline.disabled = liveReview.hidden || fileBusy || closing || !connected;
 }
 function renderSetPreview() {
@@ -319,7 +341,8 @@ function renderSetPreview() {
   if (!actions?.length) return;
   const list = document.createElement('ul'); list.className = 'score-set-preview';
   const [action, firstClip] = actions, destination = preview?.sessionDestination;
-  const arrangement = preview?.arrangementDestinations ?? (preview?.arrangementDestination ? [preview.arrangementDestination] : undefined);
+  const single = preview?.arrangementDestination ?? (preview?.overwrites?.length ? preview.takeLaneDestination : undefined);
+  const arrangement = preview?.arrangementDestinations ?? (single ? [single] : undefined);
   if (action?.type === 'create_midi_clip' && arrangement) {
     const heading = document.createElement('li');
     heading.textContent = localization.format({
@@ -358,13 +381,33 @@ function renderSetPreview() {
   previewContent.append(list);
 
   function appendMappings(tracks: ScoreMappedDestination[], offset: number) {
+    const overwrites = new Map(preview?.overwrites?.map(entry => [entry.partIndex, entry]));
     tracks.forEach(({ trackIndex, trackName, partLabel }, index) => {
       const clip = actions![index + offset];
       if (clip?.type !== 'create_session_midi_clip' && clip?.type !== 'create_midi_clip') return;
       const item = document.createElement('li');
-      item.textContent = localization.format({
-        source: clip.notes.length === 1 ? '{part} → Track {number} {name} ({count} note)' : '{part} → Track {number} {name} ({count} notes)',
-        values: { part: partLabel ?? clip.name ?? '', number: trackIndex + 1, name: trackName, count: clip.notes.length } });
+      const part = partLabel ?? clip.name ?? '', count = clip.notes.length, overwrite = overwrites.get(index);
+      if (overwrite) {
+        const lane = preview?.takeLaneDestination;
+        const track = localization.format({ source: 'Track {number} {name}', values: { number: trackIndex + 1, name: trackName } }).trim();
+        const destination = lane ? track + ' · ' + localization.format({ source: 'Take Lane {number} {name}',
+          values: { number: lane.takeLaneIndex + 1, name: lane.laneName } }).trim() : track;
+        const clipName = overwrite.clipName || t('Unnamed Clip');
+        item.textContent = localization.format(overwrite.unchanged ? {
+          source: count === 1 ? '{part} → {destination} · Keep “{clip}” unchanged ({count} note)'
+            : '{part} → {destination} · Keep “{clip}” unchanged ({count} notes)',
+          values: { part, destination, clip: clipName, count },
+        } : {
+          source: '{part} → {destination} · Overwrite notes in “{clip}” ({before} → {after})',
+          values: { part, destination, clip: clipName, before: overwrite.noteCount, after: count },
+        });
+      } else {
+        const mapping = localization.format({
+          source: count === 1 ? '{part} → Track {number} {name} ({count} note)' : '{part} → Track {number} {name} ({count} notes)',
+          values: { part, number: trackIndex + 1, name: trackName, count },
+        });
+        item.textContent = clip.type === 'create_midi_clip' ? localization.format({ source: 'Create · {mapping}', values: { mapping } }) : mapping;
+      }
       list.append(item);
     });
   }
@@ -521,7 +564,7 @@ function closePanel(focus = false) {
   ++panelGeneration; stopPanelPositioning?.(); stopPanelPositioning = undefined;
   const anchor = usesFileMenu(panelMode) ? fileButton : liveMenu.button;
   panelMode = undefined; panel.hidden = draftField.hidden = saveTemplateForm.hidden = true; liveChoiceField.hidden = beatField.hidden = readLive.hidden = appendLive.hidden = true; clipChoiceDraft = undefined;
-  tempoForm.hidden = sourceForm.hidden = publishForm.hidden = true; sourceRead = undefined;
+  tempoForm.hidden = sourceForm.hidden = true; sourceRead = undefined;
   publishTarget = undefined; resetPublishChoices(); updateReviewControls();
   if (focus) anchor.focus();
 }
@@ -549,7 +592,7 @@ function openPanel(mode: FilePanelMode, conflict?:{templateId:string; message:st
   newScore.setVisible(mode === 'new');
   liveChoiceField.hidden = beatField.hidden = readLive.hidden = appendLive.hidden = mode !== 'clips';
   updateReviewControls();
-  tempoForm.hidden = mode !== 'tempo'; sourceForm.hidden = mode !== 'source'; publishForm.hidden = mode !== 'publish';
+  tempoForm.hidden = mode !== 'tempo'; sourceForm.hidden = mode !== 'source';
   panelTitle.dataset.text = {
     new: 'New score', saved: 'Saved scores', extract: extractMovement.dataset.text!, join: joinMovements.dataset.text!,
     templates: 'Score templates', 'choose-template': 'Score templates', 'save-template': 'Save as score template…',
@@ -609,11 +652,11 @@ function createScore(value:NewScoreOptions) {
     openPanel('choose-template',{templateId:template.templateId,message:conflict.message});
   });
 }
-function fileOperation(operation: () => Promise<unknown>, writesDocument = false): Promise<void> {
+function fileOperation<T>(operation: () => Promise<T>, writesDocument = false, onSuccess: (result: T) => void = () => closePanel()): Promise<void> {
   if (fileBusy || closing || !connected || !workspace) return fileIdle;
   fileBusy = true; fileMutation = writesDocument; updateControls(); workspace.clearError(); clearPublicationError();
   fileIdle = (async () => {
-    try { await workspace!.whenIdle(); await operation(); closePanel(); }
+    try { await workspace!.whenIdle(); onSuccess(await operation()); }
     catch (reason) { if (movementForm) movementForm.error(reason); else showError(reason); }
     finally { fileBusy = false; fileMutation = false; updateControls(); if (snapshot) drafts.value = snapshot.draft.id; }
   })();
@@ -762,12 +805,15 @@ function selectedPublishParts() {
 function publishRestricted(target: PublishTarget | undefined, parts = selectedPublishParts()) {
   return parts.some(id => target?.restrictedParts.has(id));
 }
+function mappedDestination(destination: string) {
+  return destination === 'new-scene' || destination === 'arrangement-tracks';
+}
 function updatePublishControls() {
   const session = publishDestination.value === 'session', arrangement = publishDestination.value === 'arrangement-track';
   const takeLane = publishDestination.value === 'take-lane', existingTrack = arrangement || takeLane;
-  const scene = publishDestination.value === 'new-scene', mapped = scene || publishDestination.value === 'arrangement-tracks';
+  const scene = publishDestination.value === 'new-scene', mapped = mappedDestination(publishDestination.value);
   const single = session || existingTrack;
-  const inactive = panelMode !== 'publish' || fileBusy || closing || !connected;
+  const inactive = panelMode !== 'publish' || !!publishTarget?.reviewToken || fileBusy || closing || !connected;
   publishDestination.disabled = inactive;
   publishParts.hidden = publishTempoField.hidden = single || mapped;
   publishParts.disabled = publishTempo.disabled = single || mapped || inactive;
@@ -779,7 +825,7 @@ function updatePublishControls() {
   publishHint.hidden = !restricted;
   publishHint.textContent = t(publicationRestriction);
   const hasTrack = trackPicker.update(existingTrack, inactive || restricted), hasLane = lanePicker.update(takeLane, inactive || restricted);
-  const mappingReady = mappingPicker.update(mapped, inactive);
+  const mappingReady = mappingPicker.update(mapped, inactive, scene);
   createPublication.dataset.text = scene ? 'Create Scene' : mapped ? 'Create Arrangement Clips' : session ? 'Create Session Clip'
     : takeLane ? 'Create Take Lane Clip' : arrangement ? 'Create Arrangement Clip' : 'Create MIDI tracks';
   createPublication.textContent = t(createPublication.dataset.text);
@@ -825,7 +871,7 @@ function loadPublishTracks(target: PublishTarget) {
   const partId = publishSessionPart.value;
   trackPicker.reset(); lanePicker.reset();
   const destination = publishDestination.value;
-  if (partId && !publishRestricted(target, [partId])) trackPicker.load({ ...trackView(target), partId }, () => ownsPublishTarget(target) &&
+  if (partId && !publishRestricted(target, [partId])) trackPicker.load({ ...trackView(target), partId }, target.memory.trackKeys, () => ownsPublishTarget(target) &&
     publishDestination.value === destination && publishSessionPart.value === partId);
   updatePublishControls();
 }
@@ -844,30 +890,49 @@ sendLive.addEventListener('click', () => { void (async () => {
   const { sourceId, layoutId } = workspace;
   const layout = !sourceId ? snapshot.workspace.layouts?.find(item => item.layout.id === layoutId)?.layout : undefined;
   const restrictedParts = new Set(layout?.partSelections?.map(part => part.partId));
-  publishTarget = { input: { draftId: snapshot.draft.id, expectedRevision: snapshot.workspace.document.revision, ...(sourceId ? { sourceId } : {}) }, layoutId, restrictedParts };
-  const parts = workspace.visibleParts();
-  publishParts.replaceChildren(publishLegend, ...parts.map(part => {
-    const check = document.createElement('input'); check.type = 'checkbox'; check.name = 'publish-part'; check.value = part.id; check.checked = true;
-    const label = document.createElement('label'); label.append(check, document.createTextNode(part.name)); return label;
-  }));
-  publishSessionPart.replaceChildren(...parts.map(part => option(part.id, part.name.trim() || part.id)));
-  publishLegend.textContent = t('Visible parts'); publishStart.value = '0'; publishTempo.checked = false;
-  publishDestination.value = 'new-tracks'; publishSlots = undefined; renderPublishSlots();
-  openPanel('publish'); updateControls(); publishDestination.focus();
+  const input = { draftId: snapshot.draft.id, expectedRevision: snapshot.workspace.document.revision, ...(sourceId ? { sourceId } : {}) };
+  const { lastPublication, lastResult } = snapshot.live;
+  // A new send can change the tracks while keeping the same parts, destination and beat.
+  const scope = JSON.stringify([input, layoutId, lastPublication, lastResult?.targets.map(target => target.targetId)]);
+  if (publishMemory?.scope !== scope) {
+    const parts = workspace.visibleParts(), selected = new Set(lastPublication?.partIds);
+    const sameView = lastPublication?.sourceId === sourceId && (sourceId !== undefined || (lastPublication?.layoutId ?? 'full-score') === layoutId);
+    const last = sameView && parts.some(part => selected.has(part.id) && !restrictedParts.has(part.id)) ? lastPublication : undefined;
+    publishMemory = { scope, trackKeys: new Map() };
+    if (last && mappedDestination(last.kind)) publishMemory.checked = selected;
+    publishParts.replaceChildren(publishLegend, ...parts.map(part => {
+      const check = document.createElement('input'); check.type = 'checkbox'; check.name = 'publish-part'; check.value = part.id;
+      check.checked = last?.kind !== 'new-tracks' || selected.has(part.id);
+      const label = document.createElement('label'); label.append(check, document.createTextNode(part.name)); return label;
+    }));
+    publishSessionPart.replaceChildren(...parts.map(part => option(part.id, part.name.trim() || part.id)));
+    if (last?.partIds.length === 1) publishSessionPart.value = last.partIds[0]!;
+    publishStart.value = String(last?.startBeat ?? 0);
+    publishDestination.value = last?.kind ?? 'new-tracks';
+  }
+  publishLegend.textContent = t('Visible parts'); publishTempo.checked = false;
+  publishTarget = { input, layoutId, restrictedParts, memory: publishMemory, destination: publishDestination.value };
+  openPanel('publish'); loadPublishDestination(publishTarget); updateControls(); publishDestination.focus();
 })().catch(showError); });
-publishDestination.addEventListener('change', () => {
-  if (!publishTarget || !ownsPublishTarget(publishTarget) || fileBusy) return;
+function loadPublishDestination(target: PublishTarget) {
   resetPublishChoices();
   const destination = publishDestination.value;
-  if (destination === 'new-scene' || destination === 'arrangement-tracks') {
-    const target = publishTarget;
+  if (mappedDestination(destination)) {
     const eligible = workspace!.visibleParts().filter(part => !target.restrictedParts.has(part.id));
-    mappingPicker.load(trackView(target), eligible, () => ownsPublishTarget(target) && publishDestination.value === destination,
-      destination === 'new-scene' ? scoreTitle(snapshot!.draft.title.trim()) : undefined);
+    mappingPicker.load(trackView(target), eligible, target.memory, () => ownsPublishTarget(target) && mappedDestination(publishDestination.value),
+      scoreTitle(snapshot!.draft.title.trim()));
     updatePublishControls();
-  } else if (publishDestination.value === 'arrangement-track' || publishDestination.value === 'take-lane') loadPublishTracks(publishTarget);
-  else if (publishDestination.value === 'session' && !publishRestricted(publishTarget)) loadPublishSlots(publishTarget);
+  } else if (destination === 'arrangement-track' || destination === 'take-lane') loadPublishTracks(target);
+  else if (destination === 'session' && !publishRestricted(target)) loadPublishSlots(target);
   else { renderPublishSlots(); updatePublishControls(); }
+}
+publishDestination.addEventListener('change', () => {
+  const target = publishTarget;
+  if (!target || !ownsPublishTarget(target) || publishDestination.disabled || target.destination === publishDestination.value) return;
+  const keepMapping = mappedDestination(target.destination) && mappedDestination(publishDestination.value);
+  target.destination = publishDestination.value;
+  if (keepMapping) updatePublishControls();
+  else loadPublishDestination(target);
 });
 publishSessionPart.addEventListener('change', () => {
   const target = publishTarget;
@@ -881,23 +946,29 @@ for (const control of [publishParts, publishSlot]) control.addEventListener('cha
 publishForm.addEventListener('submit', event => {
   event.preventDefault();
   const target = publishTarget;
-  const mapped = publishDestination.value === 'new-scene' || publishDestination.value === 'arrangement-tracks';
+  const mapped = mappedDestination(publishDestination.value);
   const mapping = mapped ? mappingPicker.selection() : undefined;
   if (mapped && !mapping) return;
   const partIds = mapping?.partIds ?? selectedPublishParts();
   if (!target || !ownsPublishTarget(target) || publishRestricted(target, partIds) || createPublication.disabled || !publishForm.reportValidity()) return;
+  const prepared = (result?: ScoreWindowCommandResult) => {
+    const preview = result?.live?.preview;
+    if (ownsPublishTarget(target) && preview?.purpose === 'publish' && preview.token === snapshot?.live?.preview?.token)
+      target.reviewToken = preview.token;
+    else closePanel();
+  };
   if (publishDestination.value === 'arrangement-track' || publishDestination.value === 'take-lane') {
     const partId = publishSessionPart.value, startBeat = publishStart.valueAsNumber;
     const kind = publishDestination.value, laneToken = lanePicker.selection();
     void fileOperation(async () => {
       const token = await trackPicker.submission();
       if (!token || !ownsPublishTarget(target)) return;
-      try { await request('live_publish_prepare', { ...trackView(target), partIds: [partId], startBeat, destination: { kind, token: kind === 'take-lane' ? laneToken : token } }); }
+      try { return await request('live_publish_prepare', { ...trackView(target), partIds: [partId], startBeat, destination: { kind, token: kind === 'take-lane' ? laneToken : token } }); }
       catch (reason) {
         if (ownsPublishTarget(target)) {lanePicker.reset(); trackPicker.afterFailedPreparation(token, reason instanceof ScoreTrackRetryError && 'tracks' in reason.retry ? reason.retry : undefined);}
         throw reason;
       }
-    });
+    }, false, prepared);
     return;
   }
   const session = publishDestination.value === 'session';
@@ -911,7 +982,7 @@ publishForm.addEventListener('submit', event => {
   if (session) { publishSlots = undefined; renderPublishSlots(); }
   void fileOperation(async () => {
     if (!ownsPublishTarget(target)) return;
-    try { await request('live_publish_prepare', params); }
+    try { return await request('live_publish_prepare', params); }
     catch (reason) {
       if (session && ownsPublishTarget(target)) loadPublishSlots(target, false);
       if (mapped && ownsPublishTarget(target)) {
@@ -920,7 +991,7 @@ publishForm.addEventListener('submit', event => {
       }
       throw reason;
     }
-  });
+  }, false, prepared);
 });
 setTempo.addEventListener('click', () => {
   if (!snapshot?.live?.canSetTempo) return;
@@ -935,7 +1006,7 @@ tempoForm.addEventListener('submit', event => {
 syncLocators.addEventListener('click', () => {
   if (snapshot) void fileOperation(() => request('live_sync_locators', { draftId: snapshot!.draft.id, expectedRevision: snapshot!.workspace.document.revision }));
 });
-reviewLive.addEventListener('click', () => { if (snapshot?.live?.preview) { openPanel('review'); syncLive.focus(); } });
+reviewLive.addEventListener('click', () => { if (snapshot?.live?.preview) showReview(); });
 linkLive.addEventListener('click', () => {
   if (!snapshot) return;
   if (snapshot.live?.linked || snapshot.live?.preview?.purpose === 'notes') { void request('live_off', { draftId: snapshot.draft.id }).catch(showError); return; }
@@ -949,7 +1020,15 @@ syncLive.addEventListener('click', () => {
 keepOffline.addEventListener('click', () => {
   if (keepOffline.disabled || !snapshot?.live?.preview) return;
   const { token, revision, purpose } = snapshot.live.preview, draftId = snapshot.draft.id;
-  void fileOperation(() => purpose === 'notes' ? request('live_off', { draftId }) : request('live_cancel_project', { draftId, expectedRevision: revision, token }));
+  const target = publishTarget;
+  const cancel = () => purpose === 'notes' ? request('live_off', { draftId }) : request('live_cancel_project', { draftId, expectedRevision: revision, token });
+  if (target?.reviewToken !== token) { void fileOperation(cancel); return; }
+  void fileOperation(cancel, false, () => { delete target.reviewToken; }).then(() => {
+    if (!target.reviewToken && ownsPublishTarget(target)) {
+      loadPublishDestination(target);
+      publishDestination.focus();
+    }
+  });
 });
 checkLive.addEventListener('click', () => { if (snapshot) void request('live_recheck', { draftId: snapshot.draft.id }).catch(showError); });
 

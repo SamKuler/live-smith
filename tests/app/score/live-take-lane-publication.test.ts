@@ -118,7 +118,11 @@ test('fractional Lane ranges allow touching neighbors and isolate other Lanes an
   const clip = h.selected.lane.clips[2]!;
   assert.equal(clip.startTime, 32); assert.equal(clip.endTime, 32 + 1/3); assert.notEqual(clip.duration, 1/3);
   assert.equal(clip.endMarker, 1/3); assert.equal(h.writes.create, before + 1);
-  for (const start of [32, 32.1, 31.9]) await assert.rejects(h.prepare(await h.token(input), start, input), /not empty/);
+  const exact = (await h.prepare(await h.token(input), 32, input)).live!.preview!;
+  assert.deepEqual(exact.overwrites, [{partIndex: 0, clipName: clip.name, noteCount: 1, unchanged: true}]);
+  await h.confirm();
+  assert.equal(h.selected.lane.clips[2], clip);
+  for (const start of [32.1, 31.9]) await assert.rejects(h.prepare(await h.token(input), start, input), /not empty/);
   assert.equal(h.writes.create, before + 1);
 });
 

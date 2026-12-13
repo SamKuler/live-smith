@@ -1,3 +1,4 @@
+import { preparePublicationOverwrite } from './publication-overwrite.js';
 import { prepareMappedTracks, type ObservedTrack } from './publication-mapping.js';
 import { prepareSceneAppend, readPublishedScene, sceneChanged, type SceneAppendDestination } from './publication-scene.js';
 import { MidiClip, MidiTrack, TakeLane, type ExtensionContext } from '@ableton-extensions/sdk';
@@ -23,7 +24,7 @@ import { readScoreLiveRecordInDraft, type ScoreLiveRecord } from '../../storage/
 import { activeProjectClipTargets, projectFrontExtension, unresolvedProjectOperation, scorePublicationDigest, scorePublicationPending, withProjectClipLedger, readProjectClipLedgerInTransaction, type ScoreArrangementDestination, type ScorePublicationTakeLane, type ScorePublicationSessionSlot, type ProjectClipLedger, type ScorePublicationPart, type ScorePublicationIntent, type ScorePublicationReceipt } from '../../storage/score-live-project.js';
 import type { StorageTransactionContext } from '../../storage/persistence.js';
 import { listSessionsInTransaction, type AgentSession } from '../../storage/sessions.js';
-import type { ScoreLivePlanAction } from '../../ui/score-state.js';
+import type { ScoreLivePlanAction, ScorePublicationOverwrite } from '../../ui/score-state.js';
 import { preflightAgentPlan } from '../agent-request.js';
 import type { LiveMutationQueue } from '../live-mutation-queue.js';
 import { createToolScope } from '../tools/tool-scope.js';
@@ -33,7 +34,7 @@ import { projectedPartLanes } from './live-target.js';
 type Api=ExtensionContext<'1.0.0'>;
 type Owner={storageDirectory:string;sessionId:string;draftId:string;projectKey:string};
 type Host={context:Api;interaction:LiveInteractionContext;mutationQueue:LiveMutationQueue};
-export type ScorePublicationRequest = {sourceId?: string} & (
+export type ScorePublicationRequest = {sourceId?: string; layoutId?: string} & (
   | {partIds: string[]; startBeat: number; syncTempo: boolean; destination?: never}
   | {partIds: [string]; startBeat: number; destination: {kind: 'arrangement-track'; trackId: string}; syncTempo?: never}
   | {partIds: string[]; startBeat: number; destination: {kind: 'arrangement-tracks'; tracks: ObservedTrack[]}; syncTempo?: never}
@@ -194,14 +195,16 @@ export async function recheckScorePublication(owner:Owner,context:Api,assertCurr
       if (part.sceneTrackId && !part.sessionSlot) continue;
       if (hasExistingDestination(part)) {
         if (!part.clipStarted) continue;
-        const initial = part.createdSnapshot;
-        if (!initial || !part.clipId || !acceptableCreation(part, initial)) throw unresolved();
+        const overwrite = part.existingArrangement?.overwrite;
+        const initial = overwrite?.before ?? part.createdSnapshot;
+        if (!initial || !part.clipId || (!overwrite && !acceptableCreation(part, initial))) throw unresolved();
         snapshot = observeReturnedClip(context, operation.songId, part, scene?.index);
         if (!scoreClipGeometryMatches(snapshot, initial)) throw unresolved();
-        if (snapshot.clipName !== part.name || !scoreClipSnapshotMatches(snapshot, initial, part.sources)) {
-          if (snapshot.clipName !== initial.clipName && snapshot.clipName !== part.name ||
+        const expectedName = overwrite ? initial.clipName : part.name;
+        if (snapshot.clipName !== expectedName || !scoreClipSnapshotMatches(snapshot, initial, part.sources)) {
+          if (snapshot.clipName !== initial.clipName && snapshot.clipName !== expectedName ||
               !scoreClipSnapshotMatches(snapshot, initial, initial.notes)) throw unresolved();
-          partialClip = true;
+          if (!overwrite) partialClip = true;
           continue;
         }
         trackId = (part.sessionSlot ?? part.existingArrangement).trackId;
@@ -230,12 +233,16 @@ export async function recheckScorePublication(owner:Owner,context:Api,assertCurr
       targetIds: targets.map(t => t.targetId!), status: applied ? 'applied' : partial ? 'partial' : 'cancelled',
       ...(scene && { scene: { ...scene, partCount: operation.parts.length } }),
     };
+    if (applied && operation.mode) ledger.lastPublication = { ...operation.mode, receiptId: receipt.id };
     const confirmedTargets=new Set(targets.map(target=>target.targetId));
     const completeParts=new Set(operation.parts.map(part=>part.partId));
     for(const expected of operation.parts)if(!confirmedTargets.has(expected.targetId))completeParts.delete(expected.partId);
     for(const target of targets)if(!completeParts.has(target.partId))target.retired=true;
     for(const previous of activeProjectClipTargets(head,ledger)) if(previous.projection==='notes' &&
-      targets.some(target=>!target.retired&&target.partId===previous.partId && target.sourceId===previous.sourceId)) previous.retired=true;
+      targets.some(target => !target.retired && (
+        target.partId === previous.partId && target.sourceId === previous.sourceId ||
+        target.baseline.projectKey === previous.baseline.projectKey &&
+        target.baseline.identity.clip === previous.baseline.identity.clip))) previous.retired=true;
     ledger.targets.push(...targets);(ledger.publicationReceipts??=[]).push(receipt);delete ledger.publication;await persist();
   });
   await recordReceipts(owner);
@@ -271,8 +278,10 @@ export async function prepareScorePublication(owner:Owner,host:Host,session:Agen
   if(!(durationBeats>0))throw new UiMessageError(uiMessage('Add music or a measured rest before creating a Live Clip.'));
   const sourceId=request.sourceId??(document.version!==3?saved.leafSourceId??createStorageId('score-source'):undefined);
   // Whole-project playback uses displayed zero; the ledger retains coordinates before front extension.
-  const projectBeat=sourceId===undefined?-projectFrontExtension(activeProjectClipTargets(document,saved)):0;
+  const activeTargets = activeProjectClipTargets(document, saved);
+  const projectBeat = sourceId === undefined ? -projectFrontExtension(activeTargets) : 0;
   const operation:ScorePublicationIntent={id:createStorageId('score-publish'),digest:'',revision:document.revision,songId,projectBeat,
+    mode: {kind: destination?.kind ?? 'new-tracks', ...(request.layoutId && {layoutId: request.layoutId})},
     ...(scene && { scene: scene.scene }),
     ...(destination && !scene && destination.kind !== 'session' ? {} : {projectKey}),
     ...(sourceId?{sourceId}:{}),parts:request.partIds.flatMap((partId, index):ScorePublicationPart[]=>{
@@ -292,6 +301,28 @@ export async function prepareScorePublication(owner:Owner,host:Host,session:Agen
         startBeat:request.startBeat,durationBeats,sources}));
     })};
   if(request.syncTempo && performance.initialTempo!==undefined)operation.tempo={before:context.application.song.tempo,value:performance.initialTempo};
+  const edits = new Map<string, NonNullable<ReturnType<typeof preparePublicationOverwrite>>>();
+  const overwrites: ScorePublicationOverwrite[] = [];
+  let alreadySynced = true;
+  for (const [partIndex, part] of operation.parts.entries()) {
+    const target = part.existingArrangement;
+    if (!target) continue;
+    const track = mapped ? mapped.selectedTrack(partIndex) : publicationTrack(context, target.trackId).track;
+    const lane = target.takeLane && publicationTakeLane(context, target.trackId, target.takeLane).lane;
+    const edit = preparePublicationOverwrite(context, track, lane, part, assertCurrent);
+    if (!edit) continue;
+    const { clipId, before } = edit;
+    const prior = activeTargets.find(t => t.baseline.projectKey === projectKey && t.baseline.identity.clip === clipId);
+    if (prior && prior.projection !== 'notes' ||
+        retainedLeaf?.baseline.projectKey === projectKey && retainedLeaf.baseline.identity.clip === clipId)
+      throw new UiMessageError(uiMessage('This Clip is a source of this score. Use Linked editing to update it.'));
+    if (!prior || prior.partId !== part.partId || prior.sourceId !== sourceId || !edit.unchanged ||
+        !scoreClipSnapshotMatches(before, prior.baseline.snapshot, prior.baseline.sources)) alreadySynced = false;
+    target.overwrite = { clipId, before };
+    edits.set(part.targetId, edit);
+    overwrites.push({ partIndex, clipName: before.clipName, noteCount: before.notes.length, ...(edit.unchanged && { unchanged: true }) });
+  }
+  alreadySynced &&= edits.size === operation.parts.length;
   operation.digest=scorePublicationDigest(operation);
   const message = scene ? scene.plan.message : destination?.kind === 'take-lane' ? 'Publish score to Take Lane Clip' :
     mapped ? 'Publish score to Arrangement Clips' : destination?.kind === 'arrangement-track' ? 'Publish score to Arrangement Clip' :
@@ -304,7 +335,7 @@ export async function prepareScorePublication(owner:Owner,host:Host,session:Agen
         : { type: 'create_midi_clip', startBeat: part.startBeat,
           ...(part.existingArrangement?.takeLane ? {laneIndex: part.existingArrangement.takeLane.takeLaneIndex} : {}) };
       try {
-        return validateAgentPlan({ message, actions: [{ ...placement, requireEmpty: true, name: part.name, durationBeats: part.durationBeats, notes }] });
+        return validateAgentPlan({ message, actions: [{ ...placement, requireEmpty: !part.existingArrangement?.overwrite, name: part.name, durationBeats: part.durationBeats, notes }] });
       } catch {
         throw new UiMessageError(uiMessage(slotIndex !== undefined
           ? 'The selected performance does not fit one Session Clip. Shorten or split the part before publishing.'
@@ -319,6 +350,11 @@ export async function prepareScorePublication(owner:Owner,host:Host,session:Agen
   });
   if(operation.tempo)stages.push(validateAgentPlan({message,actions:[{type:'set_tempo',tempo:operation.tempo.value}]}));
   const actions = [...(scene?.plan.actions ?? []), ...stages.flatMap(plan => plan.actions)] as ScoreLivePlanAction[];
+  // Review displays the projected parts. Execution uses only the bound edit operation for a replacement.
+  for (const [index, part] of operation.parts.entries()) {
+    const edit = edits.get(part.targetId);
+    if (edit) stages[index] = validateAgentPlan({ message, actions: [edit.action] });
+  }
   const approval=stages.find(requiresExplicitConfirmation)??stages[0]!;
   const scope=createToolScope({storageDirectory:dir,projectKey,session,signal});
   const check=()=>{
@@ -335,7 +371,7 @@ export async function prepareScorePublication(owner:Owner,host:Host,session:Agen
         // A new Scene has no slots to bind until Live returns it. Reserve both scopes before creating the row.
         if (scene) assertEditScopesAllow(['structure','midi'], scope.currentEditScopes());
       },
-    });
+    }, undefined, id => edits.get(id)?.entry);
   type Step = {
     plan: AgentPlan; interaction: LiveInteractionContext; partIndex?: number;
     guard?: Awaited<ReturnType<typeof preflight>>;
@@ -362,10 +398,15 @@ export async function prepareScorePublication(owner:Owner,host:Host,session:Agen
   }
   function checkDestinations() {
     scene?.beforeAppend();
-    if (mapped) for (const track of mapped.selectedTracks())
-      assertArrangementRangeAvailable(track.arrangementClips, request.startBeat!, durationBeats, track);
+    const tracks = mapped?.selectedTracks();
+    for (const [i, part] of operation.parts.entries()) {
+      const edit = edits.get(part.targetId);
+      if (edit) edit.assertDestination();
+      else if (tracks) assertArrangementRangeAvailable(tracks[i]!.arrangementClips, request.startBeat!, durationBeats, tracks[i]!);
+    }
   }
-  const decision=await decidePlanApproval(dir,sessionId,approval,async()=>false);check();
+  const requiresReview = edits.size > 0 || !(await decidePlanApproval(dir, sessionId, approval, async () => false)).confirmed;
+  check();
   checkDestinations();
   const reviewed = destination?.kind === 'session' && emptyPublicationSlot(context, destination.slot);
   const sessionDestination = reviewed && { trackIndex: reviewed.trackIndex, trackName: reviewed.track.name,
@@ -375,7 +416,8 @@ export async function prepareScorePublication(owner:Owner,host:Host,session:Agen
   const takeLane = destination?.kind === 'take-lane' && publicationTakeLane(context, destination.trackId, destination.lane);
   const takeLaneDestination = takeLane && {trackIndex: takeLane.trackIndex, trackName: takeLane.track.name,
     takeLaneIndex: takeLane.takeLaneIndex, laneName: takeLane.lane.name};
-  return {actions,sessionDestination,arrangementDestination,arrangementDestinations:mapped?.preview,takeLaneDestination,sceneDestination:scene?.preview,requiresReview:!decision.confirmed,async execute(confirmed:boolean) {
+  return {actions,sessionDestination,arrangementDestination,arrangementDestinations:mapped?.preview,takeLaneDestination,sceneDestination:scene?.preview,overwrites, alreadySynced,
+    requiresReview, async execute(confirmed:boolean) {
     scope.subscribe();
     try {
       await host.mutationQueue.run(signal,async()=>{
@@ -448,6 +490,26 @@ export async function prepareScorePublication(owner:Owner,host:Host,session:Agen
               if(!part&&current.tempo&&context.application.song.tempo!==current.tempo.before)throw changed();
             };
             if(!part){assertAction(0);current.tempo!.attempted=true;await persist();}
+            const overwrite = part?.existingArrangement?.overwrite;
+            if (part && overwrite) {
+              // Persist the exact pre-write identity before invoking the setter. A retry only reads it.
+              part.clipStarted = true;
+              part.clipId = overwrite.clipId;
+              await persist();
+              try {
+                if (partIndex === 0) checkDestinations();
+                else edits.get(part.targetId)!.assertDestination();
+                authorize(0);
+              } catch (reason) {
+                // This frame can prove the setter was never called, even if another app edited the Clip.
+                delete part.clipStarted;
+                delete part.clipId;
+                await persist();
+                throw reason;
+              }
+              await executeAgentPlanWithProgress(context, stage, interaction.target, signal, bindings, assertAction);
+              return;
+            }
             const creation = part && hasExistingDestination(part) ? existingClipCreation(context, songId, part, persist,
               async () => (await readProgress()).parts[partIndex]!) : undefined;
             const hooks: MidiCreationHooks | undefined = creation ? creation.hooks : part && {

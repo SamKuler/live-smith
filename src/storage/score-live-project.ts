@@ -9,7 +9,7 @@ import { Buffer } from 'node:buffer';
 import { isDeepStrictEqual } from 'node:util';
 import { isSafeStorageId, requireSafeStorageId } from './id.js';
 import { readScoreDraftInTransaction, SCORE_DRAFT_ROOT, ScoreDraftRevisionError, type ScoreDraftMutation } from './score-drafts.js';
-import { readScoreLiveRecordInDraft, validateScoreLiveBaseline, validateLiveScoreSources, type ScoreLiveBaseline } from './score-live.js';
+import { readScoreLiveRecordInDraft, validateScoreClipSnapshot, validateScoreLiveBaseline, validateLiveScoreSources, type ScoreLiveBaseline } from './score-live.js';
 import { requireActiveStorageTransaction, withStorageTransaction, type StorageTransactionContext } from './persistence.js';
 import { readStoredText, storedEntry, writeStoredBytes } from './sqlite.js';
 import { clipNumberFraction, clipFractionNumber } from '../score/clip-time.js';
@@ -80,7 +80,12 @@ export interface ScoreSetLedger { songId: string; cues: ScoreCueBinding[]; opera
 export interface ScorePartAddress { sourceId?: string; nativePartId: string }
 export interface ScorePartTrackBinding extends ScorePartAddress { trackId?: string; trackLabel: string }
 export interface ScorePublicationTakeLane { laneId: string; takeLaneIndex: number; laneName: string }
-export interface ScoreArrangementDestination { projectKey: string; trackId: string; takeLane?: ScorePublicationTakeLane }
+export interface ScoreArrangementDestination {
+  projectKey: string;
+  trackId: string;
+  takeLane?: ScorePublicationTakeLane;
+  overwrite?: { clipId: string; before: ScoreClipSnapshot };
+}
 export interface ScorePublicationSessionSlot {
   trackId: string;
   slotId: string;
@@ -102,7 +107,13 @@ export type ScorePublicationPart = ScorePublicationOutput & (
   | { sceneTrackId?: never; existingArrangement: ScoreArrangementDestination; sessionSlot?: never; startBeat: number; laneIndex?: never; trackStarted?: never; trackId?: never }
   | { sceneTrackId: string; existingArrangement?: never; sessionSlot?: ScorePublicationSessionSlot; startBeat?: never; laneIndex?: never; trackStarted?: never; trackId?: never }
 );
+const publicationKinds = ['new-tracks', 'arrangement-track', 'arrangement-tracks', 'session', 'new-scene', 'take-lane'] as const;
+interface ScorePublicationMode {
+  kind: typeof publicationKinds[number];
+  layoutId?: string;
+}
 export interface ScorePublicationIntent {
+  mode?: ScorePublicationMode;
   /** New-track and Session destinations keep their activation on the operation. */
   projectKey?: string;
   id: string; digest: string; revision: number; songId: string; sourceId?: string;
@@ -126,7 +137,8 @@ export function scorePublicationDigest(operation: Omit<ScorePublicationIntent, '
       return ['session', targetId, partId, name, trackId, slotId, slotIndex, durationBeats, sources];
     }
     if (part.existingArrangement) {
-      const {projectKey, trackId, takeLane} = part.existingArrangement;
+      const {projectKey, trackId, takeLane, overwrite} = part.existingArrangement;
+      if (overwrite) return ['overwrite', targetId, partId, name, projectKey, trackId, takeLane, overwrite, part.startBeat, durationBeats, sources];
       if (takeLane) return ['take-lane', targetId, partId, name, projectKey, trackId, takeLane.laneId,
         takeLane.takeLaneIndex, takeLane.laneName, part.startBeat, durationBeats, sources];
       return ['arrangement-track', targetId, partId, name, projectKey, trackId, part.startBeat, durationBeats, sources];
@@ -135,10 +147,12 @@ export function scorePublicationDigest(operation: Omit<ScorePublicationIntent, '
   });
   const destination = operation.scene ? ['scene', operation.scene.index, operation.scene.name, parts] : parts;
   return digest([operation.id, operation.revision, operation.songId, operation.sourceId ?? null, operation.projectBeat,
-    destination, operation.tempo ? [operation.tempo.before, operation.tempo.value] : null, operation.projectKey ?? null]);
+    destination, operation.tempo ? [operation.tempo.before, operation.tempo.value] : null, operation.projectKey ?? null,
+    ...(operation.mode ? [operation.mode.kind, operation.mode.layoutId ?? null] : [])]);
 }
 export interface ProjectClipLedger {
   partTrackBindings?: { projectKey: string; parts: ScorePartTrackBinding[] };
+  lastPublication?: ScorePublicationMode & { receiptId: string };
   publication?: ScorePublicationIntent;
   publicationReceipts?: ScorePublicationReceipt[];
   set?: ScoreSetLedger;
@@ -179,7 +193,15 @@ function validateArrangementPublication(parts: ScorePublicationPart[]) {
         part.startBeat !== first.startBeat || part.durationBeats !== first.durationBeats ||
         !isLiveObjectId(destination.trackId) || tracks.has(destination.trackId)) throw new ScoreDraftRevisionError();
     tracks.add(destination.trackId);
-    const lane = destination.takeLane;
+    const { takeLane: lane, overwrite } = destination;
+    if (overwrite !== undefined) {
+      if (!overwrite || !isLiveObjectId(overwrite.clipId) || part.createdSnapshot ||
+          (part.clipStarted ? part.clipId !== overwrite.clipId : part.clipId !== undefined)) throw new ScoreDraftRevisionError();
+      validateScoreClipSnapshot(overwrite.before);
+      const { location, startTime, endTime } = overwrite.before;
+      if (location.kind !== (lane ? 'take-lane' : 'arrangement') || startTime !== part.startBeat ||
+          endTime !== part.startBeat + part.durationBeats) throw new ScoreDraftRevisionError();
+    }
     if (lane !== undefined && (parts.length !== 1 || !lane || !isLiveObjectId(lane.laneId) ||
         !Number.isSafeInteger(lane.takeLaneIndex) || lane.takeLaneIndex < 0 || typeof lane.laneName !== 'string')) throw new ScoreDraftRevisionError();
   }
@@ -202,6 +224,10 @@ function validateScenePublication(scene: NonNullable<ScorePublicationIntent['sce
     slots.add(sessionSlot.slotId);
   }
   if (tracks.size !== parts.length || slots.size !== 0 && slots.size !== parts.length) throw new ScoreDraftRevisionError();
+}
+function validatePublicationMode(mode: ScorePublicationMode) {
+  if (!mode || !publicationKinds.includes(mode.kind) || mode.layoutId !== undefined && !isSafeStorageId(mode.layoutId))
+    throw new ScoreDraftRevisionError();
 }
 function validate(ledger: ProjectClipLedger) {
   if (ledger.version !== 1 || !Array.isArray(ledger.targets) || !Array.isArray(ledger.operations) ||
@@ -256,6 +282,7 @@ function validate(ledger: ProjectClipLedger) {
   }
   const publication=ledger.publication;
   if(publication) {
+    if (publication.mode !== undefined) validatePublicationMode(publication.mode);
     if (!isSafeStorageId(publication.id) || !Number.isSafeInteger(publication.revision) || !Number.isFinite(publication.projectBeat) || !isLiveObjectId(publication.songId) ||
       publication.sourceId!==undefined && !isSafeStorageId(publication.sourceId) || !Array.isArray(publication.parts) || !publication.parts.length ||
       new Set(publication.parts.map(p=>p.targetId)).size!==publication.parts.length ||
@@ -287,7 +314,7 @@ function validate(ledger: ProjectClipLedger) {
           const lane = existing.takeLane;
           validateAgentPlan({ message: 'Publish score part', actions: [{ type: 'create_midi_clip', startBeat: part.startBeat,
             ...(lane ? {laneIndex: lane.takeLaneIndex} : {}),
-            requireEmpty: true, name: part.name, durationBeats: part.durationBeats, notes }] });
+            requireEmpty: !existing.overwrite, name: part.name, durationBeats: part.durationBeats, notes }] });
         } else {
           const slotIndex = scene ? scene.index : sessionSlot?.slotIndex;
           const location = part.createdSnapshot?.location;
@@ -314,6 +341,13 @@ function validate(ledger: ProjectClipLedger) {
         typeof scene.name !== 'string' || !Number.isSafeInteger(scene.partCount) || scene.partCount < 1 || scene.partCount < targetIds.length ||
         receipt.status === 'cancelled' || receipt.status === 'applied' && scene.partCount !== targetIds.length ||
         new Set(targetIds).size !== targetIds.length)) throw new ScoreDraftRevisionError();
+  }
+  if (ledger.lastPublication !== undefined) {
+    validatePublicationMode(ledger.lastPublication);
+    const receipt = ledger.publicationReceipts?.findLast(row => row.status === 'applied');
+    if (!receipt?.targetIds.length || receipt.id !== ledger.lastPublication.receiptId) throw new ScoreDraftRevisionError();
+    const targets = new Set(ledger.targets.filter(target => target.projection === 'notes').map(target => target.targetId));
+    if (receipt.targetIds.some(id => !targets.has(id))) throw new ScoreDraftRevisionError();
   }
   return ledger;
 }

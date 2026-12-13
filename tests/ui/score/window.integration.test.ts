@@ -988,6 +988,54 @@ test('published source readback refreshes sounding-range selection in a named pr
   assert.deepEqual(host.writes,writes);
 });
 
+test('the score window restores a completed batch after reopening and keeps a changed part on its track across destination changes', async t => {
+  const host = scorePublicationHost(), first = await host.song.createMidiTrack(), second = await host.song.createMidiTrack();
+  first.name = second.name = 'Strings';
+  const view = await renderedScoreWindow(t, ['en'], { live: {
+    context: host.context, interaction: {target: {}} as never, mutationQueue: new LiveMutationQueue(),
+  } });
+  await view.h.state.importFile('Duo.musicxml', Buffer.from(publicationScore));
+  await waitForScore(() => !!view.doc.querySelector('[data-note-id=note-P2]'));
+  const form = async ({ button, doc, field, dom }: typeof view) => {
+    button('Live').click(); button('Send to Live…').click();
+    const destination = field<HTMLSelectElement>('publish-destination');
+    await waitForScore(() => !destination.closest('[hidden]') && !destination.disabled);
+    const change = (select: HTMLSelectElement, value: string) => {
+      select.value = value;
+      select.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    };
+    const tracks = () => [...doc.querySelectorAll<HTMLSelectElement>('[name=publish-mapped-track]')];
+    return { change, destination, tracks, start: field<HTMLInputElement>('publish-start-beat') };
+  };
+  const send = await form(view);
+  send.change(send.destination, 'arrangement-tracks');
+  await waitForScore(() => send.tracks().length === 2 && !send.tracks()[0]!.disabled);
+  const [lead, bass] = send.tracks();
+  send.change(lead!, lead!.options[2]!.value); send.change(bass!, bass!.options[1]!.value);
+  send.start.value = '12.5'; view.button('Create Arrangement Clips').click();
+  await waitForScore(() => view.button('Apply to Live')?.closest('[hidden]') === null);
+  view.button('Apply to Live').click();
+  await waitForScore(() => view.h.state.snapshot().live?.lastResult?.status === 'applied' && !view.button('Live').disabled);
+  assert.deepEqual(host.created.map(track => track.notes[0]!.pitch), [48, 60]);
+  host.songData.tracks.reverse();
+  const reopened = await renderedScoreWindow(t, ['en'], { reopen: view.h });
+  const again = await form(reopened);
+  assert.equal(again.destination.value, 'arrangement-tracks');
+  assert.equal(again.start.value, '12.5');
+  await waitForScore(() => again.tracks().length === 2 && !again.tracks()[0]!.disabled);
+  assert.deepEqual(again.tracks().map(track => track.selectedIndex), [1, 2]);
+  again.change(again.destination, 'arrangement-track');
+  const single = reopened.field<HTMLSelectElement>('publish-track');
+  await waitForScore(() => !single.disabled);
+  assert.equal(single.selectedIndex, 1);
+  again.change(single, single.options[2]!.value);
+  again.change(again.destination, 'new-scene');
+  await waitForScore(() => !again.tracks()[0]!.disabled);
+  assert.deepEqual(again.tracks().map(track => track.selectedIndex), [2, 2]);
+  assert.equal(reopened.button('Create Scene').disabled, true);
+  assert.deepEqual(host.writes, {create: 2, name: 2, notes: 2});
+});
+
 test('sending from the score window remembers the second same-name track and clearing the default preserves its original review', async t => {
   const host = scorePublicationHost(), a = await host.song.createMidiTrack(), b = await host.song.createMidiTrack();
   a.name = b.name = 'Lead';
@@ -1002,13 +1050,14 @@ test('sending from the score window remembers the second same-name track and cle
   layout().click(); await waitForScore(() => layout().getAttribute('aria-pressed') === 'true');
   const destination = field<HTMLSelectElement>('publish-destination'), track = field<HTMLSelectElement>('publish-track');
   const change = (control: HTMLSelectElement, value: string) => { control.value = value; control.dispatchEvent(new dom.window.Event('change', {bubbles:true})); };
-  const open = async () => {
+  const open = async (first = false) => {
     button('Live').click(); button('Send to Live…').click();
     await waitForScore(() => !destination.closest('[hidden]') && !destination.disabled);
-    change(destination, 'arrangement-track');
+    if (first) change(destination, 'arrangement-track');
+    assert.equal(destination.value, 'arrangement-track');
     await waitForScore(() => !track.disabled && !!track.options[2]);
   };
-  await open();
+  await open(true);
   assert.deepEqual([...track.options].slice(1).map(o=>o.textContent), ['Track 1 Lead','Track 2 Lead']);
   change(track, track.options[2]!.value); field<HTMLInputElement>('remember-publish-track').click();
   field<HTMLInputElement>('publish-start-beat').value = '32';
@@ -1032,12 +1081,17 @@ test('sending from the score window remembers the second same-name track and cle
   assert.deepEqual(host.writes, {create:1,name:1,notes:1});
   assert.equal(a.arrangementClips.length,0);
   assert.equal(b.arrangementClips[0]!.startTime,32);
-  await open(); assert.equal(track.value,'');
+  host.songData.tracks.reverse();
+  await open();
+  assert.equal(track.selectedIndex, 1);
+  assert.equal(field<HTMLInputElement>('publish-start-beat').value, '32');
+  assert.equal(panel.querySelector<HTMLButtonElement>('button[aria-label="Clear default track"]')!.hidden, true);
+  assert.deepEqual(host.writes, {create:1,name:1,notes:1});
 });
 
-test('an occupied same-name Arrangement track stays selected for a new beat and a fresh review',async t=>{
+test('a partial overlap on a same-name Arrangement track keeps it selected for a new beat and a fresh review',async t=>{
   const host=scorePublicationHost(), a=await host.song.createMidiTrack(), b=await host.song.createMidiTrack();
-  a.name=b.name='Lead';const existing=await b.createMidiClip(32,4);existing.name='Piano';
+  a.name=b.name='Lead';const existing=await b.createMidiClip(33,3);existing.name='Piano';
   const before={...host.writes};
   const {h,dom,doc,button,field}=await renderedScoreWindow(t,['zh-CN'],{live:{
     context:host.context,interaction:{target:{}} as never,mutationQueue:new LiveMutationQueue(),
@@ -1061,8 +1115,76 @@ test('an occupied same-name Arrangement track stays selected for a new beat and 
   await waitForScore(()=>!!h.state.snapshot().live?.preview && !button('Apply to Live').closest('[hidden]'));
   assert.equal(h.state.snapshot().live!.preview!.arrangementDestination!.trackIndex,1);assert.deepEqual(host.writes,before);
   button('Apply to Live').click();await waitForScore(()=>h.state.snapshot().live?.lastResult?.status==='applied');
-  assert.equal(a.arrangementClips.length,0);assert.deepEqual(b.arrangementClips.map(c=>[c.startTime,c.endTime]),[[32,36],[36,40]]);
+  assert.equal(a.arrangementClips.length,0);assert.deepEqual(b.arrangementClips.map(c=>[c.startTime,c.endTime]),[[33,36],[36,40]]);
   assert.deepEqual(host.writes,{create:before.create+1,name:before.name+1,notes:before.notes+1});
+});
+
+test('an exact Arrangement overwrite reviews the existing Clip, keeps its track on cancel and changes notes once', async t => {
+  const host = scorePublicationHost(), other = await host.song.createMidiTrack(), selected = await host.song.createMidiTrack();
+  other.name = selected.name = 'Lead';
+  const clip = await selected.createMidiClip(16, 8);
+  clip.name = 'Live take'; clip.notes = [{ pitch: 42, startTime: 0, duration: 2, velocity: 88 }];
+  const before = { ...host.writes };
+  const { h, dom, doc, button, field, requests } = await renderedScoreWindow(t, ['zh-CN'], { live: {
+    context: host.context, interaction: { target: {} } as never, mutationQueue: new LiveMutationQueue(),
+  } });
+  await h.state.importFile('Piano.musicxml', Buffer.from(publicationScore));
+  h.state.updateLanguage('zh-CN');
+  await waitForScore(() => doc.documentElement.lang === 'zh-CN');
+  const destination = field<HTMLSelectElement>('publish-destination'), track = field<HTMLSelectElement>('publish-track');
+  const beat = field<HTMLInputElement>('publish-start-beat'), panel = doc.getElementById('scoreFilePanel')!;
+  const change = (select: HTMLSelectElement, value: string) => {
+    select.value = value;
+    select.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+  };
+  button('Live').click(); button('Send to Live…').click();
+  await waitForScore(() => !destination.closest('[hidden]'));
+  change(destination, 'arrangement-track');
+  await waitForScore(() => !track.disabled && track.options.length === 3);
+  const original = track.options[2]!.value;
+  change(track, original); beat.value = '16';
+  const apply = panel.querySelector<HTMLButtonElement>('.score-live-review .primary')!;
+  const review = async () => {
+    button('Create Arrangement Clip').click();
+    await waitForScore(() => !apply.disabled && !apply.closest('[hidden]'));
+    assert.notEqual(doc.activeElement, apply);
+    assert.equal(apply.textContent, '覆盖 1 个 Clip');
+    assert.match(panel.querySelector('.score-set-preview')!.textContent!, /16–24.*Piano.*轨道 2 Lead.*Live take.*1 → 2/);
+    assert.deepEqual(host.writes, before);
+    return h.state.snapshot().live!.preview!.token;
+  };
+  const first = await review();
+  panel.querySelector<HTMLButtonElement>('.score-live-review [data-text="Cancel"]')!.click();
+  await waitForScore(() => !track.closest('[hidden]') && !track.disabled);
+  assert.equal(beat.value, '16'); assert.equal(track.selectedIndex, 2); assert.notEqual(track.value, original);
+  const second = await review();
+  assert.notEqual(first, second);
+  apply.click();
+  await waitForScore(() => panel.hidden && h.state.snapshot().live?.lastResult?.status === 'applied');
+  assert.equal(requests.filter(request => request.method === 'live_confirm_project').length, 1);
+  assert.deepEqual(host.writes, { ...before, notes: before.notes + 1 });
+  assert.equal(other.arrangementClips.length, 0); assert.equal(selected.arrangementClips[0], clip);
+  assert.equal(clip.name, 'Live take'); assert.deepEqual(clip.notes.map(note => note.pitch), [60, 60]);
+
+  const resend = async () => {
+    button('Live').click(); button('Send to Live…').click();
+    await waitForScore(() => !track.closest('[hidden]') && !track.disabled);
+    assert.equal(track.selectedIndex, 2); assert.equal(beat.value, '16');
+    button('Create Arrangement Clip').click();
+  };
+  await resend();
+  await waitForScore(() => !apply.disabled && !apply.closest('[hidden]'));
+  assert.equal(apply.textContent, '应用到 Live');
+  assert.match(panel.querySelector('.score-set-preview')!.textContent!, /保留.*Live take.*2 个音符/);
+  apply.click(); await waitForScore(() => panel.hidden && !button('Live').disabled);
+  button('Live').click(); button('Linked editing').click();
+  await waitForScore(() => button('Linked editing').getAttribute('aria-pressed') === 'true');
+  await resend();
+  await waitForScore(() => panel.hidden && !button('Live').disabled);
+  assert.equal(h.state.snapshot().live?.preview, undefined);
+  assert.equal(h.state.snapshot().live?.linked, true);
+  assert.equal(requests.filter(request => request.method === 'live_confirm_project').length, 2);
+  assert.deepEqual(host.writes, { ...before, notes: before.notes + 1 });
 });
 
 test('standalone score screen keys follow RPC state broadcasts and advance by the saved beats', async t => {
@@ -1330,7 +1452,7 @@ test('leaving the new score panel disposes its preset browser and reopening star
   assert.equal(doc.activeElement,button('File'));
 });
 
-test('the connected score form publishes a chosen Take Lane and remembers only the track', async t => {
+test('the connected score form restores the part, track and offset but requires a fresh Take Lane', async t => {
   const host = await takeLanePublicationHost();
   const {h, dom, doc, button, field} = await renderedScoreWindow(t, ['en'], {live: {
     context: host.context, interaction: {target: {}} as never, mutationQueue: new LiveMutationQueue(),
@@ -1342,10 +1464,11 @@ test('the connected score form publishes a chosen Take Lane and remembers only t
   const change = (control: HTMLSelectElement, value: string) => {control.value = value; control.dispatchEvent(new dom.window.Event('change', {bubbles: true}));};
   const open = async () => {
     button('Live').click(); button('Send to Live…').click(); await waitForScore(() => !destination.closest('[hidden]'));
-    change(destination, 'take-lane'); await waitForScore(() => !track.disabled);
-    change(part, 'P2'); await waitForScore(() => !track.disabled);
   };
-  await open(); change(track, track.options[1]!.value);
+  await open();
+  change(destination, 'take-lane'); await waitForScore(() => !track.disabled);
+  change(part, 'P2'); await waitForScore(() => !track.disabled);
+  change(track, track.options[1]!.value);
   await waitForScore(() => !lane.disabled && lane.options.length === 3);
   change(lane, lane.options[2]!.value); field<HTMLInputElement>('remember-publish-track').click();
   field<HTMLInputElement>('publish-start-beat').value = '9.5'; button('Create Take Lane Clip').click();
@@ -1357,7 +1480,10 @@ test('the connected score form publishes a chosen Take Lane and remembers only t
   const clip = host.laneClips[0]!.clip;
   assert.equal(clip.parent, host.other.lane); assert.equal(clip.startTime, 9.5); assert.deepEqual(clip.notes.map(n => n.pitch), [48]);
   assert.equal(host.selected.lane.clips.length, 0); assert.equal(host.selectedTrack.arrangementClips.length, 0);
-  await open(); await waitForScore(() => !lane.disabled);
+  await open();
+  assert.equal(destination.value, 'take-lane'); assert.equal(part.value, 'P2');
+  assert.equal(field<HTMLInputElement>('publish-start-beat').value, '9.5');
+  await waitForScore(() => !lane.disabled);
   assert.equal(track.selectedIndex, 1); assert.equal(lane.value, ''); assert.equal(button('Create Take Lane Clip').disabled, true);
   assert.deepEqual(host.writes, {create: 1, name: 1, notes: 1});
 });

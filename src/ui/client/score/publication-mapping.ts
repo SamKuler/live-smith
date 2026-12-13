@@ -2,11 +2,13 @@ import type { ScorePublishMappedTracks, ScoreMappedTrackForm, ScoreMappedTrackRe
 import type { UiMessage } from '../../../i18n/ui-message.js';
 import { createScoreIconButton } from './icon-button.js';
 import { disambiguateScoreLabels } from './labels.js';
+import { manualPublicationTrack, rememberPublicationTrack } from './publication-tracks.js';
 
 type Part = { id: string; name: string };
-type Row = { label: string; check: HTMLInputElement; track: HTMLSelectElement; manual?: string };
+type Row = { label: string; check: HTMLInputElement; track: HTMLSelectElement };
+export type PublicationMappingMemory = { trackKeys: Map<string, string>; checked?: Set<string>; sceneName?: string };
 
-function mappingDefaults(parts: Part[], { choices, saved }: ScorePublishMappedTracks) {
+function mappingDefaults(parts: Part[], { choices, saved }: ScorePublishMappedTracks, trackKeys: Map<string, string>) {
   const defaults = new Map<string, string>();
   const bound = new Map(saved.map(binding => [binding.partId, binding.choiceToken]));
   const reserved = new Set(bound.values());
@@ -19,6 +21,10 @@ function mappingDefaults(parts: Part[], { choices, saved }: ScorePublishMappedTr
     if (!name || unbound.some(other => other !== part && other.name.trim() === name)) continue;
     const matches = choices.filter(choice => choice.trackName.trim() === name);
     if (matches.length === 1 && !reserved.has(matches[0]!.token)) defaults.set(part.id, matches[0]!.token);
+  }
+  for (const { id } of parts) {
+    const manual = manualPublicationTrack(trackKeys, id, choices);
+    if (manual !== undefined) defaults.set(id, manual);
   }
   return defaults;
 }
@@ -40,7 +46,7 @@ export function createPublicationMappingPicker(ui: {
   const sceneName = ui.field('Scene name', title);
   element.append(sceneName, parts, conflict);
   let rows: Row[] = [];
-  let current: { form: ScoreMappedTrackForm; parts: Part[]; valid(): boolean } | undefined;
+  let current: { form: ScoreMappedTrackForm; parts: Part[]; memory: PublicationMappingMemory; valid(): boolean } | undefined;
   let reply: ScorePublishMappedTracks | undefined, pending: Promise<ScoreMappedTrackReply> | undefined;
 
   function render(defaults?: Map<string, string>) {
@@ -51,12 +57,9 @@ export function createPublicationMappingPicker(ui: {
       token: choice.token,
       label: ui.format({ source: 'Track {number} {name}', values: { number: choice.trackIndex + 1, name: choice.trackName } }).trim(),
     }));
-    const available = new Set(choices.map(choice => choice.token));
-    for (const row of rows) {
-      const { label, check, track } = row;
+    for (const { label, check, track } of rows) {
       track.setAttribute('aria-label', ui.format({ source: 'MIDI track for {part}', values: { part: label } }));
-      if (reply && row.manual && !available.has(row.manual)) row.manual = '';
-      const selected = reply ? row.manual ?? defaults?.get(check.value) ?? track.value : '';
+      const selected = reply ? defaults?.get(check.value) ?? track.value : '';
       const placeholder = new Option(prompt, ''); placeholder.disabled = true;
       track.replaceChildren(placeholder, ...choices.map(choice => new Option(choice.label, choice.token)));
       track.value = selected;
@@ -78,7 +81,7 @@ export function createPublicationMappingPicker(ui: {
     } finally {
       if (pending === work) {
         pending = undefined;
-        render(reply && mappingDefaults(target.parts, reply)); ui.changed();
+        render(reply && mappingDefaults(target.parts, reply, target.memory.trackKeys)); ui.changed();
       }
     }
   }
@@ -109,19 +112,22 @@ export function createPublicationMappingPicker(ui: {
     element, render, selection, refresh: read,
     retry({ replacements }: ScoreMappedTrackRetry) {
       if (!reply) return;
-      for (const row of rows) row.manual = replacements[row.track.value] ?? '';
+      const selected = new Map(rows.map(({ check, track }) => [check.value, replacements[track.value] ?? '']));
       for (const choice of reply.choices) choice.token = replacements[choice.token]!;
-      render(); ui.changed();
+      render(selected); ui.changed();
     },
     get hasParts() { return rows.length > 0; },
     reset() {
+      if (current) {
+        current.memory.checked = new Set(rows.filter(row => row.check.checked).map(row => row.check.value));
+        current.memory.sceneName = title.value;
+      }
       current = reply = pending = undefined; rows = []; parts.replaceChildren(legend);
     },
-    load(view: Omit<ScoreMappedTrackForm, 'partIds'>, eligible: Part[], valid: () => boolean, scoreTitle?: string) {
+    load(view: Omit<ScoreMappedTrackForm, 'partIds'>, eligible: Part[], memory: PublicationMappingMemory, valid: () => boolean, scoreTitle: string) {
       if (!eligible.length) return;
-      sceneName.hidden = scoreTitle === undefined;
       let name = '';
-      for (const character of scoreTitle ?? '') {
+      for (const character of memory.sceneName ?? scoreTitle) {
         if (name.length + character.length > title.maxLength) break;
         name += character;
       }
@@ -130,18 +136,20 @@ export function createPublicationMappingPicker(ui: {
       rows = eligible.map((part, i) => {
         const row = document.createElement('div'), label = document.createElement('label');
         const check = document.createElement('input'); check.type = 'checkbox'; check.name = 'publish-mapped-part';
-        check.value = part.id; check.checked = true; label.append(check, labels[i]!);
+        check.value = part.id; check.checked = memory.checked?.has(part.id) ?? true; label.append(check, labels[i]!);
         const track = document.createElement('select'); track.name = 'publish-mapped-track'; track.required = true;
         track.dataset.partId = part.id; row.append(label, track); parts.append(row);
-        const entry: Row = { label: labels[i]!, check, track };
-        track.addEventListener('change', () => { entry.manual = track.value; });
-        return entry;
+        track.addEventListener('change', () => {
+          if (reply) rememberPublicationTrack(memory.trackKeys, part.id, reply.choices, track.value);
+        });
+        return { label: labels[i]!, check, track };
       });
-      current = { form: { ...view, partIds: eligible.map(part => part.id) }, parts: eligible, valid };
+      current = { form: { ...view, partIds: eligible.map(part => part.id) }, parts: eligible, memory, valid };
       void read();
     },
-    update(active: boolean, busy: boolean) {
+    update(active: boolean, busy: boolean, scene: boolean) {
       element.hidden = !active || !rows.length;
+      sceneName.hidden = !scene;
       parts.disabled = element.hidden || busy;
       title.disabled = sceneName.hidden || parts.disabled;
       refresh.disabled = parts.disabled || !!pending;
