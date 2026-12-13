@@ -1,18 +1,32 @@
+<div align="center">
+
 # Live Smith
 
-Live Smith is an AI assistant and score editor for Ableton Live. Right-click a
-track, Clip or device to ask about its settings or request an edit. You can
-also open a MIDI Clip as sheet music and edit the notes directly.
+**AI chat and score editing for Ableton&nbsp;Live**
 
-[Download](https://github.com/SamKuler/live-smith/releases/latest) · [Get started](#getting-started) · [Score editor](#score-editor) · [Model connections](#model-connections) · [User guide](docs/USER_GUIDE.md)
+[![Latest release](https://img.shields.io/github/v/release/SamKuler/live-smith?color=F59E0B&label=release&style=flat-square)](https://github.com/SamKuler/live-smith/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/SamKuler/live-smith/total?color=348665&style=flat-square)](https://github.com/SamKuler/live-smith/releases)
+[![Beta](https://img.shields.io/badge/status-beta-F59E0B?style=flat-square)](#getting-started)
+[![Local verification](https://img.shields.io/badge/verify-npm%20run%20verify-555555?style=flat-square)](docs/DEVELOPMENT.md#verification)<br>
+[![Ableton Extensions SDK](https://img.shields.io/badge/Ableton_Extensions_SDK-1.0.0--beta.1-252525?style=flat-square)](docs/DEVELOPMENT.md#prerequisites)
+[![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A524.16-339933?logo=nodedotjs&logoColor=white&style=flat-square)](package.json)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white&style=flat-square)](package.json)
 
-> **Beta.** Requires Ableton Live 12 Suite Beta 12.4.15b5 or a later build
-> with Extensions support, including Live 13 Beta.
+[Download](https://github.com/SamKuler/live-smith/releases/latest) · [Setup](#getting-started) · [Scores](#score-editor) · [MIDI&nbsp;tools](#interactive-midi-tools) · [Guide](docs/USER_GUIDE.md)
+
+</div>
+
+Right-click a track, Clip or device to ask Live Smith about it or request a
+change. Open a MIDI Clip in the score editor to write notes directly and
+play them through your existing instruments.
+
+> Live Smith requires **Live 12 Suite Beta 12.4.15b5 or later** with Extensions
+> enabled. You can also use **Live 13 Beta**.
 >
-> The score editor, interactive MIDI tools and Material Library are available
-> in the [source build](docs/DEVELOPMENT.md#prerequisites) and were added after
+> The score editor, interactive MIDI tools and Material Library were added after
 > [v0.4.0](https://github.com/SamKuler/live-smith/releases/tag/v0.4.0).
-> See the [release notes](https://github.com/SamKuler/live-smith/releases) for each download.
+> [Build from source](docs/DEVELOPMENT.md#prerequisites) to try them or check
+> the [release notes](https://github.com/SamKuler/live-smith/releases) for your version.
 
 ## What it does
 
@@ -204,7 +218,7 @@ private and outside shared repositories or cloud sync. See
 | Guide | Contents |
 | --- | --- |
 | [User guide](docs/USER_GUIDE.md) | Sessions, artifacts, the score editor, MIDI tools, attachments and interface preferences. |
-| [Development](docs/DEVELOPMENT.md) | Source setup, local execution, verification, packaging and Plugin authoring. |
+| [Development](docs/DEVELOPMENT.md) | [SDK setup](docs/DEVELOPMENT.md#prerequisites), [local verification](docs/DEVELOPMENT.md#verification), packaging and Plugin authoring. |
 | [Model connections](docs/MODEL_PROVIDERS.md) | Profiles, providers, audio services, capabilities and network settings. |
 | [Architecture](docs/ARCHITECTURE.md) | Module responsibilities, data flow, persistence and safety boundaries. |
 | [Contributing](AGENTS.md) | Working conventions and required checks. |

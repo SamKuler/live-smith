@@ -1,16 +1,21 @@
 # Live Smith User Guide
 
-This guide covers the interface and production workflows in the current source.
-For features included in a published build, see its
-[release notes](https://github.com/SamKuler/live-smith/releases). Start with
-the [project overview](../README.md) or follow the
-[installation guide](../README.md#getting-started) to install the release package.
-Model and audio-service setup lives in the [connection reference](MODEL_PROVIDERS.md).
+[Home](../README.md) · **User guide** · [Model connections](MODEL_PROVIDERS.md) · [Development](DEVELOPMENT.md) · [Architecture](ARCHITECTURE.md)
 
-- [Workspace](#workspace) and [Sessions](#sessions-and-creative-brief)
-- [Tools](#running-tools) and [Plugins](#plugins-and-mcp-connections)
-- [Saved artifacts](#artifacts-and-versions), [MIDI import](#importing-saved-midi) and [device settings](#device-parameter-snapshots)
-- [Approvals](#editing-and-approvals), [attachments](#attachments) and [interface preferences](#interface-preferences)
+Start with [release installation](../README.md#getting-started) or the
+[source build](DEVELOPMENT.md#prerequisites). The [release notes](https://github.com/SamKuler/live-smith/releases)
+list the features included in each download.
+
+| Task | Where to start |
+| --- | --- |
+| Ask about a track, Clip or selection | [Workspace](#workspace) · [Sessions](#sessions-and-creative-brief) · [Chat commands](#chat-commands) |
+| Open a MIDI Clip as a score | [Quick start](../README.md#score-editor) · [Score editor](#独立乐谱编辑器) · [Note input](#输入音符) · [Send parts to Live](#发送到-live) |
+| Prepare a part for printing | [Part layouts](#总谱与分谱) · [Page setup](#页面与排版) · [Export](#导出乐谱) |
+| Compare work or bring it into another Set | [Artifacts](#artifacts-and-versions) · [Material Library](#material-library) · [Score versions](#comparing-score-versions) |
+| Make or import MIDI | [Interactive MIDI tools](#interactive-midi-tools) · [MIDI import](#importing-saved-midi) · [Drag files on macOS](#原生文件拖出) |
+| Try a sound or process a recording | [Device snapshots](#device-parameter-snapshots) · [Audio services](#audio-services) · [Attachments](#attachments) |
+| Control what can change | [Edit Scope and approvals](#editing-and-approvals) · [Tools](#running-tools) · [Skills](#skills) · [Plugins and MCP](#plugins-and-mcp-connections) |
+| Configure Live Smith | [Model and network settings](#model-and-network-settings) · [Windows and language](#interface-preferences) · [Storage](#storage-management) |
 
 ## Workspace
 
@@ -76,8 +81,9 @@ attachments, and model context have their own lifecycles.
 ### Saved context and drafts
 
 **Sessions** keep conversation and action history with their Live context.
-当前工程会话的位置行随绑定轨道、Clip 或设备的名称更新，与输入框的上下文保持
-一致。会话标题独立保留；历史会话和不可用对象显示保存时的上下文名称。
+In the current Set, the Session list and composer follow the name of the
+bound track, Clip or device. Renaming it leaves the Session title unchanged.
+Historical Sessions and unavailable objects show their saved context names.
 If the original Live object is deleted, the Session can still receive messages
 and compact its conversation. Its context is marked unavailable. Choose an
 available Live object explicitly when asking for an operation that needs a
@@ -169,19 +175,14 @@ its result or input parameters; long details scroll inside the card.
 
 ## Artifacts and versions
 
-**Artifacts → This chat** collects the Session's saved MIDI, downloaded service
-audio, Plugin WAV/MP3 results, device parameter snapshots and interactive MIDI tools. Other supported
-file formats remain chat attachments. Each entry represents a piece of work and
-holds its versions. The Artifacts shortcut opens the Session summary in the
-Inspector. It shows the first catalogue page, its displayed/total count, and any
-available last operation with that operation's own version. Select a row to open
-the exact displayed version in the standalone detail page. **Open artifact library**
-opens the artifact workspace with its search and type filters cleared. The Session
-list keeps its existing collapse control, and the Inspector remains available over the
-current main page. Narrow artifact pages initially collapse Sessions; its header
-control opens the Session list over the page. Both side panels retain the page's
-normal brightness and close through their own header control or **Esc**, returning
-focus to that control. Returning to chat restores the chat's previous Session-list layout.
+**Artifacts → This chat** collects saved MIDI, scores, audio, device parameter
+snapshots and interactive MIDI tools. Each work has its own versions.
+Other files stay with the messages that contain them.
+
+Choose **Artifacts** above the composer to see a summary. Select a work
+to open its details or choose **Open artifact library** to browse everything.
+Closing either side panel with its header button or Escape returns focus to that panel's control.
+Going back to chat restores the previous Session list layout.
 **Browse artifacts** opens the work list at narrow widths. Parameter tables and
 expanded source details follow the detail page's vertical scroll.
 Switching works stops the previous audio preview. Select a version to inspect,
@@ -191,16 +192,20 @@ when you next open the entry. Choose the pressed **Default** button again to res
 version as the default. Export, attachment and revision actions always use the
 version you have selected.
 
-产物详情的 **更多（⋯）** 菜单提供 **删除此版本** 和 **删除整个产物**；只有一个
-版本时显示 **删除产物**。确认后释放该会话中的文件引用，剩余版本沿用原编号。
-删除选中的创作来源会清空该选择；删除默认版本后改用最新可用版本。聊天历史保留
-删除状态，素材库收藏、消息附件副本和已导入 Live 的内容继续保留。
-删除工具版本会关闭使用该版本的工具窗口；该工具已经保存的 MIDI 可独立使用。
+Use the **More (⋯)** menu to delete one version or the entire artifact.
+Remaining versions keep their numbers. Deleting the default selects the latest
+remaining version. Deleting a selected source clears it from the composer.
+Deleting a tool version closes its open windows. Previously saved MIDI, copies
+in the Material Library, message attachments and files imported into Live remain
+available.
 
 **Search artifacts** searches names, version labels and localized sources across
 this Session's complete saved catalog. Results are grouped and paginated after
-matching; opening a match selects its matching version. Clear the search to
-return to the full catalog. Type filters combine with search across the complete catalog before pagination. Searching does not call a model or audio provider.
+matching. Select a result to open the matching version. Combine a type filter
+with a search to narrow the list. Clearing the search and choosing **All**
+restores the full catalog. Search runs locally.
+
+### Material Library
 
 Select **Save to Library** in a MIDI, score, audio or tool version to keep that exact
 version in **Material Library** across chats and Live Sets. A tool favorite
@@ -225,6 +230,8 @@ MIDI into Live, use **Import into Live** and follow the Session's Edit Scope
 and approval settings. Device parameter snapshots stay in their Session's
 target-bound workflow.
 
+### Saved results and sources
+
 Alternative results from the built-in generators are grouped together when
 they have compatible output types. Revisions keep their source information
 when you resume a job or download it later. Stems are listed as separate
@@ -235,8 +242,8 @@ including when one was generated from the other.
 They use the selected version's saved file. Attaching the same file again
 reuses its pending attachment; distinct versions and outputs stay separate.
 Model input support and attachment limits still apply when sending.
-**Generation parameters** appears
-when the original tool call is available. Refreshing the list retains the
+
+**Generation parameters** appears when the original tool call is available. Refreshing the list retains the
 selected version and audio playback; **Back to chat** pauses artifact audio and
 returns to the composer with its draft and attachments. Continuing in chat,
 preparing an audio import and attaching a saved file also return to chat.
@@ -250,14 +257,16 @@ unknown; partial results retain their status. Older imports without a saved sour
 association have no version history entry. Historical receipts describe past
 operations; parameter comparisons read current Live values separately.
 
-**Continue creating** selects the version
-as the source for your next chat request and adds a message draft. Describe the
+**Continue creating** selects the version as the source for your next chat
+request and adds a message draft. Describe the
 changes you want, then send it through the usual model and tool permissions.
-输入框上方的素材标签显示选中的产物与版本。点击标签上的移除按钮清空来源选择，
-草稿和已保存产物继续保留。
+The chip above the message input shows the chosen source and version.
+Remove the chip to keep writing without using that source. Your draft and
+the saved version stay intact.
 The source selection clears when that message is saved; Steer and manual tool
 calls leave it available for the next request. Results from the request retain
-their link to that source. Clearing the selection preserves the saved files.
+their link to that source.
+
 Use **Import into Live** for MIDI. For saved audio, **Prepare import** drafts a
 request in chat so you can specify a destination and start beat. Both workflows
 use the Session's Edit Scope and approval settings.
@@ -305,13 +314,37 @@ use quarter-note units.
 
 ### Comparing score versions
 
-在乐谱产物中展开 **版本对比**，查看当前版本与来源版本的差异，或选择同一作品中的其他保存版本作为比较基准。标题按“基准 → 当前”标明方向；被删除的基准保留不可用状态，可以手动选择其他版本继续查看。
+Open **Version comparison** in a score artifact. The default comparison runs
+from the source version to the selected version. Use the version picker to
+compare two saves of the same work or replace a deleted baseline.
 
-在 **显示** 中选择比较范围。**音符** 按分部、小节和精确拍位列出新增、移除以及音高、拍长、位置变化。**标注、速度与布局** 比较文字、排练记号、力度、歌词、数字低音、拍号、独立小节线、简单节拍器、工程速度及布局。工程速度包含起始拍、BPM 和渐变终点。总谱和命名分谱都比较封面、谱前空白页、默认与单页设置、小节间距、换行与分页和多小节休止。分谱还比较名称、可见分部、谱表、声部和文字显隐。原生音符和标注按各份来源比较，共用同一来源的重复片段共享差异记录。**审阅备注** 按备注列出两侧的文字、处理状态与挂接位置，点击定位按钮可查看对应版本的备注。
+Choose a view under **Show**.
 
-音符和标注范围在差异上方显示 **乐谱资料**，保留标题、副标题、作曲、作词和版权的原文。工程全谱和原生来源各自比较，名称和序号标明来源。切换范围从第一页开始，所选基准继续有效，翻页时仍可查看资料。
+- **Notes** lists additions, removals and changes to pitch, duration or position
+  by part, measure and exact beat.
+- **Markings, tempo, and layouts** covers text, rehearsal marks, dynamics, lyrics,
+  figured bass, time signatures, independent barlines and metronome marks.
+  Project tempo changes include the start beat, BPM and ramp endpoint. Both
+  full scores and named parts include covers, blank pages, page settings,
+  measure spacing, breaks and multimeasure rests. Part comparisons also show
+  names and which parts, staves, voices and text are visible.
+- **Review comments** shows the text, status and location on each side.
+  Use the location button to find the comment in that version.
 
-点击差异行中的版本号查看该侧保存的谱面。音符可定位到音头或小节，标注定位到原生来源的小节。工程速度定位到总谱的起始节拍器，未生成可见标记时可以从对比行查看精确工程拍。点击单页差异可跳到该版本的对应页面。若该页超出当前页数，则打开完整布局。布局在对应版本的总谱或分谱中分页预览，换行、分页及休止拆分落在当前可见小节边界时，可以定位到相应小节；暂时位于小节内或范围外时，显示原位置并打开对应布局。选择 **返回乐谱预览** 恢复原谱、滚动位置、比较行焦点与导出。比较和定位均为只读操作。
+Notes and markings are grouped by source. Repeated passages from the same
+source share one set of changes. **Score information** shows the original title,
+subtitle, composer, lyricist and copyright for the full score and each numbered
+source. Switching views keeps the baseline and returns to the first page.
+
+Select a version number in a change row to inspect that side. Notes link to
+noteheads or measures, markings to source measures and tempo changes to visible
+metronome marks. The row retains the exact beat even when the mark is hidden.
+Page settings link to the affected page. Breaks and rest splits link to visible
+measure boundaries. If the page or boundary is unavailable, the preview opens
+the corresponding layout and the row keeps the original position.
+
+Comparison is read-only. **Return to score preview** restores the original score,
+scroll position, focused row and export selection.
 
 ### Importing saved MIDI
 
@@ -335,10 +368,8 @@ MIDI revisions are grouped as **v1, v2, …**. Creating a revision preserves eve
 previous file, including when starting from an older version. **Attach to message**
 adds the selected version to the next message as a MIDI attachment. **Export MIDI**
 downloads that exact version as a standard `.mid` file with its original tracks,
-channels and events. Import the file into Live, Cubase or another compatible DAW,
-or drag it from the file manager into your DAW. Use **Export MIDI** to save the
-file first. MIDI contains note and event data; choose instruments and effects
-in the destination DAW to play it.
+channels and events. Import or drag the file into Live, Cubase or another
+compatible DAW. Choose instruments and effects there to hear the MIDI.
 
 ### 原生文件拖出
 
@@ -357,8 +388,9 @@ MIDI 保留原文件的轨道、通道和事件，音频保留原始 WAV 或 MP3
 
 ### Device parameter snapshots
 
-在 **产物 → 当前对话** 的 **全部** 或 **参数** 分类中，点击 **保存设备参数快照（Save device parameter snapshot）**
-可采集所选设备公开的全部参数，包括 Rack 中的设备。Captured snapshots and AI-proposed versions
+In **Artifacts → This chat**, open **All** or **Parameters** and choose
+**Save device parameter snapshot** to capture the selected device's exposed
+parameters, including those of devices inside Racks. Captured snapshots and AI-proposed versions
 have distinct source labels. Ask the model to capture a device or select a saved
 snapshot as the next-chat source to propose a new version. Saving and comparing
 versions do not change Live. The parameter table shows complete saved values and
@@ -455,6 +487,8 @@ imported into Live or dragged from a supported native window. An explicit run
 requested through the model also saves a MIDI artifact with its tool version
 shown as the source.
 
+#### MIDI 预览与乐谱导出
+
 聊天中的 MIDI、产物详情、素材库和工具窗口均可切换钢琴卷帘、吉他指板、六线谱和五线谱，
 默认显示钢琴卷帘。钢琴卷帘支持缩放、
 定位音符和查看全曲；指板按原始精确拍点导航，可选择拍点并跳到前后音符。
@@ -490,6 +524,8 @@ PDF 标准字体支持的文字可选取和搜索；其他文字段使用系统�
 音高和时间范围比较；结果始终与运行时的输入快照比较。保存结果后，将 MIDI 导入
 Live，或从支持的原生窗口拖入 Live，在目标轨道上通过其乐器和效果播放。
 
+#### Presets and window lifetime
+
 Selecting a preset applies its parameters and seed. Open **Preset and seed
 options** to save the current settings. **New preset** and **Save as new preset**
 ask for a name and create a new entry. **Update preset** opens the selected
@@ -510,176 +546,23 @@ interface error. **Continue in chat** selects the exact tool version to revise.
 
 ## 独立乐谱编辑器
 
-选择 **乐谱 → 审阅备注 → 添加审阅备注**，可给选中的书写音头或乐段添加多行文字。Shift 连选按谱表保留乐段，多选和弦成员或离散音保留各音头。空拍可直接点选，也可输入分部、谱表、小节与拍位。命名分谱中的挂接拍位须落在原谱表的实际小节内。「审阅备注…」按当前谱序浏览，可按「全部／待处理／已处理」筛选。勾选图标将当前备注标为已处理，重新打开图标将其恢复为待处理；已处理备注仍可定位、修改文字、重新选择挂接位置或删除。编辑正文或挂接位置时，先保存当前草稿再切换筛选或处理状态。「显示备注标记」控制此窗口的谱面标记。目标移出分谱或暂时被裁切时可切回总谱或来源；目标删除后，列表保留最后位置供重新挂接。
+右键点击 MIDI 轨道或 MIDI Clip，选择 **乐谱编辑器**。可以直接在本机写谱、编辑和导出。
+从 Clip 打开会读取它的音符。要把现有编曲分到多条轨道上，参见[发送到 Live](#发送到-live)。
 
-备注随草稿、撤销和发布版本保存。版本对照的「审阅备注」范围逐条列出前后文字、处理状态与位置。打开基准或当前版本的位置后，可在列表中选择另一条备注。若备注目标只在来源谱中可见，预览会打开所选版本的对应来源谱。「返回乐谱预览」恢复原谱面和滚动位置。完整总谱 MusicXML/MXL 可恢复备注，独立命名分谱导出其音乐与排版，PDF、SVG 和 MIDI 按各自的排印与演奏设置输出。同一 Session 中获授权的模型可通过 `inspect_score_artifact` 的 `review-comments` 章节分页读取备注，并在准确版本上提交编辑。
+[新建与导入](#新建与导入) · [输入音符](#输入音符) · [切换乐器与调弦](#切换乐器与调弦) · [声部与谱表](#声部与谱表) · [符号与标注](#符号与标注) · [审阅备注](#审阅备注) · [联动编辑](#联动编辑) · [版本与素材库](#版本与素材库)
 
+### 新建与导入
 
-在 Live 的 MIDI Clip 或 MIDI 轨道上打开右键菜单，选择 **乐谱编辑器**。Clip 入口直接读取
-该 Clip。**Live → 读取 Live Clip** 按轨道列出当前 Set 的 Arrangement、Session Slot 和 Take Lane 中的 MIDI Clip。选中后，可打开单个 Clip，或选择 **添加到当前总谱**。工作区独立于聊天窗口，
-同一会话再次打开时会回到已有窗口。macOS 可使用原生窗口，系统浏览器也可承载编辑器。
+通过 **Live → 读取 Live Clip**，可打开编曲、Session 或 Take Lane 中的 MIDI Clip，
+也可选择 **添加到当前总谱**。编曲中的同名片段可以按轨道和起止拍位区分。
+同一会话复用已打开的编辑器窗口。编辑器独立于聊天窗口，可使用系统浏览器或 macOS 原生窗口。
+
+通过 **文件 → 导入乐谱** 打开 MIDI、MusicXML、XML 或 MXL 文件。导入原件随草稿保存在本地；MIDI 保留原始演奏时间、
+力度及其他事件，谱面中的量化用于记谱。通过 **文件 → 打开已保存的乐谱…** 切换当前会话的草稿。从 MIDI 轨道重开编辑器时，优先恢复上次查看的草稿。若该草稿已删除，则打开最近保存的一份。同名草稿会显示修改日期和时间，有原始文件时还会显示文件名。
 
 **文件 → 新建乐谱** 可设置标题、小节数和拍号。第一行默认为钢琴，直接在行内选择乐器或通用谱表。点击 **＋** 增加一个分部，用行内按钮调整顺序或移除分部。同一种乐器可以选多次。新建乐谱和添加分部共用乐器目录。木管包括短笛、长笛、双簧管、F 调英国管、大管、单簧管（降 E、降 B、A 调）、降 B 低音单簧管和萨克斯管（高音、中音、次中音、上低音）。铜管包括 F 调圆号、降 B 小号、长号和大号。弓弦乐器包括小提琴、中提琴、大提琴和低音提琴。还可选择钢琴、吉他六线谱、鼓组和高低音谱表。乐器预设写入对应的谱号、移调和默认 MIDI 音色编号。
 
-通过 **文件 → 存为乐谱模板…** 保存整谱的分部、开头记谱设置、页面设置和命名分谱。模板保存在本机，可在其他会话使用。通过 **文件 → 乐谱模板…** 搜索、重命名或移除模板。新建乐谱时可点 **选择模板…**，核对分部和模板修订，再填写新谱标题、小节数及拍号。原谱开头使用混合拍号、加法拍号或自由拍号时，请为新谱明确填写一个共用拍号。
-
-从模板新建时，乐谱包含新生成的整小节休止。作者、音符、速度、段落和 Live 目标留在原谱。新谱创建后可独立编辑，模板和原谱的后续变更各自生效。
-
-在新建乐谱或添加分部的乐器选择器旁打开 **记谱预设…**。搜索后可直接选用，或复制已有预设再编辑。新建预设可给一至两个有音高谱表分别选择 G、F、C 的第 1 至第 5 线谱号及显示八度。显示八度可选原位、高或低一个八度、高或低两个八度。书写音到实音的音级差和半音数单独填写。例如，降 B 乐器填 −1 和 −2。TAB 按第一弦到最后一弦填写四至八个开放弦音高，可设置变调夹。鼓谱中的每个鼓件各有名称、MIDI 键、谱位和默认符头。点击 **保存并选用**，预设即应用到当前分部行。
-
-在已有分部中使用 **乐谱 → 分部与谱表 → 添加谱表…**，选择参照谱表及上方或下方。新行沿用参照行开头的记谱设置，也可明确选择谱号；六线谱的调弦与变调夹随设置保留。新行填入整小节休止，使用常规谱表角色，声音仍由原分部对应的 Live 设备决定。需要备用记谱时，可通过 **乐谱 → 乐器 → 谱表演奏…** 调整角色。
-
-**乐谱 → 分部与谱表 → 删除谱表…** 删除指定行及其中的内容，表单显示该行的记谱音符数量。其余谱表按顺序重新编号，操作可一次撤销。分部至少保留一条谱表；移除整个分部使用 **删除分部…**。多来源工程先切换到对应的乐谱来源，同一来源的各次放置一起更新。已开启 Live 联动时，受影响的 Clip 音符沿现有编辑范围与同步流程处理，轨道和 Clip 本身保留。结构变更与现有拍号、移调或播放标记发生冲突时，编辑器会指出位置并保留原稿；调整对应标记后可重试。
-
-有音高谱表和 TAB 预设可以展开 **参考音域（实音）**，输入最低音与最高音，例如 C3 和 G5。可另填参考范围内的舒适音域。音名支持升降号与小数变化音，例如 C(+0.5)4。要修改当前分部，打开 **乐谱 → 分部与谱表 → 分部…**，编辑同一组字段或点 **清除音域**，然后应用。
-选中单音时，属性栏会提示超出设定范围的音。**乐谱 → 布局与显示 → 显示音域提示** 可在符头上标出越界音，实线表示超出参考音域，点线表示超出舒适音域。书写音与实音视图按同一实音判定。音域随 MusicXML 和 MXL 保存，提示仅用于编辑，所有音仍可照常录入和演奏。
-
-记谱预设保存在本机，可在其他会话中使用。选用时会将该版本的设置写入乐谱。此后编辑或移除预设，已有乐谱继续使用谱内设置。Live 轨道上的设备与路由决定实际音色。
-**文件**菜单也可导入 MIDI、MusicXML、XML、MXL。导入原件随草稿保存在本地；MIDI 保留原始演奏时间、
-力度及其他事件，谱面中的量化用于记谱。通过 **文件 → 打开已保存的乐谱…** 切换当前会话的草稿。从 MIDI 轨道重开编辑器时，优先恢复上次查看的草稿。若该草稿已删除，则打开最近保存的一份。同名草稿会显示修改日期和时间，有原始文件时还会显示文件名。
-
-在总谱中选择 **编辑 → MIDI 事件…**。多来源工程先打开要修改的来源谱。同一来源在工程里多次出现时，各处都会采用这次修改。
-
-- **新建乐谱和 MusicXML** 按分部选择控制轨。位置使用谱面拍位，每个四分音符为 960 刻度。第 1 拍从刻度 0 开始，第 2 拍从 960 开始。多乐器分部可以选择对应的通道。
-- **导入的 MIDI** 使用原文件的轨道、通道和刻度精度。例如 480 PPQ 下，第 2 拍从刻度 480 开始。
-
-按通道、类型或 CC 编号筛选，选中一行可调整位置或数值。点 **＋** 新增事件，点垃圾桶删除选中事件。每次应用可单独撤销。
-
-- 在记谱稿中插入小节或按分部、全谱插入时间，后面的控制事件随之移动。删除时间时，区间内的事件按原顺序合到剪切点。只调整单个声部时，分部控制轨保留原拍位。
-- **控制变化**的 CC 编号和数值均为 0–127。**弯音**以 0 为中心，范围为 −8192 至 8191。**音色切换**使用原始编号 0–127。
-- 同一刻度要先选音色库再切换音色时，在「置于此事件之前」里选中音色切换事件，依次加入 CC 0 和 CC 32。这里可以选择该刻度上被筛选隐藏的事件。
-
-修改保存在乐谱草稿中，原始文件仍可单独取回。导出 MIDI 可带走这些事件，完整总谱的 MusicXML 或 MXL 在 Live Smith 中重新打开后也可继续编辑。Live Clip 联动只处理受支持的音符数据，控制事件随 MIDI 文件导出。
-
-MusicXML 可以把同一音乐的附加谱表标为备用，例如标准谱下方的六线谱。编辑器保留两套音符与标记，按文件声明的普通谱表生成演奏；两套谱表在本地分别编辑。
-
-文件导入创建离线草稿。要把当前总谱、分谱或来源中的完整分部送入 Live，打开 **Live → 发送到 Live…**。目标按 **编曲视图** 和 **Session 视图** 分组。在编曲视图中，**起始偏移（拍）** 填 0 表示从 Live 工程起点开始，填 8 表示从起点往后 8 拍开始。
-
-- 默认选中 **新 MIDI 轨道**。勾选分部并设置偏移后，点击 **创建 MIDI 轨道**，按分部新建轨道和 Arrangement Clip。需要保留同拍同音的音符时，预览会列出额外的输出轨。勾选 **同步起始速度** 可同时设置当前 Set 的 BPM。
-- **批量映射到已有轨道** 和 **新建场景** 共用选轨列表。勾选要发送的分部，为每个分部选择一条不同的已有 MIDI 轨道。同名分部按序号区分。编辑器优先选中已记住的轨道。未设置默认轨道时，只有分部和轨道能按名称一一对应才会自动选中。重名或冲突时请手动选轨，刷新后请核对选择。两种方式都沿用轨道的乐器、设备和路由，保留 Set 速度。每个分部须能写入一个 Clip。需要分轨时可选 **新 MIDI 轨道** 或导出 MIDI。
-  - 在 **编曲视图** 选 **批量映射到已有轨道**，设置所有分部共用的起始偏移，点击 **创建编曲 Clip**。新 Clip 在所选主轨上同时开始、同时结束。写入前会检查每条主轨的目标时段。若有占用，请调整偏移或另选轨道。此操作需要 **MIDI 内容** 权限。
-  - 在 **Session 视图** 选 **新建场景**，填写场景名称，点击 **创建场景**。新场景追加到 Session 末尾，各 Clip 从第 0 拍开始，长度一致。创建场景还需要 **轨道和工程结构** 权限。
-- **既有 Arrangement 轨道** 适合单个分部。选择 MIDI 轨道和起始偏移，点击 **创建 Arrangement Clip**，写入主轨的空白时段。
-- **既有 Take Lane** 可把一个分部写入所选 MIDI 轨道下已有 Lane 的空白时段。选择 Lane 和起始偏移，点击 **创建 Take Lane Clip**。审核时核对轨道、Lane 的序号和名称。相邻 Clip 可在边界相接，其他 Lane 和主轨的同期内容各自独立。在 Live 中可试听备选片段，再将所需内容 comp 到主轨。每次打开表单需重新选择 Lane，轨道和 Lane 旁的刷新按钮可重新读取列表。
-- **空 Session 槽位** 可把一个分部送到已有场景。指定轨道和场景后点击 **创建 Session Clip**。Clip 从局部第 0 拍开始，沿用轨道的设备和原生循环设置。槽位变化后请重新选择。
-
-在 **既有 Arrangement 轨道** 或 **既有 Take Lane** 中勾选 **记住此分部的轨道**，会先保存所选轨道再发送。轨道旁的书签和清除按钮也可单独设置或清除默认轨道。同一草稿中，来源分部的各谱表和它在总谱中的多个编排分部共用此设置。轨道失联时，表单显示上次的名称供重新选择。修改偏好后，当前选轨、待审核的发布和已联动的 Clip 保持原样。
-
-手动和低风险审批模式下，核对每个分部的目标轨道和音符数，再确认编曲的起止偏移或新场景的位置和长度。选择 **应用到 Live** 确认整批。全部接受模式自动执行。
-
-发布中断时，先在 Live 核对已创建的内容，再选 **重新检查 Live**。重查只读取已有结果，已确认的分部才会关联到新 Clip。若新 Clip 与其他 Clip 重叠，可在 Live 中处理重叠后重查。若 Live 创建了对象但未返回其身份，结果会保留为待确认。
-
-创建完成后可开启 **联动编辑**，音符修改与撤销会更新已创建的 Clip，反复段同步更新所有演奏遍次。
-同一范围和分部再次发送完成后，联动转向该分部的新 Clip，已有 Live 轨道和 Clip 保留。同一活动 Set 中重开草稿可重新开启联动。会话在另一个活动 Set 继续时，原 Set 的 Clip 仍可作为离线记录查看。可向当前 Set 的空时段重新发布，或从 Live 捕获当前目标，再开启联动。
-试听使用 Live 轨道中的设备。踏板等 CC 与完整速度、拍号时间图通过 MIDI 文件保留；当前 SDK 的 Clip 写入只覆盖音符。
-
-**文件 → 提取乐章…** 会把所选小节的全部分部另存为一份可编辑的乐谱。在单份乐谱或工程的来源谱中，先选中音符可预填起止小节。工程总谱中先选来源，再按谱面顺序选起止小节，首尾都包含在内。要保留跨小节的连奏线、连音组或反复段，请把整组小节纳入选区。
-
-**文件 → 合并乐章…** 把另一个来源接在当前乐谱之后。可选同一工程的其他来源，也可选本会话内其他已保存的乐谱。两个乐章的分部顺序、乐器和谱表配置需匹配。合并沿用第一乐章的页面设置，各乐章保留原小节编号。两份乐谱可继续合并，组成更长的组曲。
-
-填写新标题并选择 **创建乐谱**。新草稿保留来源中的音符、演奏数据和相关审阅备注，有独立的撤销历史。原谱和已联动的 Live Clip 保留原样。要在 Live 中使用新乐谱，选择 **发送到 Live…** 并指定目标。
-
-用 **文件 → 添加到工程…** 将另一份 MIDI、MusicXML 或 MXL 加入当前草稿。新增来源默认从第 0 拍开始，各自保留演奏时间、尾部、谱号、调号和标注。
-在整谱的 **乐谱 → 编排片段…** 中选择片段，填写工程起拍（四分音符为一拍，可输入 `5/2`），再选 **移动片段** 或 **重复片段**。重复片段默认使用同一谱表，勾选 **重复到新谱表** 可并行摆放。展开 **来源区间**，填写来源实际演奏的起拍和结束拍，再选 **应用来源区间**。区间包含起拍，结束拍是演奏停止位置。**使用完整来源** 会恢复整个来源的演奏范围。可以为同一来源的不同片段设置各自区间。修改来源音符会更新它的所有片段，移动只影响所选片段。**移除片段** 会保留来源，可再次放置。一拍长的 MIDI 文件可以在下一拍后重复，导入时为排版补齐的小节尾部只保留在来源视图。写明的休止和 MIDI 控制器尾部会随片段保留。
-
-在工程总谱打开 **乐谱 → 编排片段…**。工程从第 0 拍开始，输入的拍位按实际演奏计算，包括弱起、反复和循环。
-
-- **拆分片段**。选择片段，在 **拆分拍位** 填入片段内部的工程拍位。两段留在同一谱表，可分别移动。拆分后两边都需含有来源区间，纯静音尾部随前面的音乐保留。
-- **与下一片段合并**。选中前一段。相邻两段在同一谱表上、引用同一来源，且可以连成一个连续区间或循环时，可将它们合并。悬停可查看将合并的片段。
-- **复制关联区间**。填写区间起拍、区间结束拍和目标拍位。例如，复制第 2 拍至第 8 拍的音乐到第 16 拍，原本第 4 拍进入的大提琴会在第 18 拍进入。复制包含起拍，截止于结束拍前。所有谱表的片段保留相对位置、间隔和原谱关联。各谱表的目标位置需要留有足够空间。
-
-修改来源音符会同时更新所有关联片段。工程段落、拍号和速度沿用目标位置的设置。整次操作可一步撤销。若已有批注或排版设置会因操作发生冲突，调整相应的位置后可再试。
-
-将长音从中间拆开时，两段在原位通过延音线连起来。分开移动后各自起音。拆分经过装饰音时，若独立 MusicXML 无法精确表达借用时值，编辑器会提示具体分部和小节。保留完整工程或导出 MIDI 可保留实际演奏时值。
-
-选中一个或多个音头，在下方属性中打开 **力度…**。起音力度可设为 1–127，释键力度可设为 0–127，两项分别继承。和弦中的音头可单独选择。多选显示 **力度各异** 时，只填写要改的那一项，再点 **应用**。延音的释键力度写入实际结束发声的音头，同一来源的重复与裁切片段共享设置。标准 MIDI、发布到 Live 和已绑定 Clip 的更新都采用明确的释键力度。选择 **继承释键力度** 并应用后，已绑定 Clip 恢复原录制值，标准 MIDI 沿用七位整数换算；原生乐谱默认使用 64。
-
-在当前拍点打开 **乐谱 → 连音组 → 新建连音组…**，设置实际音符数、占用音符数和单位时值。确认后，输入位置停在第一个休止占位，可直接用平时的音符输入逐个填入。单击括线或比例数字可编辑组，也可在选中组内音符后使用 **编辑连音组…**。在已有组内的新建连音组使用外层的时值比例。选中内层音符后，可在连音属性中按层级选择要编辑的括线。连音组可跨小节，跨小节的持续音以延音线连接。隐藏括线保留演奏时值。调整比例或解除所选层会改变成员时值，扩展区间需要有可用空间。插入时间增加组内的书写时值，保留各层比例。再改比例时，现有成员随比例缩放，实际音符数的增减按该层单位在组尾补入或收回空位。解除一层保留组内已录入的内容。
-在同一分部的同一书写声部中，选择连续的八分或更短音符，打开 **编辑 → 音符 → 编辑符杠…**。选择 **连接主符杠** 可跨拍、跨小节连杠。选择 **断开主符杠** 或 **断开次级符杠** 后，按小节号和拍位指定新组的起点。次级断点保留主符杠，适用于相邻的十六分或更短音符。书写时值一致且共用符干的和弦，任选一个音头即可选中该节奏位置；编辑已有符杠时，选区须包含完整组。**恢复自动分组** 按谱面的默认规则显示选区。每次应用可单独撤销，音高和演奏时值保持原样。钢琴等多谱表分部可以把同一组的音符写在不同谱表上。跨谱表分组时，请选齐这段时间内该声部的全部节奏位置。同一行的符杠可以穿过小节线。换行或翻页时，每行分别绘制，单独落在一行的音符显示符尾。MusicXML 可保存第 1–8 层符杠，覆盖八分至 1024 分音符。当前刻谱引擎最多绘出五层，256、512 和 1024 分音符的其余层级保存在 MusicXML 中。
-
-**乐谱来源**可切换整谱和各来源。整谱可直接选中音符，跨分部多选后一起移调、调整时值或删除，一次撤销恢复整批修改。插入、标注和弦品编辑使用所选分部的记谱位置。调整来源结构或使用剪贴板时，先切换到对应来源。来源视图也可修改
-其中的音符、声部和标注。撤销、重做和保存版本作用于整个工程。多个工具编辑器可分别查看不同来源。
-从 Arrangement 加入的 Clip 按它们在 Live 中的拍距排列。加入位置更早的 Clip 时，已有片段整体后移，撤销一次即可恢复原有编排。Session Clip 的起拍由 **工程位置（拍）** 指定。文件来源和 Live Clip 可以共存，完成添加后可重新开启联动。
-总谱从 Clip 的起始标记开始。Arrangement 中的循环片段演奏到循环终点，再从循环起点接续，直到编曲右边界；Session Clip 在指定位置演奏第一遍。编排面板把这些遍次作为一个片段移动。点击某一遍的音符可修改同一来源的音高，修改同步显示在各遍。来源视图保留全部音符，包括播放区间外的音符。
-
-在 **侧栏 → 工程** 中选择总谱或命名分谱。通过 **乐谱 → 布局与显示 → 新建分谱…** 命名并勾选可见分部。展开分部可选择其中的谱表，展开谱表可继续选择声部。整行选择包含该谱表的所有声部；明确勾选声部时，只显示这些声部。分谱沿用总谱中的音符；在任一视图编辑后，其他视图同步更新。选择工程来源会打开完整来源谱，选择某份分谱会返回工程视图。
-
-在命名分谱点选一条文字标注，选择 **在此分谱隐藏**。同一来源文字在这份分谱中的所有出现都会一起隐藏。打开 **乐谱 → 选择标注…**，按文字、来源和小节找到隐藏项，选择 **恢复显示** 可显示来源最新的文字。裁切范围暂时排除该文字时也可恢复。每次隐藏或恢复都可单步撤销。总谱和其他分谱各自保留原有显示；完整 MusicXML 和 MXL 保留可恢复设置，单独导出的分谱采用当时的可见文字。
-
-在 **乐谱** 菜单选择 **实音** 或 **书写音高**。总谱、各份分谱和各来源分别记住本窗口中的选择，两种视图都可输入和编辑。降 B 调单簧管的书写 D4 在实音谱中显示为 C4；短笛、低音提琴等纯八度乐器沿用惯常的记谱八度。切换保留音乐、选区及撤销记录，实际音符修改继续作用于同一来源和已联动的 Live Clip。首次打开文件采用文件声明的音高表示，命名分谱优先使用书写音高；受标准记谱范围限制时采用可显示的实音。
-
-在 **乐谱 → 乐谱资料…** 编辑标题、副标题、作曲、作词和版权。标题可换行，作曲和作词每行填写一人。**应用** 保存一次可撤销的编辑，**取消** 放弃表单。工程总谱和命名分谱共用工程资料，切换到指定来源后可单独编辑该来源。页面视图及 PDF、SVG、MusicXML、MXL 导出使用保存的资料，原始文件保留导入的内容。
-
-分谱里的谱表从上到下连续编号，编辑仍对应原谱的行与声部。例如，只选钢琴下谱表后，它在分谱中显示为第一行，输入的音符写回原谱下谱表。切换回总谱可查看完整音乐与审阅备注。要增删谱表或调整整个分部的结构，先打开总谱或原生来源。若复制、剪切或记谱编辑会连带修改或选取隐藏的延音段、和弦音或连音组成员，请回到总谱操作。删除最后一条被选中的谱表后，该分部退出这份分谱；没有剩余分部的分谱会移除，撤销可恢复。
-
-浏览和保存分谱筛选保持原有 Live Clip。要把当前筛选结果送入 Live，可导出 MIDI 并拖入轨道。现有“发送到 Live”按完整分部绑定目标；在仅选部分谱表或声部的分部上，先切回总谱或来源再发布。同一分谱中完整保留的分部仍可照常发布。
-
-**乐谱 → 布局与显示 → 布局设置…** 可修改当前分谱的名称、所含分部、谱表和声部，或删除该分谱。总谱和每份分谱可独立设置纸张、方向、四边页边距、谱表高度与谱行间距，单位均为毫米。展开 **换行与分页** 可在指定分部的小节前添加换行或分页。**应用** 保存一次可撤销的修改，**取消** 放弃表单。**页面视图** 可在连续谱面与分页预览间切换。导入的非标准纸张显示原始尺寸，选择标准纸张后可调整整页参数。分页预览、PDF 和 SVG 会读取 MusicXML 的页首纸张设置和奇偶页边距。
-
-例如，要把第 2 页改为横向，展开 **单页设置**，点 **添加单页设置**，填入页码 `2`，选择纸张和 **横向**，调整边距后点 **应用**。页码从 1 开始，封面与空白页都占页码。表单会标出对应的正文页。重新分页后，设置仍跟随页码。点击该行的删除按钮可恢复默认设置。
-
-谱表高度和谱行间距由整份布局决定。要让一段音乐始终从新页开始，可在 **换行与分页** 中指定起始小节。
-
-要为打印装订留出位置，打开 **乐谱 → 布局与显示 → 布局设置… → 页面设置**，勾选 **封面** 或设置 **谱前空白页**（0–8 页）。封面使用乐谱标题、副标题、署名和版权，空白页排在封面与乐谱之间。切换到 **页面视图** 可预览成品。PDF 和 SVG 包含这些页面，连续视图与小节选区只显示乐谱正文。
-
-总谱和每份分谱单独保存封面与空白页。成批应用纸张和边距时，其他分谱的封面、空白页和单页设置保持原样。用 Live Smith 打开导出的独立 MusicXML 或 MXL 分谱时，编辑器会选中导出时的分谱布局。
-
-要给密集的音符或歌词留出空间，打开 **乐谱 → 布局与显示 → 布局设置… → 小节间距**，点击 **添加小节间距**。选择分部和小节，填入 75% 到 300% 的整数比例。100% 使用正常间距，125% 会给这一小节更多空间。缩小时会为歌词、和弦标记等留出空间。各谱表保持对齐，实际宽度还受同一行的其他小节和纸张宽度影响。同一列或同一条多小节休止中有多个设置时取最大值。删除该行即可取消调整。
-
-总谱和各分谱单独保存小节间距。小节间距、分页、换行和休止分界会跟随所属音乐的位置。插入或删除整谱、分部时间后，分界随原音乐移动；仅移动单个声部时保留分部的布局位置。改拍后落在小节内部、或暂时处于来源区间外的分界继续保存在布局中，恢复对应小节边界或扩大来源区间后会再次显示。可在原属性行中选择小节重新定位，或用 × 删除。完整 MusicXML/MXL 会保留这些暂时不可见的设置。
-
-在 **布局设置** 中展开 **将页面设置应用到…**，勾选要更新的总谱和分谱。当前布局默认勾选，可取消勾选。点击 **应用** 后，每份选中的布局独立保存表单中的纸张、方向、页边距、谱表高度和谱行间距，整批修改可一次撤销或重做。其他布局的分部、谱表与声部选择、文字显隐、换行分页和多小节休止保留各自设置。复制继承值时也会保存完整的页面设置。导入的非标准纸张可在选定标准纸张后批量应用。
-
-在 **布局设置 → 多小节休止** 中启用 **合并连续休止小节**，可把连续完整休止合成带小节数的休止条。总谱按全部可见谱表核对静默区段；提示音符和有位置含义的标记保留。**添加休止分界** 可指定在哪个小节前分开。点击休止条，或聚焦后按 Enter、Space，会先展开各小节；**乐谱 → 布局与显示 → 展开多小节休止** 可切换展开与折叠。临时展开只影响当前窗口，文件导出使用保存的布局。
-
-**文件 → 导出乐谱 → 导出小节选区…** 将当前谱面中一段连续小节导出为 MusicXML、MXL、PDF 或 SVG。选中音符或休止符会预填涉及的小节与分部，可在保存前调整。区间内包括已勾选分部的全部声部、空小节和标记。首尾小节按谱面顺序定位；出现重复小节号时，选项同时显示顺序。总谱使用片段实际出现的位置，来源视图使用该来源自己的小节。版本和收藏的只读预览也可以从导出菜单选择范围。跨过边缘的延音在端点重新起音或释放；连音组或其他标记需要区外端点时，提示会给出所需小节。四种文件共用独立的记谱正文。
-
-选择分谱后，**文件 → 导出乐谱** 可分别导出当前分谱和总谱的 MIDI、MusicXML、MXL、PDF 或 SVG。分谱文件名包含谱名和分谱名，例如 `小夜曲 · 长笛.pdf`。分谱重名时，文件名沿用工程侧栏的序号。导出小节选区时，文件名末尾还会标明小节范围。分谱 MusicXML 和 MXL 包含所选分部、谱表、声部及其演奏和排版信息，可独立打开。总谱 MusicXML 和 MXL 保留布局、工程和 MIDI/Clip 演奏来源，重开可恢复原始演奏时间、力度及控制事件。其他乐谱软件可读取标准谱面正文。分谱 MIDI 保留所选音符的时值、力度及使用通道的控制数据，跨越隐藏片段的长音按可见段分开，速度、拍号和总时长沿用整个工程。选择 **总谱 · MIDI** 可导出所有分部。
-
-这四种记谱文件使用点击导出时的目标布局和音高表示。**导出总谱**采用总谱自己的表示，即使当前正在查看分谱或来源。直接打开导出的 MusicXML 或 MXL 会采用文件中显示的模式，并核对内嵌来源与可见谱面。完整导出可恢复原生写法、MIDI 和 Clip 演奏。正文经其他软件改写后，重开时保留可见谱面。能唯一对应到工程来源且重投影吻合的改音可带回工程。**原始文件**提供导入附件的原始字节。
-裁切长音时，如果片段起点的谱表角色与原起音不同，独立标准正文会按片段的角色解释。保留的踏板图形若失去了区间外的显式演奏指令，单独读取正文时也可能重新触发踏板。同一分部需要逐通道恢复不同踏板状态时，独立正文也可能无法精确还原，界面会标出对应位置。完整 MusicXML/MXL 保留来源关系；需要精确演奏交换时使用 MIDI。
-
-按 **I** 或在 **输入** 菜单打开 **插入模式**，再选择当前声部、当前分部或整个来源乐谱。输入音符、粘贴、剪切、删除及改变时值会按所选范围移动后续音乐。再次按 **I** 恢复普通输入。多来源工程可在对应的来源视图使用插入模式。
-
-在任一来源视图导出 MIDI、MusicXML、MXL、PDF 或 SVG 都会包含完整工程。MIDI 使用各来源的实际演奏。工程尚未设置独立拍号或速度时，主拍号取自首份来源，速度取自按导入顺序最先声明速度的来源。通过 **乐谱 → 工程拍号与速度 → 工程拍号… / 工程速度…** 可建立共享时间线；首次编辑会保留已有的有效变化。工程侧栏可再次选择事件，修改、移动或删除。渐快和渐慢设置结束拍及目标 BPM，MIDI 导出会包含实际速度变化。
-独立 MusicXML 正文使用同一有效工程速度图，包含未放置来源提供的速度变化。当前读取器无法精确还原某些倚音插时内的速度点时，谱面诊断会列出具体工程拍位；完整 MusicXML/MXL 的工程数据与 MIDI 保留这些变化。
-工程拍号可保留弱起或某次拍号变化后的短小节，重新划分总谱时保持来源文档与演奏端点。来源视图继续显示原有局部拍号和速度。移除最后一个工程事件会恢复来源时间线。MusicXML 包含通用乐谱软件可读的总谱和
-Live Smith 可重新打开的工程数据。外部编辑过的音高可映射回原来源；其他改动可作为完整可见谱面重新导入。
-**导出乐谱**菜单按导入顺序列出各份原件，即使文件重名也能单独选择。保存版本和收藏各自保留当时的原件。
-
-在总谱选择音符后，打开 **乐谱 → 添加标注 → 工程段落**，填写段落名称和工程拍位。工程从第 0 拍起算；**选择标注** 可跳到段落并调整名称或位置。工程段落只在该演奏拍位出现一次，来源谱的排练记号则随乐句反复出现。MusicXML 使用总谱排练记号，MIDI 使用 Marker 元事件。
-关联 Arrangement Clip 时，**Live → 导入 Live 定位标记** 读取当前 Set 在工程范围内的有名标记，一次撤销可还原整次导入。再次导入会添加新标记，已有段落沿用本地名称与位置。
-
-从 Live 捕获的素材再次发布为 Clip 时，会保留音符的静音、触发概率和力度随机偏移，静音音符仍保留在 Clip 内。
-
-从 Live 读取 Clip 时，当前 Set 速度作为初始谱面速度；Session Clip 使用所在场景可读取的拍号。文件导入使用文件内的拍号。
-**工程**侧栏显示关联轨道、Clip、来源与循环区间，以及可读到的场景拍号、速度和音阶。**来源拍号…** 打开该来源的局部拍号设置；Arrangement 没有可读取的拍号图时可在此调整，缺省采用 4/4。源起点之前的音符保留在前置小节中，后续拍点保持对齐。
-
-**Live → 设置 Live 速度…** 改变当前 Set 的单一 BPM。**同步段落到 Live** 创建、移动、重命名或删除与此乐谱对应的定位标记，保留其他定位标记。需要审核时，窗口列出完整修改，选择 **应用到 Live** 执行；**取消** 保留音符联动设置。较多标记分阶段执行，中断后可用 **重新检查 Live** 确认已有结果，再同步剩余修改。
-本地速度线、拍号和音阶设置独立保存。当前 SDK 的工程写入覆盖单一速度与定位标记；完整的编曲速度／拍号自动化和音阶写入继续在 Live 中操作。
-
-从 Live 读取的草稿初始处于离线状态。开启 **联动编辑** 后，完成的音符输入、音高、时值、
-移动、复制、删除及撤销/重做会同步到来源 Clip。一次跨轨编辑只写入音符有变化的 Clip，共用一个 Live 撤销步骤。歌词和奏法等记谱标注保存在本地文档中。
-联动编辑保留 Clip 的播放和循环范围；范围外的音符可在 Live 中调整范围后播放。
-已有离线修改时，先查看音符前后对比，再选择 **同步当前修改**；也可选择 **继续离线编辑**。
-**重新读取 Clip** 在当前草稿内更新选定来源，保留音符身份、歌词和其他标注，刷新后处于离线状态。多个目标可按轨道、Clip、分部与输出轨选择。
-
-已发布的 Clip 可以回读起拍、时值、普通定音音高、起音力度（整数 1–127）、释键力度（整数 0–127）、静音、触发概率（0–1）和力度随机偏移（−127–127），以及能唯一确定的音符新增和删除。起音力度作用于整个延音组，释键力度作用于实际结束的音符。移调乐器按实音换算音高。新增音符可以进入同跨度和弦的唯一谱表与声部，也可以进入原谱已能确定的单谱表、单声部位置，包括只有计量休止的分部。删除整个持续音会沿用谱面的休止和弦成员处理规则，歌词、独立文字及牵涉其他音符的标记受保留保护。打击乐键位及录制的逐键压力可以随单独的力度修改保留。
-
-起拍、时值、音高、两种力度、静音、触发概率和力度随机偏移分别合并。例如，在谱面改力度、在 Live 移动并拉长同一音符，重新读取会保留力度，并按小节和节奏拆写延音。工程中的音符按原生来源和对应放置位置写回。音符数量变化时，能影响对应关系的一组旧、新音符必须能以原样保留的行确认哪些音符增加或减少。无歧义的独立修改仍可合并。一次撤销可还原本次读取写入的全部谱面改动。两边改成相同值、都删除同一音符，或 Live 仅重新排序或选择音符时，已有撤销和重做记录保留。
-
-同一字段改成不同值、删除与本地改动冲突、无法区分音符替换与移动、新增声部归属不明，或改动涉及重复、裁切、重新分轨、超出原谱精确表达能力或播放范围时，当前草稿与已确认来源会保留。选择 **读取为新乐谱** 可单独保存该 Clip。
-静音音符仍保留在 Live Clip 中，可再次读取取消静音后的变化。播放设置保存在原生音符上，支持新建乐谱、导入的 MusicXML、MIDI 和捕获来源。MusicXML/MXL、分谱和摘录可保留这些设置；录制值超出独立文件的表示范围时，可导出完整乐谱保留原数据。MIDI 文件导出省略静音音符，以确定的起音力度输出其他音符。
-乐谱加长后，音符超出已确认的 Clip 播放范围，或同拍同音需要更多输出轨时，联动会暂停；再次 **发送到 Live…** 可创建完整的新输出。单个输出超出音符容量时，先缩短或拆分分部。本地谱面继续保存，已有 Live 内容保留。
-再次打开同一来源会复用已保存的修改稿；文件、产物和素材库的副本各自作为离线文档编辑。
-
-工具栏分别显示本地保存和 Live 同步状态。等待 Live 时可继续编辑；关闭联动、切换草稿
-或关闭窗口会撤销后续同步。Live 中的音符、时间或来源位置发生变化时，编辑器保留本地稿
-并暂停联动。部分 Clip 写入成功时，工具栏显示同步结果；悬停可查看每条轨道的状态。**重新检查 Live** 会核对各来源 Clip，确认待处理操作的实际结果；结果与基线
-或候选均不相符时，保留待确认状态供继续检查。重新打开来源 Clip 后可继续此检查。
-删除关联分部并保存后，联动自动关闭，已开始的同步继续完成；撤销删除后可重新开启联动。
-重开窗口后，可在已保存乐谱中选择原草稿，再读取其来源 Clip，继续检查待确认结果。
-切换 Live Set 后，当前草稿仍可保存和导出。试听使用 Live 自身的播放功能。
+### 工具栏与快捷键
 
 顶部菜单按 **文件、编辑、输入、乐谱、Live、帮助** 分组。在 **编辑** 和 **乐谱** 菜单中，用 ↑、↓ 选择命令，→ 展开子菜单，← 或 Escape 返回上一级。
 
@@ -687,6 +570,33 @@ Live Smith 可重新打开的工程数据。外部编辑过的音高可映射回
 **帮助 → 查找命令…** 可按中英文命令名或菜单分组查找操作，结果显示完整菜单路径和已有快捷键。谱面持有焦点时，默认用 Command/Ctrl+Shift+P 打开搜索；方向键选择结果，Enter 执行，Escape 返回原位置。
 工具栏提供音符时值、附点、升降号、休止符、和弦与声部选择；其他时值位于 **更多音符时值**。
 悬停按钮可查看名称。侧栏在 **工程** 与 **符号** 间切换，工程页用于选择来源、分部和工程时间事件。
+
+编辑器将选中音符与标注的属性放在谱面下方。文件和编辑菜单位于顶部，属性展开时谱面顶部固定。
+
+### 输入音符
+
+开启 **音符输入**，在工具栏选择时值、附点和升降号，再点击五线谱的谱线或线间。
+横向位置吸附到拍点，纵向位置按该处谱号和受支持的八度线确定音高；悬停显示录入预览，竖线表示持续保留的输入位置。
+切换谱表时，输入使用目标谱表的声部，上下两行可在同一拍录入各自的音符。普通输入覆盖当前谱表和声部内对应的时段，其他谱表和声部的音符保持；跨谱表延音的连接随覆盖断点调整。撤销恢复整次覆盖。
+六线谱的 **弦品** 模式使用配置的品位，**音高** 模式按所点琴弦计算对应品位。
+开启 **和弦输入** 后，同一拍输入等时值的和弦音，光标保持原位；关闭后恢复逐音推进。**休止符录入** 切换为休止符。
+
+同一分部使用多件乐器时，覆盖音符、填入休止符或添加和弦音会沿用落点已有的乐器。
+空拍或同拍有多件乐器时，可在下方的 **乐器** 菜单中选择。同名乐器会附上谱内编号。
+在同一谱表和声部连续输入时，空拍沿用上次选择。和弦中的各个音也可分别选择乐器。
+
+通过 **输入 → 钢琴键盘** 或 **输入 → 指板** 打开录入控件。点击琴键或弦品，或聚焦后按 Enter 或空格，即可在当前光标和声部写入音符。时值、附点、连音组、和弦与插入模式沿用谱面录入设置。琴键按实音标记，例如中央 C 为 C4，编谱时按当前谱表的调号、移调与八度线显示。和弦输入时，点击已有准确实音的琴键会选中该音头。同拍的微分音与相邻琴键可以共存。在 TAB 谱表点击琴键会为该音选择可用弦位，点击指板则使用指定弦品。指板按当前拍点的调弦与变调夹显示，品 0 从变调夹起算。可通过 **乐谱 → 乐器 → 调弦与变调夹…** 补充定弦。
+
+选中一个音符后打开钢琴键盘，键盘会定位到该音的实音八度。打开指板时，已标注的弦品会进入可见范围。使用箭头切换八度或品位范围。使用关闭按钮或在控件内按 Escape 可收起控件，保留音符输入模式。谱面获得焦点后，Escape 退出音符输入。
+
+谱面获得焦点后，A–G 输入音符，Enter 输入当前配置，左右方向键移动输入位置，上下方向键调整待输入音高，Shift 配合上下键调整八度。展开 **位置** 可填写精确拍点。
+普通输入后光标前进，正常拍号的乐谱在末尾续接小节。N 切换输入模式，Escape 返回选择模式；撤销可恢复此前的输入位置。
+
+在新建乐谱或添加分部时选择 **打击乐 → 鼓组**。开启 **音符输入**，在属性栏选择鼓件和时值，再点击该分部的拍点或按 Enter。**和弦输入** 可在同一拍叠加鼓件，**休止符录入** 写入同一声部的休止符。选中已有鼓音后可更换鼓件，或单独修改显示音名、八度、符头和时值。鼓组提供底鼓、军鼓、踩镲、通鼓和吊镲等常用 General MIDI 键位。导入乐谱沿用分部的乐器名称。同一鼓音可持续越过后续起音的映射变更。拆分记谱或给延音换鼓件时，延音的每个发声端点须使用相同的 MIDI 端口、通道和键位；发生变化时，编辑器会指出分部、小节及小节内的四分音符偏移。鼓件菜单显示当前拍点的 MIDI 映射，同一位置在不同反复遍次使用的键位并列显示。多选鼓音后更改符头、鼓件或谱位，只更新所选属性。显示谱位和符头用于记谱，MIDI 导出和发送到 Live 使用鼓件的演奏键位。
+
+按 **I** 或在 **输入** 菜单打开 **插入模式**，再选择当前声部、当前分部或整个来源乐谱。输入音符、粘贴、剪切、删除及改变时值会按所选范围移动后续音乐。再次按 **I** 恢复普通输入。多来源工程可在对应的来源视图使用插入模式。
+
+### 选择与编辑
 
 选中音符后，下方显示音高与时值属性。完成字段修改或点击时值按钮即提交，一次撤销恢复该次修改。
 **输入** 菜单提供和弦输入。在 **编辑** 菜单可删除选区，**编辑 → 移调** 可将音符升高或降低半音、八度。选择休止符后输入音高可写入新音符。
@@ -696,6 +606,42 @@ Live Smith 可重新打开的工程数据。外部编辑过的音高可映射回
 六线谱默认按弦号和品位输入，可在同一属性行切换到音高输入。添加和弦音时选择另一根
 琴弦；音高输入会依据当前调弦分配空闲琴弦。空白六线谱的休止符可从音符选择列表定位。
 含变调夹的 MusicXML 按当前谱表的调弦和 capo 解释弦品输入。工程裁切到持续音中途时，六线谱会按片段位置换算品位；当前位置无法弹出原音的指法以括号保留。选中后可查看来源指法，并用 **查看来源音符** 定位原来的起音。输入新的弦号和品位会按片段位置修改实际音高，零品也可使用。单独修改时值时，尚未填写完整的弦品保持草稿。
+
+Shift 选择一段，Command/Ctrl 点击增减选择。谱面的默认键位用上下方向键按半音移调，配合
+Shift 按八度移调。Command/Ctrl+Z 撤销，Command/Ctrl+Shift+Z 重做。无法直接命中的
+谱面元素可通过工具栏的音符选择列表定位。
+
+将长音从中间拆开时，两段在原位通过延音线连起来。分开移动后各自起音。拆分经过装饰音时，若独立 MusicXML 无法精确表达借用时值，编辑器会提示具体分部和小节。保留完整工程或导出 MIDI 可保留实际演奏时值。
+
+选中一个或多个音头，在下方属性中打开 **力度…**。起音力度可设为 1–127，释键力度可设为 0–127，两项分别继承。和弦中的音头可单独选择。多选显示 **力度各异** 时，只填写要改的那一项，再点 **应用**。延音的释键力度写入实际结束发声的音头，同一来源的重复与裁切片段共享设置。标准 MIDI、发布到 Live 和已绑定 Clip 的更新都采用明确的释键力度。选择 **继承释键力度** 并应用后，已绑定 Clip 恢复原录制值，标准 MIDI 沿用七位整数换算；原生乐谱默认使用 64。
+
+### 时值与连音组
+
+在当前拍点打开 **乐谱 → 连音组 → 新建连音组…**，设置实际音符数、占用音符数和单位时值。确认后，输入位置停在第一个休止占位，可直接用平时的音符输入逐个填入。单击括线或比例数字可编辑组，也可在选中组内音符后使用 **编辑连音组…**。在已有组内的新建连音组使用外层的时值比例。选中内层音符后，可在连音属性中按层级选择要编辑的括线。连音组可跨小节，跨小节的持续音以延音线连接。隐藏括线保留演奏时值。调整比例或解除所选层会改变成员时值，扩展区间需要有可用空间。插入时间增加组内的书写时值，保留各层比例。再改比例时，现有成员随比例缩放，实际音符数的增减按该层单位在组尾补入或收回空位。解除一层保留组内已录入的内容。
+在同一分部的同一书写声部中，选择连续的八分或更短音符，打开 **编辑 → 音符 → 编辑符杠…**。选择 **连接主符杠** 可跨拍、跨小节连杠。选择 **断开主符杠** 或 **断开次级符杠** 后，按小节号和拍位指定新组的起点。次级断点保留主符杠，适用于相邻的十六分或更短音符。书写时值一致且共用符干的和弦，任选一个音头即可选中该节奏位置；编辑已有符杠时，选区须包含完整组。**恢复自动分组** 按谱面的默认规则显示选区。每次应用可单独撤销，音高和演奏时值保持原样。钢琴等多谱表分部可以把同一组的音符写在不同谱表上。跨谱表分组时，请选齐这段时间内该声部的全部节奏位置。同一行的符杠可以穿过小节线。换行或翻页时，每行分别绘制，单独落在一行的音符显示符尾。MusicXML 可保存第 1–8 层符杠，覆盖八分至 1024 分音符。当前刻谱引擎最多绘出五层，256、512 和 1024 分音符的其余层级保存在 MusicXML 中。
+
+选择乐段后打开**编辑 → 乐段 → 节奏增减值…**，也可以在命令搜索中找到此操作。选择 **2×** 或 **½×**，按分部、谱表和声部核对起点、原终点与新终点，再点**应用**。预览使用谱上的小节号，拍点从 1 开始并标明单位。多个分部、谱表和声部共用选区最早起音，和弦、延音和完整连音组一起缩放。增长可以占用同一声部的普通休止，缩短会留下休止。遇到其他事件时按提示调整选区，超过原有小节时先添加小节。反复中的音符须保留原播放遍次和每次实际奏出的片段。若缩放使乐段越过端口切换，或使录制音换用其他接收通道，编辑器会提示调整选区。带有提前起音或延迟释放的音符，缩放后仍须有可演奏的正时长。一次撤销恢复整段及其源演奏。重复或裁切的编排片段可打开对应来源后调整。
+
+选择音符或休止后打开**编辑 → 乐段 → 选区逆行…**，核对各声部共用的起止拍位，再点**执行逆行**。选区从最早起音到最晚释音，完整延音、和弦及连音组一起参与。原来最后结束的音会移到选区起点，音高、时值和附着的歌词随音保留。速度、踏板、反复和 MIDI 控制保留在原拍位。只选部分音符时，其余音符保持原位；如果镜像后会发生重叠或拆开和弦、连线，编辑器会提示调整选区。重复或裁切的工程片段可打开来源后编辑，一次撤销可恢复整段及源演奏。
+
+退出输入模式后，选择音符并修改时值；其他音符的起点保持原位，
+缩短后的空白补为休止。**编辑 → 音符 → 记谱分段** 在指定拍点拆分持续音，并保留延音关系。
+在连音组内录入或调整时值时，各层比例相乘。导入的连音组需要完整的括线和可确定的单位时值才能调整比例。
+
+### 乐谱模板与记谱预设
+
+通过 **文件 → 存为乐谱模板…** 保存整谱的分部、开头记谱设置、页面设置和命名分谱。模板保存在本机，可在其他会话使用。通过 **文件 → 乐谱模板…** 搜索、重命名或移除模板。新建乐谱时可点 **选择模板…**，核对分部和模板修订，再填写新谱标题、小节数及拍号。原谱开头使用混合拍号、加法拍号或自由拍号时，请为新谱明确填写一个共用拍号。
+
+从模板新建时，乐谱包含新生成的整小节休止。作者、音符、速度、段落和 Live 目标留在原谱。新谱创建后可独立编辑，模板和原谱的后续变更各自生效。
+
+在新建乐谱或添加分部的乐器选择器旁打开 **记谱预设…**。搜索后可直接选用，或复制已有预设再编辑。新建预设可给一至两个有音高谱表分别选择 G、F、C 的第 1 至第 5 线谱号及显示八度。显示八度可选原位、高或低一个八度、高或低两个八度。书写音到实音的音级差和半音数单独填写。例如，降 B 乐器填 −1 和 −2。TAB 按第一弦到最后一弦填写四至八个开放弦音高，可设置变调夹。鼓谱中的每个鼓件各有名称、MIDI 键、谱位和默认符头。点击 **保存并选用**，预设即应用到当前分部行。
+
+有音高谱表和 TAB 预设可以展开 **参考音域（实音）**，输入最低音与最高音，例如 C3 和 G5。可另填参考范围内的舒适音域。音名支持升降号与小数变化音，例如 C(+0.5)4。要修改当前分部，打开 **乐谱 → 分部与谱表 → 分部…**，编辑同一组字段或点 **清除音域**，然后应用。
+选中单音时，属性栏会提示超出设定范围的音。**乐谱 → 布局与显示 → 显示音域提示** 可在符头上标出越界音，实线表示超出参考音域，点线表示超出舒适音域。书写音与实音视图按同一实音判定。音域随 MusicXML 和 MXL 保存，提示仅用于编辑，所有音仍可照常录入和演奏。
+
+记谱预设保存在本机，可在其他会话中使用。选用时会将该版本的设置写入乐谱。此后编辑或移除预设，已有乐谱继续使用谱内设置。Live 轨道上的设备与路由决定实际音色。
+
+### 切换乐器与调弦
 
 **乐谱 → 乐器 → 切换乐器…** 从选中的音符、休止符或标记所在的拍位换乐器。可选乐器与新建乐谱中的木管、铜管和弓弦乐器相同。
 「谱面标记」默认使用乐器名，可改成演奏者习惯的简称。单击已有的切换标记可以更换乐器、改名或移除。工程中请打开对应的来源谱修改。引用这份来源的各处会一起更新，单独隐藏某个分谱上的文字仍会保留切换。
@@ -716,13 +662,9 @@ Live Smith 可重新打开的工程数据。外部编辑过的音高可映射回
 
 每根弦可分别修改或恢复继承，变调夹设为 `0` 表示从这里开始不用变调夹。点击 **应用** 后保留原音高，按新设置重算品位；原弦放不下时，会结合其他声部重新安排可用琴弦。无法保留既有奏法或完整安排音符时，错误会指出具体位置，整次修改保持原状。一次撤销恢复整次设置与指法变化。
 
-Shift 选择一段，Command/Ctrl 点击增减选择。谱面的默认键位用上下方向键按半音移调，配合
-Shift 按八度移调。Command/Ctrl+Z 撤销，Command/Ctrl+Shift+Z 重做。无法直接命中的
-谱面元素可通过工具栏的音符选择列表定位。
+MusicXML 可以把同一音乐的附加谱表标为备用，例如标准谱下方的六线谱。编辑器保留两套音符与标记，按文件声明的普通谱表生成演奏；两套谱表在本地分别编辑。
 
-复制同一谱表、同一声部的有音高乐段，在目标谱表选中休止符或放置光标，再选 **编辑 → 粘贴为提示音**。也可在 **插入素材库乐段…** 中选择乐段并点击 **粘贴为提示音**。提示音写入独立声部，保留主休止、原有演奏和后续拍位。和弦与跨小节的延音按目标乐器移调，首音上方标出复制时的分部名。来源未命名时填写名称，目标分部声明了多个乐器时选择演奏乐器。工程总谱或命名分谱的落点可定位到对应原生来源，打开来源确认后，该来源的其他出现项也会更新。提示音和来源文字可分别编辑，一次撤销可恢复粘贴前的乐谱。
-
-选中音符后，**编辑 → 音符 → 提示音符** 可切换整条持续音的提示状态；休止符和倚音也可单独设置。混合选择显示横线，点击后统一设为提示音符。提示音符默认显示为小字号，导入谱面的显式字号保持原值。MIDI 导出和新建 Live 演奏将其静音，关联 Clip 保留音符并设为静音；解除提示后恢复原有演奏和静音状态。提示倚音只参与记谱。带独立播放条件的延音需先处理其条件，再切换提示状态。
+### 分部与小节
 
 使用 **乐谱 → 插入小节…** 在当前小节前后插入，或在完整乐谱末尾追加小节。默认使用所选谱表的完整有效拍号；自由节拍需填写每小节时长。跨插入位置的持续音会延续，联动编辑保留 Live Clip 的播放和循环范围。
 
@@ -731,6 +673,12 @@ Shift 按八度移调。Command/Ctrl+Z 撤销，Command/Ctrl+Shift+Z 重做。�
 使用 **乐谱 → 分部与谱表 → 删除分部…** 选择并删除分部，乐谱至少保留一个分部。删除关联分部并保存后，联动关闭，Live Clip 保留。
 
 使用 **乐谱 → 分部与谱表 → 分部…** 修改分部名称、缩写和顺序。可在不同分部之间切换并保留修改，完成后一次应用；带格式的名称或缩写可分别选择使用普通文字。
+
+在已有分部中使用 **乐谱 → 分部与谱表 → 添加谱表…**，选择参照谱表及上方或下方。新行沿用参照行开头的记谱设置，也可明确选择谱号；六线谱的调弦与变调夹随设置保留。新行填入整小节休止，使用常规谱表角色，声音仍由原分部对应的 Live 设备决定。需要备用记谱时，可通过 **乐谱 → 乐器 → 谱表演奏…** 调整角色。
+
+**乐谱 → 分部与谱表 → 删除谱表…** 删除指定行及其中的内容，表单显示该行的记谱音符数量。其余谱表按顺序重新编号，操作可一次撤销。分部至少保留一条谱表；移除整个分部使用 **删除分部…**。多来源工程先切换到对应的乐谱来源，同一来源的各次放置一起更新。已开启 Live 联动时，受影响的 Clip 音符沿现有编辑范围与同步流程处理，轨道和 Clip 本身保留。结构变更与现有拍号、移调或播放标记发生冲突时，编辑器会指出位置并保留原稿；调整对应标记后可重试。
+
+### 复制与移动
 
 **编辑 → 剪切 / 复制 / 粘贴**可在乐谱编辑器之间传递所选音符和休止符；谱面内也可使用
 Command/Ctrl+X、C、V。粘贴使用当前光标位置，多声部或目标乐器需要明确指定时，在属性区
@@ -749,6 +697,13 @@ Escape 可取消拖动。**编辑 → 乐段 → 移动… / 复制到…** 提�
 释键发送到同一端口，支持音符跨越端口切换时点。原控制事件、未选音符及演奏力度保持，
 撤销和重做恢复对应的完整演奏来源。
 
+**吸附**可选择四分、八分、十六分音符及三连音网格，拍点输入仍接受精确分数。
+五线谱支持在同一行、普通谱号下按谱线拖动音高。跨行拖动、六线谱和含八度线的谱表
+保持音高，音高修改使用属性区。目标已有其他音符或指法无法成立时，编辑器保留原内容
+并显示原因。
+
+### 声部与谱表
+
 **编辑 → 声部与谱表 → 拆分声部…** 把同一谱表上的和弦按音高分到不同声部。每个和弦选中一个音头即可。默认最高音进入声部 1，其他音按从高到低的顺序分配到声部 2、3 等，也可以指定声部名称。选中一段音乐时，各次起音独立排序，空拍自动补休止符。
 
 **编辑 → 声部与谱表 → 合并声部…** 将所选声部放到同一目标声部，同时起音的音符合为和弦。目标声部默认是 1。若起音不同的音符在时间上重叠，或目标声部已有其他音符，请调整选区或目标声部。
@@ -766,16 +721,37 @@ Escape 可取消拖动。**编辑 → 乐段 → 移动… / 复制到…** 提�
 
 总谱与命名分谱中，完整且唯一放置的来源可直接交换。重复或裁切的来源先在 **乐谱来源** 中打开原生来源，重新选择并确认范围；保存后该来源的所有出现项一起更新。**帮助 → 查找命令…** 也可打开交换表单；**帮助 → 快捷键** 可为它设置键位，初始保持未绑定。
 
-**吸附**可选择四分、八分、十六分音符及三连音网格，拍点输入仍接受精确分数。
-五线谱支持在同一行、普通谱号下按谱线拖动音高。跨行拖动、六线谱和含八度线的谱表
-保持音高，音高修改使用属性区。目标已有其他音符或指法无法成立时，编辑器保留原内容
-并显示原因。
+复制同一谱表、同一声部的有音高乐段，在目标谱表选中休止符或放置光标，再选 **编辑 → 粘贴为提示音**。也可在 **插入素材库乐段…** 中选择乐段并点击 **粘贴为提示音**。提示音写入独立声部，保留主休止、原有演奏和后续拍位。和弦与跨小节的延音按目标乐器移调，首音上方标出复制时的分部名。来源未命名时填写名称，目标分部声明了多个乐器时选择演奏乐器。工程总谱或命名分谱的落点可定位到对应原生来源，打开来源确认后，该来源的其他出现项也会更新。提示音和来源文字可分别编辑，一次撤销可恢复粘贴前的乐谱。
+
+选中音符后，**编辑 → 音符 → 提示音符** 可切换整条持续音的提示状态；休止符和倚音也可单独设置。混合选择显示横线，点击后统一设为提示音符。提示音符默认显示为小字号，导入谱面的显式字号保持原值。MIDI 导出和新建 Live 演奏将其静音，关联 Clip 保留音符并设为静音；解除提示后恢复原有演奏和静音状态。提示倚音只参与记谱。带独立播放条件的延音需先处理其条件，再切换提示状态。
+
+### 查找音符与符号
 
 在总谱、分谱或来源谱的 **编辑 → 查找音符…** 中，可按分部、谱表、声部、音高、音值及附点查找音符与休止符。谱面获得焦点时可按 Command/Ctrl+F 打开。用箭头按钮逐处跳转，或用 **选择匹配** 选中当前视图的匹配，**筛选选区** 只收窄已选中的音符与休止符。匹配位置按可见的书写片段计数，选择按钮和属性区均将完整延音计为一项；隐藏的续音仍随其可见起音一起选择。选定后可继续在谱面编辑，Escape 关闭查找并保留选区。
 
 默认 **谱面音高** 按当前显示的音名、升降号及八度匹配。切换为 **实音范围** 可按乐器移调后的实际音高筛选，例如最低音填 `C4`，最高音填 `C(+0.5)4`。范围包含两端，任一端留空表示该侧不限。设置了音高边界时，结果仅包含有音高的音符；两端留空时按其他条件匹配。
 
 **编辑 → 查找符号…** 可在当前视图定位单音或双音震音。分部、谱表、声部和起止小节可以组合使用。小节按各分部从 1 起的顺序计数。双音震音计为一项，两个端点都须符合条件。用箭头逐项定位，或选择 **选择匹配** 批量选中。相同类型的震音可以一起应用斜线数。按 Delete 可删除整个选区，一次撤销恢复整批。导入双音震音需要可还原的原记谱时值才能删除。在总谱或分谱中修改同一来源的一个出现项，也会更新该来源的其他出现项。
+
+### 谱号、调号与拍号
+
+点击谱号、调号或拍号可在属性区查看和修改。通过 **乐谱 → 选择标注…** 也能查看导入的等价拍号、自由节拍、TAB 谱号、附加谱号或微分音调号。属性区显示原谱的写法和位置，点 **关闭** 返回谱面。从符号侧栏可在指定谱表与拍点加入变化。
+谱号工具支持 G、F、C 的第 1 至第 5 线，共 15 种基础谱号。高音 G2、低音 F4、中音 C3、次中音 C4 保留常用名称，也可按 G3、F2 等线位代码搜索。符号图中的短五线谱显示参照线位。属性区与起始谱号表单都可设置原位、±1 或 ±2 八度；改变谱号与显示八度保持实际音高。导入的受支持线位可直接修改，谱面、点击录入及 SVG、PDF 导出沿用相同线位。调号按所选谱表或分部生效，独立的移调操作负责改变演奏音高。
+要让钢琴上行读 3/4、下行读 6/8，先点下行的 3/4，在 **应用范围** 选择 **单个谱表**，确认谱表为 2，将每小节拍数改为 6、拍子单位改为 8，然后点 **应用**。也可以从符号侧栏选拍号，再点目标谱表。点击已有的局部拍号可直接修改，用 **移动…** 改变谱表或拍位。删除局部拍号后，该行沿用之前生效的拍号。
+
+要输入组合拍号，先填第一组，再点 **添加拍组**。例如，依次输入 3/8 和 2/4，谱面会显示为 3/8 + 2/4。同分母的连续拍组共用一个分母，例如 2/8、3/8 和 1/4 显示为 (2+3)/8 + 1/4。点击任一组的数字或加号可编辑整个拍号。
+
+**单个谱表** 默认与其他谱表共用小节线。要让钢琴上行按 4/4、下行按 3/4 分别划小节，点击下行拍号，选择 **单个谱表**，设为 3/4，勾选 **独立小节线** 后点 **应用**。下行每三拍划一条线，两行每十二拍重新对齐。跨线长音在谱面上用延音线连接，点击任一段都能选中原音符。
+
+取消勾选即可恢复共享小节线。小节编号、编辑拍位、MIDI 和 Live 的演奏时间沿用原谱。要改变实际小节结构或设置弱起，选择分部或整谱范围。设有工程拍号时，独立小节线可与工程小节线同时显示，其他来源拍号在对应来源谱中编辑。
+
+单页设置和独立小节线可随 MusicXML 或 MXL 在 Live Smith 中重新打开。其他读谱软件对这些扩展设置的支持各异。要保留排印效果，可导出 PDF 或 SVG。
+
+可编辑的谱号和调号也可通过 **移动…** 改变位置。总谱中的来源声明会显示在该来源的各次出现中。
+六线谱沿用弦号和品位控件。展开 **位置** 可选择乐器声部、小节、拍点、记谱声部与已有谱表，
+拍点接受分数。
+
+### 符号与标注
 
 打开侧栏的 **符号**，按谱号、调号、拍号、速度、力度、奏法、装饰音、线条、吉他、文字和反复分类浏览，也可搜索或选择最近使用的符号。选择后将符号放到谱面，再在下方确认位置、内容或端点；Escape 取消放置。
 谱号、调号、拍号、延长记号、呼吸记号、倚音、颤音、震音、指法、泛音、滑音、推弦、八度线、踏板、小节线、反复与跳转均使用同一属性区。
@@ -810,50 +786,165 @@ Escape 可取消拖动。**编辑 → 乐段 → 移动… / 复制到…** 提�
 预览按当前谱表的拍号列出目的小节和拍点、延长终点、余下的空位及已有歌词。无印刷小节号时显示谱面顺序。勾选**替换冲突歌词**可覆盖范围内的完整词和延长线。多文本段歌词可在单条标注中编辑。在**选择标注…**中，可按延长线的起点、中段或终点打开无文字的歌词标注。**应用**与**撤销**均作用于本次填写的全部歌词行。
 文字、力度等共用位置时，展开 **标记组** 可调整整组位置；修改单项内容会保留组内其他标记。
 
-编辑器将选中音符与标注的属性放在谱面下方。文件和编辑菜单位于顶部，属性展开时谱面顶部固定。
+### 审阅备注
 
-在新建乐谱或添加分部时选择 **打击乐 → 鼓组**。开启 **音符输入**，在属性栏选择鼓件和时值，再点击该分部的拍点或按 Enter。**和弦输入** 可在同一拍叠加鼓件，**休止符录入** 写入同一声部的休止符。选中已有鼓音后可更换鼓件，或单独修改显示音名、八度、符头和时值。鼓组提供底鼓、军鼓、踩镲、通鼓和吊镲等常用 General MIDI 键位。导入乐谱沿用分部的乐器名称。同一鼓音可持续越过后续起音的映射变更。拆分记谱或给延音换鼓件时，延音的每个发声端点须使用相同的 MIDI 端口、通道和键位；发生变化时，编辑器会指出分部、小节及小节内的四分音符偏移。鼓件菜单显示当前拍点的 MIDI 映射，同一位置在不同反复遍次使用的键位并列显示。多选鼓音后更改符头、鼓件或谱位，只更新所选属性。显示谱位和符头用于记谱，MIDI 导出和发送到 Live 使用鼓件的演奏键位。
+选择 **乐谱 → 审阅备注 → 添加审阅备注**，可给选中的书写音头或乐段添加多行文字。Shift 连选按谱表保留乐段，多选和弦成员或离散音保留各音头。空拍可直接点选，也可输入分部、谱表、小节与拍位。命名分谱中的挂接拍位须落在原谱表的实际小节内。「审阅备注…」按当前谱序浏览，可按「全部／待处理／已处理」筛选。勾选图标将当前备注标为已处理，重新打开图标将其恢复为待处理；已处理备注仍可定位、修改文字、重新选择挂接位置或删除。编辑正文或挂接位置时，先保存当前草稿再切换筛选或处理状态。「显示备注标记」控制此窗口的谱面标记。目标移出分谱或暂时被裁切时可切回总谱或来源；目标删除后，列表保留最后位置供重新挂接。
 
-开启 **音符输入**，在工具栏选择时值、附点和升降号，再点击五线谱的谱线或线间。
-横向位置吸附到拍点，纵向位置按该处谱号和受支持的八度线确定音高；悬停显示录入预览，竖线表示持续保留的输入位置。
-切换谱表时，输入使用目标谱表的声部，上下两行可在同一拍录入各自的音符。普通输入覆盖当前谱表和声部内对应的时段，其他谱表和声部的音符保持；跨谱表延音的连接随覆盖断点调整。撤销恢复整次覆盖。
-六线谱的 **弦品** 模式使用配置的品位，**音高** 模式按所点琴弦计算对应品位。
-开启 **和弦输入** 后，同一拍输入等时值的和弦音，光标保持原位；关闭后恢复逐音推进。**休止符录入** 切换为休止符。
+备注随草稿、撤销和发布版本保存。版本对照的「审阅备注」范围逐条列出前后文字、处理状态与位置。打开基准或当前版本的位置后，可在列表中选择另一条备注。若备注目标只在来源谱中可见，预览会打开所选版本的对应来源谱。「返回乐谱预览」恢复原谱面和滚动位置。完整总谱 MusicXML/MXL 可恢复备注，独立命名分谱导出其音乐与排版，PDF、SVG 和 MIDI 按各自的排印与演奏设置输出。同一 Session 中获授权的模型可通过 `inspect_score_artifact` 的 `review-comments` 章节分页读取备注，并在准确版本上提交编辑。
 
-同一分部使用多件乐器时，覆盖音符、填入休止符或添加和弦音会沿用落点已有的乐器。
-空拍或同拍有多件乐器时，可在下方的 **乐器** 菜单中选择。同名乐器会附上谱内编号。
-在同一谱表和声部连续输入时，空拍沿用上次选择。和弦中的各个音也可分别选择乐器。
+### 合并来源与编排片段
 
-通过 **输入 → 钢琴键盘** 或 **输入 → 指板** 打开录入控件。点击琴键或弦品，或聚焦后按 Enter 或空格，即可在当前光标和声部写入音符。时值、附点、连音组、和弦与插入模式沿用谱面录入设置。琴键按实音标记，例如中央 C 为 C4，编谱时按当前谱表的调号、移调与八度线显示。和弦输入时，点击已有准确实音的琴键会选中该音头。同拍的微分音与相邻琴键可以共存。在 TAB 谱表点击琴键会为该音选择可用弦位，点击指板则使用指定弦品。指板按当前拍点的调弦与变调夹显示，品 0 从变调夹起算。可通过 **乐谱 → 乐器 → 调弦与变调夹…** 补充定弦。
+用 **文件 → 添加到工程…** 将另一份 MIDI、MusicXML 或 MXL 加入当前草稿。新增来源默认从第 0 拍开始，各自保留演奏时间、尾部、谱号、调号和标注。
+在整谱的 **乐谱 → 编排片段…** 中选择片段，填写工程起拍（四分音符为一拍，可输入 `5/2`），再选 **移动片段** 或 **重复片段**。重复片段默认使用同一谱表，勾选 **重复到新谱表** 可并行摆放。展开 **来源区间**，填写来源实际演奏的起拍和结束拍，再选 **应用来源区间**。区间包含起拍，结束拍是演奏停止位置。**使用完整来源** 会恢复整个来源的演奏范围。可以为同一来源的不同片段设置各自区间。修改来源音符会更新它的所有片段，移动只影响所选片段。**移除片段** 会保留来源，可再次放置。一拍长的 MIDI 文件可以在下一拍后重复，导入时为排版补齐的小节尾部只保留在来源视图。写明的休止和 MIDI 控制器尾部会随片段保留。
 
-使用控件两侧的箭头切换八度或品位范围。使用关闭按钮或在控件内按 Escape 可收起控件，保留音符输入模式。谱面获得焦点后，Escape 退出音符输入。
+在工程总谱打开 **乐谱 → 编排片段…**。工程从第 0 拍开始，输入的拍位按实际演奏计算，包括弱起、反复和循环。
 
-谱面获得焦点后，A–G 输入音符，Enter 输入当前配置，左右方向键移动输入位置，上下方向键调整待输入音高，Shift 配合上下键调整八度。展开 **位置** 可填写精确拍点。
-普通输入后光标前进，正常拍号的乐谱在末尾续接小节。N 切换输入模式，Escape 返回选择模式；撤销可恢复此前的输入位置。
+- **拆分片段**。选择片段，在 **拆分拍位** 填入片段内部的工程拍位。两段留在同一谱表，可分别移动。拆分后两边都需含有来源区间，纯静音尾部随前面的音乐保留。
+- **与下一片段合并**。选中前一段。相邻两段在同一谱表上、引用同一来源，且可以连成一个连续区间或循环时，可将它们合并。悬停可查看将合并的片段。
+- **复制关联区间**。填写区间起拍、区间结束拍和目标拍位。例如，复制第 2 拍至第 8 拍的音乐到第 16 拍，原本第 4 拍进入的大提琴会在第 18 拍进入。复制包含起拍，截止于结束拍前。所有谱表的片段保留相对位置、间隔和原谱关联。各谱表的目标位置需要留有足够空间。
 
-点击谱号、调号或拍号可在属性区查看和修改。通过 **乐谱 → 选择标注…** 也能查看导入的等价拍号、自由节拍、TAB 谱号、附加谱号或微分音调号。属性区显示原谱的写法和位置，点 **关闭** 返回谱面。从符号侧栏可在指定谱表与拍点加入变化。
-谱号工具支持 G、F、C 的第 1 至第 5 线，共 15 种基础谱号。高音 G2、低音 F4、中音 C3、次中音 C4 保留常用名称，也可按 G3、F2 等线位代码搜索。符号图中的短五线谱显示参照线位。属性区与起始谱号表单都可设置原位、±1 或 ±2 八度；改变谱号与显示八度保持实际音高。导入的受支持线位可直接修改，谱面、点击录入及 SVG、PDF 导出沿用相同线位。调号按所选谱表或分部生效，独立的移调操作负责改变演奏音高。
-要让钢琴上行读 3/4、下行读 6/8，先点下行的 3/4，在 **应用范围** 选择 **单个谱表**，确认谱表为 2，将每小节拍数改为 6、拍子单位改为 8，然后点 **应用**。也可以从符号侧栏选拍号，再点目标谱表。点击已有的局部拍号可直接修改，用 **移动…** 改变谱表或拍位。删除局部拍号后，该行沿用之前生效的拍号。
+修改来源音符会同时更新所有关联片段。工程段落、拍号和速度沿用目标位置的设置。整次操作可一步撤销。若已有批注或排版设置会因操作发生冲突，调整相应的位置后可再试。
 
-要输入组合拍号，先填第一组，再点 **添加拍组**。例如，依次输入 3/8 和 2/4，谱面会显示为 3/8 + 2/4。同分母的连续拍组共用一个分母，例如 2/8、3/8 和 1/4 显示为 (2+3)/8 + 1/4。点击任一组的数字或加号可编辑整个拍号。
+**乐谱来源**可切换整谱和各来源。整谱可直接选中音符，跨分部多选后一起移调、调整时值或删除，一次撤销恢复整批修改。插入、标注和弦品编辑使用所选分部的记谱位置。调整来源结构或使用剪贴板时，先切换到对应来源。来源视图也可修改
+其中的音符、声部和标注。撤销、重做和保存版本作用于整个工程。多个工具编辑器可分别查看不同来源。
+从 Arrangement 加入的 Clip 按它们在 Live 中的拍距排列。加入位置更早的 Clip 时，已有片段整体后移，撤销一次即可恢复原有编排。Session Clip 的起拍由 **工程位置（拍）** 指定。文件来源和 Live Clip 可以共存，完成添加后可重新开启联动。
+总谱从 Clip 的起始标记开始。Arrangement 中的循环片段演奏到循环终点，再从循环起点接续，直到编曲右边界；Session Clip 在指定位置演奏第一遍。编排面板把这些遍次作为一个片段移动。点击某一遍的音符可修改同一来源的音高，修改同步显示在各遍。来源视图保留全部音符，包括播放区间外的音符。
 
-**单个谱表** 默认与其他谱表共用小节线。要让钢琴上行按 4/4、下行按 3/4 分别划小节，点击下行拍号，选择 **单个谱表**，设为 3/4，勾选 **独立小节线** 后点 **应用**。下行每三拍划一条线，两行每十二拍重新对齐。跨线长音在谱面上用延音线连接，点击任一段都能选中原音符。
+### 乐章
 
-取消勾选即可恢复共享小节线。小节编号、编辑拍位、MIDI 和 Live 的演奏时间沿用原谱。要改变实际小节结构或设置弱起，选择分部或整谱范围。设有工程拍号时，独立小节线可与工程小节线同时显示，其他来源拍号在对应来源谱中编辑。
+**文件 → 提取乐章…** 会把所选小节的全部分部另存为一份可编辑的乐谱。在单份乐谱或工程的来源谱中，先选中音符可预填起止小节。工程总谱中先选来源，再按谱面顺序选起止小节，首尾都包含在内。要保留跨小节的连奏线、连音组或反复段，请把整组小节纳入选区。
 
-单页设置和独立小节线可随 MusicXML 或 MXL 在 Live Smith 中重新打开。其他读谱软件对这些扩展设置的支持各异。要保留排印效果，可导出 PDF 或 SVG。
+**文件 → 合并乐章…** 把另一个来源接在当前乐谱之后。可选同一工程的其他来源，也可选本会话内其他已保存的乐谱。两个乐章的分部顺序、乐器和谱表配置需匹配。合并沿用第一乐章的页面设置，各乐章保留原小节编号。两份乐谱可继续合并，组成更长的组曲。
 
-可编辑的谱号和调号也可通过 **移动…** 改变位置。总谱中的来源声明会显示在该来源的各次出现中。
-六线谱沿用弦号和品位控件。展开 **位置** 可选择乐器声部、小节、拍点、记谱声部与已有谱表，
-拍点接受分数。
+填写新标题并选择 **创建乐谱**。新草稿保留来源中的音符、演奏数据和相关审阅备注，有独立的撤销历史。原谱和已联动的 Live Clip 保留原样。要在 Live 中使用新乐谱，选择 **发送到 Live…** 并指定目标。
 
-选择乐段后打开**编辑 → 乐段 → 节奏增减值…**，也可以在命令搜索中找到此操作。选择 **2×** 或 **½×**，按分部、谱表和声部核对起点、原终点与新终点，再点**应用**。预览使用谱上的小节号，拍点从 1 开始并标明单位。多个分部、谱表和声部共用选区最早起音，和弦、延音和完整连音组一起缩放。增长可以占用同一声部的普通休止，缩短会留下休止。遇到其他事件时按提示调整选区，超过原有小节时先添加小节。反复中的音符须保留原播放遍次和每次实际奏出的片段。若缩放使乐段越过端口切换，或使录制音换用其他接收通道，编辑器会提示调整选区。带有提前起音或延迟释放的音符，缩放后仍须有可演奏的正时长。一次撤销恢复整段及其源演奏。重复或裁切的编排片段可打开对应来源后调整。
+### MIDI 事件
 
-选择音符或休止后打开**编辑 → 乐段 → 选区逆行…**，核对各声部共用的起止拍位，再点**执行逆行**。选区从最早起音到最晚释音，完整延音、和弦及连音组一起参与。原来最后结束的音会移到选区起点，音高、时值和附着的歌词随音保留。速度、踏板、反复和 MIDI 控制保留在原拍位。只选部分音符时，其余音符保持原位；如果镜像后会发生重叠或拆开和弦、连线，编辑器会提示调整选区。重复或裁切的工程片段可打开来源后编辑，一次撤销可恢复整段及源演奏。
+在总谱中选择 **编辑 → MIDI 事件…**。多来源工程先打开要修改的来源谱。同一来源在工程里多次出现时，各处都会采用这次修改。
 
-退出输入模式后，选择音符并修改时值；其他音符的起点保持原位，
-缩短后的空白补为休止。**编辑 → 音符 → 记谱分段** 在指定拍点拆分持续音，并保留延音关系。
-在连音组内录入或调整时值时，各层比例相乘。导入的连音组需要完整的括线和可确定的单位时值才能调整比例。
+- **新建乐谱和 MusicXML** 按分部选择控制轨。位置使用谱面拍位，每个四分音符为 960 刻度。第 1 拍从刻度 0 开始，第 2 拍从 960 开始。多乐器分部可以选择对应的通道。
+- **导入的 MIDI** 使用原文件的轨道、通道和刻度精度。例如 480 PPQ 下，第 2 拍从刻度 480 开始。
+
+按通道、类型或 CC 编号筛选，选中一行可调整位置或数值。点 **＋** 新增事件，点垃圾桶删除选中事件。每次应用可单独撤销。
+
+- 在记谱稿中插入小节或按分部、全谱插入时间，后面的控制事件随之移动。删除时间时，区间内的事件按原顺序合到剪切点。只调整单个声部时，分部控制轨保留原拍位。
+- **控制变化**的 CC 编号和数值均为 0–127。**弯音**以 0 为中心，范围为 −8192 至 8191。**音色切换**使用原始编号 0–127。
+- 同一刻度要先选音色库再切换音色时，在「置于此事件之前」里选中音色切换事件，依次加入 CC 0 和 CC 32。这里可以选择该刻度上被筛选隐藏的事件。
+
+修改保存在乐谱草稿中，原始文件仍可单独取回。导出 MIDI 可带走这些事件，完整总谱的 MusicXML 或 MXL 在 Live Smith 中重新打开后也可继续编辑。Live Clip 联动只处理受支持的音符数据，控制事件随 MIDI 文件导出。
+
+### 工程速度与段落
+
+在任一来源视图导出 MIDI、MusicXML、MXL、PDF 或 SVG 都会包含完整工程。MIDI 使用各来源的实际演奏。工程尚未设置独立拍号或速度时，主拍号取自首份来源，速度取自按导入顺序最先声明速度的来源。通过 **乐谱 → 工程拍号与速度 → 工程拍号… / 工程速度…** 可建立共享时间线；首次编辑会保留已有的有效变化。工程侧栏可再次选择事件，修改、移动或删除。渐快和渐慢设置结束拍及目标 BPM，MIDI 导出会包含实际速度变化。
+独立 MusicXML 正文使用同一有效工程速度图，包含未放置来源提供的速度变化。当前读取器无法精确还原某些倚音插时内的速度点时，谱面诊断会列出具体工程拍位；完整 MusicXML/MXL 的工程数据与 MIDI 保留这些变化。
+工程拍号可保留弱起或某次拍号变化后的短小节，重新划分总谱时保持来源文档与演奏端点。来源视图继续显示原有局部拍号和速度。移除最后一个工程事件会恢复来源时间线。MusicXML 包含通用乐谱软件可读的总谱和
+Live Smith 可重新打开的工程数据。外部编辑过的音高可映射回原来源；其他改动可作为完整可见谱面重新导入。
+**导出乐谱**菜单按导入顺序列出各份原件，即使文件重名也能单独选择。保存版本和收藏各自保留当时的原件。
+
+在总谱选择音符后，打开 **乐谱 → 添加标注 → 工程段落**，填写段落名称和工程拍位。工程从第 0 拍起算；**选择标注** 可跳到段落并调整名称或位置。工程段落只在该演奏拍位出现一次，来源谱的排练记号则随乐句反复出现。MusicXML 使用总谱排练记号，MIDI 使用 Marker 元事件。
+关联 Arrangement Clip 时，**Live → 导入 Live 定位标记** 读取当前 Set 在工程范围内的有名标记，一次撤销可还原整次导入。再次导入会添加新标记，已有段落沿用本地名称与位置。
+
+从 Live 读取 Clip 时，当前 Set 速度作为初始谱面速度；Session Clip 使用所在场景可读取的拍号。文件导入使用文件内的拍号。
+**工程**侧栏显示关联轨道、Clip、来源与循环区间，以及可读到的场景拍号、速度和音阶。**来源拍号…** 打开该来源的局部拍号设置；Arrangement 没有可读取的拍号图时可在此调整，缺省采用 4/4。源起点之前的音符保留在前置小节中，后续拍点保持对齐。
+
+**Live → 设置 Live 速度…** 改变当前 Set 的单一 BPM。**同步段落到 Live** 创建、移动、重命名或删除与此乐谱对应的定位标记，保留其他定位标记。需要审核时，窗口列出完整修改，选择 **应用到 Live** 执行；**取消** 保留音符联动设置。较多标记分阶段执行，中断后可用 **重新检查 Live** 确认已有结果，再同步剩余修改。
+本地速度线、拍号和音阶设置独立保存。当前 SDK 的工程写入覆盖单一速度与定位标记；完整的编曲速度／拍号自动化和音阶写入继续在 Live 中操作。
+
+### 发送到 Live
+
+文件导入创建离线草稿。要把当前总谱、分谱或来源中的完整分部送入 Live，打开 **Live → 发送到 Live…**。目标按 **编曲视图** 和 **Session 视图** 分组。在编曲视图中，**起始偏移（拍）** 填 0 表示从 Live 工程起点开始，填 8 表示从起点往后 8 拍开始。
+
+- 默认选中 **新 MIDI 轨道**。勾选分部并设置偏移后，点击 **创建 MIDI 轨道**，按分部新建轨道和 Arrangement Clip。需要保留同拍同音的音符时，预览会列出额外的输出轨。勾选 **同步起始速度** 可同时设置当前 Set 的 BPM。
+- **批量映射到已有轨道** 和 **新建场景** 共用选轨列表。勾选要发送的分部，为每个分部选择一条不同的已有 MIDI 轨道。同名分部按序号区分。编辑器优先选中已记住的轨道。未设置默认轨道时，只有分部和轨道能按名称一一对应才会自动选中。重名或冲突时请手动选轨，刷新后请核对选择。两种方式都沿用轨道的乐器、设备和路由，保留 Set 速度。每个分部须能写入一个 Clip。需要分轨时可选 **新 MIDI 轨道** 或导出 MIDI。
+  - 在 **编曲视图** 选 **批量映射到已有轨道**，设置所有分部共用的起始偏移，点击 **创建编曲 Clip**。例如，从 4/4 工程的第 5 小节开始写入时，偏移填 `16`。新 Clip 在所选主轨上同时开始、同时结束。写入前会检查每条主轨的目标时段。如果目标区间已有 Clip，编辑器会在偏移框下提示冲突。轨道未变时可保留配轨，调整偏移后重新审核。此操作需要 **MIDI 内容** 权限。
+  - 在 **Session 视图** 选 **新建场景**，填写场景名称，点击 **创建场景**。新场景追加到 Session 末尾，各 Clip 从第 0 拍开始，长度一致。创建场景还需要 **轨道和工程结构** 权限。
+- **既有 Arrangement 轨道** 适合单个分部。选择 MIDI 轨道和起始偏移，点击 **创建 Arrangement Clip**，写入主轨的空白时段。
+- **既有 Take Lane** 可把一个分部写入所选 MIDI 轨道下已有 Lane 的空白时段。选择 Lane 和起始偏移，点击 **创建 Take Lane Clip**。审核时核对轨道、Lane 的序号和名称。相邻 Clip 可在边界相接，其他 Lane 和主轨的同期内容各自独立。在 Live 中可试听备选片段，再将所需内容 comp 到主轨。每次打开表单需重新选择 Lane，轨道和 Lane 旁的刷新按钮可重新读取列表。
+- **空 Session 槽位** 可把一个分部送到已有场景。指定轨道和场景后点击 **创建 Session Clip**。Clip 从局部第 0 拍开始，沿用轨道的设备和原生循环设置。槽位变化后请重新选择。
+
+在 **既有 Arrangement 轨道** 或 **既有 Take Lane** 中勾选 **记住此分部的轨道**，会先保存所选轨道再发送。轨道旁的书签和清除按钮也可单独设置或清除默认轨道。同一草稿中，来源分部的各谱表和它在总谱中的多个编排分部共用此设置。轨道失联时，表单显示上次的名称供重新选择。修改偏好后，当前选轨、待审核的发布和已联动的 Clip 保持原样。
+
+手动和低风险审批模式下，核对每个分部的目标轨道和音符数，再确认编曲的起止偏移或新场景的位置和长度。选择 **应用到 Live** 确认整批。全部接受模式自动执行。
+
+工具栏显示关联位置和可用数量。将指针停在状态上可查看轨道、Clip 和拍位。发布中断时，先在 Live 核对已创建的内容，再选 **重新检查 Live**。重查只读取已有结果，已确认的分部才会关联到新 Clip。若新 Clip 与其他 Clip 重叠，可在 Live 中处理重叠后重查。若 Live 创建了对象但未返回其身份，结果会保留为待确认。
+
+创建完成后可开启 **联动编辑**，音符修改与撤销会更新已创建的 Clip，反复段同步更新所有演奏遍次。
+同一范围和分部再次发送完成后，联动转向该分部的新 Clip，已有 Live 轨道和 Clip 保留。同一活动 Set 中重开草稿可重新开启联动。会话在另一个活动 Set 继续时，原 Set 的 Clip 仍可作为离线记录查看。可向当前 Set 的空时段重新发布，或从 Live 捕获当前目标，再开启联动。
+试听使用 Live 轨道中的设备。踏板等 CC 与完整速度、拍号时间图通过 MIDI 文件保留；当前 SDK 的 Clip 写入只覆盖音符。
+
+从 Live 捕获的素材再次发布为 Clip 时，会保留音符的静音、触发概率和力度随机偏移，静音音符仍保留在 Clip 内。
+
+### 联动编辑
+
+从 Live 读取 Clip 后，编辑器先把修改保存在本机。开启 **Live → 联动编辑** 后，完成的音符输入、音高、时值、
+移动、复制、删除及撤销/重做会同步到来源 Clip。一次跨轨编辑只写入音符有变化的 Clip，共用一个 Live 撤销步骤。歌词和奏法等记谱标注保存在本地文档中。
+联动编辑保留 Clip 的播放和循环范围；范围外的音符可在 Live 中调整范围后播放。
+已有离线修改时，先查看音符前后对比，再选择 **同步当前修改**；也可选择 **继续离线编辑**。
+**重新读取 Clip** 在当前草稿内更新选定来源，保留音符身份、歌词和其他标注。刷新后可再次开启联动。多个目标可按轨道、Clip、分部与输出轨选择。
+
+已发布的 Clip 可以回读起拍、时值、普通定音音高、起音力度（整数 1–127）、释键力度（整数 0–127）、静音、触发概率（0–1）和力度随机偏移（−127–127），以及能唯一确定的音符新增和删除。起音力度作用于整个延音组，释键力度作用于实际结束的音符。移调乐器按实音换算音高。新增音符可以进入同跨度和弦的唯一谱表与声部，也可以进入原谱已能确定的单谱表、单声部位置，包括只有计量休止的分部。删除整个持续音会沿用谱面的休止和弦成员处理规则，歌词、独立文字及牵涉其他音符的标记受保留保护。打击乐键位及录制的逐键压力可以随单独的力度修改保留。
+
+起拍、时值、音高、两种力度、静音、触发概率和力度随机偏移分别合并。例如，在谱面改力度、在 Live 移动并拉长同一音符，重新读取会保留力度，并按小节和节奏拆写延音。工程中的音符按原生来源和对应放置位置写回。音符数量变化时，能影响对应关系的一组旧、新音符必须能以原样保留的行确认哪些音符增加或减少。无歧义的独立修改仍可合并。一次撤销可还原本次读取写入的全部谱面改动。两边改成相同值、都删除同一音符，或 Live 仅重新排序或选择音符时，已有撤销和重做记录保留。
+
+同一字段改成不同值、删除与本地改动冲突、无法区分音符替换与移动、新增声部归属不明，或改动涉及重复、裁切、重新分轨、超出原谱精确表达能力或播放范围时，当前草稿与已确认来源会保留。选择 **读取为新乐谱** 可单独保存该 Clip。
+静音音符仍保留在 Live Clip 中，可再次读取取消静音后的变化。播放设置保存在原生音符上，支持新建乐谱、导入的 MusicXML、MIDI 和捕获来源。MusicXML/MXL、分谱和摘录可保留这些设置；录制值超出独立文件的表示范围时，可导出完整乐谱保留原数据。MIDI 文件导出省略静音音符，以确定的起音力度输出其他音符。
+乐谱加长后，音符超出已确认的 Clip 播放范围，或同拍同音需要更多输出轨时，联动会暂停；再次 **发送到 Live…** 可创建完整的新输出。单个输出超出音符容量时，先缩短或拆分分部。本地谱面继续保存，已有 Live 内容保留。
+再次打开同一来源会复用已保存的修改稿；文件、产物和素材库的副本各自作为离线文档编辑。
+
+工具栏分别显示本地保存和 Live 同步状态。等待 Live 时可继续编辑；关闭联动、切换草稿
+或关闭窗口会撤销后续同步。Live 中的音符、时间或来源位置发生变化时，编辑器保留本地稿
+并暂停联动。部分 Clip 写入成功时，工具栏显示同步结果；悬停可查看每条轨道的状态。**重新检查 Live** 会核对各来源 Clip，确认待处理操作的实际结果；结果与基线
+或候选均不相符时，保留待确认状态供继续检查。重新打开来源 Clip 后可继续此检查。
+删除关联分部并保存后，联动自动关闭，已开始的同步继续完成；撤销删除后可重新开启联动。
+重开窗口后，可在已保存乐谱中选择原草稿，再读取其来源 Clip，继续检查待确认结果。
+切换 Live Set 后，当前草稿仍可保存和导出。试听使用 Live 自身的播放功能。
+
+### 总谱与分谱
+
+在 **侧栏 → 工程** 中选择总谱或命名分谱。通过 **乐谱 → 布局与显示 → 新建分谱…** 命名并勾选可见分部。展开分部可选择其中的谱表，展开谱表可继续选择声部。整行选择包含该谱表的所有声部；明确勾选声部时，只显示这些声部。分谱沿用总谱中的音符；在任一视图编辑后，其他视图同步更新。选择工程来源会打开完整来源谱，选择某份分谱会返回工程视图。
+
+在命名分谱点选一条文字标注，选择 **在此分谱隐藏**。同一来源文字在这份分谱中的所有出现都会一起隐藏。打开 **乐谱 → 选择标注…**，按文字、来源和小节找到隐藏项，选择 **恢复显示** 可显示来源最新的文字。裁切范围暂时排除该文字时也可恢复。每次隐藏或恢复都可单步撤销。总谱和其他分谱各自保留原有显示；完整 MusicXML 和 MXL 保留可恢复设置，单独导出的分谱采用当时的可见文字。
+
+在 **乐谱** 菜单选择 **实音** 或 **书写音高**。总谱、各份分谱和各来源分别记住本窗口中的选择，两种视图都可输入和编辑。降 B 调单簧管的书写 D4 在实音谱中显示为 C4；短笛、低音提琴等纯八度乐器沿用惯常的记谱八度。切换保留音乐、选区及撤销记录，实际音符修改继续作用于同一来源和已联动的 Live Clip。首次打开文件采用文件声明的音高表示，命名分谱优先使用书写音高；受标准记谱范围限制时采用可显示的实音。
+
+在 **乐谱 → 乐谱资料…** 编辑标题、副标题、作曲、作词和版权。标题可换行，作曲和作词每行填写一人。**应用** 保存一次可撤销的编辑，**取消** 放弃表单。工程总谱和命名分谱共用工程资料，切换到指定来源后可单独编辑该来源。页面视图及 PDF、SVG、MusicXML、MXL 导出使用保存的资料，原始文件保留导入的内容。
+
+分谱里的谱表从上到下连续编号，编辑仍对应原谱的行与声部。例如，只选钢琴下谱表后，它在分谱中显示为第一行，输入的音符写回原谱下谱表。切换回总谱可查看完整音乐与审阅备注。要增删谱表或调整整个分部的结构，先打开总谱或原生来源。若复制、剪切或记谱编辑会连带修改或选取隐藏的延音段、和弦音或连音组成员，请回到总谱操作。删除最后一条被选中的谱表后，该分部退出这份分谱；没有剩余分部的分谱会移除，撤销可恢复。
+
+浏览和保存分谱筛选保持原有 Live Clip。要把当前筛选结果送入 Live，可导出 MIDI 并拖入轨道。现有“发送到 Live”按完整分部绑定目标；在仅选部分谱表或声部的分部上，先切回总谱或来源再发布。同一分谱中完整保留的分部仍可照常发布。
+
+### 页面与排版
+
+分页预览和导出会在页末调整自动换行，尽量避免最后一行只剩一个短小节。手动换行和分页位置优先。
+
+**乐谱 → 布局与显示 → 布局设置…** 可修改当前分谱的名称、所含分部、谱表和声部，或删除该分谱。总谱和每份分谱可独立设置纸张、方向、四边页边距、谱表高度与谱行间距，单位均为毫米。展开 **换行与分页** 可在指定分部的小节前添加换行或分页。**应用** 保存一次可撤销的修改，**取消** 放弃表单。**页面视图** 可在连续谱面与分页预览间切换。导入的非标准纸张显示原始尺寸，选择标准纸张后可调整整页参数。分页预览、PDF 和 SVG 会读取 MusicXML 的页首纸张设置和奇偶页边距。
+
+例如，要把第 2 页改为横向，展开 **单页设置**，点 **添加单页设置**，填入页码 `2`，选择纸张和 **横向**，调整边距后点 **应用**。页码从 1 开始，封面与空白页都占页码。表单会标出对应的正文页。重新分页后，设置仍跟随页码。点击该行的删除按钮可恢复默认设置。
+
+谱表高度和谱行间距由整份布局决定。要让一段音乐始终从新页开始，可在 **换行与分页** 中指定起始小节。
+
+要为打印装订留出位置，打开 **乐谱 → 布局与显示 → 布局设置… → 页面设置**，勾选 **封面** 或设置 **谱前空白页**（0–8 页）。封面使用乐谱标题、副标题、署名和版权，空白页排在封面与乐谱之间。切换到 **页面视图** 可预览成品。PDF 和 SVG 包含这些页面，连续视图与小节选区只显示乐谱正文。
+
+总谱和每份分谱单独保存封面与空白页。成批应用纸张和边距时，其他分谱的封面、空白页和单页设置保持原样。用 Live Smith 打开导出的独立 MusicXML 或 MXL 分谱时，编辑器会选中导出时的分谱布局。
+
+要给密集的音符或歌词留出空间，打开 **乐谱 → 布局与显示 → 布局设置… → 小节间距**，点击 **添加小节间距**。选择分部和小节，填入 75% 到 300% 的整数比例。100% 使用正常间距，125% 会给这一小节更多空间。缩小时会为歌词、和弦标记等留出空间。各谱表保持对齐，实际宽度还受同一行的其他小节和纸张宽度影响。同一列或同一条多小节休止中有多个设置时取最大值。删除该行即可取消调整。
+
+总谱和各分谱单独保存小节间距。小节间距、分页、换行和休止分界会跟随所属音乐的位置。插入或删除整谱、分部时间后，分界随原音乐移动；仅移动单个声部时保留分部的布局位置。改拍后落在小节内部、或暂时处于来源区间外的分界继续保存在布局中，恢复对应小节边界或扩大来源区间后会再次显示。可在原属性行中选择小节重新定位，或用 × 删除。完整 MusicXML/MXL 会保留这些暂时不可见的设置。
+
+在 **布局设置** 中展开 **将页面设置应用到…**，勾选要更新的总谱和分谱。当前布局默认勾选，可取消勾选。点击 **应用** 后，每份选中的布局独立保存表单中的纸张、方向、页边距、谱表高度和谱行间距，整批修改可一次撤销或重做。其他布局的分部、谱表与声部选择、文字显隐、换行分页和多小节休止保留各自设置。复制继承值时也会保存完整的页面设置。导入的非标准纸张可在选定标准纸张后批量应用。
+
+在 **布局设置 → 多小节休止** 中启用 **合并连续休止小节**，可把连续完整休止合成带小节数的休止条。总谱按全部可见谱表核对静默区段；提示音符和有位置含义的标记保留。**添加休止分界** 可指定在哪个小节前分开。点击休止条，或聚焦后按 Enter、Space，会先展开各小节；**乐谱 → 布局与显示 → 展开多小节休止** 可切换展开与折叠。临时展开只影响当前窗口，文件导出使用保存的布局。
+
+### 导出乐谱
+
+**文件 → 导出乐谱 → 导出小节选区…** 将当前谱面中一段连续小节导出为 MusicXML、MXL、PDF 或 SVG。选中音符或休止符会预填涉及的小节与分部，可在保存前调整。区间内包括已勾选分部的全部声部、空小节和标记。首尾小节按谱面顺序定位；出现重复小节号时，选项同时显示顺序。总谱使用片段实际出现的位置，来源视图使用该来源自己的小节。版本和收藏的只读预览也可以从导出菜单选择范围。跨过边缘的延音在端点重新起音或释放；连音组或其他标记需要区外端点时，提示会给出所需小节。四种文件共用独立的记谱正文。
+
+选择分谱后，**文件 → 导出乐谱** 可分别导出当前分谱和总谱的 MIDI、MusicXML、MXL、PDF 或 SVG。分谱文件名包含谱名和分谱名，例如 `小夜曲 · 长笛.pdf`。分谱重名时，文件名沿用工程侧栏的序号。导出小节选区时，文件名末尾还会标明小节范围。分谱 MusicXML 和 MXL 包含所选分部、谱表、声部及其演奏和排版信息，可独立打开。总谱 MusicXML 和 MXL 保留布局、工程和 MIDI/Clip 演奏来源，重开可恢复原始演奏时间、力度及控制事件。其他乐谱软件可读取标准谱面正文。分谱 MIDI 保留所选音符的时值、力度及使用通道的控制数据，跨越隐藏片段的长音按可见段分开，速度、拍号和总时长沿用整个工程。选择 **总谱 · MIDI** 可导出所有分部。
+
+这四种记谱文件使用点击导出时的目标布局和音高表示。**导出总谱**采用总谱自己的表示，即使当前正在查看分谱或来源。直接打开导出的 MusicXML 或 MXL 会采用文件中显示的模式，并核对内嵌来源与可见谱面。完整导出可恢复原生写法、MIDI 和 Clip 演奏。正文经其他软件改写后，重开时保留可见谱面。能唯一对应到工程来源且重投影吻合的改音可带回工程。**原始文件**提供导入附件的原始字节。
+裁切长音时，如果片段起点的谱表角色与原起音不同，独立标准正文会按片段的角色解释。保留的踏板图形若失去了区间外的显式演奏指令，单独读取正文时也可能重新触发踏板。同一分部需要逐通道恢复不同踏板状态时，独立正文也可能无法精确还原，界面会标出对应位置。完整 MusicXML/MXL 保留来源关系；需要精确演奏交换时使用 MIDI。
+
+### 版本与素材库
 
 每次编辑自动保存到当前草稿。保存失败时保留当前内容，可选择 **重试保存**，或先导出
 当前乐谱。**重新载入已保存乐谱**用于恢复磁盘中的版本，放弃未保存修改前会要求确认。
@@ -879,6 +970,8 @@ Escape 可取消拖动。**编辑 → 乐段 → 移动… / 复制到…** 提�
 生成工具也可嵌入同一编辑器。打开工具当前 MIDI 输入或运行结果会创建独立乐谱副本，
 后续运行保留已修改的乐谱。工具可提供已保存乐谱入口，关闭窗口后仍可继续编辑。
 组件内的 **文件 → 保存版本**将乐谱保存为对话产物，导出菜单提供完整文件。
+
+### 反复记号与演奏数据
 
 导出菜单提供 MIDI、MusicXML、MXL、SVG 和 PDF。乐谱格式保留完整文档的标题、作者与受支持的
 谱面标注。MIDI、Clip 与 MusicXML 来源共用谱面的标准反复、不同结尾、D.C.、D.S.、
@@ -1318,14 +1411,12 @@ names, and raw provider/SDK output stay in their original language.
 The macOS separate window keeps the **Live Smith** title and uses the selected
 interface language for its app menu commands.
 
-在 **设置 → 应用 → 对话与显示 → 界面打开方式** 中选择 **Live 内对话框**（默认）、
-**系统浏览器** 或 **独立窗口（macOS）**。英文界面对应 **Settings → App →
-Conversation & Display → Open Live Smith in**，选项为 **Live dialog**、
-**System browser** 和 **Separate window (macOS)**。
-设置在下次打开 Live Smith 时生效。独立窗口在 macOS 14 或更高版本上提供非模态聊天，
-可同时操作 Live。
-独立窗口不可用或启动失败时，Live Smith 会打开 Live 内对话框，应用偏好仍可访问。
-加载期间主动关闭独立窗口会取消这次打开。
+Choose **Settings → App → Conversation & Display → Open Live Smith in** to
+switch between **Live dialog** (default), **System browser** and **Separate
+window (macOS)**. The choice takes effect the next time you open Live Smith.
+The separate window on macOS 14 or later lets you work in Live while chatting.
+If the window cannot start, Live Smith opens the Live dialog so you can change
+the preference. Closing the separate window while it loads cancels the launch.
 
 The browser lets you keep working in Live. Closing its tab preserves admitted
 tasks and pending approvals while the Extension is running.
@@ -1333,15 +1424,18 @@ Use **Ask Live Smith** on the same object or selection to reopen its Session, or
 use **Stop** to cancel its current task. Asking about a different selection replaces
 an idle browser runtime; finish or Stop its work first when it is busy.
 
-每个页面独立选择当前 Session。同一 Session 的消息、审批、编辑范围和任务状态
-在各页共享；一页切换 Session 时，其他页保留各自选择。刷新或复制页面会创建
-独立视图，并恢复地址中仍有效的 Session 选择；短暂断线继续使用当前页面的视图。
-关闭页面后，视图在全部在途任务结束后保留五分钟，再释放其临时资源；
-重新打开的新页面从调用时的 Session 开始。草稿和待发送队列属于页面，关页后清除。
+Each page can display a different Session. Pages showing the same Session share
+messages, approvals, Edit Scope and task status. Reloading or duplicating a page
+opens a new view of the Session in the URL when available. A brief disconnect
+keeps the current view. Unsent drafts and queued messages belong to that page
+and are discarded when you close it. Once all work finishes, Live Smith holds
+the closed view's temporary resources for five minutes. A fresh launch opens
+the Session for the selected context.
 
-切换 Live Set 前，先 Stop 所有任务并处理待审批操作；切换后重新启动 Live Smith
-Extension。当前 Ableton SDK 可能在切换 `.als` 时沿用工程句柄，自动工程身份检查
-存在覆盖缺口。重新启动后使用新运行环境重新绑定 Session 与外部客户端。
+**Before switching Live Sets**, stop active tasks and resolve pending approvals.
+Restart the extension after opening the next Set, then reconnect Sessions and
+external clients. Live can reuse a project handle across different `.als` files,
+so the extension may miss a Set change.
 
 After a connection interruption, Live Smith refreshes the current state before
 accepting new work. Temporary failures retry automatically; if recovery still
@@ -1352,36 +1446,36 @@ Queue and Steer are configured under
 **Settings → App → Conversation & Display**.
 The same section can show or hide the compact context-window indicator in the
 composer.
-待发送消息归当前页面所有。Live 内对话框和 macOS 独立窗口在存在待处理工作或
-未保存草稿时会询问是否关闭。系统浏览器使用标签页的关闭控件。
+The Live dialog and separate macOS window ask for confirmation when closing
+with pending work or unsaved drafts. Use the browser's own controls to close a tab.
 
 ### Storage management
 
-打开 **设置 → 应用 → 存储（Settings → App → Storage）**，标题旁显示总占用。
-聊天记录、旧备份和可释放空间分别提供对应操作。展开 **用量明细（Usage details）**
-查看数据库、媒体、导出文件和插件文件的占用。进入此区域或点击刷新图标时更新统计。
-刷新期间保留当前用量和列表，刷新图标显示忙碌状态。读取失败时显示错误提示；
-重新读取成功后可继续清理。操作成功沿用窗口底部的状态反馈。
+Open **Settings → App → Storage** to see total usage. **Usage details** breaks
+it down by database, media, exports and Plugin files. Choose **Open storage
+folder** to inspect the files. Usage updates when you open Storage or select
+Refresh. The current figures and list stay visible during the refresh.
 
-- **聊天记录 → 管理（Conversations → Manage）** 打开聊天记录管理页，查看各会话的内容大小
-  与更新时间。列表默认按大小排列，支持搜索和排序。点击任意一行即可勾选或取消勾选。
-  切换一行后，按住 Shift 点击另一行，或聚焦后按 Shift + Space，可将当前筛选与排序下
-  的这段范围设为起始行的勾选状态。按住 Cmd 或 Ctrl 点击可切换单行并保留其他选择。
-  点击返回可回到原设置位置。
-  删除前显示所选会话预计可释放的文件空间，确认后删除聊天及其关联附件和产物。
-  共享文件仅在全部引用移除后回收；会话大小含聊天记录与文件，共享文件在每个引用它的
-  会话中各显示一次。交互式工具的版本、预设和运行记录归当前会话管理。素材库收藏保留独立
-  引用，删除来源会话后仍可使用。数据库实际占用还包含索引及空闲页，删除记录后可使用
-  下方的释放操作回收。
-- **旧备份 → 清理（Old backups → Clean up）** 永久删除已核实迁移来源且保持原样的旧版数据
-  文件和旧 SQLite 备份。确认框显示文件数量与大小。迁移后新增或改动的旧格式文件、
-  当前聊天和媒体继续保留。
-- **可释放空间 → 释放（Reclaimable space → Free up）** 回收数据库中删除记录后留下的空闲空间，保留现有内容。
-- 用量明细内的 **打开存储文件夹（Open storage folder）** 在系统文件管理器中查看本地数据。
+| Action | What changes |
+| --- | --- |
+| **Conversations → Manage** | Delete selected conversations, including their attachments, artifacts, tool versions, presets and run history. Material Library favorites keep their own copies or references. |
+| **Old backups → Clean up** | Permanently remove verified, unchanged migration originals and old SQLite backups. Confirm the file count and size first. Current data, newer or modified legacy files, exports and Plugin data stay in place. |
+| **Reclaimable space → Free up** | Return unused database space to disk while keeping the remaining records. |
 
-导出文件可能仍被 Live 工程引用，存储管理单独显示这部分占用。旧备份清理会保留这些
-导出文件、当前媒体和插件运行数据。清理期间遇到文件变化或读写失败时，刷新统计后重试。
-备份和恢复整个数据目录的步骤见[开发指南](DEVELOPMENT.md#备份与恢复)。
+Conversations are sorted by size. Search or change the order to find a group.
+Click a row to toggle it. **Shift-click** or **Shift+Space** applies the first
+row's selection state to a range in the current list. **Cmd-click** or
+**Ctrl-click** toggles one row while preserving the rest. Use Back to return
+to the same position in Settings.
+
+Each conversation includes the size of its shared files. The estimate before
+deletion counts only files whose last reference will be removed. Database
+indexes and free pages also contribute to total usage. Use **Free up** after
+deleting records to reclaim that space.
+
+Keep exported files that Live Sets still reference. If files change during
+cleanup or a read fails, refresh usage before retrying. See
+[backup and restore](DEVELOPMENT.md#备份与恢复) to move the full data directory.
 
 ## Model and network settings
 
