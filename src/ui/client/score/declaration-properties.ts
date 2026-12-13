@@ -1,4 +1,5 @@
 import { contextAt, type indexMusicXml } from '../../../score/index.js';
+import { matchesDeclarationPosition } from '../../../score/declaration-index.js';
 import { measureKey, measureTimeline, type MeasureTimeline } from '../../../score/measure-timeline.js';
 import { staffMeterPosition } from '../../../score/meter-scope.js';
 import { formatScoreMessage, scorePartLabel, scorePositionLabel } from './labels.js';
@@ -88,15 +89,27 @@ export function createDeclarationProperties(options: {
     return { partId: part.value, measureIndex: Number(measure.value) - 1, offset: new Fraction(beat.value).sub(1).toFraction(),
       staff: staffLabel.hidden ? null : Number(staff.value) };
   }
-  function bindMeterPosition(meter?: ReturnType<typeof createMeterFields>) {
+  function bindMeterPosition(meter?: ReturnType<typeof createMeterFields>, barlines?: HTMLInputElement) {
     const clock = options.clock ?? measureTimeline(options.index);
     const applyScope = meterScope;
+    let existing: ScoreDeclaration | undefined;
     staff.required = true;
-    if (applyScope) group.append(staffLabel);
+    function syncBarlines(at: ScoreDeclarationPosition) {
+      if (!barlines || !staff.validity.valid) return;
+      // Placing a preset can update an existing staff meter by position, without a declaration ID.
+      const destination = { ...at, staff: staff.valueAsNumber };
+      const match = options.index.view.declarations.findLast(d => d.kind === 'time-signature' &&
+        d.staff === destination.staff && d.partId === destination.partId &&
+        matchesDeclarationPosition(staffMeterPosition(clock, d), 'time-signature', destination));
+      if (match === existing) return;
+      existing = match;
+      barlines.checked = barlines.defaultChecked = match?.kind === 'time-signature' && !!match.value?.independentBarlines;
+    }
     const update = () => {
       const local = localStaff !== null || applyScope?.value === 'staff';
       staffLabel.hidden = !local;
-      (applyScope ?? title).title = local ? t('Only the notation changes. Barlines and playback stay the same.') : '';
+      if (barlines) barlines.closest('label')!.hidden = !local;
+      (applyScope ?? title).title = local ? t('Staff notation changes only. Playback timing stays the same.') : '';
       let first = false;
       try {
         const at = position();
@@ -105,11 +118,13 @@ export function createDeclarationProperties(options: {
           const destination = staffMeterPosition(clock, at);
           const bar = clock.measureMap.get(measureKey(destination.partId, destination.measureIndex))!;
           staff.max = String(contextAt(bar, new Fraction(destination.offset), 1).staffCount);
+          syncBarlines(destination);
         }
       } catch { staff.removeAttribute('max'); }
       meter?.showPickup(!local && first);
     };
     applyScope?.addEventListener('change', update); part.addEventListener('change', update);
+    staff.addEventListener('input', update);
     measure.addEventListener('change', update); beat.addEventListener('input', update); translations.push(update);
     if (applyScope && target && !readonly) {
       const focusStaff = () => options.onMeterStaff?.(applyScope.value === 'staff' && staff.validity.valid ? staff.valueAsNumber : options.position.staff);
@@ -147,16 +162,23 @@ export function createDeclarationProperties(options: {
     const scopes: [string, string][] = [['part', 'Part'], ['staff', 'Single staff']];
     if (!options.fullProject) scopes.push(['score', 'Entire score']);
     else if (options.projectBeatAt) scopes.push(['project', 'Entire project']);
-    if (localStaff === null) meterScope = select('apply-scope', scopes, 'part', 'Apply to');
-    bindMeterPosition(meter);
+    if (localStaff === null) {
+      meterScope = select('apply-scope', scopes, 'part', 'Apply to');
+      group.append(staffLabel);
+    }
+    const barlines = input('independent-barlines', '', 'Independent barlines', 'checkbox');
+    barlines.defaultChecked = !!value?.independentBarlines;
+    bindMeterPosition(meter, barlines);
     read = () => {
       const next = meter.read();
       const selected = meterScope?.value ?? 'staff';
       if (selected === 'project') return [{ type: 'set-project-meter', at: options.projectBeatAt!(position()), ...next }];
-      if (value && selected === (localStaff === null ? 'part' : 'staff') && JSON.stringify(next.groups) === JSON.stringify(value.groups)
+      const barlinesChanged = selected === 'staff' && barlines.checked !== barlines.defaultChecked;
+      if (!barlinesChanged && value && selected === (localStaff === null ? 'part' : 'staff') && JSON.stringify(next.groups) === JSON.stringify(value.groups)
         && next.symbol === (value.symbol ?? 'normal') && (next.pickup ?? null) === (value.pickup ?? null)) return [];
       const { staff: _, ...where } = position();
       if (selected === 'staff') return [{ type: 'set-time-signature', ...where, scope: 'staff', staff: localStaff ?? Number(staff.value),
+        ...(barlinesChanged ? { independentBarlines: barlines.checked } : {}),
         groups: next.groups, symbol: next.symbol, ...(target && localStaff !== null ? { declarationId: target.id } : {}) }];
       return [{ type: 'set-time-signature', ...where, ...next, scope: selected as 'part' | 'score', ...(target ? { declarationId: target.id } : {}) }];
     };

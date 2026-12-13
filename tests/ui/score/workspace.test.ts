@@ -1264,6 +1264,57 @@ test('a shared piano meter can be overridden on the clicked lower staff and rest
   assert.equal(h.decoration().declarationId, added.id);
 });
 
+test('independent barlines follow a staff meter through edits, clearing and undo', async t => {
+  const h = await harness(t, twoStaffMeterScore(false));
+  await h.view.whenIdle();
+  const toggle = () => h.view.element.querySelector<HTMLInputElement>('[name=declaration-independent-barlines]')!;
+  const apply = async () => { h.control('Apply annotation').click(); await h.view.whenIdle(); };
+  h.view.element.querySelector<HTMLButtonElement>('[data-declaration-id=initial-meter][data-declaration-staff="2"]')!.click();
+  assert.ok(toggle().closest('[hidden]'));
+  chooseStaffMeter(h);
+  assert.equal(toggle().closest('[hidden]'), null);
+  assert.equal(toggle().checked, false);
+  toggle().click();
+  change(h, 'declaration-beats', '3');
+  await apply();
+  const id = h.decoration().declarationId;
+  const value = () => inspectScoreDocument(h.editor.snapshot()).declarations.find(d => d.id === id)?.value;
+  assert.deepEqual(value(), { groups: [{ beats: 3, beatType: 4 }], symbol: 'normal', independentBarlines: true });
+  assert.equal(toggle().checked, true);
+  await apply();
+  assert.equal(h.calls.length, 1);
+  change(h, 'declaration-beats', '2');
+  await apply();
+  assert.deepEqual(value(), { groups: [{ beats: 2, beatType: 4 }], symbol: 'normal', independentBarlines: true });
+  toggle().click();
+  await apply();
+  assert.deepEqual(value(), { groups: [{ beats: 2, beatType: 4 }], symbol: 'normal' });
+  assert.equal(toggle().checked, false);
+  h.control('Undo').click(); await h.view.whenIdle();
+  assert.equal(toggle().checked, true);
+});
+
+test('a meter preset reads the destination staff barlines even at the previous bar end', async t => {
+  const score = twoStaffMeterScore(true), editor = await createScoreEditor(score);
+  await editor.apply([{ type: 'set-time-signature', declarationId: 'target-meter', scope: 'staff', staff: 2,
+    partId: 'P1', measureIndex: 1, offset: '0', groups: [{ beats: 3, beatType: 4 }], independentBarlines: true }], 0);
+  const h = await harness(t, score, editor);
+  await placeMeterPreset(h, '7-8', '[data-note-id=upper]');
+  chooseStaffMeter(h);
+  const toggle = h.view.element.querySelector<HTMLInputElement>('[name=declaration-independent-barlines]')!;
+  change(h, 'declaration-beat', '5');
+  assert.equal(toggle.checked, false);
+  change(h, 'declaration-staff', '2');
+  assert.equal(toggle.checked, true);
+  toggle.click();
+  change(h, 'declaration-apply-scope', 'part').dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
+  chooseStaffMeter(h);
+  assert.equal(toggle.checked, false);
+  h.control('Apply annotation').click(); await h.view.whenIdle();
+  assert.deepEqual(inspectScoreDocument(editor.snapshot()).declarations.find(d => d.id === 'target-meter')?.value,
+    { groups: [{ beats: 7, beatType: 8 }], symbol: 'normal' });
+});
+
 test('the clicked meter staff and voice guide the status bar and subsequent note entry', async t => {
   const piano = createScoreDocument({ title: 'Piano', parts: [{ id: 'P1', name: 'Piano', presetId: 'piano' }], measures: 2, meter: { beats: 4, beatType: 4 } });
   const h = await harness(t, piano);
@@ -1501,6 +1552,10 @@ test('a palette preset on an editable part-wide meter updates the selected decla
   await placeMeterPreset(h);
   const field = (name: string) => h.view.element.querySelector<HTMLInputElement | HTMLSelectElement>(`[name="declaration-${name}"]`)!;
   assert.deepEqual([field('beats').value, field('beat-type').value, field('symbol').value], ['2', '2', 'cut']);
+  chooseStaffMeter(h);
+  field('independent-barlines').click();
+  change(h, 'declaration-apply-scope', 'part').dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
+  assert.ok(field('independent-barlines').closest('[hidden]'));
   assert.deepEqual(h.calls, []);
   h.control('Apply annotation').click();
   await h.view.whenIdle();

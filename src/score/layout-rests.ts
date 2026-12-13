@@ -284,9 +284,9 @@ export function materializeBarRest(index: Index, bar: IndexedScoreMeasure, princ
 }
 
 /** Empty MusicXML bars have an inherited duration which OSMD needs as an explicit rest. */
-export function materializeSilentBars(index: Index) {
+export function materializeSilentBars(index: Index, newId?: () => string) {
   for (const bar of index.measures) {
     if (!child(bar.element, 'note') && bar.span.compare(0) > 0 && meterDuration(bar)?.equals(bar.span) && bar.element.getAttribute('implicit') !== 'yes')
-      materializeBarRest(index, bar);
+      materializeBarRest(index, bar, newId && { id: newId(), voice: '1', staff: 1 });
   }
 }

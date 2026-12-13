@@ -1,3 +1,4 @@
+import { applyStaffBarlineEnds, installStaffBarlines, withStaffAccidentals } from './staff-barline-engraving.js';
 import { engraveStaffSizes, prepareStaffSizes, installStaffSpacing, scaleStaffLayer, staffFrame } from './staff-engraving.js';
 import { applyWrittenBeamLevels, beamMarkAddress, installSharedBeams, prepareSharedBeams, type WrittenBeamStems } from './beam-engraving.js';
 import { applyClefVisibility, clefEngraver } from '../notation/clef-engraving.js';
@@ -158,7 +159,7 @@ function clearMeterTies(measure: VexFlowMeasure, scales: ReadonlyMap<string, num
 
 /** VexFlow combines notes, modifiers and label padding at each shared tick.
  * Its metrics exclude the elastic padding included in TickContext.getWidth(). */
-function minimumInkWidth(measures: VexFlowMeasure[], unit: number) {
+export function minimumInkWidth(measures: VexFlowMeasure[], unit: number) {
   const ticks = new Set<ReturnType<VexNote['getTickContext']>>();
   for (const measure of measures) {
     if (!measure?.isVisible()) continue;
@@ -265,7 +266,9 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
           if (voice !== undefined) return beamMarkAddress(part,note.SourceMeasure.measureListIndex,note.ParentStaff.Id,voice,writtenCueClass(source,note),
             new Fraction(at.GetExpandedNumerator(),at.Denominator).mul(4).toFraction());
         }) : [];
-      withHarmonyLabels(library, captureGlyphs, () => super.updateGraphic());
+      const build = () => withHarmonyLabels(library, captureGlyphs, () => super.updateGraphic());
+      if (source?.staffBarlines.size) withStaffAccidentals(library, this.Sheet, source.staffBarlines, build);
+      else build();
       prepareSharedBeams(beams, this.EngravingRules);
     }
     override render() {
@@ -282,6 +285,7 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
       const figures = source?.figuredBass.length ? installFiguredBass(this, source, library.unitInPixels) : undefined;
       if (figures) restore.push(figures.restore);
       if (figures || source?.renderIndex.annotations.some(mark => mark.kind === 'harmony')) restore.push(installSymbolSpacing(this, library.unitInPixels, figures?.widths));
+      if (source?.staffBarlines.size) restore.unshift(installStaffBarlines(this.GraphicSheet, source.staffBarlines, library.unitInPixels));
       if (source?.lyricStops.size) restore.push(installLyricExtends(this,source,library.unitInPixels));
       if (source?.beamMarks.size) for (const row of this.GraphicSheet.MeasureList) for (const measure of row) {
         if (!measure) continue;
@@ -505,9 +509,11 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
               restore.push(() => { value.getPedalMarking = get; });
             }
           }
+          const source = getSource?.(), scales = source?.staffScales;
           for (const staves of sheet.MeasureList) for (const measure of staves) {
-            if (measure && getSource?.()?.sliced) {
-              const source = getSource()!, part = measure.ParentStaff.ParentInstrument.IdString, column = measure.parentSourceMeasure.measureListIndex;
+            if (!measure) continue;
+            if (source?.sliced) {
+              const part = measure.ParentStaff.ParentInstrument.IdString, column = measure.parentSourceMeasure.measureListIndex;
               const stave = (measure as VexFlowMeasure).getVFStave();
               const barline = source.barlines.get(JSON.stringify([part, column]));
               stave.setEndBarType(barline ? 1 : 7);
@@ -519,9 +525,9 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
                 const first = measure.ParentStaffLine.Measures.find(value => !value.IsExtraGraphicalMeasure);
                 stave.setBegBarType(source.leftRepeats.has(JSON.stringify([part, column])) ? 4 : first === measure ? 1 : 7);
               }
-
             }
-            if (!measure) continue;
+            if (source?.staffBarlines.size) applyStaffBarlineEnds(measure as VexFlowMeasure, source,
+              library.VexFlowConverter.line(library.SystemLinesEnum.SingleThin, library.SystemLinePosition.MeasureEnd));
             if (!captureGlyphs) continue;
             const stave = (measure as VexFlowMeasure).getVFStave();
             const owner = { partId: measure.ParentStaff.ParentInstrument.IdString, staff: measure.ParentStaff.Id, column: measure.parentSourceMeasure.measureListIndex };
@@ -553,7 +559,6 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
               if (tuplet) capture(tuplet,'tuplet',tuplet.getNotes().map(note=>({note,index:0})));
             }
           }
-          const source = getSource?.(), scales = source?.staffScales;
           if (scales?.size) prepareStaffSizes(sheet, scales, restore);
           const result = drawSheet.call(this, sheet);
           if (source?.timeSignatures.size) for (const row of sheet.MeasureList) for (const measure of row as VexFlowMeasure[]) {

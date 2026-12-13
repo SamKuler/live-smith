@@ -1,3 +1,4 @@
+import { splitStaffSustains, staffBarlineAnchors, staffBarlineColumns } from './staff-barline-engraving.js';
 import { staffScales, staffSizeChanges } from './staff-engraving.js';
 import { separatePassageBeamGaps } from './passage-beam-gaps.js';
 import { addOpeningKeyDefaults, clefSpacingAnchors, omitUnchangedInstrumentClefs } from './clef-anchors.js';
@@ -52,6 +53,7 @@ export interface ScoreEngravingSource {
   rehearsalMarks: Map<number, RehearsalMark[]>;
   fragments: Map<string, { note: ScoreNote; fragmentOffset: string; sharedAt: string }>;
   intervals: readonly { start: Fraction; end: Fraction; groupIndex: number }[];
+  staffBarlines: ReturnType<typeof staffBarlineColumns>;
   barlines: Map<string, { style: string; repeat: boolean }>;
   leftRepeats: Set<string>;
   repeatColumns: Set<number>;
@@ -150,6 +152,7 @@ export function prepareScoreEngraving(xml: string, expandRests=false, preserveGa
     const style = bar && childText(bar, 'bar-style'), repeat = bar && child(bar, 'repeat')?.getAttribute('direction');
     barlines.set(JSON.stringify([measure.partId, boundary]), { style: style ?? 'regular', repeat: repeat === 'backward' });
   }
+  const staffBarlines = staffBarlineColumns({ canonical, timeline, intervals, measureColumns, barlines, leftRepeats });
   const hasRestStyles=document.getElementsByTagName('multiple-rest').length>0;
   const groupsOfRests=(hasRestStyles?planRestRanges(working,undefined,timeline):[]).filter(range=>{
     const start=measureColumns.get(measureKey(range[0]![0]!.partId,range[0]![0]!.measureIndex))!.left;
@@ -173,18 +176,11 @@ export function prepareScoreEngraving(xml: string, expandRests=false, preserveGa
   // two changes where no independent MusicXML note can carry the second one.
   const figures = working.annotations.annotations.filter(({ view }) => view.kind === 'figured-bass');
   for (const { element } of figures) element.parentNode!.removeChild(element);
-  const segments = alignScoreBoundaries(newId, document, figures.length ? indexMusicXml(document) : working, timeline, sourceIntervals);
-  for (const segment of segments) owners.set(segment.noteId, owners.get(segment.originalId) ?? segment.originalId);
-  // Presentation belongs to every displayed fragment; onset and ending annotations remain with their source endpoints.
-  for (const fragment of indexMusicXml(document).notes.values()) {
-    const originalId = owners.get(fragment.view.id), original = originalId && canonical.notes.get(originalId)?.element;
-    if (!original || originalId === fragment.view.id) continue;
-    for (const name of ['default-y', 'relative-y'])
-      if (original.hasAttribute(name)) fragment.element.setAttribute(name, original.getAttribute(name)!);
-    for (const name of ['stem', 'notehead', 'notehead-text']) for (const value of childElements(original, name)) {
-      const slot = appendOrderedNoteChild(fragment.element, name); fragment.element.replaceChild(cloneStructure(value), slot);
-    }
-  }
+  // Give implicit rests the same local cuts as written rests. Their temporary
+  // IDs participate in the split without acquiring selectable source heads.
+  const splitRests = !preserveGaps && staffBarlines.size > 0;
+  if (splitRests) materializeSilentBars(working, newId);
+  const segments = alignScoreBoundaries(newId, document, figures.length || splitRests ? indexMusicXml(document) : working, timeline, sourceIntervals);
   // A zero-duration source measure owns an ordered render column, even when another part has no measure at that position.
   const zeroIntervals = intervals.map((interval, column) => ({ interval, column })).filter(value => value.interval.start.equals(value.interval.end));
   if (zeroIntervals.length) {
@@ -221,6 +217,18 @@ export function prepareScoreEngraving(xml: string, expandRests=false, preserveGa
     }
   }
   for (const part of childElements(document.documentElement!, 'part')) for (const measure of childElements(part, 'measure')) if (!measures.has(measure)) measure.setAttribute('implicit', 'yes');
+  if (staffBarlines.size) segments.push(...splitStaffSustains(indexMusicXml(document), staffBarlines, newId));
+  for (const segment of segments) owners.set(segment.noteId, owners.get(segment.originalId) ?? segment.originalId);
+  // Presentation belongs to every displayed fragment; onset and ending annotations remain with their source endpoints.
+  for (const fragment of indexMusicXml(document).notes.values()) {
+    const originalId = owners.get(fragment.view.id), original = originalId && canonical.notes.get(originalId)?.element;
+    if (!original || originalId === fragment.view.id) continue;
+    for (const name of ['default-y', 'relative-y'])
+      if (original.hasAttribute(name)) fragment.element.setAttribute(name, original.getAttribute(name)!);
+    for (const name of ['stem', 'notehead', 'notehead-text']) for (const value of childElements(original, name)) {
+      const slot = appendOrderedNoteChild(fragment.element, name); fragment.element.replaceChild(cloneStructure(value), slot);
+    }
+  }
   let rendered = indexMusicXml(document), renderTimeline = measureTimeline(rendered);
   for (const fragment of rendered.notes.values()) {
     const original = originals.get(owners.get(fragment.view.id) ?? fragment.view.id); if (!original || fragment.view.id === original.id || original.grace) continue;
@@ -388,16 +396,17 @@ export function prepareScoreEngraving(xml: string, expandRests=false, preserveGa
       }
     }
   }
-  if(!preserveGaps) materializeSilentBars(rendered);
+  if (!preserveGaps && !splitRests) materializeSilentBars(rendered);
   const spacingIndex = indexMusicXml(document);
   const clefVisibility = new Map(spacingIndex.declarations.flatMap(({ element, view }) =>
     view.kind === 'clef' && !view.additional ? [[JSON.stringify([view.partId, view.staff, view.measureIndex, view.offset]), element.getAttribute('print-object') !== 'no'] as const] : []));
   const anchors=[...clefSpacingAnchors(spacingIndex),...harmonySpacingAnchors(spacingIndex)];
+  if (staffBarlines.size) anchors.push(...staffBarlineAnchors(spacingIndex, staffBarlines));
   const figuredBass = prepareFiguredBass(canonical, measureColumns, intervals, spacingIndex, anchors);
   addScoreSpacingAnchors(document, spacingIndex, anchors);
   if(preserveGaps) separatePassageBeamGaps(anchors.length ? indexMusicXml(document) : spacingIndex, voices);
   const documentInfo = readScoreDocumentInfo(nativeDocument.documentElement!);
-  return { canonical, documentInfo, widthFactors: measureWidthFactors(measureColumns, measureSpacing), staffScales: staffScales(spacingIndex.measures), figuredBass, lyricStops, restRanges, index, beamMarks, sharedBeams, ordinaryCueSizeVoices, entryGrid, tuplets:[...brackets.values()].map(group=>group.view), xml: serializeMusicXml(document), voices, renderIndex, rehearsalMarks, fragments, intervals, barlines, leftRepeats, repeatColumns, measureNumbers, measureColumns, timeSignatures, clefVisibility, sliced, separateNumbers, timeline };
+  return { canonical, documentInfo, widthFactors: measureWidthFactors(measureColumns, measureSpacing), staffScales: staffScales(spacingIndex.measures), figuredBass, lyricStops, restRanges, index, beamMarks, sharedBeams, ordinaryCueSizeVoices, entryGrid, tuplets:[...brackets.values()].map(group=>group.view), xml: serializeMusicXml(document), voices, renderIndex, rehearsalMarks, fragments, intervals, barlines, staffBarlines, leftRepeats, repeatColumns, measureNumbers, measureColumns, timeSignatures, clefVisibility, sliced, separateNumbers, timeline };
 }
 
 export function writtenCueClass(source: ScoreEngravingSource, note: Note): boolean {
