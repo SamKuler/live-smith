@@ -2,7 +2,7 @@ import { Decimal } from 'decimal.js';
 import { formatUiMessage, uiMessage, type UiMessage } from '../../../i18n/ui-message.js';
 import type { indexMusicXml } from '../../../score/index.js';
 import type { ScoreDeclarationPosition } from '../../../score/declaration-types.js';
-import { partLabelMessage, printedBeat } from '../../../score/position-label.js';
+import { disambiguateScoreLabels, partLabelMessage, printedBeat } from '../../../score/position-label.js';
 import type { HarmonyKind } from '../../../score/annotation-types.js';
 import { displayedScorePitch } from './octave-context.js';
 import { noteViewPosition } from './rhythm-context.js';
@@ -17,10 +17,7 @@ function unnamedScoreLabel(kind: 'part' | 'instrument', index: number): string {
   return window.LiveSmithI18n?.t(source, { number: String(index + 1) }) ?? source.replace('{number}', String(index + 1));
 }
 
-/** A collision gives the complete visible choice set unique order prefixes. */
-export function disambiguateScoreLabels(labels: readonly string[]): readonly string[] {
-  return new Set(labels).size === labels.length ? labels : labels.map((label, index) => `${index + 1} · ${label}`);
-}
+export { disambiguateScoreLabels };
 
 export function scoreBarChoiceLabels(labels: string[], barOrder: (index: number) => number | undefined): readonly string[] {
   const seen = new Set<string>(), repeated = new Set<string>();

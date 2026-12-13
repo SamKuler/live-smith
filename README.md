@@ -26,7 +26,8 @@ stay together in Sessions.
   categorized symbols, switch between concert and written pitch, and edit a shared
   project tempo and meter map. Create named part layouts and set their margins,
   staff size and page breaks. Add silent cue notes
-  and condense complete rests into multimeasure bars.
+  and condense complete rests into multimeasure bars. Send several parts to a new
+  Session Scene using the instruments on your existing MIDI tracks.
   Export the full MIDI performance or save the full score or a part layout as
   MusicXML, MXL, PDF or SVG, or ask the model to create and revise saved score versions.
 - **Explore device settings.** Capture parameter snapshots, compare variations,
