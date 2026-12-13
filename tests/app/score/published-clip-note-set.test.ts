@@ -3,7 +3,7 @@ import test from 'node:test';
 import { writeMidi } from 'midi-file';
 import { importClipScore } from '../../../src/score/clip-source.js';
 import { performanceNotes } from '../../../src/score/midi-performance.js';
-import { projectFromLeaf } from '../../../src/score/project.js';
+import { arrangeScore, projectFromLeaf } from '../../../src/score/project.js';
 import { bookmarkTarget } from '../../../src/score/xml-bookmarks.js';
 import { parseMusicXml } from '../../../src/score/xml.js';
 import { interceptStoredWrites } from '../../storage/support/sqlite-fault-test-helpers.js';
@@ -12,10 +12,101 @@ import { projectScoreNotes } from '../../../src/score/note-performance.js';
 import { readScoreDraft } from '../../../src/storage/score-drafts.js';
 import { playedNote, score } from '../../live/support/score-publication-host.js';
 import { publicationWindow, publishForReadback } from './support/publication-window.js';
+import { waitForScore } from './support/window-fixture.js';
 
 const rest = '<note id="space"><rest/><duration>4</duration><voice>3</voice><type>whole</type></note>';
 const words = '<direction><direction-type><words>Keep this</words></direction-type></direction>';
 const read = (h: Awaited<ReturnType<typeof publicationWindow>>) => readScoreDraft(h.dir,h.session.id,h.params().draftId);
+
+test('splitting a published passage preserves the linked Clip and reads a new note across the cut', async t => {
+  const project = projectFromLeaf(importScoreDocument(score(rest.replace('<voice>3</voice>', '') + playedNote('right', 5))));
+  const h = await publicationWindow(t, project);
+  const partId = inspectScoreDocument(h.window.snapshot().workspace.document).parts[1]!.id;
+  const target = await publishForReadback(h, partId), writes = { ...h.writes };
+  await h.call('live_enable');
+  const split = await h.call('edit', { edits: [{ type: 'split-occurrence', occurrenceId: project.occurrences[0]!.id, at: '2' }] });
+  assert.equal(split.workspace.occurrences!.length, 2);
+  assert.equal(split.live?.status, 'synced');
+  assert.deepEqual(h.writes, writes);
+  assert.deepEqual((await h.ledger())!.targets[0]!.baseline.sources, target.baseline.sources);
+  assert.equal((await h.call('live_enable')).live?.status, 'synced');
+
+  const clip = h.created[0]!;
+  clip.notes[0]!.velocity = 95;
+  clip.notes.push({ pitch: 67, startTime: 1, duration: 2, velocity: 90 });
+  await h.call('live_reload', { targetId: target.targetId });
+  const after = (await read(h)).document;
+  assert.ok(after.version === 3);
+  const native = await projectScoreNotes(after.sources[0]!.document, { parts: new Set(['P2']) });
+  assert.deepEqual(native.notes.map(n => [n.start.toFraction(), n.end.toFraction(), n.pitch, n.velocity]),
+    [['1', '3', 67, 90], ['4', '5', 72, 95]]);
+  assert.deepEqual(h.writes, writes);
+});
+
+test('a published copy of a split sustain keeps both independent visits and protects the shared source', async t => {
+  const note = playedNote('held', 4).replace('<duration>1', '<duration>4').replace('quarter', 'whole');
+  const project = projectFromLeaf(importScoreDocument(score(note)));
+  const h = await publicationWindow(t, project);
+  await h.call('edit', { edits: [
+    { type: 'split-occurrence', occurrenceId: project.occurrences[0]!.id, at: '2' },
+    { type: 'copy-project-range', start: '0', end: '4', at: '4' },
+  ] });
+  const partId = inspectScoreDocument(h.window.snapshot().workspace.document).parts[1]!.id;
+  const target = await publishForReadback(h, partId), clip = h.created[0]!;
+  assert.deepEqual(clip.notes.map(n => [n.startTime, n.duration]), [[0, 4], [4, 4]]);
+  const before = await read(h), ledger = await h.ledger(), writes = { ...h.writes };
+  clip.notes[1]!.velocity = 95;
+  await assert.rejects(h.call('live_reload', { targetId: target.targetId }), /playback visits share/u);
+  assert.deepEqual(await read(h), before);
+  assert.deepEqual(await h.ledger(), ledger);
+  assert.deepEqual(h.writes, writes);
+});
+
+test('joining independent placements keeps published row identities on reconnect and the next linked edit', async t => {
+  const phrase = score(playedNote('head', 4) + '<forward><duration>3</duration></forward>');
+  const project = projectFromLeaf(importScoreDocument(phrase)), first = project.occurrences[0]!;
+  project.occurrences.push({ id: 'second', sourceId: first.sourceId, laneId: first.id, at: '4' });
+  const h = await publicationWindow(t, project);
+  const partId = inspectScoreDocument(h.window.snapshot().workspace.document).parts[1]!.id;
+  const target = await publishForReadback(h, partId), writes = { ...h.writes };
+  const original = target.baseline.sources.map(n => [n.id, n.originHash]);
+  await h.call('live_enable');
+  const joined = await h.call('edit', { edits: [{ type: 'join-occurrences', firstId: first.id, secondId: 'second' }] });
+  assert.equal(joined.workspace.occurrences!.length, 1);
+  assert.equal((await h.call('live_enable')).live?.status, 'synced');
+  assert.deepEqual(h.writes, writes);
+  await h.call('edit', { sourceId: first.sourceId, edits: [{ type: 'set-note-velocity', noteId: 'head', velocity: 95 }] });
+  await waitForScore(() => h.window.snapshot().live?.status === 'synced');
+  assert.deepEqual(h.created[0]!.notes.map(n => [n.startTime, n.velocity]), [[0, 95], [4, 95]]);
+  assert.deepEqual((await h.ledger())!.targets[0]!.baseline.sources.map(n => [n.id, n.originHash]), original);
+  assert.equal(h.writes.notes, writes.notes + 1);
+});
+
+test('a numbered visit moved ahead of its original placement still confirms a matching deletion', async t => {
+  const phrase = score(playedNote('head', 4) + '<forward><duration>3</duration></forward>');
+  const project = projectFromLeaf(importScoreDocument(phrase)), first = project.occurrences[0]!;
+  project.occurrences.push({ id: 'loop', sourceId: first.sourceId, laneId: first.id, at: '4',
+    sourceStart: '0', sourceEnd: '4', repeatFrom: '0', playLength: '8' });
+  const split = await arrangeScore(project, [
+    { type: 'join-occurrences', firstId: first.id, secondId: 'loop' },
+    { type: 'split-occurrence', occurrenceId: first.id, at: '8' },
+  ]);
+  const moved = await arrangeScore(split, [
+    { type: 'move-occurrence', occurrenceId: first.id, at: '4' },
+    { type: 'move-occurrence', occurrenceId: split.occurrences[1]!.id, at: '0' },
+  ]);
+  const h = await publicationWindow(t, moved);
+  const partId = inspectScoreDocument(h.window.snapshot().workspace.document).parts[1]!.id;
+  const target = await publishForReadback(h, partId), writes = { ...h.writes };
+  assert.deepEqual(target.baseline.sources.map(n => n.startTime), [0, 4, 8]);
+  await h.call('edit', { sourceId: first.sourceId, edits: [{ type: 'delete-note', noteId: 'head' }] });
+  h.created[0]!.notes.length = 0;
+  const before = await read(h);
+  await h.call('live_reload', { targetId: target.targetId });
+  assert.deepEqual(await read(h), before);
+  assert.deepEqual((await h.ledger())!.targets[0]!.baseline.sources, []);
+  assert.deepEqual(h.writes, writes);
+});
 
 test('an empty published part can add, delete and re-add a split Live note',async t=>{
   const h=await publicationWindow(t,score(words+rest)),target=await publishForReadback(h,'P2');

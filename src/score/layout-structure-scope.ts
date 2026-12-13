@@ -1,11 +1,13 @@
 import { isMidiControlEdit } from './midi-control-types.js';
-import { isArrangementEdit, isDistributionEdit, ScoreError, type ScoreLayout, type ScoreOwnerEdit } from './types.js';
+import { isArrangementEdit, isOccurrenceRangeEdit, isDistributionEdit, ScoreError, type ScoreLayout, type ScoreOwnerEdit } from './types.js';
 
 export function layoutAllowsStructure(layout?:Pick<ScoreLayout,'partSelections'>) {
   return !layout?.partSelections;
 }
 
 export function assertLayoutEditScope(commands:readonly ScoreOwnerEdit[], layout?:Pick<ScoreLayout,'partSelections'>) {
+  if (layout && commands.some(isOccurrenceRangeEdit))
+    throw new ScoreError('invalid-edit', 'Use the full-score view for a separate project edit.');
   if (layout && commands.some(isMidiControlEdit))
     throw new ScoreError('invalid-edit', 'Open the full score or its MIDI source to access MIDI events.');
   if (layout && commands.some(e => e.type === 'set-instrument-change'))

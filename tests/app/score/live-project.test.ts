@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { ClipSlot, MidiClip, MidiTrack, type Clip, type NoteDescription } from '@ableton-extensions/sdk';
 import { parseMidiPerformance, performanceNotes } from '../../../src/score/midi-performance.js';
 import { inspectScoreDocument } from '../../../src/score/document.js';
-import type { ScoreEdit } from '../../../src/score/types.js';
+import type { ScoreArrangementEdit, ScoreEdit } from '../../../src/score/types.js';
 import { waitForScore } from './support/window-fixture.js';
 import { createScoreWindowState } from '../../../src/app/score/window-state.js';
 import { captureWindowScoreClip } from '../../../src/app/score/live-window.js';
@@ -17,6 +17,7 @@ import { LiveMutationQueue } from '../../../src/app/live-mutation-queue.js';
 import { publishSessionEditScopesChange } from '../../../src/app/session/session-edit-scope-events.js';
 import { updateSession, createSession, restoreSession } from '../../../src/storage/sessions.js';
 import { interceptStoredWrites } from '../../storage/support/sqlite-fault-test-helpers.js';
+import { readScoreDraft } from '../../../src/storage/score-drafts.js';
 import { readProjectClipLedger } from '../../../src/storage/score-live-project.js';
 import { scoreEditFixture } from '../../live/support/score-edit.test-harness.js';
 
@@ -353,6 +354,93 @@ test('earlier capture shifts visible occurrences and a manual repeat together in
   assert.deepEqual(places(), ['0', '4', '24']);
   assert.deepEqual(await midi(), before);
   assert.deepEqual([host.writes(), h.writes(), host.setters()], [0, 0, 0]);
+});
+
+test('copy, split and join preserve both captured Clips through history and route a reopened copy to its source', async t => {
+  const note = { pitch: 60, startTime: 1.5, duration: 0.5, velocity: 87.5, releaseVelocity: 21, probability: 0.8 };
+  const h = await fixture(t, [note]);
+  const ledger = await h.ledger();
+  const sources = async () => {
+    const { document } = await readScoreDraft(h.options.storageDirectory, h.options.sessionId, h.project.draft.id);
+    assert.equal(document.version, 3);
+    return document.sources;
+  };
+  const before = await sources();
+  const linked = await h.window.trustedOperate('live_enable', h.params());
+  const arrange = async (edit: ScoreArrangementEdit) => {
+    const result = await h.window.trustedOperate('edit', { ...h.params(), edits: [edit] });
+    assert.equal(result.live?.linked, true);
+    assert.equal(result.live?.status, 'synced');
+    return result.workspace.occurrences!;
+  };
+  const original = linked.workspace.occurrences!;
+  const copy = await arrange({ type: 'copy-project-range', start: '3', end: '7', at: '16' });
+  const lead = copy.find(item => item.at === '16')!;
+  assert.equal(lead.sourceId, original[0]!.sourceId);
+  assert.equal(copy.find(item => item.at === '17')!.sourceId, original[1]!.sourceId);
+  const wrap = '71/4'; // Lead reaches its loop end at 4.75, shifted by 13 project beats.
+  const split = await arrange({ type: 'split-occurrence', occurrenceId: lead.id, at: wrap });
+  const right = split.find(item => item.at === wrap && item.sourceId === lead.sourceId)!;
+  const joined = await arrange({ type: 'join-occurrences', firstId: lead.id, secondId: right.id });
+  assert.deepEqual(joined, copy);
+  for (const direction of ['undo', 'redo']) {
+    for (const occurrences of direction === 'undo' ? [split, copy, original] : [copy, split, joined]) {
+      const result = await h.window.trustedOperate('history', { ...h.params(), direction });
+      assert.deepEqual(result.workspace.occurrences, occurrences);
+      assert.deepEqual(result.live?.sources, linked.live?.sources);
+      assert.equal(result.live?.linked, true);
+      assert.equal(result.live?.status, 'synced');
+    }
+  }
+  const params = h.params();
+  await h.window.close();
+  const reopened = await createScoreWindowState(h.options); t.after(() => reopened.close());
+  assert.deepEqual(reopened.snapshot().workspace.occurrences, joined);
+  assert.equal(reopened.snapshot().live?.linked, false);
+  assert.equal((await reopened.trustedOperate('live_list', {})).liveClips!.length, 2);
+  const relinked = await reopened.trustedOperate('live_enable', params);
+  assert.deepEqual(relinked.live?.sources, linked.live?.sources);
+  assert.equal(relinked.live?.linked, true);
+  assert.deepEqual(await sources(), before);
+  assert.deepEqual(await h.ledger(), ledger);
+  assert.deepEqual([h.groups(), h.host.writes(), h.writes(), h.host.setters()], [0, 0, 0, 0]);
+
+  const notes = inspectScoreDocument(relinked.workspace.document).notes;
+  const copied = notes.find(n => n.midiPitch === 60 && n.at === '19')!;
+  const edited = await reopened.trustedOperate('edit', { ...params, edits: [
+    { type: 'set-pitch', noteId: copied.id, pitch: { step: 'D', octave: 4 } },
+  ] });
+  await waitForScore(() => reopened.snapshot().live?.status === 'synced');
+  assert.deepEqual(h.host.clipData.notes, [{ ...note, pitch: 62 }]);
+  assert.deepEqual([h.groups(), h.host.writes(), h.writes(), h.host.setters()], [1, 1, 0, 0]);
+  const midi = parseMidiPerformance(await reopened.exportFile({ ...params, expectedRevision: edited.draft.revision }, 'midi'));
+  assert.deepEqual(performanceNotes(midi).map(n => [n.pitch, n.startTick / midi.ticksPerQuarterNote]).sort((a, b) => a[1]! - b[1]!),
+    [[62, 2], [67, 4.75], [62, 6], [67, 8.75], [67, 17.75], [62, 19]]);
+});
+
+for (const drift of [false, true]) test(`copying a range behind a queued pitch edit ${drift ? 'preserves external Clip changes' : 'writes only the queued edit'}`, async t => {
+  const h = await fixture(t);
+  await h.window.trustedOperate('live_enable', h.params());
+  let release!: () => void;
+  const held = h.queue.run(new AbortController().signal, () => new Promise<void>(done => { release = done; }));
+  await waitForScore(() => !!release);
+  const pending = t.mock.method(h.queue, 'run');
+  try {
+    await update(h, ['D']);
+    await waitForScore(() => pending.mock.callCount() === 1);
+    const copy = await h.window.trustedOperate('edit', { ...h.params(), edits: [
+      { type: 'copy-project-range', start: '0', end: '6', at: '16' },
+    ] });
+    assert.equal(copy.live?.status, 'pending');
+    assert.equal(copy.saveState, 'saved');
+    if (drift) h.other.notes[0]!.pitch = 71;
+  } finally { release(); await held; }
+  await status(h, drift ? 'conflict' : 'synced');
+  assert.equal(h.window.snapshot().live?.linked, !drift);
+  assert.equal(h.host.clipData.notes[0]!.pitch, drift ? 60 : 62);
+  assert.equal(h.other.notes[0]!.pitch, drift ? 71 : 67);
+  assert.deepEqual([h.groups(), h.host.writes(), h.writes(), (await h.ledger())!.operations.length],
+    drift ? [0, 0, 0, 0] : [1, 1, 0, 1]);
 });
 
 test('scope changes at the second setter boundary keep the second target untouched', async t => {

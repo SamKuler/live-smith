@@ -123,8 +123,11 @@ const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type'] | Sc
   'add-section': { at:rational, text:{type:'string',minLength:1,maxLength:256} },
   'update-section': { sectionId:noteId, at:rational, text:{type:'string',minLength:1,maxLength:256} },
   'remove-section': { sectionId:noteId },
-  'place-occurrence': { playLength: rational, repeatFrom: rational, sourceId: noteId, at: rational, laneId: noteId, sourceStart: rational, sourceEnd: rational },
+  'place-occurrence': { repeatOf: noteId, playLength: rational, repeatFrom: rational, sourceId: noteId, at: rational, laneId: noteId, sourceStart: rational, sourceEnd: rational },
   'set-occurrence-window': { occurrenceId: noteId, sourceStart: { anyOf: [rational, { type: 'null' }] }, sourceEnd: { anyOf: [rational, { type: 'null' }] } },
+  'copy-project-range': { start: rational, end: rational, at: rational },
+  'split-occurrence': { occurrenceId: noteId, at: rational },
+  'join-occurrences': { firstId: noteId, secondId: noteId },
   'move-occurrence': { occurrenceId: noteId, at: rational },
   'remove-occurrence': { occurrenceId: noteId },
   'insert-measures': { partId: noteId, staff: { type: 'integer', minimum: 1 }, voice: noteId, beforeMeasureIndex: { type: 'integer', minimum: 0, description: 'Reference-part boundary; omit to append at the complete score end.' }, count: { type: 'integer', minimum: 1, maximum: 4096 }, durationBeats: rational },
@@ -216,14 +219,18 @@ function scoreEditsSchema(includePrivatePresets:boolean): Schema {
     properties: { type: { const: 'add-part' }, partId: noteId, presetId: { enum: [...SCORE_INSTRUMENT_PRESET_IDS] },
       name: { type: 'string' }, referencePartId: noteId, referenceStaff: { type: 'integer', minimum: 1 } },
   }, ...Object.entries(fields).map(([type, properties]) => ({
-    type: 'object' as const, additionalProperties: false, required: ['type', ...Object.keys(properties).filter(name => name !== 'insertion' && !((type === 'set-pitch' || type === 'set-tab') && name === 'instrumentId') && !(type === 'add-staff' && name === 'clef') && !(type==='update-review-comment' && name!=='commentId') && !(type === 'flow-lyrics' && name === 'conflicts') && !(['set-project-tempo','set-project-meter'].includes(type) && (['eventId','ramp','pickup','firstBarLength','symbol'].includes(name))) && !(type === 'insert-event' && name === 'placement') && !(type === 'set-time-signature' && ['declarationId','pickup','symbol','staff','independentBarlines'].includes(name)) && !(type === 'set-clef' && ['octaveChange','declarationId'].includes(name)) && !(type === 'set-key-signature' && name === 'declarationId') && !(type === 'place-occurrence' && ['laneId', 'sourceStart', 'sourceEnd', 'repeatFrom', 'playLength'].includes(name)) && !(type === 'insert-measures' && ['count', 'durationBeats', 'voice', 'beforeMeasureIndex'].includes(name)) && !(['transform-events', 'set-part-name', 'set-part-abbreviation'].includes(type) && ['lanes', 'pitch', 'resetDisplay'].includes(name)))],
+    type: 'object' as const, additionalProperties: false, required: ['type', ...Object.keys(properties).filter(name => name !== 'insertion' && !((type === 'set-pitch' || type === 'set-tab') && name === 'instrumentId') && !(type === 'add-staff' && name === 'clef') && !(type==='update-review-comment' && name!=='commentId') && !(type === 'flow-lyrics' && name === 'conflicts') && !(['set-project-tempo','set-project-meter'].includes(type) && (['eventId','ramp','pickup','firstBarLength','symbol'].includes(name))) && !(type === 'insert-event' && name === 'placement') && !(type === 'set-time-signature' && ['declarationId','pickup','symbol','staff','independentBarlines'].includes(name)) && !(type === 'set-clef' && ['octaveChange','declarationId'].includes(name)) && !(type === 'set-key-signature' && name === 'declarationId') && !(type === 'place-occurrence' && ['laneId', 'repeatOf', 'sourceStart', 'sourceEnd', 'repeatFrom', 'playLength'].includes(name)) && !(type === 'insert-measures' && ['count', 'durationBeats', 'voice', 'beforeMeasureIndex'].includes(name)) && !(['transform-events', 'set-part-name', 'set-part-abbreviation'].includes(type) && ['lanes', 'pitch', 'resetDisplay'].includes(name)))],
     properties: { type: { const: type }, ...properties },
     ...(type === 'update-review-comment' ? {anyOf:[{required:['text']},{required:['target']},{required:['resolution']}]} : {}),
     ...(type === 'set-time-signature' ? {
       if: {properties:{scope:{const:'staff'}}}, then: {required:['staff'],not:{required:['pickup']}}, else: {not:{anyOf:[{required:['staff']},{required:['independentBarlines']}]}},
     } : {}),
     ...(type === 'set-project-meter' ? { not: {required:['pickup','firstBarLength']} } : {}),
-    ...(type === 'place-occurrence' ? { dependentRequired: { sourceStart:['sourceEnd'],sourceEnd:['sourceStart'] } } : {}),
+    ...(type === 'place-occurrence' ? {
+      dependentRequired: { sourceStart: ['sourceEnd'], sourceEnd: ['sourceStart'] },
+      if: { required: ['repeatOf'] },
+      then: { not: { anyOf: ['sourceStart','sourceEnd','repeatFrom','playLength'].map(name => ({ required: [name] })) } },
+    } : {}),
   }))] },
 };
 }

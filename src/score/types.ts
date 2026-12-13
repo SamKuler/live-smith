@@ -352,8 +352,17 @@ export type ScoreTimingEdit =
     >)
   | ({ type: 'set-project-tempo'; eventId?: string } & Omit<ProjectTempoEvent, 'id'>)
   | { type: 'remove-project-timing'; eventId: string };
-export type ScoreArrangementEdit = ScoreSectionEdit | ScoreTimingEdit
-  | ({ type: 'place-occurrence'; playLength?: string; repeatFrom?: string; sourceId: string; at: string; laneId?: string } & Partial<ScoreOccurrenceWindow>)
+export type ScoreOccurrenceRangeEdit =
+  | { type: 'copy-project-range'; start: string; end: string; at: string }
+  | { type: 'split-occurrence'; occurrenceId: string; at: string }
+  | { type: 'join-occurrences'; firstId: string; secondId: string };
+
+export function isOccurrenceRangeEdit(edit: ScoreOwnerEdit): edit is ScoreOccurrenceRangeEdit {
+  return edit.type === 'copy-project-range' || edit.type === 'split-occurrence' || edit.type === 'join-occurrences';
+}
+
+export type ScoreArrangementEdit = ScoreSectionEdit | ScoreTimingEdit | ScoreOccurrenceRangeEdit
+  | ({ type: 'place-occurrence'; repeatOf?: string; playLength?: string; repeatFrom?: string; sourceId: string; at: string; laneId?: string } & Partial<ScoreOccurrenceWindow>)
   | { type: 'set-occurrence-window'; occurrenceId: string; sourceStart: string | null; sourceEnd: string | null }
   | { type: 'move-occurrence'; occurrenceId: string; at: string }
   | { type: 'remove-occurrence'; occurrenceId: string };
@@ -368,8 +377,14 @@ export type ScoreDocumentInfoChanges = ScoreDocumentInfo & { title?: string };
 export type ScoreDocumentInfoEdit = { type: 'set-document-info'; changes: ScoreDocumentInfoChanges };
 export type ScoreOwnerEdit = ScoreEdit | ReviewCommentEdit | ScoreArrangementEdit | ScoreLayoutEdit | ScoreDocumentInfoEdit | ScoreMidiControlEdit;
 
+export function isProjectTimelineEdit(edit: { type?: unknown } | null) {
+  return edit?.type === 'set-project-meter' || edit?.type === 'set-project-tempo' || edit?.type === 'remove-project-timing' ||
+    edit?.type === 'add-section' || edit?.type === 'update-section' || edit?.type === 'remove-section';
+}
+
 export function isArrangementEdit(edit: ScoreOwnerEdit): edit is ScoreArrangementEdit {
-  return edit.type === 'set-project-meter' || edit.type === 'set-project-tempo' || edit.type === 'remove-project-timing' || edit.type === 'add-section' || edit.type === 'update-section' || edit.type === 'remove-section' || edit.type === 'move-occurrence' || edit.type === 'place-occurrence' || edit.type === 'remove-occurrence' || edit.type === 'set-occurrence-window';
+  return isOccurrenceRangeEdit(edit) || isProjectTimelineEdit(edit) || edit.type === 'move-occurrence' ||
+    edit.type === 'place-occurrence' || edit.type === 'remove-occurrence' || edit.type === 'set-occurrence-window';
 }
 
 export interface ScoreEditFeedback { midiControlSelection?: string; staffChanges?: import('./staff-structure-types.js').ScoreStaffChange[]; createdCommentIds?:string[]; projectTimingSelection?:string; selection: string[]; cursor?: ScorePosition; annotationSelection?: string; declarationSelection?: string; tupletSelection?: string }

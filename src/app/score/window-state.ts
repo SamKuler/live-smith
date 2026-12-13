@@ -43,7 +43,7 @@ import { exportScoreMidi } from '../../score/midi-export.js';
 import { compressMusicXml } from '../../score/mxl-export.js';
 import { originalScoreFile, type ScoreFile } from '../../score/export-contracts.js';
 import { scoreWorkspaceState } from '../../score/workspace-state.js';
-import { isScorePitchView, ScoreError, type ScorePitchView } from '../../score/types.js';
+import { isProjectTimelineEdit, isScorePitchView, ScoreError, type ScorePitchView } from '../../score/types.js';
 import { createStorageId, isSafeStorageId } from '../../storage/id.js';
 import { AttachmentProcessingError } from '../../attachments/contracts.js';
 import { StaffScoreError } from '../../score/projection/score.js';
@@ -522,7 +522,7 @@ export async function createScoreWindowState(options: {
             if (!Array.isArray(input.edits) || !input.edits.length) throw new ScoreError('invalid-edit', 'Choose a valid score edit.');
             editor.assertEditScope(input.edits, work.layoutId);
             if (!authority) live?.stop();
-            const projectTimingOrSections = input.edits.every(edit=>['add-section','update-section','remove-section','set-project-tempo','set-project-meter','remove-project-timing'].includes(edit?.type));
+            const projectTimingOrSections = input.edits.every(isProjectTimelineEdit);
             const converting = projectTimingOrSections && !editor.isProject && work.sourceId === undefined;
             if (converting) {
               await save(input); await live?.drain();

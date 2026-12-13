@@ -17,7 +17,7 @@ export interface ScoreWorkspaceState {
   canUndo: boolean;
   canRedo: boolean;
   sourceId?: string;
-  occurrences?: (ScoreProjectOccurrence & { at: string })[];
+  occurrences?: (ScoreProjectOccurrence & { at: string; joinNext?: string })[];
   sections?: ScoreSection[];
   timing?: ScoreProjectTiming;
   timingGlyphs?: Record<string, string>;

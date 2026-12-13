@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { writeMidi } from 'midi-file';
 import { importScoreDocument } from '../../src/score/document.js';
-import { projectFromLeaf, appendScoreSource, scoreOwnerView } from '../../src/score/project.js';
+import { arrangeScore, projectFromLeaf, appendScoreSource, scoreOwnerView } from '../../src/score/project.js';
 import { exportScoreMidi, projectXmlPlayback } from '../../src/score/midi-export.js';
 import { parseMidiPerformance } from '../../src/score/midi-performance.js';
 import { applyLeafScoreEdits } from '../../src/score/leaf-transaction.js';
@@ -440,7 +440,7 @@ test('fallback tempo and placement share one bounded active source cache', async
   await assert.rejects(projectScoreNotes(gated), /Expanded score exceeds the MIDI event processing budget/);
 });
 
-test('identical source windows share the crop while distinct scans consume playback work', async () => {
+test('identical and contiguous windows share a crop while separate scans consume playback work', async () => {
   const source = importScoreDocument('<score-partwise><part-list>' + declaration('Phrase') + '</part-list>' + phrasePart(65) + '</score-partwise>');
   const project = projectFromLeaf(source), first = project.occurrences[0]!;
   Object.assign(first, { sourceStart: '0', sourceEnd: '1/16', repeatFrom: '0', playLength: '4' });
@@ -450,6 +450,13 @@ test('identical source windows share the crop while distinct scans consume playb
   assert.deepEqual(repeated.notes.map(n => [n.start.mul(16).valueOf(), n.end.mul(16).valueOf()]),
     Array.from({ length: 64 }, (_, i) => [i, i + 1]));
 
+  const window = { id: first.id, sourceId: first.sourceId, sourceStart: '0', sourceEnd: '4' };
+  const split = await arrangeScore({ ...project, occurrences: [window] }, Array.from({ length: 63 }, (_, i) => ({
+    type: 'split-occurrence' as const, occurrenceId: first.id, at: (63 - i) + '/16',
+  })));
+  const contiguous = await projectScoreNotes(split);
+  assert.deepEqual(contiguous.notes.map(n => [n.start.mul(16).valueOf(), n.end.mul(16).valueOf()]),
+    Array.from({ length: 64 }, (_, i) => [i, i + 1]));
   project.occurrences = Array.from({ length: 64 }, (_, i) => ({
     id: 'crop_' + i, sourceId: first.sourceId, laneId: first.id, at: i + '/16', sourceStart: i + '/16', sourceEnd: (i + 1) + '/16',
   }));

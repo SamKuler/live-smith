@@ -24,7 +24,8 @@ import type { Element } from '@xmldom/xmldom';
 import { rational } from './rhythm-time.js';
 import { clipNumberFraction } from './clip-time.js';
 import { occurrencePlayback, occurrenceVisits, projectBeat, type OccurrencePlayback } from './occurrence-playback.js';
-import type { ScoreArrangementEdit } from './types.js';
+import { isOccurrenceRangeEdit, type ScoreArrangementEdit } from './types.js';
+import { occurrenceRangeEditor } from './arrange-range.js';
 import type { ScoreSection } from './section-mark.js';
 import { scoreSection } from './project-sections.js';
 import { projectNotation, projectVisiblePitch } from './project-notation.js';
@@ -159,7 +160,9 @@ function occurrenceBeat(value: unknown): string {
 export async function arrangeScore(project: ScoreProjectV3, edits: readonly ScoreArrangementEdit[], signal?:AbortSignal): Promise<ScoreProjectV3> {
   const {timing:initialTiming,sections:initialSections,reviewComments:initialComments,...base}=project;
   let timing=initialTiming,reviewComments=initialComments;
-  const occurrences = [...project.occurrences], sections = [...initialSections ?? []];
+  const sections = [...initialSections ?? []];
+  let occurrences = [...project.occurrences];
+  let rangeEdit: ReturnType<typeof occurrenceRangeEditor> | undefined;
   function currentProject():ScoreProjectV3 {
     return {...base,occurrences,...(sections.length?{sections}:{}),...(timing?{timing}:{}),...(reviewComments?{reviewComments}:{})};
   }
@@ -196,11 +199,21 @@ export async function arrangeScore(project: ScoreProjectV3, edits: readonly Scor
       if (index < 0) throw new ScoreError('invalid-edit','Choose an existing project section.');
       if (edit.type === 'remove-section') sections.splice(index,1);
       else sections[index] = scoreSection({id:edit.sectionId, at:edit.at, text:edit.text});
+    } else if (isOccurrenceRangeEdit(edit)) {
+      rangeEdit ??= occurrenceRangeEditor(project);
+      const result = rangeEdit(currentProject(), edit);
+      occurrences = result.occurrences;
+      reviewComments = result.reviewComments;
+      if (result.layouts) base.layouts = result.layouts;
     } else if (edit.type === 'place-occurrence') {
       projectSource(project, edit.sourceId);
       const at = occurrenceBeat(edit.at);
       if (edit.laneId && !occurrences.some(item => (item.laneId ?? item.id) === edit.laneId && item.sourceId === edit.sourceId)) throw new ScoreError('invalid-edit', 'Choose a staff belonging to this source.');
-      const bounds = occurrencePlayback(edit.sourceStart, edit.sourceEnd, edit.playLength, edit.repeatFrom);
+      const original = edit.repeatOf && occurrences.find(item => item.id === edit.repeatOf && item.sourceId === edit.sourceId);
+      if (edit.repeatOf && !original) throw new ScoreError('invalid-edit', 'Choose an occurrence in this score project.');
+      const bounds = original
+        ? occurrencePlayback(original.sourceStart, original.sourceEnd, original.playLength, original.repeatFrom, original.naturalEnds)
+        : occurrencePlayback(edit.sourceStart, edit.sourceEnd, edit.playLength, edit.repeatFrom);
       occurrences.push({ ...bounds, id: createStorageId('occurrence'), sourceId: edit.sourceId, ...(edit.laneId ? { laneId: edit.laneId } : {}), ...(at !== '0' ? { at } : {}) });
     } else {
       const index = occurrences.findIndex(item => item.id === edit.occurrenceId);

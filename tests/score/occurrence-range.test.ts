@@ -7,9 +7,10 @@ import { importScoreDocument, inspectScoreDocument } from '../../src/score/docum
 import { exportScoreMidi } from '../../src/score/midi-export.js';
 import { parseMidiPerformance, performanceNotes } from '../../src/score/midi-performance.js';
 import { importMidiScore } from '../../src/score/midi.js';
+import { projectScoreNotes } from '../../src/score/note-performance.js';
 import { joinPlayback, occurrencePlayback, occurrenceVisits, span } from '../../src/score/occurrence-playback.js';
 import { projectOccurrenceRanges } from '../../src/score/occurrence-range.js';
-import { appendScoreSource, projectFromLeaf, scoreOwnerView } from '../../src/score/project.js';
+import { appendScoreSource, arrangeScore, exportScoreOwnerXml, importPortableScore, projectFromLeaf, scoreOwnerView, type ScoreProjectV3 } from '../../src/score/project.js';
 import { ScoreError } from '../../src/score/types.js';
 
 function repeatedPhrase(alter = '') {
@@ -84,6 +85,12 @@ function takeWithTerminalControls() {
   })), { title: 'Keys' });
 }
 
+function reopen(project: ScoreProjectV3) {
+  const restored = importPortableScore(importScoreDocument(exportScoreOwnerXml(project)));
+  assert.equal(restored.version, 3);
+  return restored;
+}
+
 test('one range clips to each recording end independently of notation padding and the Clip origin', async () => {
   const midi = await takeWithTerminalControls();
   const clip = await importClipScore([{ pitch: 64, startTime: 0, duration: 1 }],
@@ -98,6 +105,87 @@ test('one range clips to each recording end independently of notation padding an
     { sourceStart: '1', sourceEnd: '701/480', naturalEnds: ['221/480'] },
     { sourceStart: '2/3', sourceEnd: '11/2', naturalEnds: ['29/6'] },
   ]);
+});
+
+test('joining and splitting recordings keeps terminal controls only on visits that played the full source', async () => {
+  const { document } = await takeWithTerminalControls();
+  const project = projectFromLeaf(document), item = project.occurrences[0]!;
+  const window = { sourceStart: '0', sourceEnd: '701/480' };
+  for (const [left, right] of [[{}, {}], [window, {}], [{}, window]] as const) {
+    const first = { ...item, ...left };
+    const second = { id: 'second', laneId: item.id, sourceId: item.sourceId, at: window.sourceEnd, ...right };
+    const pair = { ...project, occurrences: [first, second] };
+    const expected = await exportScoreMidi(pair);
+    const joined = await arrangeScore(pair, [{ type: 'join-occurrences', firstId: first.id, secondId: second.id }]);
+    assert.deepEqual(await exportScoreMidi(joined), expected);
+    const reopened = reopen(joined);
+    for (const at of ['1', '2']) {
+      const split = await arrangeScore(reopened, [{ type: 'split-occurrence', occurrenceId: first.id, at }]);
+      assert.deepEqual(await exportScoreMidi(split), expected);
+    }
+  }
+});
+
+async function clipProject() {
+  const { document } = await importClipScore([{ pitch: 60, startTime: 0, duration: 1 }],
+    { sourceEndBeat: 2, title: 'Keys' });
+  return projectFromLeaf(document, { currentSourceId: 'keys' });
+}
+
+test('published Clip rows keep their identities across nested joins, reopening and cuts inside and between visits', async () => {
+  const project = await clipProject(), lane = { laneId: 'a', sourceId: 'keys' };
+  project.occurrences = [
+    { ...lane, id: 'a', at: '1/3' },
+    { ...lane, id: 'b', at: '7/3', sourceStart: '0', sourceEnd: '2', playLength: '6', repeatFrom: '0' },
+    { ...lane, id: 'c', at: '25/3' },
+  ];
+  const join = (firstId: string, secondId: string) => ({ type: 'join-occurrences', firstId, secondId } as const);
+  const split = (occurrenceId: string, at: string) => ({ type: 'split-occurrence', occurrenceId, at } as const);
+  const original = await projectScoreNotes(project);
+  assert.equal(new Set(original.notes.map(n => n.id)).size, 5);
+  const joined = reopen(await arrangeScore(project, [join('b', 'c'), join('a', 'b')]));
+  const inside = reopen(await arrangeScore(joined, [split('a', '10/3')]));
+  const middle = inside.occurrences[1]!.id;
+  const divided = reopen(await arrangeScore(inside, [split(middle, '19/3')]));
+  const restored = await arrangeScore(divided, [join(middle, divided.occurrences[2]!.id), join('a', middle)]);
+  for (const owner of [joined, inside, divided, restored]) assert.deepEqual(await projectScoreNotes(owner), original);
+  assert.deepEqual(restored.occurrences, joined.occurrences);
+  const copied = await arrangeScore(restored, [{ type: 'copy-project-range', start: '1/3', end: '31/3', at: '12' }]);
+  const { notes } = await projectScoreNotes(copied);
+  assert.equal(new Set(notes.map(n => n.id)).size, 10);
+});
+
+test('a join through a continuous source window keeps the left attack and each later independent loop identity', async () => {
+  const project = await clipProject(), lane = { laneId: 'first', sourceId: 'keys' };
+  project.occurrences = [
+    { ...lane, id: 'first', sourceStart: '0', sourceEnd: '1' },
+    { ...lane, id: 'next', at: '1', sourceStart: '1', sourceEnd: '2', playLength: '5', repeatFrom: '0' },
+  ];
+  const joined = await arrangeScore(project, [{ type: 'join-occurrences', firstId: 'first', secondId: 'next' }]);
+  const original = await projectScoreNotes(project);
+  assert.equal(original.notes.length, 3);
+  assert.deepEqual(await projectScoreNotes(reopen(joined)), original);
+});
+
+test('joining the front of a split loop to another occurrence preserves later visits across another join', async () => {
+  const project = await clipProject(), lane = { laneId: 'a', sourceId: 'keys' };
+  project.occurrences = [
+    { ...lane, id: 'a' },
+    { ...lane, id: 'b', at: '2', sourceStart: '0', sourceEnd: '2', playLength: '6', repeatFrom: '0' },
+  ];
+  const original = await projectScoreNotes(project);
+  for (const at of ['3', '4', '5']) {
+    const joined = await arrangeScore(project, [
+      { type: 'split-occurrence', occurrenceId: 'b', at },
+      { type: 'join-occurrences', firstId: 'a', secondId: 'b' },
+    ]);
+    const restored = reopen(joined);
+    assert.deepEqual(await projectScoreNotes(restored), original);
+    const whole = await arrangeScore(restored, [
+      { type: 'join-occurrences', firstId: 'a', secondId: restored.occurrences[1]!.id },
+    ]);
+    assert.deepEqual(await projectScoreNotes(whole), original);
+  }
 });
 
 test('cutting inside or between loop visits preserves the restart point, partial final visit and exact seam', () => {

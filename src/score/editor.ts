@@ -44,7 +44,7 @@ import { prepareScoreClipboard, selectScoreClipboard } from './clipboard-fragmen
 import type { ClipboardLaneMapping } from './clipboard-paste.js';
 import { applyLeafScoreEdits, cutLeafScoreClipboard, pasteLeafScoreClipboard } from './leaf-transaction.js';
 import { validateExtractedLayouts, scoreLayoutReads, scoreLayoutResolver, projectReviewReferences, arrangeScore, appendScoreSource, projectFromLeaf, type AppendScoreSourceOptions, editableScoreSource, scoreOwnerView, scoreLayoutContext, snapshotScoreOwner, type ScoreOwnerDocument, type ScoreProjectV3 } from './project.js';
-import { isLayoutEdit, isArrangementEdit, ScoreError, PitchViewError, type ScoreDocument, type ScoreDocumentView, type ScoreEdit, type ScoreOwnerEdit, type ScoreEditFeedback, type ScoreEditResult, type ScorePasteTarget, type ScoreStructureEdit } from './types.js';
+import { isLayoutEdit, isArrangementEdit, isProjectTimelineEdit, ScoreError, PitchViewError, type ScoreDocument, type ScoreDocumentView, type ScoreEdit, type ScoreOwnerEdit, type ScoreEditFeedback, type ScoreEditResult, type ScorePasteTarget, type ScoreStructureEdit } from './types.js';
 
 type SavePartEdit = (document: ScoreOwnerDocument, accept: () => void, feedback: Partial<ScoreEditFeedback>) => Promise<void>;
 
@@ -427,7 +427,8 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
     }
     const arrangement = commands.filter(isArrangementEdit);
     if (arrangement.length) {
-      const promotes = score.version !== 3 && arrangement.some(e => e.type === 'add-section' || e.type === 'set-project-tempo' || e.type === 'set-project-meter');
+      const promotes = score.version !== 3 && arrangement.every(isProjectTimelineEdit) &&
+        arrangement.some(e => e.type === 'add-section' || e.type === 'set-project-tempo' || e.type === 'set-project-meter');
       if (score.version !== 3 && !promotes || work.sourceId !== undefined || commands.length !== arrangement.length) throw new ScoreError('invalid-edit', 'Use the full-score view for a separate project edit.');
       const project = score.version === 3 ? score : projectFromLeaf(score,work.promotion);
       const candidate = await arrangeScore(project, arrangement,work.signal);
@@ -528,7 +529,14 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
     get timingGlyphs() { return 'timingGlyphs' in prepared ? {...prepared.timingGlyphs} : undefined; },
     get timing() { return score.version === 3 && score.timing ? cloneJsonValue(score.timing) : undefined; },
     get sections() { return score.version === 3 ? score.sections?.map(s=>({...s})) : undefined; },
-    get occurrences() { return score.version === 3 ? score.occurrences.map(item => ({ ...item, at: item.at ?? '0' })) : undefined; },
+    get occurrences() {
+      if (score.version !== 3 || !('joinNext' in prepared)) return;
+      const { joinNext } = prepared;
+      return score.occurrences.map(({ naturalEnds: _, continuityId: _origin, playbackIds: _ids, ...item }) => {
+        const next = joinNext.get(item.id);
+        return { ...item, at: item.at ?? '0', ...(next && { joinNext: next }) };
+      });
+    },
     get isProject() { return score.version === 3; },
     documentView,
     reviewSourceChanges,

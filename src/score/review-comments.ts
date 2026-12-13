@@ -366,7 +366,7 @@ export function reviewProjection(owner:ScoreOwnerDocument,xml:string,sourceId?:s
     const marker=same??marks[0];
     return marker?lastAt(marker.position):a.last;
   }
-  return {capture,list,lastLocation,get sourceTitle(){return scoreSourceTitle(visible.view.title,visible.view.parts.slice(0,1));}};
+  return {capture,list,lastLocation,markers:projectAnchor,get sourceTitle(){return scoreSourceTitle(visible.view.title,visible.view.parts.slice(0,1));}};
 }
 export function applyReviewComments(existing:ReviewComment[]|undefined,edits:ReviewCommentEdit[],capture:(target:ReviewTarget[])=>ReviewAnchor[]) {
   const comments=new Map((existing??[]).map(c=>[c.id,c])),createdCommentIds:string[]=[];

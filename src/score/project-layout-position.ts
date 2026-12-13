@@ -18,7 +18,7 @@ function lastStart<T extends {start:Fraction}>(rows:readonly T[],at:Fraction) {
   }
   return rows[left-1];
 }
-function passesAt(source:SourceClock,at:Fraction,row:IndexedScoreMeasure|undefined,zero:boolean) {
+export function passesAt(source:Pick<SourceClock, 'written' | 'runs'>,at:Fraction,row:IndexedScoreMeasure|undefined,zero:boolean) {
   const interval=row?source.written.intervalAt(row,at):source.written.intervals.findIndex(i=>i.start.compare(at)<=0 && i.end.compare(at)>0);
   return source.runs.flatMap((run,i)=>{
     if (interval===undefined || interval<run.firstInterval || interval>run.lastInterval || at.compare(run.start)<0 ||
