@@ -14,6 +14,7 @@ import {
   WarpMode,
   type Clip,
   type ClipSlot,
+  type Scene,
   type TakeLane,
   type Track,
   type ExtensionContext,
@@ -79,6 +80,13 @@ export interface MidiCreationHooks {
   started?(actionIndex: number, kind: 'track'|'clip'): void;
   created(actionIndex: number, object: MidiTrack<'1.0.0'>|MidiClip<'1.0.0'>): Promise<void>;
 }
+
+export interface SceneCreationHooks {
+  before(): Promise<void>;
+  started(): void;
+  created(scene: Scene<"1.0.0">): Promise<void>;
+}
+
 export interface AgentPlanExecutionOutcome {
   results: string[];
   mutationCount: number;
@@ -117,6 +125,7 @@ export async function executeAgentPlanWithProgress(
   parameterWrites?: ParameterWriteHooks,
   createdCue?: (id: bigint) => Promise<void>,
   midiCreation?: MidiCreationHooks,
+  sceneCreation?: SceneCreationHooks,
 ): Promise<AgentPlanExecutionOutcome> {
   const bindings = initialBindings ?? bindAgentPlanTargets(context, plan, target);
   const results: string[] = [];
@@ -170,6 +179,7 @@ export async function executeAgentPlanWithProgress(
         writtenParameterValues,
         createdCue,
         midiCreation,
+        sceneCreation,
       );
       results.push(typeof result === "string" ? result : result.result);
       if (typeof result !== "string" && "scoreEdit" in result) scoreEdits.push(result.scoreEdit);
@@ -409,6 +419,7 @@ async function executeAction(
   writtenParameterValues?: Map<string, number>,
   createdCue?: (id: bigint) => Promise<void>,
   midiCreation?: MidiCreationHooks,
+  sceneCreation?: SceneCreationHooks,
 ): Promise<string | NoMutationActionOutcome | ScoreEditActionOutcome> {
   const bound = actionObjects.get(actionIndex);
   switch (action.type) {
@@ -451,7 +462,23 @@ async function executeAction(
       return `Created audio track "${safeObjectName(track, createdName)}".`;
     }
     case "create_scene": {
-      const scene = await context.application.song.createScene(action.index ?? -1);
+      if (sceneCreation) {
+        await sceneCreation.before();
+        throwIfAborted(signal);
+        assertActionCurrent?.();
+      }
+      const song = context.application.song;
+      sceneCreation?.started();
+      const scene = await song.createScene(action.index ?? -1);
+      if (sceneCreation) {
+        try {
+          await sceneCreation.created(scene);
+          throwIfAborted(signal);
+          assertActionCurrent?.();
+        } catch (error) {
+          throw new AgentPlanExecutionError([`Created scene "${safeObjectName(scene, "unnamed scene")}".`], error);
+        }
+      }
       const createdName = safeObjectName(scene, "unnamed scene");
       if (action.name) {
         try {
