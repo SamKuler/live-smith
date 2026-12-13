@@ -1,22 +1,28 @@
 # Model Profiles and Connection Backends
 
-This reference describes model connection configuration, Integration Connection
-contracts, OAuth credential lifecycle, capability evidence, and provider request
-behavior. See the [README](../README.md) for the product overview, the
-[user guide](USER_GUIDE.md) for workflows, [Architecture](ARCHITECTURE.md) for
-module ownership, and [Development](DEVELOPMENT.md) for verification.
+[Home](../README.md) · [User guide](USER_GUIDE.md) · **Model connections** · [Development](DEVELOPMENT.md) · [Architecture](ARCHITECTURE.md)
 
-Every Profile selects one explicit connection kind:
+## Connect a model
 
-- `direct-api` stores an endpoint and API key and sends one of the supported
-  public provider protocols.
-- `oauth-subscription` stores only `provider: openai | anthropic | google`.
-  Live Smith owns browser/device authorization, private token persistence,
-  refresh, logout, and direct HTTP requests to the provider product backend.
+Open **Settings → Agent**, add a Profile and choose a connection. A Profile
+holds the connection, the models you want to use and your defaults.
 
-Subscription connections run inside Live Smith and use direct HTTP requests.
-They operate independently of installed Codex CLI, Claude Code, Gemini CLI, and
-Antigravity runtimes.
+| Connection | What to provide | How to pick a model |
+| --- | --- | --- |
+| [Direct API](#direct-api) | Endpoint, API key and protocol | Use **Load Models** or enter a model ID. Set the maximum output tokens. |
+| [Subscription (experimental)](#oauth-subscriptions) | Sign in with ChatGPT, Claude or Google Antigravity | Use **Load Models** after signing in or switching accounts. Choose from the signed-in account's catalog. |
+
+Choose a default model and select **Save & Use**. The composer lets you switch
+models for the current Session. To change model parameters or automatic
+compaction, edit the [saved Profile](#named-profiles).
+
+| Question | Reference |
+| --- | --- |
+| Which protocol does my endpoint support? | [Compatible endpoints](#compatible-endpoints) · [API behavior](#api-behavior) |
+| Why is a model or reasoning level missing? | [Subscription catalogs](#catalogs-and-send-admission) · [Provider request mapping and client versions](#provider-request-mapping) |
+| Can I send files or search the web? | [Input mapping](#input-mapping) · [Model capabilities](#capability-resolution) · [Web Search](#provider-hosted-web-search) |
+| Where do I configure a proxy or manage credentials? | [Network routing](#network-routing) · [Sign-in and refresh](#login-and-refresh-lifecycle) · [Credential storage](#credential-storage) |
+| How do I generate music or split stems? | [Audio services](#external-audio-tools) use separate connections under **Settings → Extensions**. |
 
 ## Network routing
 
@@ -55,7 +61,7 @@ ordinary connection behavior.
 
 ### Direct API
 
-The Direct API connection owns `apiFamily`, `apiMode`, `baseUrl`, and `apiKey`.
+The `direct-api` connection owns `apiFamily`, `apiMode`, `baseUrl`, and `apiKey`.
 The supported protocol pairs are:
 
 | API family | API mode |
@@ -108,8 +114,10 @@ Anthropic stream retries are limited to
 
 ### OAuth subscriptions
 
-An OAuth subscription connection stores its provider identity. Its endpoint,
-authentication, and request fields are supplied by the selected backend:
+An `oauth-subscription` connection stores the provider identity. Live Smith
+handles authorization, refresh, logout and direct HTTP requests to the product
+backend. There is no need to install a provider CLI. Each backend supplies
+its own endpoint, authentication and request fields.
 
 | Provider | Authorization | Product request backend |
 | --- | --- | --- |
@@ -124,10 +132,10 @@ credential readiness; model availability and usage allowance depend on the accou
 
 #### Credential ownership
 
-OAuth 凭据保存在私有 SQLite 数据库的 `oauth/credentials.json` 逻辑记录中，
-经过 schema 校验后原子提交。数据库权限与迁移原件的维护遵循
-[凭据存储](#credential-storage)和[持久化契约](ARCHITECTURE.md#durable-local-storage)。
-记录按精确的 Profile ID/provider 二元组保存各提供商字段：
+Live Smith validates the credential schema and commits the
+`oauth/credentials.json` record atomically in its private SQLite database.
+The key is the exact pair of Profile ID and provider. Each entry holds the
+following provider-specific fields.
 
 - OpenAI: access token, refresh token, expiry, and ChatGPT account ID.
 - Anthropic: access token, refresh token, and expiry.
@@ -679,6 +687,8 @@ billing and is unrelated to the Google OAuth subscription connection, which
 uses the Antigravity product backend.
 
 ## External audio tools
+
+[Music and sound effects](#music-and-sound-effects) · [Google Lyria](#google-lyria-through-the-gemini-api) · [Mureka](#mureka-official-api) · [Suno Platform](#suno-platform-official-api) · [Third-party Suno API](#suno-through-a-third-party-api) · [Suno.com](#sunocom-website-sign-in) · [Stem separation](#stem-separation) · [Result recovery](#saved-results-and-recovery)
 
 External audio tools are provided by built-in Plugins and configured
 independently of chat Profiles in **Settings → Extensions → Audio services**.
@@ -1253,15 +1263,20 @@ target. Inspect timing and Warp behavior in Live when importing stems.
 
 ## Credential storage
 
-当前凭据保存在私有 SQLite 数据库中。逻辑记录 `live-smith-settings.json` 保存
-Direct API Profile 的完整连接，以及按 Connection/Plugin 身份隔离的内置 Plugin
-连接凭据。`oauth/credentials.json` 记录按 Profile ID/provider 二元组保存模型
-OAuth token；Suno.com 会话材料使用独立的 Connection 记录。
+Credentials live in the private SQLite database. The names below identify
+records inside that database.
 
-首次迁移保留旧凭据原件，后续修改和删除作用于数据库记录。数据库与历史原件均按
-私有凭据维护，源代码、日志、fixture、截图和共享产物只使用合成测试数据。
-备份与旧版恢复的边界见[开发数据指南](DEVELOPMENT.md#development-data)，
-数据库提交与迁移契约见[架构说明](ARCHITECTURE.md#durable-local-storage)。
+| Record | Contents |
+| --- | --- |
+| `live-smith-settings.json` | Direct API Profile connections and built-in Plugin credentials scoped to a Connection and Plugin. |
+| `oauth/credentials.json` | Subscription tokens keyed by Profile ID and provider. |
+| Dedicated Suno.com Connection record | Website session credentials for that Connection. |
+
+Initial migration keeps the original files. Later edits and deletions affect the
+database records. Treat both the database and the originals as private. Use
+synthetic credentials in code, logs, fixtures, screenshots and shared artifacts.
+See [backup and restore](DEVELOPMENT.md#备份与恢复) and
+[storage and migration](ARCHITECTURE.md#durable-local-storage).
 
 Provider failures are redacted with both the active Direct API secret set and
 the send-scoped OAuth credential. Errors retain useful provider/protocol/status

@@ -1,11 +1,12 @@
 # Live Smith Development Guide
 
-This guide covers installation from source, local execution, verification, and
-packaging. For release-package installation, see
-[Getting started](../README.md#getting-started). See the [README](../README.md)
-for an overview and the [user guide](USER_GUIDE.md) for product workflows.
-Contributors should also read [AGENTS.md](../AGENTS.md), the
-[architecture](ARCHITECTURE.md), and the [model connection reference](MODEL_PROVIDERS.md).
+[Home](../README.md) · [User guide](USER_GUIDE.md) · [Model connections](MODEL_PROVIDERS.md) · **Development** · [Architecture](ARCHITECTURE.md)
+
+[Prerequisites](#prerequisites) · [Run from source](#install-and-run) · [Verify](#verification) · [Package](#packaging) · [Local data](#development-data) · [Backup and restore](#备份与恢复)
+
+Use this guide to work on the extension. For a published `.ablx`, follow
+[release installation](../README.md#getting-started). Before contributing,
+read the [repository guidelines](../AGENTS.md).
 
 ## Prerequisites
 
@@ -14,15 +15,10 @@ Contributors should also read [AGENTS.md](../AGENTS.md), the
 - Ableton Extensions SDK `1.0.0-beta.1` and its Extensions CLI.
 - `unzip` on `PATH` for package verification.
 
-Download the SDK through [Ableton's official SDK page](https://ableton.github.io/extensions-sdk/)
-and put these archives in `extensions-sdk-1/`:
-
-- `ableton-extensions-sdk-1.0.0-beta.1.tgz`
-- `ableton-extensions-cli-1.0.0-beta.1.tgz`
-
-Their paths are declared in [package.json](../package.json). Do not commit or
-redistribute the archives, SDK source, examples, documentation, or license copy.
-The directory's [README](../extensions-sdk-1/README.md) is public setup guidance.
+Place the SDK and CLI archives in `extensions-sdk-1/` before installing
+dependencies. See the [SDK setup guide](../extensions-sdk-1/README.md) for the
+download link and exact filenames used by [package.json](../package.json).
+Keep the SDK archives, source, examples, documentation and license copy local.
 
 The CLI's archive dependencies use the `glob` and `minimatch` security overrides
 in `package.json`. Their CommonJS APIs are exercised by the release packaging
@@ -32,62 +28,126 @@ when changing the CLI or these overrides.
 
 ## Install and run
 
-From the repository root:
+From the repository root, use the path to your Extensions-enabled copy of Live.
 
 ```sh
 npm ci
-npm start -- --live "/Applications/Ableton Live Beta.app"
+npm start -- --live "/Applications/Ableton Live 13 Beta.app"
 ```
 
-The document parser bundles pinned `officeparser` and SheetJS distributions.
-SheetJS is installed from the public archive under `vendor/`; its source and
-integrity are documented in [vendor/README.md](../vendor/README.md). No additional
-document-conversion runtime is required by the installed extension.
+`npm start` builds the development bundle and launches the Extensions CLI.
+Keep that terminal open. With the extension enabled, right-click in Live.
 
-Adjust the Live application path for your installation. `npm start` builds the
-development bundle and starts the Extensions CLI. Enable the extension in the
-CLI, then right-click a supported object in Live and choose **Ask Live Smith**.
+| To try | Start from | Command |
+| --- | --- | --- |
+| Edit a score locally | A MIDI track or MIDI Clip | **Score editor** |
+| Work with the assistant | A track, Clip or device | **Ask Live Smith** |
 
-The Extension Host loads `dist/extension.js` when it starts. To test a new build
-in Live, close the Live Smith dialog, stop its Extensions CLI with Ctrl+C, and
-start it again with the same storage directory. The Live Set can remain open,
-and the existing development data carries over to the restarted host.
+[Connect a model](MODEL_PROVIDERS.md#connect-a-model) under **Settings → Agent**
+for chat. The score editor, builds and automated tests run independently of
+model sign-in.
 
-Configure a Profile under **Inspector → Agent** to use model features.
-Subscription Profiles complete OAuth in the browser using the built-in clients.
-Building and running tests do not require a model connection.
+For repeated launches, copy [.env.example](../.env.example) to `.env`, set
+`EXTENSION_HOST_PATH` to your application path and run `npm start`. Live Smith
+reads model endpoints and credentials from saved Profiles.
 
-Instead of passing `--live`, copy [.env.example](../.env.example) to `.env` and
-set `EXTENSION_HOST_PATH` to your Live application. This variable is for host
-discovery only. Configure model endpoints, keys, and parameters through saved
-Profiles in Live Smith Inspector.
+### Restart after a change
 
-For a production build without starting Live:
+The Extension Host loads `dist/extension.js` at startup. Save drafts, close
+the extension windows, stop the CLI with **Ctrl+C** and run the same start
+command again. Leave the Set open. Reusing the [storage directory](#development-data)
+keeps local data, including Profiles and conversation history. The new host
+creates a new project identity. Check the target Clip before enabling linked edits.
+
+### Build without Live
 
 ```sh
 npm run build
 ```
 
-Both build variants type-check the source, compile the Tailwind entries under
-`src/ui/styles/` to static CSS, and verify Extension Host runtime compatibility
-before writing the bundle to `dist/extension.js`. The compiled styles are
-embedded into the generated dialog HTML; the WebView does not load Tailwind, a CDN,
-or a separate stylesheet at runtime.
+Both builds type-check the source and tests and check Extension Host compatibility.
+The build compiles Tailwind entries in `src/ui/styles/` and embeds the CSS
+in the dialog HTML inside `dist/extension.js`.
 
-扩展包内嵌两个面向 macOS 14 及以上版本的 AppKit/WebKit 应用。聊天窗口使用
-`src/runtime/native/chat-capsule.json` 中的 `Live Smith.app`，Suno 在请求人工验证时使用
-`src/runtime/native/verifier-capsule.json` 中的验证程序。
-`scripts/native-app-capsule.ts` 在开发和生产构建中校验程序内容及源文件、Info.plist
-和构建脚本的指纹。输入变化后，macOS 构建使用单独安装的 Command Line Tools 生成
-arm64/x86_64 通用二进制并执行 ad-hoc 签名。其他平台构建时使用已在 macOS 上生成的
-对应版本。
+The document parser bundles pinned `officeparser` and SheetJS distributions.
+The parser runs inside the extension. See the [vendor notes](../vendor/README.md)
+for the SheetJS archive source and checksum.
 
-私有存储中的 `live-smith-exports/` 保存原生拖出使用的媒体副本。Extension Host
-意外退出时，可能残留未使用的准备副本和临时应用包。清理导出目录前，先使用 DAW 的
-收集并保存功能保存工程引用的文件。副本的保留与清理规则见
-[原生文件拖放](ARCHITECTURE.md#原生文件拖放)。
+### Native macOS helpers
+
+The bundle includes two AppKit/WebKit applications for macOS 14 or later.
+`src/runtime/native/chat-capsule.json` supplies the Live Smith window and
+`src/runtime/native/verifier-capsule.json` supplies Suno's verification helper.
+Both builds use `scripts/native-app-capsule.ts` to verify the app contents and
+fingerprints of the sources, Info.plist and build scripts. When an input changes,
+build on macOS with Command Line Tools to generate and ad-hoc sign universal
+arm64/x86_64 binaries. Other platforms use the matching macOS-built capsules.
+
+Native file drags use copies in the private `live-smith-exports/` directory.
+An unexpected host exit can leave staged copies and temporary applications.
+Use the DAW's **Collect All and Save** before removing exports a Set may still
+reference. See [native file retention](ARCHITECTURE.md#原生文件拖放).
 
 ## Verification
+
+Run the full check locally before handing off changes.
+
+```sh
+npm run verify
+```
+
+The tests use fixtures and synthetic credentials. The dependency audit needs
+access to the npm registry. To isolate a failure, run the relevant step.
+
+| Command | Coverage |
+| --- | --- |
+| `npm run test:core` | Core modules, storage, Live adapters, model protocols, direct requests and CONNECT-proxy requests in a restricted VM |
+| `npm run test:ui` | Dialog and editor interactions in the DOM, UI modules and localization |
+| `npm run build:dev` and `npm run build` | Type checking and development and production bundles |
+| `npm run verify:client` | Syntax of the assembled dialog client |
+| `npm run verify:plugins` | Plugin fixture manifests, file containment, tracked data, executable bits and possible credentials |
+| `npm audit --json` | Dependency advisory report |
+
+Maintainers run the check on the exact merge result. Keep private SDK archives
+out of repository secrets, shared caches and privileged workflows that execute
+untrusted contributions.
+
+[Host checks](#host-checks) · [Native file drags](#原生窗口与文件拖放) · [MIDI tools](#交互式-midi-工具验证) · [Embedded editor](#嵌入乐谱编辑器) · [Score editor](#乐谱编辑器验证) · [Batch publishing](#在-live-中验证批量发布) · [MCP](#mcp-服务验证) · [Audio](#audio-service-verification) · [Plugins](#plugin-compatibility-and-author-testing)
+
+### Test organization
+
+Test modules live under `tests/`, mirroring their source module directories.
+Test helpers live in each module's `support/` directory.
+Attachment document fixtures live under `tests/attachments/fixtures/`.
+Application coordinator and bridge tests use subject directories such as
+`tests/app/agent-flow/`, `tests/app/agent-request/`, and
+`tests/app/chat/chat-bridge/`. Audio protocol tests use provider directories
+under `tests/audio-services/`. UI tests group composer, conversation, audio,
+Inspector, Session, layout and internationalization behavior under `tests/ui/`.
+For example, `tests/app/audio/suno/` covers orchestration, while
+`tests/audio-services/suno/` covers provider requests and responses.
+TypeScript checking includes production source and the complete test tree.
+
+The [interactive window fixture](../tests/app/tools/support/window-fixture.ts)
+shares the compiled renderer and SDK within a test process. Each window gets
+its own storage, runtime and connection.
+
+Typed bridge validators and Connection state/editor code are compiled through
+`scripts/build-client-script.ts` for both the production dialog and its DOM
+harness. `tsc` checks their public DTO references and field names. The composer
+injects host-owned constants into this browser bundle before registering the
+legacy bridge factory and bootstrapping the UI. Translation coverage scans both
+TypeScript modules and authored script fragments recursively.
+
+### Host checks
+
+DOM tests exercise interaction and state. In the target Live build, also check
+geometry, focus, host integration, cancellation and shutdown. Resize both the
+Live dialog and the macOS window. Check that help popovers fit or scroll and
+that native menu items follow the interface language.
+
+Use an authorized test account to check OAuth login, token refresh and real
+provider requests. Keep personal credentials out of automated tests.
 
 ### 原生窗口与文件拖放
 
@@ -199,6 +259,8 @@ await editor.saveVersion(state.workspace.document.revision);
 
 在命名分谱上编辑音乐或审阅备注时，用分谱的显示谱表编号和可见 ID 构造命令，再调用 `editor.edit(edits, expectedRevision, undefined, view.pitchView, layoutId)`。总谱编辑省略来源和布局参数。
 
+#### 读取分部与谱表
+
 `editor.getStaffTuning(position, expectedRevision, { sourceId, layoutId, pitchView })` 读取指定谱表拍位的调弦。`position` 包含 `partId`、零基 `measureIndex`、精确四分音符分数 `offset` 和一基 `staff`。结果包含实际 `documentRevision`、`pitchView`、显示 `position`、原生 `source.position`、弦数、各弦的裸弦音名、有效空弦音高与 `declaredHere`，以及变调夹值。弦号从谱面最上方的 `1` 开始；未知值为 `null`。该读取保持组件当前视图和草稿内容。
 
 调弦写入使用 `set-staff-tuning`，字段为 `position`、可选 `strings: [{ string, pitch }]` 和可选 `capo`。`pitch` 沿用 `WrittenPitch`，表示加变调夹前的实际空弦音；两种音高视图使用相同值。省略字段保留现状，`null` 撤去本拍局部声明，`capo: 0` 明确关闭变调夹。
@@ -223,6 +285,8 @@ await editor.saveVersion(state.workspace.document.revision);
 
 `set-instrument-change` 使用同一原谱 `position` 和乐器 `presetId`，可选 `label` 指定 1–120 个字符的谱面标记。命令的 `presetId` 枚举取自内置目录中带 MIDI 音色的单行有音高五线谱预设，如 `trumpet-bb`、`bass-clarinet-bb` 和 `baritone-saxophone`。删除时只传位置和 `presetId: null`。独立总谱或工程来源谱的单谱表分部可写入，程序会保留实音并更新书写音与演奏音色。通用文字和谱号操作保留切换标记的整组关联。
 
+#### 布局与标注
+
 布局的 `frontMatter` 独立于纸张设置。通过 `set-layout` 提交完整布局，附加 `frontMatter: { cover: true, blankPages: 1 }` 即可在封面后留一页空白。两个字段均可单独使用。`blankPages` 接受 1–8 的整数，移除对应字段即可取消设置，两个字段都移除时省略 `frontMatter`。分页预览和整份 PDF、SVG 使用选定布局。导出小节选区只保留正文。原生来源视图独立于布局。
 
 `pageOverrides` 按物理页码保存单页设置。每项包含唯一的正整数 `pageNumber`、`paper`、`orientation` 和毫米单位的 `margins`。例如 `{pageNumber: 2, paper: 'a4', orientation: 'landscape', margins: {top: 15, right: 15, bottom: 15, left: 25}}`。封面和空白页计入页码。各页共用布局的谱表高度与谱行间距。删除最后一项时省略该字段。
@@ -232,6 +296,8 @@ await editor.saveVersion(state.workspace.document.revision);
 `insert-annotation` 和 `update-annotation` 可为 `words`、`rehearsal`、`dynamics`、`tempo`、`harmony` 和 `figured-bass` 指定印刷偏移。已有的 `lyric` 也可更新偏移。字段 `relativeX` 向右为正，`relativeY` 向上为正，单位为十分之一谱间。文字组和力度组由首项定位，和弦更新时传入 `chordIndex`，偏移作用于整个和弦符号。读取 `editableFields` 确认可写的轴。更新时省略某一轴会保留原值，`0` 表示显式零偏移，`null` 移除该轴的偏移属性。工程段落由工程的段落命令管理。
 
 在嵌入式编辑器中，`getMidiControls({}, expectedRevision)` 读取可编辑轨道和当前事件页。工程须传第三个参数 `{sourceId}`。选择带 `notation: true` 的分部轨道时，使用该轨道的 `groupId`、`trackId` 和 `channels` 中的通道号。写入刻度以 960 PPQ 计算，范围为 0 至 `endTick`。导入 MIDI 使用轨道自身的 `ticksPerQuarterNote`。将 `insert-midi-control`、`update-midi-control` 和 `remove-midi-control` 作为独立批次交给 `edit`。更新、删除时使用原事件的 `eventId`，同拍排序可指定 `beforeEventId`。
+
+#### 声部与编排
 
 `set-beaming` 的 `noteIds` 可跨连续小节和谱表，须选齐同一分部、同一书写声部中的连续节奏位置和已有符杠组。`change.kind` 支持 `group`、`auto`、`split-primary` 和 `split-secondary`。断开主杠或次级杠时，用 `change.beforeNoteId` 指定新组首音，使用音符身份区分不同小节的相同拍位。
 
@@ -255,6 +321,8 @@ await editor.saveVersion(state.workspace.document.revision);
 
 - 提取使用 `movement: { artifactRef, expectedRevision, first, last }`。两个索引均包含在内，`expectedRevision` 取产物的 `documentRevision`。
 - 合并使用 `movement: { artifactRef, expectedRevision, append: { artifactRef, expectedRevision } }`。两端分别指定产物版本，工程来源在对应的对象中附上 `sourceId`。合并使用完整来源谱。
+
+#### 编辑命令与修订
 
 调用方在挂载前检查来源是否可用。返回 handle 提供 `ready`、`getState`、`onStateChange`、
 `getView`、`getSourceView`、`getStaffTuning`、`getStaffRole`、`edit`、`history`、`save`、`reload`、`saveVersion`、`export` 和幂等 `dispose`。
@@ -287,6 +355,8 @@ await editor.saveVersion(state.workspace.document.revision);
 
 `ScoreLayoutInput.multiMeasureRests: { splitBefore: [{ partId, measureIndex }] }` 启用当前布局的自动多小节休止；空数组使用自动分界，省略该设置沿用原谱的休止写法。新建或重新定位分界使用完整文档的规范分部 ID 与零基小节索引。已有行使用读取结果中的 `{target}` 保留作者位置；换行和分页条目另含 `kind`。宿主在当前修订内解析小节地址，持久化精确的原生或工程来源位置。保留引用须属于同一布局的同一集合。`positions` 是读取结果，不提交到 `set-layout`。界面、MusicXML/MXL、PDF 与 SVG 使用同一可打印投影，窗口临时展开状态独立于保存布局。
 `insert-event`、`set-duration`、`delete-events` 和剪贴板剪切、粘贴可携带 `insertion: { scope: "voice" | "part" | "score" }`。范围作用于单份来源。多来源工程通过 `sourceId` 提交这些操作。
+
+#### 导出与组件生命周期
 
 `export(format, expectedRevision, { signal, layoutId, pitchView }?)` 支持 `midi`、`musicxml`、`mxl`、`pdf`、`svg`，
 所有格式都可用 `layoutId` 导出已保存的分谱，省略时导出总谱。MusicXML、MXL、PDF、SVG 可用 `pitchView` 选择实音或书写表示。MIDI 按布局的分部、谱表和声部从来源演奏中导出可见片段，可传入 `signal` 取消。方法返回 `saved`、`downloaded` 或 `cancelled`。导出在发起时固定草稿、修订、布局和模式；文件交给系统保存对话框后，以系统实际结果为准。
@@ -357,6 +427,17 @@ HTTP 集成用例覆盖发布确认丢失、精确 Session 打开、原件导出
 共用运行时，定向测试验证固定来源修订、分页、原件/MIDI 保留与未知结果核对。
 乐谱版本比较使用 `tests/score/note-version-diff.test.ts` 与 `tests/app/score/artifact-diff.test.ts` 核对来源身份、精确位置、分页和只读准入。真实聊天 DOM 与浏览器还覆盖基准删除、同名分部移动、反向版本查看、未放置来源、语言切换、迟到的读取和刻谱，以及返回后的高亮、焦点和导出身份。
 
+#### 在 Live 中验证批量发布
+
+1. 在独立测试 Set 中准备两条 MIDI 轨道，各加载一个乐器。使用手动审批，打开一份 4/4 拍、四小节、两个分部的乐谱。
+2. 在第二条轨道的前四小节放一个 Clip。选择 **Live → 发送到 Live… → 编曲视图 → 批量映射到已有轨道**，分别选轨，起始偏移填 `0`。确认提示占用，第一条轨道保持空白。
+3. 保留映射，将起始偏移改为 `16`。核对审核中的两条轨道和起止拍，取消一次后检查工程保持原样。重新提交并批准，两条轨道的 Clip 应从第 5 小节开始、长度一致。核对原 Clip、设备、速度和场景列表。
+4. 开启 **联动编辑**，修改一个分部的音符后撤销。核对对应 Clip 的变化、另一个分部的内容和实际发声的乐器。
+5. 在 **Session 视图 → 新建场景** 中复用两条轨道。确认新场景追加到末尾，两个 Clip 从各自第 0 拍开始，编曲视图中已创建的 Clip 保留。
+
+遇到中断，先核对 Live 中的实际结果，再执行 **重新检查 Live**。
+[编曲发布测试](../tests/app/score/live-arrangement-batch.test.ts)与[联动批次测试](../tests/app/score/live-project-batches.test.ts)覆盖冲突、写入与恢复路径。
+
 ### MCP 服务验证
 
 对外 MCP 使用官方 Server 与 Node Adapter，官方 Client 用于互操作验证；
@@ -369,70 +450,39 @@ bundle，再通过真实 MCP Client 完成鉴权请求和工具调用。
 启用服务、创建客户端、读取上下文、观察目标，然后提交一次可撤销的小幅修改，
 确认界面审批和实际 Live 结果。宿主停止后确认监听端口释放。
 
-私有文件 `live-smith-mcp-server-clients.json` 保存 Session 绑定、客户端名称、凭据
+私有 SQLite 数据库内的 `live-smith-mcp-server-clients.json` 记录保存 Session 绑定、客户端名称、凭据
 代次与摘要。客户端原始凭据由创建命令的一次性结果交付。操作状态和作者信息
-存放于已有 Session 事件目录，输出音频复用 Session 附件存储。
+写入对应 Session 的事件记录，输出音频复用 Session 附件存储。
 
-Test modules live under `tests/`, mirroring their source module directories.
-Test-only helpers and harnesses live in each test module's `support/` directory;
-attachment document fixtures live under `tests/attachments/fixtures/`.
-Application coordinator and bridge tests use subject directories such as
-`tests/app/agent-flow/`, `tests/app/agent-request/`, and
-`tests/app/chat/chat-bridge/`. Audio protocol tests use provider directories
-under `tests/audio-services/`. UI tests group composer, conversation, audio,
-Inspector, Session, layout and internationalization behavior under `tests/ui/`.
-Provider application suites use directories such as `tests/app/audio/suno/`;
-their protocol suites remain under `tests/audio-services/suno/`.
-TypeScript checking includes production source and the complete test tree.
-`test:core` runs the core module suites and `test:ui` runs the real-dialog DOM
-and UI module suites.
+### Audio service verification
 
-To add an interface language, register its canonical locale ID, native name, and
-system-language aliases in `src/i18n/languages.ts`, then add its message catalog to
-`uiCatalogs` in `src/ui/i18n/messages.ts`. Preserve named interpolation fields and
-keep raw object names and model content out of translation keys. The language
-picker, settings type, and client/server validation derive from the registry;
-they do not need per-language changes. Catalog tests check translated coverage
-and interpolation fields for every registered non-English locale.
+Audio tests use injected services, synthetic credentials, and local media. They
+run without uploading user audio or spending generation credits or processing
+minutes. Provider-specific coverage includes:
 
-Run the required checks before handing off changes:
+| Provider | Automated coverage |
+| --- | --- |
+| Suno Platform | Captured `/v0/audio` requests and responses |
+| Mureka | Captured music and lyric requests, task polling, and result validation |
+| Google Lyria | Captured Interactions responses, scripted Live Music WebSocket messages, and PCM-to-WAV conversion |
+| Suno.com | Captured HTTP requests, injected default-browser handlers, native process replay, and verification-client DOM events |
 
-```sh
-npm run verify
-```
+Real-service checks require a configured test account. Verify account access,
+model entitlement, billing or quota, regional availability, safety acceptance,
+and media delivery with that account. In Ableton Live, also check separated-stem
+timing, Warp settings, playback, Stop, and import behavior.
 
-The verification command runs core behavior, real-dialog DOM
-interaction tests, direct plus CONNECT-proxy requests through an Extension
-Host-equivalent restricted VM, both development and production builds, the
-composed dialog-client syntax check, and `npm audit --json`. It uses fixtures
-and does not require provider credentials or call a model provider. Focused
-checks remain available as `npm run test:core`, `npm run test:ui`,
-and `npm run verify:client`. `npm run verify:plugins`
-checks every committed Plugin compatibility fixture for a valid contained
-manifest, tracked package data, non-executable files, and credential-shaped
-content.
+Suno.com checks use the local Cookie form. Initial sign-in opens the OS default
+browser. When generation requests human verification, the native helper loads
+the requested official component on an HTTPS Suno page. In the Extension Host,
+check that the helper launches, let the account owner complete the challenge,
+and confirm both an accepted generation receipt and a valid downloaded file.
 
-Typed bridge validators and Connection state/editor code are compiled through
-`scripts/build-client-script.ts` for both the production dialog and its DOM
-harness. `tsc` checks their public DTO references and field names. The composer
-injects host-owned constants into this browser bundle before registering the
-legacy bridge factory and bootstrapping the UI. Translation coverage scans both
-TypeScript modules and authored script fragments recursively.
-
-External pull-request automation must not expose the private Ableton SDK
-archives through repository secrets, shared caches, or a privileged workflow
-that executes untrusted fork code. Until the full gate can run without giving
-fork code access to those archives, maintainers run `npm run verify` against the
-exact merge result before accepting a contribution.
-
-DOM tests prove interaction and state behavior, not rendered geometry or live
-provider behavior. In the target Live build, separately check dialog layout and
-focus, host integration, OAuth browser/device login, refresh, cancellation,
-shutdown, and provider requests. Use an authorized test account for provider
-checks; ordinary tests must not read a developer's saved credentials.
-
-界面帮助的 DOM 测试覆盖展开、关闭和语言刷新。缩小 Live 内对话框和 macOS 独立窗口，
-检查问号提示能在窗口内完整显示或滚动，并验证独立窗口的菜单项随界面语言更新。
+Check remote generation, online preview, download authorization, and Live import
+as separate steps. Use the Live dialog for the embedded player and download
+confirmation. JSDOM covers their interactions; the host check covers WebView
+playback and network policy. See [原生窗口与文件拖放](#原生窗口与文件拖放)
+for checks involving local audio files dragged from chat.
 
 ### UI styling conventions
 
@@ -470,6 +520,15 @@ geometry and surrounding layout when their appearance varies between runs. The
 Suno version picker can be tested with a read-only catalog load; selecting,
 saving or discarding a version must not generate audio or implicitly enable a
 connection.
+
+### Adding a language
+
+To add an interface language, register its canonical locale ID, native name, and
+system-language aliases in `src/i18n/languages.ts`, then add its message catalog to
+`uiCatalogs` in `src/ui/i18n/messages.ts`. Preserve named interpolation fields and
+keep raw object names and model content out of translation keys. The language
+picker, settings type, and client/server validation derive from the registry. Catalog tests check translated coverage
+and interpolation fields for every registered non-English locale.
 
 ### Plugin compatibility and author testing
 
@@ -684,13 +743,14 @@ generator.
 
 ```sh
 npm run package
-npm run verify:package
 ```
 
-`package` builds the extension, creates `Live-Smith-<version>.ablx`, and verifies
-it against the current `dist/extension.js`. `verify:package` checks an existing
-package against that bundle and runs the Plugin fixture checks. It requires
-`unzip` on `PATH`. Keep generated bundles and packages out of source control.
+The command builds the production bundle, creates `Live-Smith-<version>.ablx`
+and runs `npm run verify:package`. To recheck an existing package against
+`dist/extension.js` and validate the Plugin fixtures, run just the verification
+step. It requires `unzip` on `PATH`. Keep generated bundles and packages out of
+source control.
+
 Package notices are maintained in
 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md). Build and package verification
 check declared dependency versions against `package-lock.json` so notices must
@@ -810,33 +870,3 @@ Suno Cookie 的导入、验证、过期与断开流程见
 
 私有开发数据的删除、分享、同步和归档遵循所有者授权。移除 worktree 或更换启动
 位置时保留该目录。凭据归属见[credential storage](MODEL_PROVIDERS.md#credential-storage)。
-
-### Audio service verification
-
-Audio tests use injected services, synthetic credentials, and local media. They
-run without uploading user audio or spending generation credits or processing
-minutes. Provider-specific coverage includes:
-
-| Provider | Automated coverage |
-| --- | --- |
-| Suno Platform | Captured `/v0/audio` requests and responses |
-| Mureka | Captured music and lyric requests, task polling, and result validation |
-| Google Lyria | Captured Interactions responses, scripted Live Music WebSocket messages, and PCM-to-WAV conversion |
-| Suno.com | Captured HTTP requests, injected default-browser handlers, native process replay, and verification-client DOM events |
-
-Real-service checks require a configured test account. Verify account access,
-model entitlement, billing or quota, regional availability, safety acceptance,
-and media delivery with that account. In Ableton Live, also check separated-stem
-timing, Warp settings, playback, Stop, and import behavior.
-
-Suno.com checks use the local Cookie form. Initial sign-in opens the OS default
-browser. When generation requests human verification, the native helper loads
-the requested official component on an HTTPS Suno page. In the Extension Host,
-check that the helper launches, let the account owner complete the challenge,
-and confirm both an accepted generation receipt and a valid downloaded file.
-
-Check remote generation, online preview, download authorization, and Live import
-as separate steps. Use the Live dialog for the embedded player and download
-confirmation. JSDOM covers their interactions; the host check covers WebView
-playback and network policy. See [原生窗口与文件拖放](#原生窗口与文件拖放)
-for checks involving local audio files dragged from chat.

@@ -1,15 +1,18 @@
 # Local Ableton Extensions SDK
 
-Download SDK `1.0.0-beta.1` and its matching CLI through
-[Ableton's official SDK page](https://ableton.github.io/extensions-sdk/), then
-place these archives in this directory:
+[Live Smith](../README.md) · [Development](../docs/DEVELOPMENT.md#prerequisites)
 
-- `ableton-extensions-sdk-1.0.0-beta.1.tgz`
-- `ableton-extensions-cli-1.0.0-beta.1.tgz`
+Download the matching SDK and CLI archives from
+[Ableton's SDK page](https://ableton.github.io/extensions-sdk/). Place both
+archives here, keeping the filenames used by [package.json](../package.json).
 
-The filenames and location are referenced by the root `package.json`. After the
-archives are present, run `npm ci` from the repository root.
+| Package | Path from the repository root |
+| --- | --- |
+| Extensions SDK | `extensions-sdk-1/ableton-extensions-sdk-1.0.0-beta.1.tgz` |
+| Extensions CLI | `extensions-sdk-1/ableton-extensions-cli-1.0.0-beta.1.tgz` |
+
+Run `npm ci` from the repository root, then
+[start Live Smith](../docs/DEVELOPMENT.md#install-and-run).
 
 Keep the SDK archives, source, examples, documentation, and license copy local.
-This README is the only public file in this directory. See the
-[development guide](../docs/DEVELOPMENT.md) for source setup and build commands.
+This README is the only public file in this directory.

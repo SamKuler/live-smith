@@ -1,8 +1,495 @@
 # Live Smith Architecture
 
+[Home](../README.md) · [User guide](USER_GUIDE.md) · [Model connections](MODEL_PROVIDERS.md) · [Development](DEVELOPMENT.md) · **Architecture**
+
+[Module map](#module-map) · [Host compatibility](#extension-host-compatibility) · [Model backends](#model-connection-boundary) · [Plugins](#plugin-boundary) · [Skills](#skill-boundary) · [Attachments](#attachment-boundary) · [Artifacts](#artifact-boundary) · [Storage](#durable-local-storage)
+
+## Request paths
+
+[Activation](../src/extension.ts) creates one Live mutation queue and passes it
+to the window host and the local MCP service. A chat turn, a score edit and an
+external tool call have different entry points. They share the queue when
+writing to the Set.
+
+| Entry point | Who handles the request | Where to follow the result |
+| --- | --- | --- |
+| Chat | [Agent flow](../src/app/agent-flow.ts) handles the bridge and Session. [Agent request](../src/app/agent-request.ts) prepares model input and runs the tool loop. | [Model request flow](#model-request-flow) · [Approval and Undo](#approval-and-undo-semantics) · [Session history](#conversation-history-and-message-actions) |
+| Score editor | The [score window](../src/app/score/windows.ts) opens a draft. The [score core](../src/score/editor.ts) applies notation edits. Publishing and linked edits bind parts to Live Clips. | [Score document](#乐谱文档与编辑内核) · [Part mapping](#批量发布到-live) · [Linked edits](#联动与撤销) |
+| Interactive MIDI tool | [Tool windows](../src/app/tools/interactive-windows.ts) host a saved definition. The host owns execution, presets and saved results. | [Interactive tools](#交互式-midi-工具) · [Embedded scores](#工具内的乐谱工作副本) · [MIDI previews](#嵌入-midi-预览) |
+| External MCP client | The [MCP service](../src/app/mcp/service.ts) authenticates the client and routes tool calls to its bound Session. | [MCP server](#对外-mcp-执行边界) · [Session Edit Scope](#session-edit-scope) · [Tool permissions](#mcp-tools-and-authority) |
+
+The [mutation queue](../src/app/live-mutation-queue.ts) serializes writes.
+Callers recheck target identity, permissions and state after entering the queue.
+[Receipts](#bridge-publications-and-authoritative-receipts) record outcomes
+across disconnects. [Session scope](#scope-identity-and-lifecycle) and
+[durable storage](#durable-local-storage) determine which data survives a restart.
+
+For implementation changes, start with [adding a Live action](#adding-a-live-action)
+or [adding a model protocol](#adding-a-model-protocol). See the
+[provider reference](MODEL_PROVIDERS.md#connection-backends) for wire formats
+and the [development guide](DEVELOPMENT.md#verification) for verification.
+
+## Module map
+
+```text
+src/
+  extension.ts
+    Registers Ableton commands and context-menu entrypoints.
+
+  app/
+    agent-flow.ts
+      Owns the Agent runtime, bridge commands, OAuth readiness, and errors.
+    window-hosts.ts
+      Selects the persisted window host and owns one reusable browser runtime.
+    agent-request.ts
+      Runs one provider-neutral agent request, including attachment/Skill
+      context, trace persistence, approval, preflight, and Live execution.
+    live-mutation-queue.ts
+      Serializes validated Live plans across dialogs in one extension activation;
+      the caller revalidates state after acquiring the queue.
+    midi-artifact-import.ts
+      Validates Session artifact ownership and mediates queued Live MIDI import.
+    network.ts
+      Binds storage-scoped proxy settings to shared Fetch and WebSocket clients
+      for model providers, audio services and Plugin applications.
+    chat/
+      chat-bridge.ts, chat-bridge-http.ts
+        Own authenticated HTTP/WebSocket state, command admission, body bounds,
+        correlation IDs and safe bridge errors.
+      steering.ts, error-routing.ts, global-settings-events.ts
+        Own follow-up admission, UI error routing and global settings notices.
+    score/
+      entry-menu.ts, windows.ts, window-bridge.ts, window-state.ts
+        Open score windows and mediate draft revisions, edits and export.
+      publication-operation.ts, publication-mapping.ts, publication-scene.ts
+        Bind destinations, obtain approval and reconcile published Clips.
+      live-window.ts, project-live-operation.ts, set-operation.ts
+        Coordinate linked edits, Clip readback and Set-level controls.
+    tools/
+      tool-scope.ts, tool-approvals.ts, live-tool-execution.ts
+        Check permissions and coordinate approval and execution of Live tools.
+      interactive-windows.ts, interactive-runner.ts, interactive-scores.ts
+        Host saved tools, run their algorithms and manage embedded scores.
+    mcp/
+      service.ts, server-transport.ts, tool-runtime.ts
+        Serve external clients, authenticate requests and bind Session tools.
+    audio/
+      audio-generation.ts, audio-processing.ts, audio-polling.ts, audio-job-runtime.ts
+        Coordinate remote tasks, durable audio jobs, recovery, bounded polling
+        and prepared output retrieval.
+      audio-asset-sources.ts, request-audio-sources.ts
+        Bind admitted audio, stage Session outputs and mediate Live Project import.
+      request-audio-tools.ts, audio-parameter-tool.ts
+        Assemble request-bound tools and explicit parameter-panel execution.
+      suno/
+        suno-session-manager.ts, suno-model-catalog.ts, suno-upload.ts,
+        suno-human-verification.ts, suno-parameter-suggestions.ts
+          Own account lifecycle, catalog admission, upload receipts, user-driven
+          verification and account-bound parameter suggestions.
+    plugins/
+      request-plugin-tools.ts
+        Discover enabled installed and standalone MCP tools for one request,
+        bind admitted configuration and permissions, and mediate artifacts.
+      integration-connections.ts, built-in-plugin-runtime.ts
+        Resolve private Connection snapshots and bind host networking, private
+        credential callbacks and provider application workflows to Plugin factories.
+      plugin-apps.ts, plugin-app-sandbox.ts, plugin-parameter-tool.ts
+        Own MCP App sessions, browser sandbox resources and panel invocation.
+      plugin-lifecycle.ts, user-skill-lifecycle.ts
+        Own package/Skill installation, replacement, permission changes,
+        dependent Session cleanup and uncertain-commit reconciliation.
+    model/
+      model-request.ts, model-reconnect.ts
+        Resolve saved Session model selection, assemble provider-neutral requests
+        and capability previews, and bound retries before model-turn acceptance.
+      model-auth-send-fence.ts, profile-settings-events.ts
+        Serialize Profile OAuth edits and sends, and publish committed settings notices.
+      dialog-model-state.ts
+        Owns dialog model catalogs, discovery receipts, OAuth projections and
+        browser login lifetime. Admits catalogs against the current authentication
+        generation and binds model requests to the admitted backend. Coordinates
+        Profile credential cleanup and backend release when the dialog closes.
+      dialog-model-backends.ts
+        Own lazy shared OAuth lease acquisition, acquisition cancellation,
+        backend invalidation and ordered release for one dialog.
+    context/
+      attachment-context.ts, skill-context.ts
+        Select bounded attachment and Skill data without exposing storage details.
+      session-context.ts, context-compaction.ts
+        Derive scoped recovery context and bounded model checkpoints from events.
+    session/
+      session-mutation-fence.ts, session-claims.ts
+        Serialize same-Session mutations and track active dialog ownership.
+      session-tool-catalog.ts
+        Assemble Session tool views without invoking tools.
+      session-search.ts, search-contracts.ts
+        Search local Session names and chat messages with bounded result pages.
+      session-activity.ts
+        Derive chat activity time independently of Session metadata revisions.
+      session-artifacts.ts
+        Project saved MIDI, audio, score, tool and parameter versions into the catalog.
+      session-lifecycle.ts
+        Own metadata-first deletion, pending cleanup and startup orphan
+        reconciliation through the shared Session mutation boundary.
+      session-approval-events.ts, session-edit-scope-events.ts,
+      session-model-selection-events.ts, session-state-events.ts
+        Publish committed Session metadata and scoped state invalidation.
+
+  agent/
+    action-schema.ts
+      Single-source action descriptors that derive types, JSON schemas,
+      runtime parsing, and model examples.
+    actions.ts
+      Plan validation, confirmation summaries, the action prompt, and the
+      shared action-to-observation routing used by preflight and recovery.
+    edit-scopes.ts
+      Supported Session edit categories, strict scope parsing, and permission
+      denial independent of the selected approval mode.
+    loop.ts
+      Provider-neutral bounded tool loop with cancellation and safety limits.
+    progress.ts, system-instructions.ts
+      Agent-facing progress labels and model instructions.
+
+  attachments/
+    audio.ts
+      Strict, bounded WAV/MP3 inspection without decoding, executing metadata,
+      or changing the owned source bytes.
+    processor.ts, ooxml*.ts, odf.ts
+      Inspect PDFs and enforce limits on ZIP and XML documents.
+    office-parser.ts, office-parser.worker.ts
+      Bundled officeparser/SheetJS extraction, visibility policy, presentation
+      ordering, and bounded text projection in an owned Node worker.
+    rich-rtf.ts
+      Bounded built-in RTF visible-text and encoding extraction.
+
+  audio-services/
+    contracts.ts
+      Typed audio protocol operations, private remote locators, historical job
+      compatibility, and immutable audio asset contracts.
+    lalal/
+      LALAL.AI Public API v1 upload, multistem submission, task checks and
+      cancellation, bounded protocol decoding and credential-free downloads.
+    elevenlabs/
+      Official music and sound-effect requests, bounded MP3 responses, and
+      cancellation without automatic regeneration.
+    google-lyria/
+      Stateless Lyria Interactions generation plus bounded Lyria RealTime WSS
+      collection, strict inline/base64 decoding, and PCM-to-WAV packaging.
+    mureka/
+      Official prompt-to-song and instrumental task submission, typed polling,
+      stable output collection, and validated credential-free provider media
+      downloads.
+    suno-platform/
+      First-party Suno Platform API-key generation, task polling, and bounded
+      credential-free media collection through api.suno.com.
+    sunoapi/
+      SunoAPI submission and polling at the user-configured base URL, with
+      credential-free provider media downloads.
+    suno/
+      Experimental Suno.com account-bound generation, custom parameters,
+      extension/whole-song requests, bounded catalog/library reads, short-lived
+      session-token exchange and authorized MP3 preparation with allowlisted CDN
+      downloads. No browser impersonation or automatic download authorization.
+    response-bytes.ts
+      Shared bounded decoded-body reads with periodic cancellation yields and
+      exact Content-Length checks only for unencoded responses.
+
+  plugins/
+    contracts.ts, manifest.ts, archive.ts
+      Provider-neutral Plugin/package/tool contracts plus strict portable, Codex,
+      and Claude manifest and bounded ZIP decoding.
+    registry.ts
+      Combines admitted built-in, installed, and standalone MCP toolsets and routes exact
+      namespaced calls without a central operation switch.
+    integration-connections.ts
+      Plugin-owned and standalone MCP Connection configuration, write-only
+      secrets, public views, and frozen schema-8 AudioService migration.
+    builtins/
+      Immutable provider Plugin definitions. Each definition owns its Connection
+      descriptor, complete `tools()/parse()` contract, model constraints, and
+      protocol factories.
+    mcp/
+      Bounded stdio and Streamable HTTP MCP configuration, lifecycle, tool
+      discovery, invocation, cancellation, and result validation.
+    artifacts.ts
+      Read-only MIDI/audio staging and declared MIDI/WAV/MP3 output validation; never grants a
+      Plugin direct Live mutation authority.
+
+  skills/
+    builtins.ts
+      Bundled, read-only arrangement Skill registry and merged availability
+      projection.
+    format.ts
+      Strict UTF-8 `SKILL.md` parser and safe Skill ID/summary contracts.
+    plugin-package.ts
+      Loads direct namespaced Skills from enabled immutable Plugin packages.
+
+  live/
+    action-bindings.ts
+      Binds existing action targets to SDK handles and revalidates them after
+      confirmation so ordered structural edits cannot drift to another object.
+    context.ts
+      Converts Live objects and selections into model-readable context.
+    observer.ts
+      Reads allowed Live state for model tools.
+    object-id.ts
+      Shared browser and host validation for serialized SDK object identities.
+    preflight.ts
+      Fingerprints action-specific Live identities and overwrite-sensitive state
+      for revalidation immediately before execution.
+    action-permissions.ts
+      Derives complete-plan and per-action write scopes from bound Live objects,
+      including the contents affected by container operations.
+    executor.ts
+      Applies validated and confirmed actions to the Live Set.
+    audio-attachment-source.ts
+      Reads an SDK-created temporary audio render through a bounded,
+      race-checked regular-file snapshot without exposing its path.
+
+  score/
+    document.ts, index.ts, editor.ts
+      Keep MusicXML, musical time and editing history consistent.
+    project.ts, project-edits.ts, project-notation.ts
+      Map occurrences to sources, apply project edits and project notation.
+    note-performance.ts, midi-export.ts, midi-export-mixed.ts
+      Resolve performance timing and encode MIDI for one or more sources.
+
+  tools/
+    contracts.ts, author-contract.ts, score-contract.ts
+      Define saved interactive tools and the API available to tool authors.
+
+  model/
+    contracts.ts
+      Normalized conversation, visible reasoning, tool-call, and model-turn
+      contracts.
+    profile.ts
+      Named connection Profile, per-model configuration, and structural
+      validation contracts.
+    provider.ts
+      Separates persisted Profile collections from the one effective runtime
+      model, and owns normalized capability/evidence, context-usage, tool,
+      transport, OAuth-auth, and backend contracts.
+    reasoning.ts
+      Defines reasoning effort values and validates reasoning selections.
+    capabilities.ts
+      API-mode fallbacks, known model policies, and manual override resolution.
+    backend-registry.ts
+      Exposes distinct Direct API and OAuth subscription backend contracts and
+      owns one lazily created slot per subscription Profile/provider connection.
+    shared-backend-manager.ts
+      Ref-counts one OAuth backend manager per canonical storage directory.
+    registry.ts
+      Selects a Direct API transport from a validated API family/mode pair.
+    oauth/
+      credential-manager.ts, openai.ts, anthropic.ts, google.ts
+        Profile/provider-scoped OAuth login, refresh, credential ownership, and
+        safe account-state projection.
+      openai-codex-protocol.ts, anthropic-protocol.ts, google-protocol.ts
+        ChatGPT Codex Responses, Anthropic OAuth Messages, and Google
+        Antigravity mapping into the common model-turn boundary.
+      direct-transport-adapter.ts, google-catalog.ts
+        Request-scoped adaptation into shared Direct transports and the bounded
+        Antigravity catalog.
+    transports/
+      openai-responses.ts
+      openai-chat.ts
+      anthropic-messages.ts
+      Protocol serialization, streaming, tool calls, and opaque state replay.
+      openai-http.ts, anthropic-http.ts, provider-error-body.ts,
+      openai-errors.ts, anthropic-errors.ts, retry-after.ts,
+      server-sent-events.ts
+      Explicit HTTP headers, endpoint resolution, bounded provider-error
+      classification, and shared SSE framing without provider SDK runtime
+      dependencies.
+
+  runtime/
+    system-browser.ts
+      Validates browser destinations and delegates to the system handler.
+    system-open.ts
+      Dispatches caller-admitted URLs or local file copies to the fixed macOS
+      or Windows default-application handler, without a shell.
+    oauth-browser.ts
+      Opens one allowlisted pending OAuth HTTPS URL through fixed macOS or
+      Windows default-browser commands after provider login acquisition succeeds.
+    host.ts
+      Resolves host-provided Fetch and Abort APIs with explicit capability
+      errors and shared cancellation checks.
+    proxy-fetch.ts
+      Resolves the saved No proxy, System proxy, or Manual proxy route shared by
+      provider Fetch and WebSocket requests.
+    proxy-websocket.ts
+      Opens bounded direct, HTTP(S)-proxy, or SOCKS-proxy WebSockets with
+      header-only provider authentication and cancellable text-message reads.
+    network-proxy-error.ts
+      Defines the fixed credential-free proxy diagnosis preserved through
+      Direct API and OAuth error boundaries.
+    undici-network-fetch.ts
+      Applies isolated direct/proxy dispatchers to the host-provided Fetch and
+      reselects the route for redirect targets without changing process-global
+      network configuration; only a selected proxy hop failing before response
+      headers is identified as a proxy error.
+    network-node-globals.ts
+      Supplies explicit Node URL, Blob, Buffer, process, immediate, and
+      microtask bindings to bundled network libraries in the restricted
+      Extension Host VM.
+    system-proxy.ts
+      Reads static macOS routes through fixed `scutil --proxy`, or current-user
+      Windows Internet Settings through a fixed, read-only `reg.exe query`, and
+      returns only validated, credential-free routes. Windows machine-scoped,
+      connection-specific, and automatic PAC/WPAD routes remain outside this
+      static reader; visible root automatic settings are rejected, not
+      evaluated.
+
+  storage/
+    scope.ts
+      Canonicalizes the Ableton-provided storage path once so every process,
+      transaction, fence, and event registry shares one physical identity.
+    settings.ts
+      Explicit named-profile CRUD and global settings persistence.
+    oauth-credentials.ts
+      Strict private OAuth credential storage keyed by Profile and provider,
+      refresh-token rotation, connection-finalization cleanup, logout deletion,
+      and deterministic one-time legacy migration.
+    settings-migrations.ts
+      Current-schema validation plus registered adjacent-version migrations
+      for historical settings files.
+    persistence.ts
+      Serializes operations per storage directory and tracks transactions
+      whose commit outcome is unknown.
+    sqlite.ts
+      Manages records, inline chunks, media references, revision-bound reads
+      and legacy data migration.
+    media-files.ts
+      Stages private media, reads and writes chunks, reuses files by digest
+      and cleans up unreferenced objects.
+    model-cache.ts
+      Connection-fingerprint-slotted raw Direct API model-metadata cache;
+      unsaved Draft discovery cannot evict another connection's slot, and an
+      exact legacy Profile-ID slot remains read-only fallback;
+      Live Smith's normalized subscription catalogs stay modal-only.
+    events.ts, sessions.ts
+      Chat session metadata, narrow Profile/model/reasoning selections, and the
+      canonical event history.
+    attachments.ts
+      Validate image format and dimensions. Manage private attachment blobs,
+      integrity metadata, ownership, quotas and Session-scoped cleanup.
+    skills.ts
+      Private bounded Skill catalog with recoverable replacement/deletion and
+      selected-definition integrity checks.
+    plugins.ts
+      Private immutable Plugin archives, approvals, materialized runtime trees,
+      separate mutable data directories, and recoverable catalog mutations.
+    midi-artifacts.ts
+      Immutable Session-owned Standard MIDI files and their version metadata.
+    device-parameter-artifacts.ts
+      Immutable parameter snapshots, durable application baselines and small
+      per-parameter progress records, with Session-owned cleanup.
+    score-drafts.ts, score-artifacts.ts, score-content.ts
+      Editable drafts, saved score versions and associated content.
+    score-live.ts, score-live-project.ts
+      Persist target bindings, pending changes and confirmed Clip receipts.
+    tool-artifacts.ts
+      Versioned tools, per-version presets and independent run receipts.
+      Session lists read summaries only.
+    audio-artifacts.ts, audio-storage-budget.ts
+      Immutable Plugin and portable Library audio, exact reads and the aggregate
+      budget shared with provider-job assets.
+    material-library.ts, material-reference.ts
+      Global favorite ownership, bounded previews and copy-by-reference for
+      exact MIDI, audio, score and tool versions.
+
+  ui/
+    chat-state.ts
+      Safely serializes modal state plus the source identity and evidence for
+      capability/model discovery results.
+    chat-document.ts
+      Composes the production and DOM-test chat document from one fragment map.
+    templates/chat-dialog.html
+      Chat layout and styles.
+    client/*.script.html
+      Shared WebView host adapter plus Profile/model settings, bridge lifecycle,
+      attachment, local and Plugin Skill, Plugin manager, Connection, tool
+      inspector, composer input, and session/timeline factories.
+      The composer-input factory owns prompt commands, completion, and keyboard
+      semantics; Bootstrap owns final composer/status presentation and explicit
+      dependency and operation-policy wiring.
+    client/score-window.ts, client/score-component.ts, client/score/workspace.ts
+      Share the editing workspace between standalone and embedded scores.
+    client/notation/
+      Render scores, paginate layouts and prepare PDF and SVG output.
+    client/markdown-renderer.ts
+      Shared sanitized Markdown rendering for conversation content and the
+      read-only built-in Skill viewer. Unresolved provider citation markers,
+      including partial streaming markers, stay out of rendered prose; code
+      spans and fenced code retain their literal content.
+    client/wire-contracts/
+      Browser-safe validators for untrusted model, Session, Plugin and bridge
+      state data. Inputs are unknown; output guards and allowed field names
+      reference canonical public DTO types.
+    client/session-search.ts
+      Owns Session search queries, cancellation, refresh and pagination state.
+    client/connection-state.ts
+      Owns one confirmed Connection snapshot, audio drafts and editor selection.
+      Audio form values are derived projections; the full snapshot retains
+      installed-Plugin and standalone MCP fields and ordering.
+    client/audio-connection-editor.ts
+      Owns form rendering/events, submission state, account controls,
+      catalog presentation and transient secret input lifetime.
+    client/audio-results.script.html
+      Owns audio task cards, local and remote playback, pending download
+      confirmation and result actions. Reads current Connection and account
+      projections; sends commands through the bridge.
+    client/bridge-contracts.ts
+      Browser bundle entry registering typed validators, Connection state and
+      Connection editor factories before the bridge and UI bootstrap.
+```
+
+### Extension Host compatibility
+
+Extension code imports Node runtime values such as `URL`, `Buffer`, and process
+data from their `node:` modules. Host-provided Fetch defaults and Abort APIs are
+resolved only through `runtime/host.ts`, which reports missing capabilities
+explicitly. `runtime/cancellation.ts` provides the platform-neutral cancellation
+check, re-exported by the host boundary and shared with browser clients. Browser
+controllers use their own `window.AbortController`. Provider HTTP traffic uses
+that host Fetch with the pinned, lazily loaded Undici dispatcher graph in
+`runtime/undici-network-fetch.ts`. Provider WSS traffic uses the bundled `ws`
+client with explicit HTTP(S) or SOCKS proxy agents. Bundle-time Node bindings
+provide the Node facilities expected by bundled dependencies; host Fetch remains
+the network entrypoint. The host evaluates the extension bundle as a
+script, so the CommonJS output is wrapped in a function to keep third-party
+top-level declarations out of the host's global object. Route selection
+remains in `runtime/proxy-fetch.ts` and is consumed by both network paths, so
+No proxy, System proxy, and Manual proxy do not mutate the Extension Host's
+process-global dispatcher or affect another extension. `model/json-clone.ts` clones
+provider/Profile JSON without depending on `structuredClone`. `build.ts`
+checks these boundaries and smoke-loads the extension entrypoint without ambient
+Web APIs, while the runtime suite sends real direct and CONNECT-proxy requests
+through an equivalent restricted VM. A successful Node import alone is not
+proof of Extension Host compatibility. Byte-input boundaries use
+`node:util.types.isUint8Array`, not realm-local `instanceof`: Node Buffers and
+host-returned byte arrays may have a different intrinsic prototype in the
+isolated VM. Genuine byte views retain the same size, format, ownership and
+integrity checks; other views and prototype/tag lookalikes are not accepted.
+`runtime/node-byte-globals.ts` binds bundled libraries' byte constructor to the
+intrinsic used by Node Buffer. The lexical build injection keeps archive decoding
+and integrity validation compatible with host-owned bytes while preserving the
+VM's global constructor. The MXL runtime suite executes the bundled parser in a
+separate VM against stored and compressed entries.
+Direct `node:child_process` imports in project source are limited to
+`runtime/system-open.ts`, `runtime/system-proxy.ts`,
+`runtime/suno-human-verification.ts`, and `runtime/native-chat-window.ts`. These
+modules run fixed OS handlers, read-only system-proxy queries, and the bundled
+macOS verification and chat applications.
+Approved MCP stdio servers use the official MCP SDK's process transport; their
+command, environment, authorization, and cleanup contracts are described under
+[MCP tools and authority](#mcp-tools-and-authority). The verification helper's
+private input, bounded result, and lifecycle are described under
+[external audio processing](#external-audio-processing).
+
 ## 乐谱文档与编辑内核
 
-叶谱与工程在顶层 `reviewComments` 保存审阅备注。备注引用原生书写音头与段内偏移、谱表时间区间或工程轨拍位。工程投影通过每次播放访问的持久出现项和原生小节覆盖区间计算屏幕标记。原生音乐事务跟踪音头保留关系和谱表时间移动。目标删除后，来源备注保存来源谱上的最后位置，出现项与工程轨备注保存工程投影中的最后位置。处理状态由备注实体的 `resolution` 保存，值为 `open` 或 `resolved`，持久化时省略 `open`。视图、模型页和版本对照明确输出两种状态，挂接与可见性沿用各自字段。`update-review-comment` 接纳正文、目标与处理状态中的至少一项，重复状态沿用原修订。正文、重挂、处理状态与音乐共用文档修订、撤销历史及产物哈希。备注单独变更仅使旧预览过期。完整 MusicXML 在工程、演奏或原生记谱载荷中保存备注。
+[文档修订](#文档修订与事务) · [标注](#标注与审阅备注) · [节奏与声部](#节奏与声部变换) · [MIDI 演奏](#midi-输入与演奏) · [排版](#分谱与页面布局) · [窗口](#独立乐谱窗口) · [发布](#批量发布到-live) · [联动](#联动与撤销)
 
 `src/score/` 使用完整 MusicXML 文档保存音符、谱表、声部、歌词、奏法和外部扩展信息。
 `xml.ts` 通过 xmldom 解析与序列化，`index.ts` 以 Fraction 建立精确节拍、移调和调弦索引。
@@ -27,6 +514,8 @@
 内存中展开，并由 adm-zip 检查完整性与解压大小。
 工作文档统一使用 MusicXML 4.0，标准 partwise DOCTYPE 同步到该版本；内部子集、
 自定义声明、注释与处理指令保留。导入原件独立保存原始字节。
+
+### 文档修订与事务
 
 持久叶谱 `ScoreDocument` 使用 `format: 'musicxml'`、`version: 2`、`revision`、`xml`、
 `groups`、`bindings` 和 `defaults`。`groups` 保存 MIDI 与 Clip 演奏组，`bindings` 以组 ID
@@ -60,6 +549,8 @@ make-time 无等值幸存提供者且影响全谱时间线或幸存演奏控制�
 来源绑定按音符身份清理，原 MIDI 控制与其他通道保留；分部局部坐标变化时重定位端点
 残差，保持 MIDI 与 Clip 的实际演奏时间。单批命令共用一次修订与历史记录。
 
+### 小节与局部拍号
+
 `insert-measures.ts` 在参照分部的原小节边界插入全谱共同时间段；数字尾部位置使用
 该部最后右小节线，省略边界时追加至完整乐谱末尾。`measure-structure.ts` 具体化必要
 间隙并拆分其他分部中跨越共享插入点的原小节，返回延续片段的原音符身份。排版所需的
@@ -85,6 +576,10 @@ make-time 无等值幸存提供者且影响全谱时间线或幸存演奏控制�
 映射，倚音保持主音或前侧供体归属，借时与 make-time 继续由共享播放时间算法解析。
 插入反馈返回首个新增小节、所选谱表和请求中的声部；省略声部时使用 `1`，音符及标注
 选择清空。UI、SDK 和模型操作共用领域编辑事务。公开命令和可信窗口的扩展命令从同一组编辑定义生成。
+
+### 标注与审阅备注
+
+叶谱与工程在顶层 `reviewComments` 保存审阅备注。备注引用原生书写音头与段内偏移、谱表时间区间或工程轨拍位。工程投影通过每次播放访问的持久出现项和原生小节覆盖区间计算屏幕标记。原生音乐事务跟踪音头保留关系和谱表时间移动。目标删除后，来源备注保存来源谱上的最后位置，出现项与工程轨备注保存工程投影中的最后位置。处理状态由备注实体的 `resolution` 保存，值为 `open` 或 `resolved`，持久化时省略 `open`。视图、模型页和版本对照明确输出两种状态，挂接与可见性沿用各自字段。`update-review-comment` 接纳正文、目标与处理状态中的至少一项，重复状态沿用原修订。正文、重挂、处理状态与音乐共用文档修订、撤销历史及产物哈希。备注单独变更仅使旧预览过期。完整 MusicXML 在工程、演奏或原生记谱载荷中保存备注。
 
 `annotation-index.ts` 从同一 XML 派生歌词、文字、排练记号、力度、速度、和弦、连奏线与渐强渐弱的
 检查结果，并保留方向容器和具体端点的归属。接纳时补齐持久 ID，定义与 IDREF 分别计数；
@@ -121,6 +616,8 @@ MusicXML 的 `frame` 与 `print-frame` 由整项 harmony 持有。多个 chord g
 沿用 metronome 推导，显式 sound tempo 优先；新建速度标记使用明确的播放偏移。
 携带播放或监听信息的方向跨小节迁移须保持反复遍次归属，当前位置命令接纳同小节变更。
 
+### 节奏与声部变换
+
 `rhythm-edit.ts` 处理设置时值、定点输入和记谱分段。`rhythm-time.ts`、`rhythm-xml.ts`
 分别负责精确时间与局部 XML 流改写，消费索引中的小节跨度、拍组、流游标与生效谱表数。
 浏览器的 `score/rhythm-context.ts` 统一解析输入目标声部。切换分部或谱表时采用目标小节或谱表已有声部，空谱表分配分部内未使用的编号；同一谱表内保留显式声部选择。鼠标定位、吸附与键盘输入共用该规则。
@@ -154,6 +651,8 @@ MusicXML 的 `frame` 与 `print-frame` 由整项 harmony 持有。多个 chord g
 不透明 payload 沿用原值。移动与复制共用来源 effect，前者保持来源身份，后者继承演奏属性
 并分配新身份。返回选择以锚点对应的结果片段开头，游标使用该片段的目标位置。
 
+### 剪贴板
+
 `clipboard-fragment.ts` 从固定修订与选区提取独立片段，包含完整持续音、显式休止符、
 必要的连音组与可完整解析的关系，锚点保留点击的记谱段。声明和引用在片段内重新定位，
 演奏来源只携带所选音符。`clipboard-codec.ts` 使用版本前缀、DEFLATE 与 Base64 文本；
@@ -177,6 +676,8 @@ fflate 负责编码，pako 以有界输出检查流结束、截断和尾随数�
 粘贴分配新身份并一次提交；仅含音符的演奏组采用 `routing: 'part'`，使用目标分部的演奏
 上下文。纯 MusicXML 音符继续由当前文档生成演奏。剪切、粘贴与普通编辑共用修订、保存
 队列和撤销历史。
+
+### MIDI 输入与演奏
 
 `note-playback.ts` 将三种作者播放属性存入原生 `note/play/other-play`：`live-smith-muted`、`live-smith-probability`、`live-smith-velocity-deviation`。有效值依次取作者覆盖、Clip 原录制值及默认值。`set-note-playback` 省略的字段保持原样，`null` 恢复继承，明确的 `false`、`1` 和 `0` 保留为作者值。完整持续音成员与工程别名沿现有编辑事务归并；生成续段、删头迁移、覆写与复制粘贴保留字段归属。其他播放技法及其作用范围、链接和书签继续受保护。
 
@@ -222,6 +723,8 @@ fflate 负责编码，pako 以有界输出检查流结束、截断和尾随数�
 FIFO 配对。首端保留必要 tempo、meter、program 与 CC 初始化，EOT 覆盖新增空白尾部。
 Clip 端点在保存的有理数坐标和残差上计算，最后转换为宿主数值。
 
+### Clip 来源与时间定位
+
 `clip-source.ts` 为每个捕获音符分配来源身份，直接建立 Clip 演奏组。该组保存音符的完整
 可选属性、`sourceOrigin`、`sourceEnd` 和精确端点残差。
 原始浮点值直接保留；实际时间修改使用 Fraction 和独立的 Decimal 精度上下文转换，
@@ -245,6 +748,8 @@ Live notes 投影沿同一来源遍历保留 Clip 的 `muted`、`probability` �
 `project-written-pedals.ts` 按实际端口、通道和同拍顺序写入窗口的物理踏板边界，复用现有乐器路由与设备状态读取。标准 [`sound`](https://www.w3.org/2021/06/musicxml40/musicxml-reference/elements/sound/) 的踏板属性没有乐器目标字段；当前读取器按分部的活动路由发送。无法准确覆盖物理目标组时，保留真实图形和可表达控制，并以谱面诊断指出具体分部、拍位与通道。完整来源和 MIDI 保留逐通道事件。
 
 完整工程保存原始起音与来源控制。原起音被裁去且当前谱表角色相反时，独立正文按合成音头角色解释。窗口内的原生踏板图形若失去其窗口外显式控制，单独解读正文的读取器也可能重新推导该图形的播放。投影保留真实图形、角色和音符身份；精确演奏交换使用工程 MIDI，继续编辑使用完整 MusicXML/MXL 的来源载荷。
+
+### MIDI 导出
 
 `midi-export.ts` 读取全部分部的演奏指令并生成 XML 音符投影，使用共享索引、Fraction
 及 midi-file 序列化。`playback-itinerary.ts` 归约各部标准反复、ending 与 sound 中的
@@ -273,6 +778,8 @@ D.C./D.S. 重入按 after-jump 选择重新反复或最终遍结尾。同步倚�
 实际 SMF 出口校验，音符投影独立消费共享时钟并保留真实速度冲突诊断。无法表达的演奏指令和超出
 当前 MIDI 容量的文档会明确失败，完整乐谱仍由 MusicXML 保存。
 
+### 乐章与工程
+
 `src/score/movements.ts` 以原生书写小节为单位创建独立叶谱。提取与选段导出共用小节时钟、跨界关系和起始声明。合并按配器顺序匹配分部，统一音高表示，重映射右侧记谱身份和引用，并核对接合前后的演奏路径。录制音符、控制轨与布局分别按演奏来源、书写拍位和原生对象重定位。来源本身的审阅锚点转回叶谱，编排位置和 Live 绑定归原工程所有。
 
 窗口在写入新草稿的同一事务内核对各来源草稿的修订。确认落盘后才切换编辑器和撤销历史。提交回执丢失时复用同一草稿 ID。模型和 MCP 读取会话内的指定产物版本，创建独立版本组。
@@ -281,9 +788,13 @@ D.C./D.S. 重入按 after-jump 选择重新反复或最终遍结尾。同步倚�
 出现项用稳定 ID 引用来源，`at` 指定非负的工程四分音符拍位，缺省为零。`laneId` 指定目的谱表组，缺省为该出现项的 ID。相同来源可在一组谱表上依次摆放，也可占用独立谱表。
 `document-info.ts` 读取和原位更新原生 MusicXML 的标题、指定角色作者、通用版权及第一页的简单文字 credit。更新文字匹配的印刷副本时沿用原文字节点的排版属性。工程在初建时从叶谱取得资料，之后由既有 `title` 和可选 `documentInfo` 独立持有，通过标准头部进入总谱及各分谱。显式来源视图写入该来源的工作谱。资料事务及其撤销、重做沿用同一修订和历史，保持演奏状态。分页画布与 PDF、SVG 共用 OSMD 标签投影，保留多位作者及标题换行。
 
+### 分谱与页面布局
+
 每份布局的 `frontMatter` 保存封面开关和谱前空白页数。分页画布与打印导出共用 `notation/front-matter.ts`，按纸张尺寸和边距放置前置页。乐谱正文仍由 OSMD 排版，音符定位沿用其原有页索引。独立分谱携带原布局身份，导入时通过 `openingLayoutId` 选择对应布局。
 
 `pageOverrides` 使用从 1 开始的物理页码。分页画布、版本预览和导出共用 `notation/layout-rendering.ts`，单页设置优先于页首 MusicXML 声明，其余字段继承布局默认值。奇偶页边距按物理页判断。`page-reflow.ts` 在 OSMD 排谱时按页调整谱行可用宽度和页面高度，自动换页产生宽度变化时重新排谱。PDF 为每页建立独立纸面，SVG 按实际页高累加并将窄页居中。便携乐谱导入先恢复原稿缩放，再用各布局实际的谱表高度校验单页边距。
+
+末行达到 OSMD 的伸缩上限时，`endingBreaks` 根据已测量的谱行空间和小节最小宽度重新分配尾部小节。计算范围止于手动换行或分页处。同一个书写小节拆成多个显示列时，仍作为整体换行。
 
 小节间距与换行、分页和休止分界共用时间锚点。显示与打印投影将间距重定位到最终分部及小节。刻谱端按共享时间列合并比例，临时调整 OSMD 的小节宽度，折叠休止取组内最大值。收紧时保留 OSMD 测得的文字延展空间和 VexFlow 在各拍点的图形宽度。窗口的 `/export/view` 传递本次修订的谱面 XML、封面设置和间距坐标。MusicXML 与 MXL 使用布局元数据保留编辑位置。
 
@@ -310,6 +821,8 @@ D.C./D.S. 重入按 after-jump 选择重新反复或最终遍结尾。同步倚�
 
 画布将折叠条绑定到真实小节范围，聚焦名称包含分部、谱表与首尾小节。折叠区间只提供展开操作，实际输入先恢复普通小节几何。待展开输入保留发起时的修订与视图身份；并发修订或文档替换取消旧手势和已排队输入。当前窗口的临时展开由同一菜单状态控制，发布和导出继续读取保存布局。
 
+### 编辑归属与工程投影
+
 插入模式把界面范围映射到命令的 `insertion.scope`，叶文档在同一事务内调整输入位置以后的音乐和演奏端点。工程通过来源视图调用叶事务，随后重新投影总谱。
 
 总谱正文与节点归属表由同一投影生成。整谱编辑按出现项、来源及原节点定位，每份来源先按自身控制小节求出书写时钟，独立小节线按拍位对齐。总谱分部和小节索引共同标识所在出现项，真实音符沿用出现项命名空间，间隔使用空白小节。MIDI 导入补齐末小节时，工程投影用原始事件重新核对生成的休止，按真实 EOT、实际书写内容和显式尾部确定出现项长度。来源视图保留完整原谱。一次手势在各受影响来源中分别执行叶事务，全部成功后共同提交一个工程修订。反馈按原出现项映回总谱。单来源视图沿用本地节点 ID，与总谱共享撤销历史。
@@ -326,6 +839,8 @@ D.C./D.S. 重入按 after-jump 选择重新反复或最终遍结尾。同步倚�
 工具编辑器通过 `getSourceView(sourceId, expectedRevision)` 读取本地节点并以相同来源 ID 提交编辑。
 本地下载权限由已验证的 owner 决定。MIDI 逐来源求出演奏事件，按出现项平移完整端点与尾事件，在同一目的轨合并重复演奏。工程先预留原 MIDI 与明确声明的通道，再为其他谱表分配可用通道。各轨共用物理端口上的控制器、音色与踏板状态，重新进入时按有效路由恢复。显式工程时间图优先；缺省拍号参考首份来源，速度按来源顺序采用首个声明的有效速度流，两者均以工程零点为原点。全局控制可从已移除出现项的来源独立读取。
 工程标准正文沿用同一权威速度图及原始微秒周期。`playback-steps.ts` 为既有演奏计算提供同步记谱与异步让出两种驱动；来源遍次、控制优先级和路由仍由原模块负责。`project-tempo-notation.ts` 在最终记谱时钟上投影可往返的速度拍位，保留原生节拍器图形与身份。完整来源的实际演奏尾决定末端速度是否属于工程，按来源缓存计算。无法精确表达的插时内速度点由既有谱面诊断带出工程拍位；完整来源载荷和工程 MIDI 保留这些点。可编辑但含未支持演奏指令的来源继续保留记谱与保存能力。
+
+### 混合来源的演奏顺序
 
 `midi-export-mixed.ts` 的 `projectScorePerformance` 将演奏组和未绑定音符纳入同一编码前投影，
 供 MIDI 出口和音符演奏投影消费。编辑使用静态 canonical tie 索引。`playback-note.ts` 统一解析有效乐器、音高、力度和释放，
@@ -369,6 +884,8 @@ XML 原生拍号、偏离基线的修改及各来源明确的速度/拍号
 片段共同绑定一个组内来源，或全部保持未绑定；休止符保留各自的记谱身份。
 完整演奏来源由宿主持有，`documentView()` 提供轻量的 `ScoreDocumentView`（`version: 1`），包含 XML、修订及可选视图元数据。编辑器和浏览器版式投影在公开返回时通过 `cloneJsonValue` 隔离视图元数据及嵌套来源地址；XML 字符串沿用值语义，缓存命中保持既有解析结果。
 视图格式与内部持久版本分开演进。原生 MusicXML 文档使用自身记谱身份和延音关系。
+
+### 工作区与谱面交互
 
 `src/ui/client/score/workspace.ts` 组合编辑控件与谱面画布，接受宿主提供的版本化操作接口。
 `binding.ts` 在一次性副本上按共享时间与原小节顺序切分排版列，保留零时长小节的身份和顺序。`clef-anchors.ts` 从排版与声部归一化后的索引收集曲中谱号位置。`spacing-anchors.ts` 按最终索引的小节顺序归一化单位，在完整和弦成员之后为缺少同拍音符入口的位置加入不可见休止，再恢复该插入边界的原游标。辅助休止使用独立显示声部，保留原可见音值、连音组和音符身份。其拍位通过原声明、分部和谱表的精确时间映射绑定到谱号字形；公开索引绑定原始 DOM。刻谱入口先克隆文档，再切分小节、归一化声部和物化静音小节，最后从同一刻谱索引收集谱号及和弦锚点并一次写入副本。
@@ -431,6 +948,8 @@ locale 与保存状态更新保持当前字段。独立窗口与工具嵌入组�
 600 DPI 透明图像，谱线和音符路径保持矢量。该路径只接纳内联 PNG，按文字段限制像素
 分配并释放画布；PDF 转换保留 SVG 绘制颜色的透明度，SVG 与 MusicXML 继续保存原始文字。
 
+### 草稿与版本
+
 `storage/score-drafts.ts` 按 Session 保存可编辑草稿。每个预留草稿 ID 对应一个私有 JSONL
 文件，由 SQLite 管理内容引用。首行保存目录摘要，正文保存完整 XML 与可选演奏来源；目录读取限制在 8 KiB。
 导入原件使用独立内容引用并保留原始字节。原件读取只依赖摘要和摘要中的完整性信息，
@@ -461,6 +980,8 @@ JSONL 中实际保存的正文，新建发布预留则使用当前规范正文�
 解析，便于恢复导入文件。对话与素材库的只读谱面共用编辑器画布和导出组件。
 素材库写入完成或提交结果未知时，独立的 Library 通知使同一存储目录中的窗口刷新集合
 及收藏关系。通知沿用桥接修订和重连重放，保留当前分页、选择与已加载预览。
+
+### 模型与工具编辑
 
 `app/score/artifact-tools.ts` 为模型和 MCP 提供 `save_score_artifact` 与
 `inspect_score_artifact`。新建接纳 MusicXML；修订复用 `SCORE_EDITS_SCHEMA`、领域编辑器
@@ -515,6 +1036,8 @@ Live 发布沿用完整来源分部的目标身份。窗口向各发布目的地
 更新，收藏继续保留该精确版本。`open_score` 从聊天携带精确 Session 与产物 ID，窗口
 所有者检查其 Live Set 归属后打开对应工作副本。
 
+#### 窗口桥接与导出
+
 `window-bridge.ts` 提供认证的本机 HTTP/WebSocket 通道，检查 Host、Origin、令牌与窗口
 实例。文件导入走有界二进制请求，编辑走版本化 RPC。连接启动和暂时断线各有回收期限；
 保存失败时保留工作区供重连。关闭会取消尚未完成的窗口启动并等待已接纳操作。Session
@@ -529,6 +1052,8 @@ Live 发布沿用完整来源分部的目标身份。窗口向各发布目的地
 目标观察、权限和变更队列负责。
 
 `notation/clef-engraving.ts` 将五线谱 G、F、C 谱号的声明线位映射到 VexFlow 音高和调号布局。相同中央 C 位置的谱号共用排布，谱首、行内和行末提示使用原谱号字形，并以音乐字体绘制八度数字。排版索引中的 `print-object` 赋回原生谱号对象，隐藏谱号保留音高上下文并跳过字形、点击目标与整休止避让。行末跨谱表对齐占位保留原刻谱宽度，声明捕获沿工厂的 `visible` 参数识别实际可见的修饰符。含可见曲中谱号的整小节休止按起点排布，原音值保持完整。部分取消调号时，还原号保留原音级的谱位。编辑画布、符号预览和原生乐谱 SVG/PDF 导出共用此适配。
+
+### Live 来源与回读
 
 `app/score/live-window.ts` 持有当前草稿的精确 Clip binding、内存 Link grant、按保存顺序
 排队的修订快照与当前 Live 操作。候选列表遍历当前 Song 中 MIDI Track 的 Arrangement、Session Slot 和
@@ -562,9 +1087,13 @@ Arrangement 以首个定位来源为参照；前移工程起点时，同一修�
 
 前向演奏与原始录制按 MIDI 端口、通道、音键和音符生命周期索引逐键压力。账本单独保存压力键集合。回读音高时核对已确认和当前两个生命周期中涉及原键或目的键的压力。打击乐键位及涉及逐键压力的音高改动保留为冲突。力度改动沿用同一音键及录制事件。离线比较使用分轨后的完整演奏，旧 Clip 容量在重新联动写入时检查。
 
+### 工程速度与定位标记
+
 `set-operation.ts` 管理显式当前速度和段落定位标记同步。持久映射记录 sectionId、Song、cueId、名字和时间；来源的 Arrangement 原点负责拍位转换。操作预览包含完整动作，目的与令牌独立于音符 Link。每个最多 64 动作的计划经过现有验证、审批、作用域与预检，多个阶段共用一条工程操作和总数，后继阶段依据已持久化的身份与实际 Set 重算剩余动作。全部完成后才记录成功。每次创建返回的 cue 身份先持久化，后续命名失败可沿原身份恢复；没有返回身份的未知创建保持未确认。执行、部分结果与重查继续使用 Session 锁、进程 mutation queue、来源账本及 Session 回执。取消工程审核仅清除对应预览，音符 Link 独立保留。
 
 `publication-operation.ts` 可为选定分部新建 MIDI 轨道和 Arrangement Clip，也可将分部映射到多条既有 MIDI 轨道的同一编曲时段或同一新 Scene。单分部可直接写入已有主轨或 Take Lane 的空时段，也可使用空 Session 槽位。`score/note-performance.ts` 统一投影纯 XML、混合来源及工程音符的 Fraction 端点、稳定身份和可见分部；发布与已发布目标的联动在解析音符演奏前限定分部，沿用总谱速度、反复与演奏终点；整工程按可见分部定位来源与轨道。音符投影保留写作演奏终点与录制原始端点，用于独立分部的 Clip 时长。计算隐藏分部的终点时使用可读的力度、遍次和起止偏移。无法解析的局部遍次没有可确认的演奏，缺失的偏移沿用记谱端点；选中该部时返回原诊断。全局速度、导航、数值 Fine 的目标与共享倚音插时继续校验各自使用的遍次。局部 MIDI 控制尾与物理通道路由属于 MIDI 文件演奏。新目标以所选分部的完整演奏为基线，保留原稿与导入原件。原始捕获目标采用可逆来源投影，新发布目标通过 `live-target.ts` 重算其分部的所有演奏遍次。音符超出新建 Clip 的播放范围时暂停同步，文档保持已保存状态。
+
+### 批量发布到 Live
 
 编曲批量映射与新 Scene 共用 `publication-mapping.ts` 选轨表单，读取来源分部的默认轨道。轨道令牌绑定草稿修订、视图、可选分部和实际轨道，审核沿用列表中同名分部的序号。宿主按分部顺序固定轨道身份、序号和名称。每个分部对应一条不同的 MIDI 轨道和一个 Clip，整批共用演奏终点。一次审批覆盖整批，队列内复核原稿、审批、作用域与绑定，持久化写入意图后才调用 SDK。
 
@@ -580,6 +1109,8 @@ Arrangement 以首个定位来源为参照；前移工程起点时，同一修�
 
 显式 `add-part` 在原生来源内分配分部标识。批首正文、可撤销及可重做的正文都保留原分部的身份。叶谱晋升时，首个来源承接这一身份；其他来源按来源 ID 独立核对。草稿在新分部进入编辑历史和 Live 联动之前，于保存事务内复核捕获目标、有效的已发布目标及未决发布。总谱目标使用该来源的编排 lane 分部地址。结构保存按各目标登记的来源组和分部核对归属。结构保存应答待确认时，窗口保留原候选、修订、编辑反馈和手势授权。重试保存或原请求核对精确正文及 Clip 归属后接纳一次；较早入队的手势在同一草稿事务中沿用相同的归属证据。指定草稿修订的发布及来源操作在保存后复核请求修订；保存确认推进修订时，操作须从更新后的谱面重新发起。Undo 和 Redo 恢复原分部及其关联。
 
+### 目标身份与恢复
+
 `storage/score-live-project.ts` 的 `targetId` 标识独立宿主目标，`sourceId` 可选地限定来源文档；整工程目标使用可见分部身份。同一来源可关联多个 Clip。叶谱晋升为工程时，已绑定的 Clip 随首个来源转入工程账本，晋升前须确认叶谱的待决操作及回执。发布先持久化 intent，再执行已验证的新轨与新 Clip 动作。Session 意图记录 Track、原行和 Slot 身份，沿用审核时的 guard 与 bindings；轨道重排保留身份，槽位替换要求重新选择。新建调用前复核空槽，返回后依据真实 Clip 身份复核每次配置。executor 在 SDK 返回对象后、后续 setter 前回报真实身份；读回确认后保存目标与回执。未知创建保持待核对，重查只使用已记录的 SDK 身份。发布、音符和 Set 操作共享已有队列、作用域与未完成操作边界，开启联动仍需独立授权。
 同一范围与分部再次发布时，已确认的新目标接管联动；旧目标标记为 retired，继续供历史回执解析。当前目标选择统一用于计划、窗口和工程位置计算，部分创建仅接管已确认的分部。
 既有 Arrangement 轨的操作摘要固定工程键、轨道身份和起拍。一次性发送与记住轨道使用同类选择令牌。初次预检发现目标区间已被占用时，窗口返回所选拍位和相交 Clip。宿主复核原草稿修订、来源偏好及精确轨道后签发新的普通选项，表单保留选轨供调整起拍。预检固定轨道与半开空区间；创建后在每次配置前复核父轨、绝对起讫拍、播放标记和占用。恢复先核对原工程及 Song，再按实际返回的 Clip 身份读回。新轨与 Session 槽的意图把激活工程键记在操作上，既有 Arrangement 轨意图从已冻结的目的地取得它。完成回读时，基线继承创建意图的工程键；显式捕获的 Clip 在登记基线时保存当前激活的工程键。刷新、手势写入和叶谱晋升沿用这份归属。窗口为当前 Set 的基线解析宿主 handle，Link 准入与排队写入复核相同归属。来自其他 Set 的目标仍可查看，未决创建的重新观察要求匹配已记录的工程键。
@@ -589,7 +1120,9 @@ Take Lane 发布沿用既有 Arrangement 空段动作、单输出限制与 `exis
 音符投影复用现有 notes 模式，与 MIDI 文件编码额度分开；来源缓存、窗口扫描和演奏展开各自受实际资源预算约束。初次发布按实际动作验证每个输出，已发布目标联动按分部和 lane 校验完整候选的音符字段与容量，同时保留已确认的播放标记边界。
 Live 输出按实际音高与起拍分配最少输出轨，同拍同音使用独立 Clip。稳定音符身份确定输出分配，投影目标保存输出索引；联动与撤销重算完整分部，在任何写入前确认已有输出容量。新增输出不足时保留原谱并暂停联动。重新发布按完整分部核对全部输出后接管旧目标，部分输出保持未接管状态。
 
-多来源手势先校验整个计划、授权和作用域，再用同步的 SDK `withinTransaction` 为有变化的 Clip 建立同一撤销组。各目标单独记录 setter 和读回结果；已确认目标推进基线，部分成功会撤销联动。待确认的完整候选与最终紧凑回执由 `storage/score-live-project.ts` 保存，补记 Session 事件沿用同一操作 ID。
+### 联动与撤销
+
+[多来源联动](../src/app/score/project-live-operation.ts)按 `MAX_AGENT_PLAN_ACTIONS` 将一次手势拆成多组计划。每组最多 64 个动作，共用本次联动授权。宿主先完成全部计划的预检，在写入队列内复核每组的目标、授权和作用域，再调用一次 SDK `withinTransaction`，将有变化的 Clip 放进同一撤销组。各目标单独记录 setter 和读回结果；已确认目标推进基线，部分成功会撤销联动。待确认的完整候选与最终紧凑回执由 `storage/score-live-project.ts` 保存，补记 Session 事件沿用同一操作 ID。
 
 本地队列保存已接受的修订后提交对应的 Live 候选，并返回 selection/cursor。Live 操作按
 Session mutation fence → activation LiveMutationQueue 顺序运行。每次编辑或撤销、重做使用
@@ -601,7 +1134,7 @@ Session mutation fence → activation LiveMutationQueue 顺序运行。每次编
 setter 边界复查精确 binding、source revision、grant、Set 和当前范围。撤销 Link 或遇到
 冲突会清空等待项，已开始的操作独立完成读回与结果记录。
 
-`storage/score-live.ts` 在 Score Session 根目录的 `live/<draft>.json` 保存已确认完整
+`storage/score-live.ts` 在 SQLite 的 Session 记录 `live/<draft>.json` 中保存已确认完整
 baseline、固定 pending candidate 和紧凑回执。大正文使用既有 file-backed SQLite 引用，
 草稿摘要保持有界。写前依次确认 pending 与精确 operationId 的 `apply_requested` 记录，
 在存储串行区间内复核草稿归属、pending 与已保存权限，并完成同步 setter 和读回。
@@ -850,434 +1383,6 @@ Session 与全局通知使用 `target` 区分界面状态、工具目录或两�
 SDK 的 HTTP 消息构造器延迟加载，复用固定版本 Undici 的 Request/Response/Headers。
 Node Adapter 加载所需的 Event 在宿主缺失时由 `event-target-shim` 提供；已有构造器保持
 宿主实现。Fetch 和 Abort 能力继续由 `src/runtime/host.ts` 从宿主解析。
-
-This document describes module ownership, request and Session lifecycles, and
-safety and concurrency contracts. The Ableton extension entrypoint registers
-commands; application modules coordinate Live execution and model protocols.
-
-Use the [README](../README.md) for the product overview and the
-[user guide](USER_GUIDE.md) for workflows. [AGENTS.md](../AGENTS.md) defines
-contributor rules; the [Development Guide](DEVELOPMENT.md) covers source setup,
-verification, and packaging. [Model Profiles and Connection Backends](MODEL_PROVIDERS.md)
-owns connection configuration, capability resolution, and protocol-specific
-behavior; this document describes how those boundaries fit into the application.
-
-## Module map
-
-```text
-src/
-  extension.ts
-    Registers Ableton commands and context-menu entrypoints.
-
-  app/
-    agent-flow.ts
-      Owns the Agent runtime, bridge commands, OAuth readiness, and errors.
-    window-hosts.ts
-      Selects the persisted window host and owns one reusable browser runtime.
-    agent-request.ts
-      Runs one provider-neutral agent request, including attachment/Skill
-      context, trace persistence, approval, preflight, and Live execution.
-    live-mutation-queue.ts
-      Serializes validated Live plans across dialogs in one extension activation;
-      the caller revalidates state after acquiring the queue.
-    midi-artifact-import.ts
-      Validates Session artifact ownership and mediates queued Live MIDI import.
-    network.ts
-      Binds storage-scoped proxy settings to shared Fetch and WebSocket clients
-      for model providers, audio services and Plugin applications.
-    chat/
-      chat-bridge.ts, chat-bridge-http.ts
-        Own authenticated HTTP/WebSocket state, command admission, body bounds,
-        correlation IDs and safe bridge errors.
-      steering.ts, error-routing.ts, global-settings-events.ts
-        Own follow-up admission, UI error routing and global settings notices.
-    audio/
-      audio-generation.ts, audio-processing.ts, audio-polling.ts, audio-job-runtime.ts
-        Coordinate remote tasks, durable audio jobs, recovery, bounded polling
-        and prepared output retrieval.
-      audio-asset-sources.ts, request-audio-sources.ts
-        Bind admitted audio, stage Session outputs and mediate Live Project import.
-      request-audio-tools.ts, audio-parameter-tool.ts
-        Assemble request-bound tools and explicit parameter-panel execution.
-      suno/
-        suno-session-manager.ts, suno-model-catalog.ts, suno-upload.ts,
-        suno-human-verification.ts, suno-parameter-suggestions.ts
-          Own account lifecycle, catalog admission, upload receipts, user-driven
-          verification and account-bound parameter suggestions.
-    plugins/
-      request-plugin-tools.ts
-        Discover enabled installed and standalone MCP tools for one request,
-        bind admitted configuration and permissions, and mediate artifacts.
-      integration-connections.ts, built-in-plugin-runtime.ts
-        Resolve private Connection snapshots and bind host networking, private
-        credential callbacks and provider application workflows to Plugin factories.
-      plugin-apps.ts, plugin-app-sandbox.ts, plugin-parameter-tool.ts
-        Own MCP App sessions, browser sandbox resources and panel invocation.
-      plugin-lifecycle.ts, user-skill-lifecycle.ts
-        Own package/Skill installation, replacement, permission changes,
-        dependent Session cleanup and uncertain-commit reconciliation.
-    model/
-      model-request.ts, model-reconnect.ts
-        Resolve saved Session model selection, assemble provider-neutral requests
-        and capability previews, and bound retries before model-turn acceptance.
-      model-auth-send-fence.ts, profile-settings-events.ts
-        Serialize Profile OAuth edits and sends, and publish committed settings notices.
-      dialog-model-state.ts
-        Owns dialog model catalogs, discovery receipts, OAuth projections and
-        browser login lifetime. Admits catalogs against the current authentication
-        generation and binds model requests to the admitted backend. Coordinates
-        Profile credential cleanup and backend release when the dialog closes.
-      dialog-model-backends.ts
-        Own lazy shared OAuth lease acquisition, acquisition cancellation,
-        backend invalidation and ordered release for one dialog.
-    context/
-      attachment-context.ts, skill-context.ts
-        Select bounded attachment and Skill data without exposing storage details.
-      session-context.ts, context-compaction.ts
-        Derive scoped recovery context and bounded model checkpoints from events.
-    session/
-      session-mutation-fence.ts, session-claims.ts
-        Serialize same-Session mutations and track active dialog ownership.
-      session-tool-catalog.ts
-        Assemble Session tool views without invoking tools.
-      session-search.ts, search-contracts.ts
-        Search local Session names and chat messages with bounded result pages.
-      session-activity.ts
-        Derive chat activity time independently of Session metadata revisions.
-      session-artifacts.ts
-        Project saved MIDI/audio/parameter versions and filter the artifact catalog.
-      session-lifecycle.ts
-        Own metadata-first deletion, pending cleanup and startup orphan
-        reconciliation through the shared Session mutation boundary.
-      session-approval-events.ts, session-edit-scope-events.ts,
-      session-model-selection-events.ts, session-state-events.ts
-        Publish committed Session metadata and scoped state invalidation.
-
-  agent/
-    action-schema.ts
-      Single-source action descriptors that derive types, JSON schemas,
-      runtime parsing, and model examples.
-    actions.ts
-      Plan validation, confirmation summaries, the action prompt, and the
-      shared action-to-observation routing used by preflight and recovery.
-    edit-scopes.ts
-      Supported Session edit categories, strict scope parsing, and permission
-      denial independent of the selected approval mode.
-    loop.ts
-      Provider-neutral bounded tool loop with cancellation and safety limits.
-    progress.ts, system-instructions.ts
-      Agent-facing progress labels and model instructions.
-
-  attachments/
-    audio.ts
-      Strict, bounded WAV/MP3 inspection without decoding, executing metadata,
-      or changing the owned source bytes.
-    image.ts, pdf.ts, ooxml*.ts, odf.ts
-      Type-specific inspection and bounded ZIP/XML document admission.
-    office-parser.ts, office-parser.worker.ts
-      Bundled officeparser/SheetJS extraction, visibility policy, presentation
-      ordering, and bounded text projection in an owned Node worker.
-    rich-rtf.ts
-      Bounded built-in RTF visible-text and encoding extraction.
-
-  audio-services/
-    contracts.ts
-      Typed audio protocol operations, private remote locators, historical job
-      compatibility, and immutable audio asset contracts.
-    lalal/
-      LALAL.AI Public API v1 upload, multistem submission, task checks and
-      cancellation, bounded protocol decoding and credential-free downloads.
-    elevenlabs/
-      Official music and sound-effect requests, bounded MP3 responses, and
-      cancellation without automatic regeneration.
-    google-lyria/
-      Stateless Lyria Interactions generation plus bounded Lyria RealTime WSS
-      collection, strict inline/base64 decoding, and PCM-to-WAV packaging.
-    mureka/
-      Official prompt-to-song and instrumental task submission, typed polling,
-      stable output collection, and validated credential-free provider media
-      downloads.
-    suno-platform/
-      First-party Suno Platform API-key generation, task polling, and bounded
-      credential-free media collection through api.suno.com.
-    sunoapi/
-      SunoAPI submission and polling at the user-configured base URL, with
-      credential-free provider media downloads.
-    suno/
-      Experimental Suno.com account-bound generation, custom parameters,
-      extension/whole-song requests, bounded catalog/library reads, short-lived
-      session-token exchange and authorized MP3 preparation with allowlisted CDN
-      downloads. No browser impersonation or automatic download authorization.
-    response-bytes.ts
-      Shared bounded decoded-body reads with periodic cancellation yields and
-      exact Content-Length checks only for unencoded responses.
-
-  plugins/
-    contracts.ts, manifest.ts, archive.ts
-      Provider-neutral Plugin/package/tool contracts plus strict portable, Codex,
-      and Claude manifest and bounded ZIP decoding.
-    registry.ts
-      Combines admitted built-in, installed, and standalone MCP toolsets and routes exact
-      namespaced calls without a central operation switch.
-    integration-connections.ts
-      Plugin-owned and standalone MCP Connection configuration, write-only
-      secrets, public views, and frozen schema-8 AudioService migration.
-    builtins/
-      Immutable provider Plugin definitions. Each definition owns its Connection
-      descriptor, complete `tools()/parse()` contract, model constraints, and
-      protocol factories.
-    mcp/
-      Bounded stdio and Streamable HTTP MCP configuration, lifecycle, tool
-      discovery, invocation, cancellation, and result validation.
-    artifacts.ts
-      Read-only MIDI/audio staging and declared MIDI/WAV/MP3 output validation; never grants a
-      Plugin direct Live mutation authority.
-
-  skills/
-    builtins.ts
-      Bundled, read-only arrangement Skill registry and merged availability
-      projection.
-    format.ts
-      Strict UTF-8 `SKILL.md` parser and safe Skill ID/summary contracts.
-    plugin-package.ts
-      Loads direct namespaced Skills from enabled immutable Plugin packages.
-
-  live/
-    action-bindings.ts
-      Binds existing action targets to SDK handles and revalidates them after
-      confirmation so ordered structural edits cannot drift to another object.
-    context.ts
-      Converts Live objects and selections into model-readable context.
-    observer.ts
-      Reads allowed Live state for model tools.
-    object-id.ts
-      Shared browser and host validation for serialized SDK object identities.
-    preflight.ts
-      Fingerprints action-specific Live identities and overwrite-sensitive state
-      for revalidation immediately before execution.
-    action-permissions.ts
-      Derives complete-plan and per-action write scopes from bound Live objects,
-      including the contents affected by container operations.
-    executor.ts
-      Applies validated and confirmed actions to the Live Set.
-    audio-attachment-source.ts
-      Reads an SDK-created temporary audio render through a bounded,
-      race-checked regular-file snapshot without exposing its path.
-
-  model/
-    contracts.ts
-      Normalized conversation, visible reasoning, tool-call, and model-turn
-      contracts.
-    profile.ts
-      Named connection Profile, per-model configuration, and structural
-      validation contracts.
-    provider.ts
-      Separates persisted Profile collections from the one effective runtime
-      model, and owns normalized capability/evidence, context-usage, tool,
-      transport, OAuth-auth, and backend contracts.
-    capabilities.ts
-      API-mode fallbacks, known model policies, and manual override resolution.
-    backend-registry.ts
-      Exposes distinct Direct API and OAuth subscription backend contracts and
-      owns one lazily created slot per subscription Profile/provider connection.
-    shared-backend-manager.ts
-      Ref-counts one OAuth backend manager per canonical storage directory.
-    registry.ts
-      Selects a Direct API transport from a validated API family/mode pair.
-    oauth/
-      credential-manager.ts, openai.ts, anthropic.ts, google.ts
-        Profile/provider-scoped OAuth login, refresh, credential ownership, and
-        safe account-state projection.
-      openai-codex-protocol.ts, anthropic-protocol.ts, google-protocol.ts
-        ChatGPT Codex Responses, Anthropic OAuth Messages, and Google
-        Antigravity mapping into the common model-turn boundary.
-      direct-transport-adapter.ts, google-catalog.ts
-        Request-scoped adaptation into shared Direct transports and the bounded
-        Antigravity catalog.
-    transports/
-      openai-responses.ts
-      openai-chat.ts
-      anthropic-messages.ts
-      Protocol serialization, streaming, tool calls, and opaque state replay.
-      openai-http.ts, anthropic-http.ts, provider-error-body.ts,
-      openai-errors.ts, anthropic-errors.ts, retry-after.ts,
-      server-sent-events.ts
-      Explicit HTTP headers, endpoint resolution, bounded provider-error
-      classification, and shared SSE framing without provider SDK runtime
-      dependencies.
-
-  runtime/
-    system-browser.ts
-      Validates browser destinations and delegates to the system handler.
-    system-open.ts
-      Dispatches caller-admitted URLs or local file copies to the fixed macOS
-      or Windows default-application handler, without a shell.
-    oauth-browser.ts
-      Opens one allowlisted pending OAuth HTTPS URL through fixed macOS or
-      Windows default-browser commands after provider login acquisition succeeds.
-    host.ts
-      Resolves host-provided Fetch and Abort APIs with explicit capability
-      errors and shared cancellation checks.
-    proxy-fetch.ts
-      Resolves the saved No proxy, System proxy, or Manual proxy route shared by
-      provider Fetch and WebSocket requests.
-    proxy-websocket.ts
-      Opens bounded direct, HTTP(S)-proxy, or SOCKS-proxy WebSockets with
-      header-only provider authentication and cancellable text-message reads.
-    network-proxy-error.ts
-      Defines the fixed credential-free proxy diagnosis preserved through
-      Direct API and OAuth error boundaries.
-    undici-network-fetch.ts
-      Applies isolated direct/proxy dispatchers to the host-provided Fetch and
-      reselects the route for redirect targets without changing process-global
-      network configuration; only a selected proxy hop failing before response
-      headers is identified as a proxy error.
-    network-node-globals.ts
-      Supplies explicit Node URL, Blob, Buffer, process, immediate, and
-      microtask bindings to bundled network libraries in the restricted
-      Extension Host VM.
-    system-proxy.ts
-      Reads static macOS routes through fixed `scutil --proxy`, or current-user
-      Windows Internet Settings through a fixed, read-only `reg.exe query`, and
-      returns only validated, credential-free routes. Windows machine-scoped,
-      connection-specific, and automatic PAC/WPAD routes remain outside this
-      static reader; visible root automatic settings are rejected, not
-      evaluated.
-
-  storage/
-    scope.ts
-      Canonicalizes the Ableton-provided storage path once so every process,
-      transaction, fence, and event registry shares one physical identity.
-    settings.ts
-      Explicit named-profile CRUD and global settings persistence.
-    oauth-credentials.ts
-      Strict private OAuth credential storage keyed by Profile and provider,
-      refresh-token rotation, connection-finalization cleanup, logout deletion,
-      and deterministic one-time legacy migration.
-    settings-migrations.ts
-      Current-schema validation plus registered adjacent-version migrations
-      for historical settings files.
-    persistence.ts
-      按存储目录串行协调异步业务操作，跟踪事务内操作和提交结果未知状态。
-    sqlite.ts
-      管理 SQLite 记录、内联内容分块、媒体引用、版本绑定读取和旧数据迁移。
-    media-files.ts
-      管理私有媒体暂存、分块读写、按摘要复用与孤立对象清理。
-    model-cache.ts
-      Connection-fingerprint-slotted raw Direct API model-metadata cache;
-      unsaved Draft discovery cannot evict another connection's slot, and an
-      exact legacy Profile-ID slot remains read-only fallback;
-      Live Smith's normalized subscription catalogs stay modal-only.
-    events.ts, sessions.ts
-      Chat session metadata, narrow Profile/model/reasoning selections, and the
-      canonical event history.
-    attachments.ts
-      Private create-only attachment blobs, integrity metadata, ownership checks,
-      quota policy, and durable Session-scoped cleanup.
-    skills.ts
-      Private bounded Skill catalog with recoverable replacement/deletion and
-      selected-definition integrity checks.
-    plugins.ts
-      Private immutable Plugin archives, approvals, materialized runtime trees,
-      separate mutable data directories, and recoverable catalog mutations.
-    midi-artifacts.ts
-      Immutable Session-owned Standard MIDI files and their version metadata.
-    device-parameter-artifacts.ts
-      Immutable parameter snapshots, durable application baselines and small
-      per-parameter progress records, with Session-owned cleanup.
-    tool-artifacts.ts
-      交互式工具版本、精确版本预设和独立运行回执。会话目录只读取摘要。
-    audio-artifacts.ts, audio-storage-budget.ts
-      Immutable Plugin and portable Library audio, exact reads and the aggregate
-      budget shared with provider-job assets.
-    material-library.ts, material-reference.ts
-      Global favorite ownership, bounded previews and copy-by-reference for
-      exact MIDI, saved audio and tool versions.
-
-  ui/
-    chat-state.ts
-      Safely serializes modal state plus the source identity and evidence for
-      capability/model discovery results.
-    chat-document.ts
-      Composes the production and DOM-test chat document from one fragment map.
-    templates/chat-dialog.html
-      Chat layout and styles.
-    client/*.script.html
-      Shared WebView host adapter plus Profile/model settings, bridge lifecycle,
-      attachment, local and Plugin Skill, Plugin manager, Connection, tool
-      inspector, composer input, and session/timeline factories.
-      The composer-input factory owns prompt commands, completion, and keyboard
-      semantics; Bootstrap owns final composer/status presentation and explicit
-      dependency and operation-policy wiring.
-    client/markdown-renderer.ts
-      Shared sanitized Markdown rendering for conversation content and the
-      read-only built-in Skill viewer. Unresolved provider citation markers,
-      including partial streaming markers, stay out of rendered prose; code
-      spans and fenced code retain their literal content.
-    client/wire-contracts/
-      Browser-safe validators for untrusted model, Session, Plugin and bridge
-      state data. Inputs are unknown; output guards and allowed field names
-      reference canonical public DTO types.
-    client/session-search.ts
-      Owns Session search queries, cancellation, refresh and pagination state.
-    client/connection-state.ts
-      Owns one confirmed Connection snapshot, audio drafts and editor selection.
-      Audio form values are derived projections; the full snapshot retains
-      installed-Plugin and standalone MCP fields and ordering.
-    client/audio-connection-editor.ts
-      Owns form rendering/events, submission state, account controls,
-      catalog presentation and transient secret input lifetime.
-    client/audio-results.script.html
-      Owns audio task cards, local and remote playback, pending download
-      confirmation and result actions. Reads current Connection and account
-      projections; sends commands through the bridge.
-    client/bridge-contracts.ts
-      Browser bundle entry registering typed validators, Connection state and
-      Connection editor factories before the bridge and UI bootstrap.
-```
-
-### Extension Host compatibility
-
-Extension code imports Node runtime values such as `URL`, `Buffer`, and process
-data from their `node:` modules. Host-provided Fetch defaults and Abort APIs are
-resolved only through `runtime/host.ts`, which reports missing capabilities
-explicitly. `runtime/cancellation.ts` provides the platform-neutral cancellation
-check, re-exported by the host boundary and shared with browser clients. Browser
-controllers use their own `window.AbortController`. Provider HTTP traffic uses
-that host Fetch with the pinned, lazily loaded Undici dispatcher graph in
-`runtime/undici-network-fetch.ts`. Provider WSS traffic uses the bundled `ws`
-client with explicit HTTP(S) or SOCKS proxy agents. Bundle-time Node bindings
-provide the Node facilities expected by bundled dependencies; host Fetch remains
-the network entrypoint. The host evaluates the extension bundle as a
-script, so the CommonJS output is wrapped in a function to keep third-party
-top-level declarations out of the host's global object. Route selection
-remains in `runtime/proxy-fetch.ts` and is consumed by both network paths, so
-No proxy, System proxy, and Manual proxy do not mutate the Extension Host's
-process-global dispatcher or affect another extension. `model/json-clone.ts` clones
-provider/Profile JSON without depending on `structuredClone`. `build.ts`
-checks these boundaries and smoke-loads the extension entrypoint without ambient
-Web APIs, while the runtime suite sends real direct and CONNECT-proxy requests
-through an equivalent restricted VM. A successful Node import alone is not
-proof of Extension Host compatibility. Byte-input boundaries use
-`node:util.types.isUint8Array`, not realm-local `instanceof`: Node Buffers and
-host-returned byte arrays may have a different intrinsic prototype in the
-isolated VM. Genuine byte views retain the same size, format, ownership and
-integrity checks; other views and prototype/tag lookalikes are not accepted.
-`runtime/node-byte-globals.ts` binds bundled libraries' byte constructor to the
-intrinsic used by Node Buffer. The lexical build injection keeps archive decoding
-and integrity validation compatible with host-owned bytes while preserving the
-VM's global constructor. The MXL runtime suite executes the bundled parser in a
-separate VM against stored and compressed entries.
-Direct `node:child_process` imports in project source are limited to
-`runtime/system-open.ts`, `runtime/system-proxy.ts`,
-`runtime/suno-human-verification.ts`, and `runtime/native-chat-window.ts`. These
-modules run fixed OS handlers, read-only system-proxy queries, and the bundled
-macOS verification and chat applications.
-Approved MCP stdio servers use the official MCP SDK's process transport; their
-command, environment, authorization, and cleanup contracts are described under
-[MCP tools and authority](#mcp-tools-and-authority). The verification helper's
-private input, bounded result, and lifecycle are described under
-[external audio processing](#external-audio-processing).
 
 ## Model request flow
 
