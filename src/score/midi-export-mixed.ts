@@ -16,8 +16,8 @@ import type { ScoreSection } from './section-mark.js';
 import { rational } from './rhythm-time.js';
 import { captureAddresses, captureRouteChecks, channelAddress, checkCaptureSends, retainCaptureTracks, type ControlImpact } from './recording-route-scope.js';
 import type { RecordingRouteImpact } from './source-sync.js';
-import { occurrenceVisits, visitSourceWindow } from './occurrence-playback.js';
-import { playbackWindowSteps, playbackMapIndex, restoreSourceControls, windowPlaybackMap } from './project-midi-window.js';
+import { occurrenceVisits } from './occurrence-playback.js';
+import { playbackWindowSteps, playbackMapIndex, playbackRunVisit, playbackRunWindow, projectPlaybackRuns, restoreSourceControls, windowPlaybackMap, type ProjectPlaybackRun } from './project-midi-window.js';
 import { projectChannelAssignments, restoreProjectRouteEntries, type RouteRegion } from './project-midi-routing.js';
 import { placedSourceNotation } from './project-source-tail.js';
 import { retainedConductorTracks, sourceDeclaresTempo } from './project-conductor.js';
@@ -963,7 +963,7 @@ function projectConductor(project: ScoreProjectV3, options: MixedPlaybackOptions
   let sourceEventCount = 0;
   const representativeLane = new Map(project.occurrences.map(occurrence => [occurrence.sourceId, occurrence.laneId ?? occurrence.id]));
   function* performanceFor(id: string, lane = representativeLane.get(id)!) {
-    const prefix = laneDisplayPrefix(lane);
+    const prefix = options.parts || options.partSelections ? laneDisplayPrefix(lane) : '';
     const local = options.parts && [...options.parts].filter(part => part.startsWith(prefix)).map(part => part.slice(prefix.length));
     const partSelections = options.partSelections?.filter(part=>part.partId.startsWith(prefix))
       .map(part=>({...part,partId:part.partId.slice(prefix.length)}));
@@ -1019,7 +1019,8 @@ function projectConductor(project: ScoreProjectV3, options: MixedPlaybackOptions
       }
     return { points: [] as PlaybackEvent[], sourceId: undefined };
   }
-  return { mapFor, reference, fallbackTempo, performanceFor };
+  const sourceEnd = (id: string) => finishPlayback(performanceFor(id)).end;
+  return { mapFor, reference, fallbackTempo, performanceFor, sourceEnd };
 }
 
 /** The portable score uses the conductor events retained on the actual project SMF grid. */
@@ -1034,7 +1035,7 @@ function writtenProjectConductor(project:ScoreProjectV3, conductor:ReturnType<ty
     positions.set(point.at.toFraction(),at);
     effective.set(tick,{at,period:Buffer.from(point.event.dataBase64,'base64').readUIntBE(0,3)});
   }
-  return {positions,points:[...effective.values()], sourceEnd:(id:string)=>finishPlayback(conductor.performanceFor(id)).end};
+  return {positions,points:[...effective.values()], sourceEnd:conductor.sourceEnd};
 }
 
 export type WrittenInstrumentSetup = Pick<Instrument,'program'|'bank'|'volume'|'pan'>;
@@ -1047,14 +1048,21 @@ export interface WrittenPedalEdges {
 /** Reuse the performed source and its physical boundaries when printing a window. */
 export function writtenProjectPlayback(project:ScoreProjectV3) {
   const conductor = projectConductor(project,{});
+  const pedals = new Map<string, Map<string,WrittenPedalEdges>>();
   return {
+    sourceEnd:conductor.sourceEnd,
     conductor:()=>writtenProjectConductor(project,conductor),
-    pedals(sourceId:string, window?:{start:Fraction;end:Fraction}) {
-      const {tracks} = finishPlayback(conductor.performanceFor(sourceId));
-      const selected = window ? finishPlayback(playbackWindowSteps(false)(tracks,window.start,window.end,sourceId)) : tracks;
-      const parts = new Map<string,WrittenPedalEdges>();
+    pedals(run: ProjectPlaybackRun, visitId: string) {
+      const cached = pedals.get(visitId);
+      if (cached) return cached;
+      const { sourceId } = run.first;
+      const {tracks,end} = finishPlayback(conductor.performanceFor(sourceId));
+      const window = playbackRunWindow(run,end);
+      const selected = window ? finishPlayback(playbackWindowSteps(false)(tracks,window,sourceId)) : tracks;
+      for (const visit of run.visits) pedals.set(visit.id,new Map());
+      const receiversByPart = new Map<string,WrittenPedalEdges['receivers']>();
       const setupByRoute=new Map<number,WrittenInstrumentSetup>();
-      for (const {point:{writtenPedal:pedal,event,port,at}} of orderedPlaybackSends(selected)) {
+      for (const {point:{writtenPedal:pedal,event,port,at:local}} of orderedPlaybackSends(selected)) {
         if (event.kind!=='channel' || ![0xb0,0xc0].includes(event.status & 0xf0)) continue;
         const channel=event.status & 15, route=port*16+channel;
         const setup=setupByRoute.get(route) ?? {program:0};
@@ -1066,20 +1074,24 @@ export function writtenProjectPlayback(project:ScoreProjectV3) {
         else if (field===10) setup.pan=value!;
         setupByRoute.set(route,setup);
         if (!pedal || pedal.origin==='written') continue;
-        const state:WrittenPedalEdges = parts.get(pedal.part) ?? {entry:[],jumps:new Map(),exit:[],receivers:new Map()};
+        const beat = run.at.add(local), visit = playbackRunVisit(run,beat);
+        const parts = pedals.get(visit.id)!, at = beat.sub(visit.at);
+        const receivers = receiversByPart.get(pedal.part) ?? new Map<number,Set<string>>();
+        receiversByPart.set(pedal.part, receivers);
+        const state:WrittenPedalEdges = parts.get(pedal.part) ?? {entry:[],jumps:new Map(),exit:[],receivers};
         parts.set(pedal.part,state);
         const levels = pedal.origin==='jump' ? state.jumps.get(pedal.traversal) ?? [] : state[pedal.origin];
         if (pedal.origin==='jump') state.jumps.set(pedal.traversal,levels);
         levels.push({at,port,channel,controller:field!,value:value!,setup:{...setup}});
       }
       for (const track of tracks) for (const {writtenPedal:pedal,event,port} of track.events) {
-        const receivers=pedal && parts.get(pedal.part)?.receivers;
+        const receivers=pedal && receiversByPart.get(pedal.part);
         if (!pedal || !receivers || event.kind!=='channel') continue;
         const route=port*16+(event.status & 15), instruments=receivers.get(route)??new Set<string>();
         instruments.add(pedal.instrument);
         receivers.set(route,instruments);
       }
-      return parts;
+      return pedals.get(visitId)!;
     },
   };
 }
@@ -1199,12 +1211,16 @@ function* projectPerformanceSteps(project: ScoreProjectV3, options: MixedPlaybac
   const regions = new Map<string, RouteRegion[]>();
   const ends = new Map<string, Fraction>(), traversals = new Map<string, number>();
   let end = new Fraction(0), noteCount = 0, eventCount = events.length;
-  for (const occurrence of [...occurrenceVisits(project.occurrences)].sort((a,b) => new Fraction(a.at ?? 0).compare(b.at ?? 0))) {
+  let excerpt = !!(options.parts || options.partSelections);
+  const runs = projectPlaybackRuns([...occurrenceVisits(project.occurrences)]);
+  for (const run of runs) {
     yield;
+    const { first: occurrence, at } = run;
     const lane = occurrence.laneId ?? occurrence.id, traversal = traversals.get(lane) ?? 0;
-    const performance = projected.get(placementKey(occurrence.sourceId, lane))!, at = new Fraction(occurrence.at ?? '0');
-    const window = visitSourceWindow(occurrence);
-    const terminal = at.add(occurrence.playLength ? new Fraction(occurrence.playLength) : window ? window.end.sub(window.start) : performance.end);
+    const performance = projected.get(placementKey(occurrence.sourceId, lane))!;
+    const window = playbackRunWindow(run, performance.end, projection);
+    if (window) excerpt = true;
+    const terminal = window?.terminal ?? at.add(performance.end);
     const previousEnd = ends.get(lane);
     if (previousEnd && previousEnd.compare(at) > 0) fail('These performances overlap on one MIDI staff. Choose another beat or a separate staff.');
     ends.set(lane, terminal); let nextTraversal = traversal + 1;
@@ -1214,7 +1230,7 @@ function* projectPerformanceSteps(project: ScoreProjectV3, options: MixedPlaybac
       compareOccurrenceTempo(window ? windowPlaybackMap(own, window.start, window.end) : own, tempo, at, terminal);
     }
     const occurrenceRoutes = new Map<string, RouteRegion>();
-    const sourceTracks = window ? yield* windowTracks(performance.tracks, window.start, window.end, occurrence.sourceId, performance.recordingIssueAt) : performance.tracks;
+    const sourceTracks = window ? yield* windowTracks(performance.tracks, window, occurrence.sourceId, performance.recordingIssueAt) : performance.tracks;
     for (const track of sourceTracks) {
       const points = track.events.filter(point => !isMapEvent(point, 0x51) && !isMapEvent(point, 0x58));
       if ((window || track.id === 'conductor') && !track.recordingLimits?.length && points.every(point => isEnd(point.event))) continue;
@@ -1225,13 +1241,13 @@ function* projectPerformanceSteps(project: ScoreProjectV3, options: MixedPlaybac
         const route = point.event.kind === 'channel' ? assign?.(lane, performance, point.port, point.event.status & 15) : undefined;
         const event = route && point.event.kind === 'channel' ? { ...point.event, status: (point.event.status & 0xf0) | route.channel } : point.event;
         return [point, { ...point, event, port: route?.port ?? point.port, at: point.at.add(at), traversal: traversal + point.traversal,
-          source: point.source + '@' + occurrence.id,
-          ...(point.recordingCheck ? {recordingCheck:{...point.recordingCheck,placement:occurrence.id,sourceId:occurrence.sourceId}} : {}),
-          ...(point.controlOwner ? { controlOwner: occurrence.id + ':' + point.controlOwner } : {}) }];
+          source: point.source + '@' + run.id,
+          ...(point.recordingCheck ? {recordingCheck:{...point.recordingCheck,placement:run.id,sourceId:occurrence.sourceId}} : {}),
+          ...(point.controlOwner ? { controlOwner: run.id + ':' + point.controlOwner } : {}) }];
       }));
       for (const [original,copy] of shifted) if (original.beforeAttack) copy.beforeAttack = shifted.get(original.beforeAttack);
       const placed: PlaybackTrack = { id: lane + ':' + track.id, events: [...shifted.values()],
-        notes: track.notes.map(note => ({ ...note, groupId: occurrence.id + ':' + note.groupId, placement: occurrence.id, on: shifted.get(note.on)!, off: shifted.get(note.off)! })) };
+        notes: track.notes.map(note => ({ ...note, groupId: run.id + ':' + note.groupId, placement: run.id, on: shifted.get(note.on)!, off: shifted.get(note.off)! })) };
       if (track.recordingLimits?.length) placed.recordingLimits = track.recordingLimits.map(limit => {
         const route = assign!(lane,performance,limit.port,limit.channel);
         return {...limit,...route,at:limit.at.add(at)};
@@ -1273,7 +1289,6 @@ function* projectPerformanceSteps(project: ScoreProjectV3, options: MixedPlaybac
   const sections = project.sections ?? [];
   if (sections.some(section=>rational(section.at).compare(end)>=0)) fail('Choose a section beat within the project.');
   const global = events.filter(point => point.at.compare(end) <= 0);
-  const excerpt = options.parts || options.partSelections || project.occurrences.some(occurrence => occurrence.sourceStart !== undefined);
   if (global.length || !tracks.length || sections.length || excerpt && !tracks.some(track => track.events.some(point => point.at.equals(end)))) {
     global.push({ at: end, exact: false, port: 0, order: Number.MAX_SAFE_INTEGER, traversal: 0, intervalIndex: 0, source: 'project:end',
       event: { kind: 'meta', id: 'end', tick: 0, metaType: 0x2f, dataBase64: '' } });
@@ -1283,7 +1298,8 @@ function* projectPerformanceSteps(project: ScoreProjectV3, options: MixedPlaybac
   const divisions = [...projected.values()].flatMap(source => source.score.groups.flatMap(group => group.kind === 'midi' ? [group.performance.ticksPerQuarterNote] : []));
   const preferred = divisions.reduce((grid, division) => grid.compare(32767)>0 ? grid : grid.lcm(division), new Fraction(1));
   const useSourceGrid = excerpt && preferred.compare(32767) <= 0;
-  return { tracks, end, preferredDivision:useSourceGrid ? preferred.valueOf() : 1, sections, samples };
+  return { tracks, end, preferredDivision:useSourceGrid ? preferred.valueOf() : 1, sections, samples,
+    ...(projection && { placements: new Map(runs.map(run => [run.id, run.first])) }) };
 }
 
 export function projectProjectPerformance(project:ScoreProjectV3, options:ScorePlaybackOptions = {}, projection = false) {

@@ -3,7 +3,7 @@ import Fraction from 'fraction.js';
 import { applyStaffSetup } from './measure-declarations.js';
 import { movement } from './rhythm-xml.js';
 import type { IndexedScoreMeasure, StaffSetup } from './index.js';
-import { localPlaybackControlSpecs } from './playback-control-specs.js';
+import { localPlaybackControlSpecs, pedalMidiValue } from './playback-control-specs.js';
 import type { MeasureTimeline } from './measure-timeline.js';
 import type { Element } from '@xmldom/xmldom';
 import { controlOrder, omitReplacedPrograms, pedalAttribute, pedalText, writtenControls, type WrittenControl, type WindowControl } from './written-window-state.js';
@@ -66,7 +66,7 @@ export function repeatWrittenControls(part: Element, entered: Element, copies: r
   for (const { direction, sound, specs } of history) {
     if (sound?.hasAttribute('dynamics')) changedDynamics = true;
     const controls = specs ?? localPlaybackControlSpecs(direction,sound);
-    for (const pedal of controls.pedals) pedals.set(pedal.controller,pedal.value);
+    if (!replay.performedPedals) for (const pedal of controls.pedals) pedals.set(pedal.controller,pedal.value);
     for (const patch of controls.instruments) {
       const nativeId = patch.getAttribute('id')!, id = replay.address(nativeId), fields = instruments.get(id) ?? new Set<string>();
       for (const value of childElements(patch)) fields.add(value.localName!);
@@ -103,13 +103,16 @@ export function repeatWrittenControls(part: Element, entered: Element, copies: r
     }
     if (childElements(patch).length || replay.channelResets.has(patch)) reset.appendChild(patch);
   }
+  const release = document.createElementNS(previous.namespaceURI,'sound');
+  for (const [controller, value] of pedals) {
+    const level = pedalMidiValue(value);
+    if (controller !== 67 && level >= 64) release.setAttribute(pedalAttribute(controller),'no');
+    else if (level && !replay.opening.some(control => control.at.equals(replay.at) &&
+        (control.specs ?? localPlaybackControlSpecs(control.direction,control.sound)).pedals.some(p => p.controller === controller)))
+      reset.setAttribute(pedalAttribute(controller),'no');
+  }
   if (reset.attributes.length || childElements(reset).length) entered.insertBefore(reset,
     childElements(entered).find(value => !['print','attributes','bookmark','link'].includes(value.localName!) && !(value.localName==='barline' && value.getAttribute('location')==='left')) ?? null);
-  if (replay.performedPedals) return;
-  const release = document.createElementNS(previous.namespaceURI,'sound');
-  for (const [controller, value] of pedals) if (value !== 'no' && Number(value)!==0) {
-    const attribute = controller===64?'damper-pedal':controller===66?'sostenuto-pedal':'soft-pedal'; release.setAttribute(attribute,'no');
-  }
   if (release.attributes.length) {
     const offset=tail.end.sub(tail.cursor);
     if (!offset.equals(0)) appendElement(release,'offset',decimalText(offset.mul(tail.divisions)));

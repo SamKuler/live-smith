@@ -118,6 +118,13 @@ interface GracePlan {
   followingTime: Fraction;
   segments: {notes: GraceTimingNote[]; start: Fraction; end: Fraction}[];
 }
+export function graceDonorDuration(notes: readonly Pick<GraceTimingNote, 'start' | 'end'>[]) {
+  return notes.reduce((minimum, note) => {
+    const duration = note.end.sub(note.start);
+    return duration.compare(minimum) < 0 ? duration : minimum;
+  }, notes[0]!.end.sub(notes[0]!.start));
+}
+
 function planGraceTiming(group: readonly GraceTimingNote[], previous: readonly GraceTimingNote[],
   following: readonly GraceTimingNote[]): GracePlan | (GraceDiagnostic & Pick<GraceTimingRelation,'previous'|'following'>) {
   const timing = readGraceGroupTiming(group);
@@ -126,15 +133,10 @@ function planGraceTiming(group: readonly GraceTimingNote[], previous: readonly G
   const fail=(diagnostic:ScoreError)=>({diagnostic,previous:before?previous:[],following:after || (!make && !before)?following:[]});
   if ((before && !previous.length) || (!following.length && (after || (!make && !before))))
     return fail(unsupportedGrace('Grace playback has no adjacent note from which to borrow time.'));
-  const mainDuration = (notes: readonly GraceTimingNote[]) =>
-    notes.reduce((minimum, note) => {
-      const duration = note.end.sub(note.start);
-      return duration.compare(minimum) < 0 ? duration : minimum;
-    }, notes[0]!.end.sub(notes[0]!.start));
-  const previousTime = before ? mainDuration(previous).mul(before) : new Fraction(0);
-  let followingTime = after ? mainDuration(following).mul(after) : new Fraction(0);
+  const previousTime = before ? graceDonorDuration(previous).mul(before) : new Fraction(0);
+  let followingTime = after ? graceDonorDuration(following).mul(after) : new Fraction(0);
   if (!make && !before && !after) {
-    followingTime = mainDuration(following).div(8);
+    followingTime = graceDonorDuration(following).div(8);
     if (followingTime.compare(new Fraction(1, 2)) > 0) followingTime = new Fraction(1, 2);
   }
   const total = make ?? previousTime.add(followingTime);

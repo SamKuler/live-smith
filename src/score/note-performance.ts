@@ -1,4 +1,3 @@
-import { occurrenceVisits } from './occurrence-playback.js';
 import { Buffer } from 'node:buffer';
 import type Fraction from 'fraction.js';
 import { throwIfAborted, yieldToHost } from '../runtime/host.js';
@@ -43,7 +42,7 @@ export async function projectScoreNotes(document: ScoreOwnerDocument, options: P
   throwIfAborted(options.signal);
   const playback = {...options,readbackOrigins:options.origins!==undefined};
   const performance = document.version===3 ? await projectProjectPerformance(document,playback,true) : await projectScorePerformance(document,playback,'notes');
-  const lanes = document.version===3 ? new Map(Array.from(occurrenceVisits(document.occurrences),visit=>[visit.id,visit])) : undefined;
+  const lanes = 'placements' in performance ? performance.placements : undefined;
   const notes:ScorePerformanceNote[] = [];
   const ordered = performance.tracks.flatMap(track => track.notes).sort((a, b) => comparePlaybackEvents(a.on, b.on));
   for (const [index, note] of ordered.entries()) {
@@ -55,7 +54,7 @@ export async function projectScoreNotes(document: ScoreOwnerDocument, options: P
     const id=performanceIdPrefix+Buffer.from(JSON.stringify([note.groupId,note.sourceId,note.occurrence??0]),'utf8').toString('base64url');
     if (options.origins && note.origin) options.origins.set(id, {
       ...note.origin, performed:{start:note.on.at,end:note.off.at,traversal:note.on.traversal}, partId:note.partId, complete:note.origin.complete && !note.clipped,
-      ...(visit ? {sourceId:visit.sourceId,visitId:visit.id} : {}),
+      ...(visit ? {sourceId:visit.sourceId,visitId:note.placement!} : {}),
     });
     notes.push({ id,
       partId:(lane??'')+note.partId,pitch:note.on.event.data[0]!,start:note.on.at,end:note.off.at,velocity:note.on.event.data[1]!,releaseVelocity:note.releaseVelocity,

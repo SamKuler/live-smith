@@ -3,13 +3,70 @@ import { midiWindowState } from './midi-window-patch.js';
 import Fraction from 'fraction.js';
 import { yieldPlayback } from './playback-steps.js';
 import { uiMessage } from '../i18n/ui-message.js';
+import { hasUniqueStorageIds } from '../storage/id.js';
 import { comparePlaybackEvents, initialPlaybackState, isEnd, playbackPatchField, playbackStateKey, restorePlaybackPatch, type PlaybackEvent, type PlaybackNote, type PlaybackTrack, type XmlPlayback } from './source-playback.js';
 import { channelStateField, controllerCommand, type MidiChannelState } from './midi-channel-state.js';
+import { visitSourceWindow, type OccurrenceVisit } from './occurrence-playback.js';
 import { ScoreError } from './types.js';
 
 const channel = (point: PlaybackEvent) => point.event.kind === 'channel' ? point.port + ':' + (point.event.status & 15) : undefined;
 const isControl = (point: PlaybackEvent, controller: number) => point.event.kind === 'channel' && (point.event.status & 0xf0) === 0xb0 && point.event.data[0] === controller;
 const down = (point: PlaybackEvent) => point.event.kind === 'channel' && point.event.data[1]! >= 64;
+
+type PlaybackWindow = { start: Fraction; end: Fraction; naturalEnd: boolean };
+
+export interface ProjectPlaybackRun {
+  id: string;
+  owner: string;
+  first: OccurrenceVisit;
+  at: Fraction;
+  visits: { at: Fraction; id: string }[];
+  window: PlaybackWindow & { terminal: Fraction; padded: boolean } | undefined;
+}
+
+/** Resolve split siblings together while they still touch on both clocks. Each loop jump keeps its visit number. */
+export function projectPlaybackRuns(visits: readonly OccurrenceVisit[]) {
+  const runs: ProjectPlaybackRun[] = [];
+  const lanes = new Map<string, { run: ProjectPlaybackRun; ordinal: number }>();
+  const ordered = visits.map(visit => ({ visit, at: new Fraction(visit.at ?? 0) })).sort((a,b) => a.at.compare(b.at));
+  for (const { visit, at } of ordered) {
+    const lane = visit.laneId ?? visit.id, prior = lanes.get(lane), range = visitSourceWindow(visit);
+    const window = range && { ...range, terminal: at.add(visit.playLength ?? range.end.sub(range.start)),
+      padded: !!visit.playLength, naturalEnd: !!visit.naturalEnd };
+    const entry = { at, id: visit.id };
+    const previous = prior?.run.window;
+    const adjacent = window && prior && previous && visit.continuityId && prior.run.first.continuityId === visit.continuityId &&
+      prior.run.first.sourceId === visit.sourceId && !previous.padded && previous.terminal.equals(at);
+    if (adjacent && previous.end.equals(window.start)) {
+      prior.run.window = { ...window, start: previous.start };
+      prior.run.visits.push(entry);
+    } else {
+      const owner = adjacent ? prior.run.owner : visit.persistentId;
+      const ordinal = adjacent ? prior.ordinal + 1 : visit.visit;
+      const id = visit.playbackId ?? (ordinal ? owner + ':' + ordinal : owner);
+      const run = { id, owner, first: visit, at, visits: [entry], window };
+      lanes.set(lane, { run, ordinal });
+      runs.push(run);
+    }
+  }
+  if (!hasUniqueStorageIds(runs)) throw new ScoreError('invalid-edit', 'The score project contains an invalid source or occurrence.');
+  return runs;
+}
+
+/** A partition covering the complete source retains its terminal events and original track ends. */
+export function playbackRunWindow({ window }: ProjectPlaybackRun, end: Fraction, notesOnly = false) {
+  if (!window?.naturalEnd) return window;
+  // Controls can extend beyond the last beat of the independent Clip note projection.
+  if (!window.end.equals(end) && !(notesOnly && window.end.compare(end) > 0)) return { ...window, naturalEnd: false };
+  return window.start.equals(0) ? undefined : window;
+}
+
+/** At a shared beat a jump belongs to the newly entered visit. */
+export function playbackRunVisit({ visits }: ProjectPlaybackRun, at: Fraction) {
+  if (visits.length === 1) return visits[0]!;
+  const index = playbackMapIndex(visits, at);
+  return visits[index]?.at.equals(at) ? visits[index]! : visits[index - 1]!;
+}
 
 export function playbackMapIndex(points: readonly {at:Fraction}[], at: Fraction): number {
   let low = 0, high = points.length;
@@ -182,8 +239,8 @@ export function playbackWindowSteps(projection: boolean) {
   // Each projected track set already reflects its visible part selection.
   const crops = projection ? new WeakMap<PlaybackTrack[], Map<string, PlaybackTrack[]>>() : undefined;
   let scanWork = 0;
-  return function* (tracks: PlaybackTrack[], start: Fraction, end: Fraction, source: string, recordingIssueAt?: RecordingIssueAt) {
-    const key = JSON.stringify([start.toFraction(), end.toFraction()]);
+  return function* (tracks: PlaybackTrack[], window: PlaybackWindow, source: string, recordingIssueAt?: RecordingIssueAt) {
+    const key = JSON.stringify([window.start.toFraction(), window.end.toFraction(), window.naturalEnd]);
     const windows = crops?.get(tracks);
     const cached = windows?.get(key);
     if (cached) return cached;
@@ -192,7 +249,7 @@ export function playbackWindowSteps(projection: boolean) {
       for (const track of tracks) scanWork += 2 * track.events.length + track.notes.length;
       if (scanWork > 400000) throw new ScoreError('unsupported-musicxml', 'Playback state resolution exceeds the 400000-step MIDI processing budget.');
     }
-    const result = yield* cropPlaybackTracks(tracks, start, end, source, recordingIssueAt);
+    const result = yield* cropPlaybackTracks(tracks, window, source, recordingIssueAt);
     if (windows) windows.set(key, result);
     else crops?.set(tracks, new Map([[key, result]]));
     return result;
@@ -201,12 +258,14 @@ export function playbackWindowSteps(projection: boolean) {
 
 export function createPlaybackWindowProjector(projection: boolean, signal?: AbortSignal) {
   const crop = playbackWindowSteps(projection);
-  return (...args:Parameters<typeof crop>) => yieldPlayback(crop(...args),signal);
+  return (tracks: PlaybackTrack[], start: Fraction, end: Fraction, source: string, recordingIssueAt?: RecordingIssueAt) =>
+    yieldPlayback(crop(tracks,{start,end,naturalEnd:false},source,recordingIssueAt),signal);
 }
 
 /** Crop paired endpoints after resolving the source's passes, expression and real clock. */
-function* cropPlaybackTracks(tracks: PlaybackTrack[], start: Fraction, end: Fraction, source: string, recordingIssueAt?: RecordingIssueAt) {
+function* cropPlaybackTracks(tracks: PlaybackTrack[], {start,end,naturalEnd}: PlaybackWindow, source: string, recordingIssueAt?: RecordingIssueAt) {
   const span = end.sub(start);
+  const pastEnd = (at: Fraction) => naturalEnd ? at.compare(end) > 0 : at.compare(end) >= 0;
   let lastTraversal = 0, work = 0;
   const sends = new Map<PlaybackEvent,{track:PlaybackTrack; order:number}>();
   for (const {track,point} of orderedPlaybackSends(tracks)) {
@@ -243,7 +302,7 @@ function* cropPlaybackTracks(tracks: PlaybackTrack[], start: Fraction, end: Frac
     const origins = new Map<PlaybackEvent, PlaybackEvent>();
     const output: WindowTrack = { id: track.id, onsets: [], releases: [], events: [], notes: [] };
     if (track.recordingLimits) output.recordingLimits = track.recordingLimits
-      .filter(limit => limit.at.compare(start) >= 0 && limit.at.compare(end) < 0)
+      .filter(limit => limit.at.compare(start) >= 0 && !pastEnd(limit.at))
       .map(limit => ({...limit,at:limit.at.sub(start)}));
     const paired = new Set<PlaybackEvent>(), attacks = new Map<PlaybackEvent,PlaybackEvent>();
     for (const note of track.notes) {
@@ -252,7 +311,7 @@ function* cropPlaybackTracks(tracks: PlaybackTrack[], start: Fraction, end: Frac
       const history = routeFor(channel(note.on)!); history.notes.push(note);
       if (note.off.at.compare(start) <= 0 || note.on.at.compare(end) >= 0) continue;
       history.outputs.add(output);
-      const clippedOn = note.on.at.compare(start) < 0, clippedOff = note.off.at.compare(end) >= 0;
+      const clippedOn = note.on.at.compare(start) < 0, clippedOff = pastEnd(note.off.at);
       const on = copy(note.on, clippedOn ? start : note.on.at, clippedOn ? 1 : undefined);
       const off = copy(note.off, clippedOff ? end : note.off.at, clippedOff ? terminal - 1 : undefined);
       attacks.set(note.on,on);
@@ -265,7 +324,7 @@ function* cropPlaybackTracks(tracks: PlaybackTrack[], start: Fraction, end: Frac
     }
     for (const point of track.events) {
       if (++work % 256 === 0) yield;
-      if (paired.has(point) || isEnd(point.event) || point.at.compare(end) >= 0) continue;
+      if (paired.has(point) || isEnd(point.event) || pastEnd(point.at)) continue;
       const before = point.at.compare(start) < 0;
       if (point.event.kind === 'sysex' && before) opaquePorts.add(point.port);
       const route = channel(point);
@@ -325,6 +384,7 @@ function* cropPlaybackTracks(tracks: PlaybackTrack[], start: Fraction, end: Frac
       output.events.push({ ...restoreControl(point,start,0), source:entryStream, controlOwner:entryStream, intervalIndex: 0, order,
         ...(point.writtenPedal ? {writtenPedal:{...point.writtenPedal,origin:'entry'}} : {}) });
     }
+    if (naturalEnd) continue;
     for (const point of history.present.sort(order)) state.write(point.event,point);
     for (const point of state.controls(false)) if ((isControl(point,64) || isControl(point,66)) && down(point)) {
       output.events.push({ ...restoreControl(initialPlaybackState(point)!,end,terminal), source: 'window-end:' + route, intervalIndex: 0, order: 0,

@@ -66,7 +66,7 @@ export function pedalText(value:string|number) {
   return typeof value === 'number' ? value === 0 ? 'no' : 'yes' : value;
 }
 
-export function prepareWrittenWindowControls(controls: WindowControl[], start: Fraction, end: Fraction, performedPedals:boolean) {
+export function prepareWrittenWindowControls(controls: WindowControl[], start: Fraction, end: Fraction, performedPedals:boolean, carryControls = false) {
   const dynamics = new Map<string, WindowControl>(), instruments = new Map<string, Map<string,Element>>();
   const entryPedals = new Map<number,string|number>(), exitPedals = new Map<number,string|number>();
   const nextDynamics = new Map<string, Fraction>();
@@ -127,7 +127,8 @@ export function prepareWrittenWindowControls(controls: WindowControl[], start: F
       if (opening) {
         const sound=pastSound(measure);
         if (sound.attributes.length || childElements(sound).length) {
-          measure.insertBefore(sound,anchor??null);
+          // Carried state still participates in resets at the next playback jump.
+          if (!carryControls) measure.insertBefore(sound,anchor??null);
           opened.push({ direction:undefined, sound, at:start, phase:0 });
         }
       }
@@ -149,7 +150,7 @@ export function prepareWrittenWindowControls(controls: WindowControl[], start: F
         appendElement(appendElement(direction,'direction-type'),'dynamics');
         appendElement(direction,'staff',staff);
         appendElement(direction,'sound').setAttribute('dynamics',state.sound!.getAttribute('dynamics')!);
-        measure.insertBefore(direction,before);
+        if (!carryControls) measure.insertBefore(direction,before);
         opened.push({ direction, sound:child(direction,'sound'), at, phase:0 });
       }
       return opened;

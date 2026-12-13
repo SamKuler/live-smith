@@ -3,7 +3,8 @@ import { clipNumberFraction } from '../../score/clip-time.js';
 import { indexScoreView } from '../../score/index.js';
 import { projectScorePerformance } from '../../score/midi-export-mixed.js';
 import { scorePerformanceIdentity } from '../../score/note-performance.js';
-import { occurrenceVisits, visitSourceWindow } from '../../score/occurrence-playback.js';
+import { occurrenceVisits } from '../../score/occurrence-playback.js';
+import { projectPlaybackRuns } from '../../score/project-midi-window.js';
 import { invertPublishedTime } from '../../score/published-note-edits.js';
 import { laneDisplayPrefix } from '../../score/project-notation.js';
 import { placedSourceNotation } from '../../score/project-source-tail.js';
@@ -25,9 +26,9 @@ function missingPosition(): never {
 export function publishedNoteTargets(owner:ScoreOwnerDocument,target:NoteTarget) {
   const direct: NativeTarget | undefined = owner.version!==3 ? {sourceId:undefined,partId:target.partId,leaf:owner}
     : target.sourceId ? {sourceId:target.sourceId,partId:target.partId,leaf:projectSource(owner,target.sourceId).document} : undefined;
-  const visits = owner.version===3 && !direct ? [...occurrenceVisits(owner.occurrences)].flatMap(visit=>{
+  const visits = owner.version===3 && !direct ? projectPlaybackRuns([...occurrenceVisits(owner.occurrences)]).flatMap(({first:visit,id,at,window})=>{
     const prefix=laneDisplayPrefix(visit.laneId??visit.id);
-    return target.partId.startsWith(prefix) ? [{visit,sourceId:visit.sourceId,visitId:visit.id,
+    return target.partId.startsWith(prefix) ? [{at,window,sourceId:visit.sourceId,visitId:id,
       partId:target.partId.slice(prefix.length),leaf:projectSource(owner,visit.sourceId).document}] : [];
   }) : [];
   const performances = new Map<string,ReturnType<typeof projectScorePerformance>>();
@@ -46,7 +47,7 @@ export function publishedNoteTargets(owner:ScoreOwnerDocument,target:NoteTarget)
     const placed: {address:NativeTarget; start:Fraction; end:Fraction}[] = [];
     if (direct) placed.push({address:direct,start,end});
     for (const address of visits) {
-      const at=new Fraction(address.visit.at??'0'), window=visitSourceWindow(address.visit);
+      const {at,window}=address;
       if (start.compare(at)<0) continue;
       const offset=window?.start ?? new Fraction(0);
       const sourceStart=start.sub(at).add(offset), sourceEnd=end.sub(at).add(offset);
@@ -67,7 +68,9 @@ export function publishedNoteTargets(owner:ScoreOwnerDocument,target:NoteTarget)
   function nativeDeletion({id,originMembers}:LiveScoreSource) {
     if (!originMembers?.length) return false;
     const identity=scorePerformanceIdentity(id) ?? missingPublishedOwner();
-    const address=direct ?? visits.find(address=>identity.groupId.startsWith(address.visit.id+':')) ?? missingPublishedOwner();
+    // A numbered visit may move before its original placement after a loop has been split.
+    const address=direct ?? visits.filter(address=>identity.groupId.startsWith(address.visitId+':'))
+      .sort((a,b)=>b.visitId.length-a.visitId.length)[0] ?? missingPublishedOwner();
     const groupId=address.visitId ? identity.groupId.slice(address.visitId.length+1) : identity.groupId;
     let index=indices.get(address.leaf);
     if (!index) {

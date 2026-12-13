@@ -23,7 +23,7 @@ import { assertScoreXmlExportSize } from './export-contracts.js';
 import type { Element } from '@xmldom/xmldom';
 import { rational } from './rhythm-time.js';
 import { clipNumberFraction } from './clip-time.js';
-import { occurrencePlayback, type OccurrencePlayback } from './occurrence-playback.js';
+import { occurrencePlayback, occurrenceVisits, projectBeat, type OccurrencePlayback } from './occurrence-playback.js';
 import type { ScoreArrangementEdit } from './types.js';
 import type { ScoreSection } from './section-mark.js';
 import { scoreSection } from './project-sections.js';
@@ -44,6 +44,10 @@ export interface ScoreProjectSource {
   document: ScoreDocument;
 }
 export interface ScoreProjectOccurrence extends OccurrencePlayback {
+  /** Only pieces cut from the same placement sustain across a touching source boundary. */
+  continuityId?: string;
+  /** Existing published notes keep their placement identity when a join folds several visits into one loop. */
+  playbackIds?: (string | null)[];
   id: string;
   sourceId: string;
   at?: string;
@@ -68,6 +72,22 @@ export type ScoreOwnerDocument = ScoreDocument | ScoreProjectV3;
 
 function invalid(): never { throw new ScoreError('invalid-edit', 'The score project contains an invalid source or occurrence.'); }
 
+function playbackIdsFor(value: unknown, item: ScoreProjectOccurrence) {
+  if (value === undefined) return;
+  if (!Array.isArray(value) || !value.length || value.length > 1024) invalid();
+  const ids = new Set<string>();
+  for (const id of value) {
+    if (id === null) continue;
+    if (typeof id !== 'string' || ids.has(id)) invalid();
+    const [base, ordinal, extra] = id.split(':');
+    if (!isSafeStorageId(base) || extra !== undefined ||
+        (ordinal !== undefined && (!/^[1-9][0-9]*$/u.test(ordinal) || !Number.isSafeInteger(Number(ordinal))))) invalid();
+    ids.add(id);
+  }
+  if (!ids.size || value.length !== [...occurrenceVisits([item])].length) invalid();
+  return [...value] as (string | null)[];
+}
+
 export function snapshotScoreOwner(value: unknown): ScoreOwnerDocument {
   if (!isPlainJsonObject(value) || value.version !== 3) return snapshotScoreDocument(value);
   if (value.format !== 'score-project' || typeof value.title !== 'string' || !Number.isSafeInteger(value.revision) || Number(value.revision) < 0 ||
@@ -85,8 +105,13 @@ export function snapshotScoreOwner(value: unknown): ScoreOwnerDocument {
     if (!isPlainJsonObject(item) || !isSafeStorageId(item.id) || !isSafeStorageId(item.sourceId) || !ids.has(item.sourceId)) invalid();
     if (item.laneId !== undefined && !isSafeStorageId(item.laneId)) invalid();
     const at = item.at === undefined ? '0' : occurrenceBeat(item.at);
-    const bounds = occurrencePlayback(item.sourceStart, item.sourceEnd, item.playLength, item.repeatFrom);
-    return { ...bounds, id: item.id, sourceId: item.sourceId, ...(item.laneId ? { laneId: item.laneId } : {}), ...(at !== '0' ? { at } : {}) };
+    const bounds = occurrencePlayback(item.sourceStart, item.sourceEnd, item.playLength, item.repeatFrom, item.naturalEnds);
+    if (item.continuityId !== undefined && !isSafeStorageId(item.continuityId)) invalid();
+    const placement = { ...bounds, id: item.id, sourceId: item.sourceId,
+      ...(item.continuityId && { continuityId: item.continuityId }),
+      ...(item.laneId && { laneId: item.laneId }), ...(at !== '0' && { at }) };
+    const playbackIds = playbackIdsFor(item.playbackIds, placement);
+    return playbackIds ? { ...placement, playbackIds } : placement;
   });
   const lanes = new Map<string, string>();
   for (const occurrence of occurrences) {
@@ -128,9 +153,7 @@ export function projectReviewReferences(project:ScoreProjectV3, prepared?:Return
 
 function occurrenceBeat(value: unknown): string {
   if (typeof value !== 'string') invalid();
-  const beat = rational(value);
-  if (beat.compare(0) < 0) throw new ScoreError('invalid-edit', 'Choose a project beat at or after zero.');
-  return beat.toFraction();
+  return projectBeat(value).toFraction();
 }
 
 export async function arrangeScore(project: ScoreProjectV3, edits: readonly ScoreArrangementEdit[], signal?:AbortSignal): Promise<ScoreProjectV3> {
@@ -195,7 +218,7 @@ export async function arrangeScore(project: ScoreProjectV3, edits: readonly Scor
       }
       if (edit.type === 'remove-occurrence') occurrences.splice(index, 1);
       else if (edit.type === 'set-occurrence-window') {
-        const { sourceStart: _start, sourceEnd: _end, repeatFrom: _repeat, playLength: _length, ...item } = occurrences[index]!;
+        const { sourceStart: _start, sourceEnd: _end, repeatFrom: _repeat, playLength: _length, naturalEnds: _naturalEnds, continuityId: _continuity, playbackIds: _playbackIds, ...item } = occurrences[index]!;
         const bounds = edit.sourceStart === null && edit.sourceEnd === null ? {} : occurrencePlayback(edit.sourceStart, edit.sourceEnd);
         if (bounds.sourceStart !== _start || bounds.sourceEnd !== _end) occurrences[index] = { ...item, ...bounds };
       } else {

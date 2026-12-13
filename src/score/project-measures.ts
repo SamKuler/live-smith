@@ -8,6 +8,7 @@ import { isInstrumentChangeElement } from './instrument-change-read.js';
 import { isClockMeter } from './meter-scope.js';
 import { declarationCopy, measureDeclarations, completeMeterDuration, bindInheritedSetup, projectXmlReferences, restoreMeasureDefaults, restoreStaffEntry, writtenStaffDetails, writeMeasureSetup } from './measure-declarations.js';
 import { measureKey, type MeasureTimeline } from './measure-timeline.js';
+import { stripTie, type TieEdge } from './note-ties.js';
 import { decimalText } from './rhythm-time.js';
 import { movement, setInitialDivisions } from './rhythm-xml.js';
 import { appendElement, childElements } from './xml.js';
@@ -15,12 +16,13 @@ import { ScoreError } from './types.js';
 
 export interface PlacedPart {
   visit: OccurrenceVisit;
+  continuation?: true;
   channelSource: WrittenChannelSource;
   element: Element;
   measures: IndexedScoreMeasure[];
   clock: MeasureTimeline;
   at: Fraction;
-  window?: { sourceClock: MeasureTimeline } & Pick<ReturnType<typeof writtenWindow>,'positions'|'spaces'|'slices'>;
+  window?: { sourceClock: MeasureTimeline; ties: Record<TieEdge,Map<string,Element>> } & Pick<ReturnType<typeof writtenWindow>,'positions'|'spaces'|'slices'>;
   playbackSpan?: Fraction;
   address(id: string): string;
 }
@@ -68,13 +70,19 @@ function gapBarlines(reference: { measures: IndexedScoreMeasure[]; clock: Measur
   return [...times.values()].sort((a,b) => a.compare(b));
 }
 
-function suppressRepeatedMeter(measure: Element, initial: ReturnType<typeof measureDeclarations>, previous: ReturnType<typeof measureDeclarations>) {
+function suppressRepeatedSetup(measure: Element, initial: ReturnType<typeof measureDeclarations>, previous: ReturnType<typeof measureDeclarations>, openingSpacer = false) {
   // A repeated shared signature still needs printing when it ends a staff override.
   const restoresStaff = [...previous.values].some(([key, value]) => value.localName === 'time' && value.hasAttribute('number') &&
     Number(value.getAttribute('number')) <= initial.staves && !initial.values.has(key));
   for (const entry of childElements(measure)) {
     if (['note', 'forward', 'backup'].includes(entry.localName!)) break;
     if (entry.localName !== 'attributes') continue;
+    // A leading spacer carries the original clef. At later cuts only the generated entry copy is redundant.
+    for (const clef of childElements(entry, 'clef')) {
+      if (!openingSpacer && clef.hasAttribute('id')) continue;
+      const prior = previous.values.get('clef:' + (clef.getAttribute('number') ?? '1'));
+      if (prior && !isInstrumentChangeElement(prior) && declarationCopy(prior).isEqualNode(declarationCopy(clef))) entry.removeChild(clef);
+    }
     for (const time of childElements(entry, 'time')) {
       if (isClockMeter(time) || restoresStaff && !time.hasAttribute('number')) continue;
       const from = previous.values.get('time:' + Number(time.getAttribute('number') ?? 0));
@@ -86,7 +94,7 @@ function suppressRepeatedMeter(measure: Element, initial: ReturnType<typeof meas
 /** At a new take the source re-enters with its own initial staff and reading context. */
 function reenter(measure: Element, source: IndexedScoreMeasure[], previous: IndexedScoreMeasure[]) {
   const initial = measureDeclarations(source, 0, true), end = measureDeclarations(previous, previous.length, false);
-  suppressRepeatedMeter(measure, initial, end);
+  suppressRepeatedSetup(measure, initial, end);
   const attrs = measure.ownerDocument!.createElementNS(measure.namespaceURI, 'attributes');
   appendElement(attrs, 'divisions', decimalText(source[0]!.divisions));
   restoreMeasureDefaults(attrs,end,initial);
@@ -97,6 +105,16 @@ function reenter(measure: Element, source: IndexedScoreMeasure[], previous: Inde
 
 /** Project beats and source measure numbers belong to distinct clocks when several takes share a staff. */
 export function placeProjectMeasures(parts: PlacedPart[], reference: { measures: IndexedScoreMeasure[]; clock: MeasureTimeline }, channelResets: Set<Element>) {
+  const chordTies: [Element,Element][] = [];
+  function clipWindowTies(left: PlacedPart | undefined, right: PlacedPart | undefined, connected: boolean) {
+    const starts = left?.window?.ties.start, stops = right?.window?.ties.stop;
+    if (starts) for (const [key,note] of starts) {
+      const stop = connected && stops?.get(key);
+      if (!stop) stripTie(note,'start');
+      else if (starts.size>1) chordTies.push([note,stop]);
+    }
+    if (stops) for (const [key,note] of stops) if (!connected || !starts?.has(key)) stripTie(note,'stop');
+  }
   const writtenRows: {part:string; occurrence:string; index:number; at:Fraction; offset:Fraction; span:Fraction; traversal?:number}[] = [];
   const local = new Map<string, { occurrence: string; index: number; span: Fraction; includesMeasureEnd: boolean; window?: WrittenWindowMeasure }>();
   const display = new Map<string, { column: number; start: Fraction; end: Fraction; traversal?: number }[]>();
@@ -111,7 +129,8 @@ export function placeProjectMeasures(parts: PlacedPart[], reference: { measures:
     for (const part of [...lane].sort((a,b)=>a.at.compare(b.at))) {
       if (part.at.compare(audibleEnd)<0) throw new ScoreError('invalid-edit', 'These occurrences overlap on one staff. Choose another beat or a separate staff.');
       audibleEnd=part.at.add(part.playbackSpan??part.clock.scoreEnd);
-      const at=part.at.compare(writtenEnd)<0 ? writtenEnd : part.at;
+      // Consecutive slices share the written clock. Made grace time already sounds at the cut.
+      const at=part.continuation || part.at.compare(writtenEnd)<0 ? writtenEnd : part.at;
       placements.set(part,at); writtenEnd=at.add(part.clock.scoreEnd);
     }
   }
@@ -160,14 +179,24 @@ export function placeProjectMeasures(parts: PlacedPart[], reference: { measures:
       }
     }
     const ordered = [...lane].sort((a,b)=>a.at.compare(b.at));
+    let historyStart = 0;
     for (const [ordinal, part] of ordered.entries()) {
       const copies = nativeMeasures.get(part)!, previous = ordered[ordinal-1];
-      if (previous) {
+      const before = previous?.window?.slices.at(-1);
+      const continuous = part.continuation && before && before.traversal === part.window?.slices[0]?.traversal;
+      clipWindowTies(previous,part,!!continuous && placements.get(part)!.equals(cursor));
+      if (previous && !continuous) {
         const last=previous.measures.at(-1)!, entry=last.entries.at(-1);
         const controls = (placement:PlacedPart) => writtenControls(placement.measures, placement.clock).filter(control => !control.alternate);
+        const history = ordered.slice(historyStart,ordinal).flatMap(placement => controls(placement)
+          .map(control => ({...control,at:placements.get(placement)!.add(control.at)})));
+        const origin = placements.get(previous)!;
+        const release = history.reduce((end, control) => control.at.compare(end) > 0 ? control.at : end,
+          origin.add(previous.clock.scoreEnd));
         repeatWrittenControls(previous.element,copies[0]!,nativeMeasures.get(previous)!,{
-          cursor:entry?.after??new Fraction(0), end:previous.clock.scoreEnd.sub(previous.clock.start(last)), divisions:entry?.divisions??last.divisions,
-        }, { previous:controls(previous), opening:controls(part), at:new Fraction(0), address:previous.address, channelResets });
+          cursor:entry?.after??new Fraction(0), end:release.sub(origin).sub(previous.clock.start(last)), divisions:entry?.divisions??last.divisions,
+        }, { previous:history, opening:controls(part), at:new Fraction(0), address:previous.address, channelResets, performedPedals:!!part.continuation });
+        historyStart = ordinal;
       }
       for (const source of part.measures) {
         const copy = copies[source.measureIndex]!, start = placements.get(part)!.add(part.clock.start(source));
@@ -177,19 +206,11 @@ export function placeProjectMeasures(parts: PlacedPart[], reference: { measures:
             fill(start, source, part.measures);
             if (opening) {
               const declarations = measureDeclarations(part.measures, 0, true);
-              suppressRepeatedMeter(copy, declarations, declarations);
+              suppressRepeatedSetup(copy, declarations, declarations, true);
               const spacerState = source.contexts.findLast(context => context.at.equals(0))!.staffSetups;
               const setup = copy.ownerDocument!.createElementNS(copy.namespaceURI, 'attributes');
               restoreStaffEntry(setup, spacerState, writtenStaffDetails(source, true));
               if (setup.firstChild) copy.insertBefore(setup, childElements(copy).find(value => !['print','bookmark','link'].includes(value.localName!)) ?? null);
-              for (const entry of childElements(copy)) {
-                if (['note','forward','backup'].includes(entry.localName!)) break;
-                if (entry.localName !== 'attributes') continue;
-                for (const clef of childElements(entry,'clef')) {
-                  const initial = declarations.values.get('clef:' + (clef.getAttribute('number') ?? '1'));
-                  if (initial && !isInstrumentChangeElement(initial) && declarationCopy(initial).isEqualNode(declarationCopy(clef))) entry.removeChild(clef);
-                }
-              }
             }
           }
           if (previous && !source.measureIndex) reenter(copy, part.measures, previous.measures);
@@ -213,6 +234,7 @@ export function placeProjectMeasures(parts: PlacedPart[], reference: { measures:
         cursor = start.add(source.span);
       }
     }
+    clipWindowTies(ordered.at(-1),undefined,false);
     if (!unchanged && cursor.compare(scoreEnd) < 0) fill(scoreEnd, ordered.at(-1)!.measures.at(-1)!);
   }
   if (channelResets.size) bindWrittenChannels(parts[0]!.element.ownerDocument!.documentElement!,
@@ -222,7 +244,7 @@ export function placeProjectMeasures(parts: PlacedPart[], reference: { measures:
     bindInheritedSetup(copies, retained, parts[0]!.element.ownerDocument!.documentElement!);
   }
   return {
-    writtenRows,
+    writtenRows, chordTies,
     *referenceBodies() {
       for (const part of parts) {
         const measures = nativeMeasures.get(part)!;

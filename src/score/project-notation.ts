@@ -1,3 +1,4 @@
+import { projectWrittenGrace } from './project-written-grace.js';
 import { projectLayoutResolver } from './project-layout-position.js';
 import { writeProjectDocumentInfo } from './document-info.js';
 import { croppedPitchContext, type SustainPitchContext } from './layout-pitch-interval.js';
@@ -17,7 +18,8 @@ import { readNavigation, writeProjectedNavigation } from './symbol-read.js';
 import { sectionNoteBeats,writtenNoteBeat } from './section-note-beats.js';
 import { writeProjectSections } from './project-sections.js';
 import { sectionMarkId } from './section-mark.js';
-import { occurrenceVisits, visitSourceWindow } from './occurrence-playback.js';
+import { joinPlayback, occurrenceVisits, visitSourceWindow } from './occurrence-playback.js';
+import { projectPlaybackRuns, type ProjectPlaybackRun } from './project-midi-window.js';
 import Fraction from 'fraction.js';
 import { writtenPlaybackClock, writtenWindow, windowCanonicalId } from './project-written-window.js';
 import { uiMessage, type UiMessage } from '../i18n/ui-message.js';
@@ -29,7 +31,7 @@ import { placeProjectMeasures, type PlacedPart } from './project-measures.js';
 import { measureTimeline, type MeasureTimeline } from './measure-timeline.js';
 import { decimalText,rational } from './rhythm-time.js';
 import { indexMusicXml, scoreSourceTitle } from './index.js';
-import { scoreSustainKeys } from './ties.js';
+import { numberGeneratedTies, scoreSustainKeys } from './ties.js';
 import type { ScoreProjectV3 } from './project.js';
 import { PitchViewError, ScoreError, type ScoreDocumentView, type ScoreTransformTarget } from './types.js';
 import { appendElement, child, childElements, parseMusicXml, serializeMusicXml, xmlAddressOwners, xmlReferenceTokens } from './xml.js';
@@ -145,6 +147,23 @@ export function projectNotation(owner: ScoreProjectV3, requested?: ScorePitchVie
     toWritten:(local:Fraction)=>Fraction|undefined; toPerformed:(local:Fraction)=>Fraction}[] = [];
   const windows = new Map<string, ReturnType<typeof writtenWindow>>();
   const visits=[...occurrenceVisits(owner.occurrences)];
+  const runs = new Map<string,ProjectPlaybackRun>();
+  for (const run of projectPlaybackRuns(visits)) for (const visit of run.visits) runs.set(visit.id, run);
+  // Consecutive placements share a performed clock even when the score prints a folded repeat.
+  const prior = new Map<string, ScoreProjectV3['occurrences'][number]>();
+  const joinNext = new Map<string, string>(), fullSpans = new Map<string, Fraction>();
+  const byStart = owner.occurrences.map(item => ({ item, at: rational(item.at ?? '0') })).sort((a,b) => a.at.compare(b.at));
+  for (const { item } of byStart) {
+    const lane = item.laneId ?? item.id, left = prior.get(lane);
+    prior.set(lane, item);
+    if (!left) continue;
+    if ((left.sourceEnd === undefined || item.sourceEnd === undefined) && !fullSpans.has(item.sourceId)) {
+      const source = inputs.get(item.sourceId)!;
+      const end = readPlayback(() => playback.sourceEnd(item.sourceId)) ?? readPlayback(() => timing(source.index, source.clock).end);
+      if (end) fullSpans.set(item.sourceId, end);
+    }
+    if (joinPlayback(left, item, fullSpans.get(item.sourceId))) joinNext.set(left.id, item.id);
+  }
   const projectSourceTempo = !owner.timing?.tempo && !!conductor?.points.length;
   function visitEnd(visit:typeof visits[number]) {
     const window=visitSourceWindow(visit),source=inputs.get(visit.sourceId)!;
@@ -152,6 +171,7 @@ export function projectNotation(owner: ScoreProjectV3, requested?: ScorePitchVie
     return rational(visit.at??'0').add(span);
   }
   for (const occurrence of visits) {
+    const run = runs.get(occurrence.id)!, continuation = run.first.id !== occurrence.id;
     const source = inputs.get(occurrence.sourceId)!;
     const { sustains, markingSustains } = source;
     let window: ReturnType<typeof writtenWindow> | undefined;
@@ -185,12 +205,23 @@ export function projectNotation(owner: ScoreProjectV3, requested?: ScorePitchVie
     if (range) {
       const { start, end } = range;
       playbackSpan ??= occurrence.playLength ? rational(occurrence.playLength) : end.sub(start);
-      const key = JSON.stringify([occurrence.sourceId, start.toFraction(), end.toFraction(), renderLength?.toFraction()??occurrence.playLength,naturalTail?.toFraction()]);
+      if (run.window?.naturalEnd) {
+        const terminal = readPlayback(() => playback.sourceEnd(occurrence.sourceId));
+        if (terminal?.equals(run.window.end)) {
+          const writtenEnd = timing(source.index,source.clock).end;
+          if (end.equals(terminal) || start.compare(writtenEnd) < 0 && end.compare(writtenEnd) >= 0) {
+            const tail = terminal.sub(writtenEnd);
+            naturalTail = tail.compare(0) > 0 ? tail : new Fraction(0);
+          }
+        }
+      }
+      const key = JSON.stringify([occurrence.sourceId, start.toFraction(), end.toFraction(), renderLength?.toFraction()??occurrence.playLength,naturalTail?.toFraction(),
+        run.window?.start.toFraction(), run.window?.end.toFraction(), run.window?.naturalEnd]);
       window = windows.get(key);
       if (!window) {
         const length = renderLength ?? (occurrence.playLength ? rational(occurrence.playLength) : undefined);
         try { window = writtenWindow(source.notation,source.document,start,end,false,length,naturalTail,
-          ()=>readPlayback(()=>playback.pedals(occurrence.sourceId,visitSourceWindow(occurrence)))); }
+          { continuation, run:run.window, pedals:()=>readPlayback(()=>playback.pedals(run,occurrence.id)) }); }
         catch (error) {
           if (!(error instanceof ScoreError) || error.code !== 'unsupported-musicxml') throw error;
           diagnostics.push(uiMessage('Source {source}, window {start}–{end}: {reason}',
@@ -204,6 +235,7 @@ export function projectNotation(owner: ScoreProjectV3, requested?: ScorePitchVie
         'Part {part}, playback beat {beat}: standalone MusicXML cannot independently restore CC{controller} to {value} on MIDI port {port}, channel {channel}. The full project and MIDI retain it.',
         {part,beat:rational(occurrence.at??'0').add(event.at).toFraction(),controller:event.controller,value:event.value,port:event.port+1,channel:event.channel+1}));
     }
+    playbackSpan ??= fullSpans.get(occurrence.sourceId);
     const { root: input, index, clock } = window ?? source;
     // Storage IDs permit hyphens and exclude periods. The separator stays outside the encoded occurrence.
     const prefix = occurrence.id.replaceAll('-', '.').replace(':', '·') + '-';
@@ -234,6 +266,7 @@ export function projectNotation(owner: ScoreProjectV3, requested?: ScorePitchVie
 
     for (const element of material) {
       const copy = xml.importNode(element, true);
+      const ties = { start:new Map<string,Element>(), stop:new Map<string,Element>() };
       if (copy.localName === 'score-part') projectDrumAppearances(copy,prefixFor);
       if (window?.channelResets.size && element.localName === 'part') {
         const originals = Array.from(element.getElementsByTagNameNS(element.namespaceURI,'midi-instrument'));
@@ -249,6 +282,8 @@ export function projectNotation(owner: ScoreProjectV3, requested?: ScorePitchVie
           const display = prefixFor(id);
           if (laneAddresses.has(id)) { const owners = laneIds.get(display) ?? new Set(); owners.add(occurrence.id); laneIds.set(display, owners); }
           const fragment = window?.notes.get(id);
+          if (fragment?.boundary?.start) ties.start.set(fragment.boundary.start,node);
+          if (fragment?.boundary?.stop) ties.stop.set(fragment.boundary.stop,node);
           const provenance = fragment ?? (window && !laneAddresses.has(id) ? windowCanonicalId(id) : undefined);
           const localId = provenance?.localId ?? id, sustainId = sustains.get(localId);
           recordDisplay(id, display, provenance);
@@ -280,7 +315,7 @@ export function projectNotation(owner: ScoreProjectV3, requested?: ScorePitchVie
         partModes.set(copy.getAttribute('id')!,nativePitchView(source.root));
         const nativePart = element.getAttribute('id')!;
         const channelSource = {measures:source.index.measures.filter(m => m.partId === nativePart), clock:source.clock, boundChannel:source.boundChannels.get(nativePart)};
-        const part: PlacedPart = { address, channelSource, visit: occurrence, element: copy, measures: index.measures.filter(m => m.partId === element.getAttribute('id')), clock, at: rational(occurrence.at ?? '0'), ...(window ? { window: { positions:window.positions, spaces:window.spaces, slices:window.slices, sourceClock:source.clock } } : {}), ...(playbackSpan ? { playbackSpan } : {}) };
+        const part: PlacedPart = { address, channelSource, visit: occurrence, element: copy, measures: index.measures.filter(m => m.partId === element.getAttribute('id')), clock, at: rational(occurrence.at ?? '0'), ...(continuation && {continuation:true}), ...(window ? { window: { positions:window.positions, spaces:window.spaces, slices:window.slices, ties, sourceClock:source.clock } } : {}), ...(playbackSpan ? { playbackSpan } : {}) };
         if (globalFine) {
           const original=timing(source.index,source.clock);
           if (original.fine?.shift) {
@@ -311,6 +346,10 @@ export function projectNotation(owner: ScoreProjectV3, requested?: ScorePitchVie
   }
   const reference = inputs.get(owner.sources[0]!.id)!;
   const placed = placeProjectMeasures(parts, { measures: reference.index.measures, clock: reference.clock }, channelResets);
+  // Number cut unisons together, reserving the numbers of native ties across the same seam.
+  const generated = placed.chordTies.filter(([start,stop]) =>
+    nodes.get(start.getAttribute('id')!)!.localId === nodes.get(stop.getAttribute('id')!)!.localId);
+  if (generated.length) numberGeneratedTies(indexMusicXml(xml).notes,generated,new Map());
   function playbackEnd() {
     return regions.reduce((end,{part,time})=>{
       const stop=part.at.add(part.playbackSpan ?? time().end);
@@ -447,6 +486,12 @@ export function projectNotation(owner: ScoreProjectV3, requested?: ScorePitchVie
     if (owner.timing.tempo) writeProjectTempo(xml, owner.timing.tempo, timingGlyphs, metronomes, missingTempo,
       at=>regions.find(region=>activeAt(at,region))?.part.element.getAttribute('id') ?? undefined, conductor?.positions);
   }
+  if ((windows.size || bars) && [...inputs.values()].some(input => input.index.view.notes.some(note => note.grace))) {
+    readPlayback(() => projectWrittenGrace(xml, nodes, id => {
+      const source = inputs.get(id)!;
+      return timing(source.index, source.clock);
+    }, diagnostics, !!bars));
+  }
   if (projectSourceTempo && conductor) {
     writeSourceTempos(xml, conductor.points, metronomes, missingTempo);
   } else if (!owner.timing?.tempo && metronomes.size && conductor) {
@@ -496,8 +541,8 @@ export function projectNotation(owner: ScoreProjectV3, requested?: ScorePitchVie
         : undefined;
     },
   };
-  // Replaced local timing declarations no longer offer editable aliases in the full view.
-  if (owner.timing) {
+  // Replaced timing declarations and clipped tie endpoints lose their editable aliases.
+  if (owner.timing || windows.size) {
     const visible = new Set(Array.from(root.getElementsByTagName('*')).map((el) => el.getAttribute('id')));
     for (const key of nodes.keys()) if (!visible.has(key)) nodes.delete(key);
   }
@@ -644,7 +689,7 @@ export function projectNotation(owner: ScoreProjectV3, requested?: ScorePitchVie
     const placements=visits.filter(visit=>visit.sourceId===sourceId);
     return placements.length===1 && !visitSourceWindow(placements[0]!) && !placements[0]!.playLength;
   }
-  return { view, layoutResolver, pitchContext, sources, visits, wholeSourceVisit, displayNoteAt, visibleSustainStart(node:ProjectNode) {return visibleStarts.get(visitSustain(node));}, timing:owner.timing, timingGlyphs, entrySpan, sourceNativeIndex(sourceId:string) { return inputs.get(sourceId)!.nativeIndex(); }, sourceClock(sourceId:string) { return inputs.get(sourceId)!.clock; }, sourceDeclarations(sourceId:string,mode?:ScorePitchView,id?:string) {
+  return { view, layoutResolver, pitchContext, sources, visits, joinNext, wholeSourceVisit, displayNoteAt, visibleSustainStart(node:ProjectNode) {return visibleStarts.get(visitSustain(node));}, timing:owner.timing, timingGlyphs, entrySpan, sourceNativeIndex(sourceId:string) { return inputs.get(sourceId)!.nativeIndex(); }, sourceClock(sourceId:string) { return inputs.get(sourceId)!.clock; }, sourceDeclarations(sourceId:string,mode?:ScorePitchView,id?:string) {
     const source=inputs.get(sourceId)!;
     if (!mode || mode===nativePitchView(source.root)) return source.index.declarations;
     return indexMusicXml(projectDeclarationDocument(source.document.xml,mode,id)).declarations;
