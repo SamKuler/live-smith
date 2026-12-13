@@ -398,10 +398,8 @@ test('file controls create, import raw bytes and switch drafts while stale snaps
   const h = await harness(t);
   h.button('File').click(); h.button('New score').click();
   h.field<HTMLInputElement>('title').value = 'A <b>safe</b> score';
-  const doc = h.dom.window.document;
-  doc.querySelector<HTMLButtonElement>('[aria-label="Remove Piano"]')!.click();
-  h.field<HTMLSelectElement>('new-score-instrument').value = 'bass-staff';
-  doc.querySelector<HTMLButtonElement>('[aria-label="Add instrument"]')!.click();
+  const instrument = h.field<HTMLSelectElement>('new-score-instrument');
+  instrument.value = 'bass-staff'; instrument.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
   h.dom.window.document.querySelector<HTMLFormElement>('.score-new-form')!.dispatchEvent(new h.dom.window.Event('submit', { bubbles: true, cancelable: true }));
   const create = await h.next('create'); assert.equal(create.params.title, 'A <b>safe</b> score'); assert.deepEqual(create.params.parts, ['bass-staff']); assert.equal(create.params.locale, 'en');
   const replacement = createScoreDocument({ title: 'A <b>safe</b> score', parts: [{ id: 'P1', name: 'Bass', presetId: 'bass-staff' }], measures: 2, meter: { beats: 4, beatType: 4 } });
@@ -454,18 +452,20 @@ test('failed score creation preserves the form until reopening restores its init
   const beats = h.field<HTMLInputElement>('beats'), unit = h.field<HTMLSelectElement>('beatType');
   assert.equal(doc.activeElement, title);
   title.value = 'Quartet'; measures.value = '3'; beats.value = '6'; unit.value = '8';
-  h.field<HTMLSelectElement>('new-score-instrument').value = 'viola';
   doc.querySelector<HTMLButtonElement>('[aria-label="Add instrument"]')!.click();
+  const second = doc.querySelector<HTMLSelectElement>('select[aria-label="Part 2"]')!;
+  assert.equal(doc.activeElement, second);
+  second.value = 'viola'; second.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
   const form = title.form!; form.requestSubmit();
   const request = await h.next('create'); assert.deepEqual(request.params.parts, ['piano', 'viola']);
   h.socket.receive({id:request.id,error:'Rejected'});
   await wait(() => !h.button('File').disabled);
   assert.deepEqual([title.value, measures.value, beats.value, unit.value], ['Quartet', '3', '6', '8']);
-  assert.ok(form.querySelector('[aria-label="Remove Viola"]'));
+  assert.equal(second.value, 'viola');
   form.querySelector<HTMLButtonElement>('[data-text="Cancel"]')!.click();
   open(); assert.equal(doc.activeElement, title);
   assert.deepEqual([title.value, measures.value, beats.value, unit.value], ['', '8', '4', '4']);
-  assert.equal(form.querySelectorAll('li').length, 1); assert.ok(form.querySelector('[aria-label="Remove Piano"]'));
+  assert.deepEqual(Array.from(form.querySelectorAll<HTMLSelectElement>('[name=new-score-instrument]'), picker => picker.value), ['piano']);
 });
 
 test('file publication actions submit only the saved draft revision and keep artifact versions separate from edits', async t => {
