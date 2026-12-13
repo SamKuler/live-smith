@@ -23,10 +23,9 @@ play them through your existing instruments.
 > Live Smith requires **Live 12 Suite Beta 12.4.15b5 or later** with Extensions
 > enabled. You can also use **Live 13 Beta**.
 >
-> The score editor, interactive MIDI tools and Material Library were added after
-> [v0.4.0](https://github.com/SamKuler/live-smith/releases/tag/v0.4.0).
-> [Build from source](docs/DEVELOPMENT.md#prerequisites) to try them or check
-> the [release notes](https://github.com/SamKuler/live-smith/releases) for your version.
+> The score editor, interactive MIDI tools and Material Library require
+> **Live Smith 0.5.0 or later**. Check the [release notes](https://github.com/SamKuler/live-smith/releases)
+> for your download or [build from source](docs/DEVELOPMENT.md#prerequisites).
 
 ## What it does
 
@@ -52,18 +51,22 @@ play them through your existing instruments.
    [latest release](https://github.com/SamKuler/live-smith/releases/latest).
 2. In Live, open **Settings → Extensions** and drag the `.ablx` file onto the
    Extensions page. Enable Live Smith and restart Live if prompted.
-3. Right-click a track, Clip or device and choose **Ask Live Smith**.
-4. Open **Settings → Agent**, create a Profile and [connect a model](#model-connections).
-   Click **Load Models**, choose a default model and select **Save & Use**.
-5. Send a request. Review the proposed changes according to the Session's
-   [approval and edit settings](#you-control-the-changes).
+
+For notation, right-click a MIDI track or MIDI Clip and choose
+[**Score editor**](#score-editor). You can start writing immediately.
+
+For chat, right-click a track, Clip or device and choose **Ask Live Smith**.
+Open **Settings → Agent**, create a Profile and [connect a model](#model-connections).
+Click **Load Models**, choose a default model and select **Save & Use**.
+Send a request and review the proposed changes according to the Session's
+[approval and edit settings](#you-control-the-changes).
 
 > Write a four-bar bass line that follows the kick. Leave the last beat of
 > each bar open for a fill.
 
 > Save the current synth settings, then make a brighter version with a shorter release.
 
-Live Smith supports English and 简体中文. Chat opens in a Live dialog, the
+Live Smith supports English and Simplified Chinese. Chat opens in a Live dialog, the
 system browser or a separate macOS window. On macOS 14 or later, choose
 **Separate window (macOS)** and reopen Live Smith. Use **Drag MIDI** or
 **Drag audio** on a saved artifact to drop the file onto a compatible Live
@@ -111,7 +114,7 @@ revision while keeping your working draft separate.
 
 Use **File → Export score** to save the full score or a named part as PDF,
 SVG, MusicXML, MXL or MIDI. Part filenames include the part name.
-See the [score editor guide](docs/USER_GUIDE.md#独立乐谱编辑器) for transposition,
+See the [score editor guide](docs/USER_GUIDE.md#score-editor) for transposition,
 page layout and linked editing.
 
 ## Interactive MIDI tools
@@ -150,7 +153,7 @@ Configure [audio services](docs/USER_GUIDE.md#audio-services) and
 under **Settings → Extensions**. Audio services have their own billing and
 usage limits, separate from your chat model.
 
-The optional [local MCP server](docs/USER_GUIDE.md#对外-mcp-服务) lets external
+The optional [local MCP server](docs/USER_GUIDE.md#local-mcp-server) lets external
 clients work with Live, audio services and artifacts. It is off by default.
 Each client credential belongs to one Session and uses that Session's Edit
 Scope and approval settings.
@@ -182,8 +185,8 @@ for previews, scope boundaries and recovery.
   editing, installed-preset browsing and loading a VST by plug-in identifier
   remain outside the current action set.
 - The score editor writes notes to Live Clips. Use MIDI export for controller
-  events and tempo or meter changes. MIDI files carry performance data.
-  The receiving track supplies the instruments and effects.
+  events and complete tempo and time signature maps. The receiving track
+  supplies the instruments and effects.
 - Interactive MIDI tools generate or transform saved notes. They do not stream
   MIDI in real time. Tool windows use the system browser on Windows and when
   a native window is unavailable.

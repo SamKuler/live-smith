@@ -877,6 +877,11 @@ address may use HTTP. Put the API key in its dedicated field. If you change
 the API base URL, enter the key for the new address before enabling the
 connection.
 
+When upgrading from 0.4.0, an existing SunoAPI connection without a base URL
+shows **Needs setup**. Enter the service address, re-enter the key for that
+address, verify the callback URL and save. Suno Platform and Suno.com use
+separate connections.
+
 Use a callback endpoint you control. HTTP and HTTPS callbacks may contain a
 provider-required query token, custom port, IP literal, or local hostname.
 The provider calls this endpoint and Live Smith polls for results.
@@ -1275,7 +1280,7 @@ records inside that database.
 Initial migration keeps the original files. Later edits and deletions affect the
 database records. Treat both the database and the originals as private. Use
 synthetic credentials in code, logs, fixtures, screenshots and shared artifacts.
-See [backup and restore](DEVELOPMENT.md#备份与恢复) and
+See [backup and restore](DEVELOPMENT.md#backup-and-restore) and
 [storage and migration](ARCHITECTURE.md#durable-local-storage).
 
 Provider failures are redacted with both the active Direct API secret set and

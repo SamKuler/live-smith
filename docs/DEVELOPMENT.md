@@ -2,7 +2,7 @@
 
 [Home](../README.md) · [User guide](USER_GUIDE.md) · [Model connections](MODEL_PROVIDERS.md) · **Development** · [Architecture](ARCHITECTURE.md)
 
-[Prerequisites](#prerequisites) · [Run from source](#install-and-run) · [Verify](#verification) · [Package](#packaging) · [Local data](#development-data) · [Backup and restore](#备份与恢复)
+[Prerequisites](#prerequisites) · [Run from source](#install-and-run) · [Verify](#verification) · [Package](#packaging) · [Local data](#development-data) · [Backup and restore](#backup-and-restore)
 
 Use this guide to work on the extension. For a published `.ablx`, follow
 [release installation](../README.md#getting-started). Before contributing,
@@ -86,7 +86,7 @@ arm64/x86_64 binaries. Other platforms use the matching macOS-built capsules.
 Native file drags use copies in the private `live-smith-exports/` directory.
 An unexpected host exit can leave staged copies and temporary applications.
 Use the DAW's **Collect All and Save** before removing exports a Set may still
-reference. See [native file retention](ARCHITECTURE.md#原生文件拖放).
+reference. See [native file retention](ARCHITECTURE.md#native-file-drag-and-drop).
 
 ## Verification
 
@@ -112,7 +112,7 @@ Maintainers run the check on the exact merge result. Keep private SDK archives
 out of repository secrets, shared caches and privileged workflows that execute
 untrusted contributions.
 
-[Host checks](#host-checks) · [Native file drags](#原生窗口与文件拖放) · [MIDI tools](#交互式-midi-工具验证) · [Embedded editor](#嵌入乐谱编辑器) · [Score editor](#乐谱编辑器验证) · [Batch publishing](#在-live-中验证批量发布) · [MCP](#mcp-服务验证) · [Audio](#audio-service-verification) · [Plugins](#plugin-compatibility-and-author-testing)
+[Host checks](#host-checks) · [Native file drags](#native-windows-and-file-drag-and-drop) · [MIDI tools](#testing-interactive-midi-tools) · [Embedded editor](#embedding-the-score-editor) · [Score editor](#testing-the-score-editor) · [Batch publishing](#testing-batch-publishing-in-live) · [MCP](#testing-the-mcp-server) · [Audio](#audio-service-verification) · [Plugins](#plugin-compatibility-and-author-testing)
 
 ### Test organization
 
@@ -149,99 +149,157 @@ that native menu items follow the interface language.
 Use an authorized test account to check OAuth login, token refresh and real
 provider requests. Keep personal credentials out of automated tests.
 
-### 原生窗口与文件拖放
+### Native windows and file drag and drop
 
-自动化测试覆盖窗口启动、启动取消与回退、拖出消息协议、文件副本生命周期和聊天卡片交互。
-在 macOS 的 Ableton Live 中，按[用户指南](USER_GUIDE.md#原生文件拖出)打开原生聊天，
-分别将本地 MIDI 和音频从卡片拖到对应轨道，确认 Live 中出现可用的 Clip，并在关闭聊天后
-检查工程仍可读取引用的音频。带未保存草稿关闭窗口时，检查取消确认后草稿仍可编辑。
-实际投放由 AppKit 和 Live 处理，需在宿主中验证。
+Automated tests cover window startup, cancellation and fallback during startup, the
+protocol for dragging files out of the window, the lifetime of file copies, and chat
+card interactions.
 
-### 交互式 MIDI 工具验证
+In Ableton Live on macOS, open the native chat window as described in the
+[user guide](USER_GUIDE.md#dragging-files-on-macos). Drag a local MIDI file and a local
+audio file from their cards to the corresponding tracks. Check that each creates a usable
+Clip in Live. Close the chat window and verify that the Live Set can still read the
+referenced audio. With an unsaved draft open, try closing the window, cancel at the
+confirmation prompt, and check that you can still edit the draft. AppKit and Live handle
+the drop itself, so verify it in the host.
 
-`src/tools/author-contract.ts` 是模型作者提示与窗口 SDK 类型的共同入口。
-`generate({ input, parameters, seed, timing })` 同步返回音符和拍点组成的 JSON 快照。
-`timing` 是必填的算法请求字段。`timing.ticksPerQuarterNote` 在变换时使用源 PPQN，
-无输入的生成器使用 960。算法源码与
-作者 HTML 分别执行，作者页面通过 `window.LiveSmithTool` 读取状态和发起操作。
-`savePreset(name)` 新建预设，`savePreset(name, id)` 更新当前修订的既有预设。
-作者页面预先加载 `src/ui/styles/tool-author.css`，复用 Live Smith 的字体、颜色、
-间距和基础控件样式。可在一组控件的容器上使用 `.tool-fields`，在垂直排列的标签上
-使用 `.tool-field`，并用 `aria-pressed` 表示切换按钮的状态。作者 HTML 中的 CSS
-可覆盖默认样式，也可用 SVG、Canvas 和动画实现专用界面。窗口提供版本、MIDI 输入、
-预设、种子、运行、保存、导出和统一音符预览，作者页面负责工具参数与专用交互。
-作者页面可调用 `LiveSmithTool.ui.mountMidiPreview(target, options?)`，把统一 MIDI 预览放入自己的
-布局。`target` 必须已连接到当前作者文档的普通 DOM 树（light DOM）。返回值提供只读 `element: HTMLElement`
-和 `dispose(): void`；`element` 是组件根节点。组件自动跟随工具状态和界面语言，支持
-输入/结果切换、缩放、定位与全曲范围；比较绑定结果中的 `input` 快照。每次挂载都有
-独立的视图状态。`dispose()` 可重复调用，移除组件 DOM 后也会释放订阅。
-`options` 的类型为 `{ view?: 'piano-roll' | 'guitar-fretboard' | 'guitar-tab' | 'staff' }`，
-默认视图为钢琴卷帘，组件内可随时切换。吉他指板按原始精确 beat 选择拍点及导航
-前后音符；六线谱通过 OSMD 显示弦、品位和节奏，并自动换行与分页。
+### Testing interactive MIDI tools
 
-两种吉他视图共用确定性的参考指法：标准六弦，1–6 弦开放音的 MIDI 音高依次为
-64、59、55、50、45、40，品位范围为 0–24。映射按音符持续时间处理占弦，越界或
-占弦冲突导致无法表示的音符会显示反馈。参考指法用于查看音高与弦位的对应关系；
-实际演奏仍需判断手位和跨度。视图保留原 MIDI 音符与时间。
+`src/tools/author-contract.ts` is the common entry point for the model's tool authoring
+prompt and the window SDK types. `generate({ input, parameters, seed, timing })`
+synchronously returns a JSON snapshot of notes and beat positions. Every algorithm
+request must include `timing`. For transformations, `timing.ticksPerQuarterNote` uses the
+source PPQN. Generators without input use 960.
 
-`staff` 与 `guitar-tab` 提供所选一个真实来源 part 的只读记谱视图。从全部 part 进入时默认首个 part，记谱视图期间
-禁用 All，退出后恢复原选择；工具原始输入与结果分别保存 part 选择。谱面以 8 小节
-为逻辑段，密集内容按事件预算拆页，OSMD 根据窗口宽度自动换行，最高 640px 的视口
-支持纵向滚动。五线谱每个谱表支持最多 4 个独立节奏声部，六线谱单谱表最多 6 个；
-同起止音符合为和弦。同一弦上的不同原始音符若在量化后重叠，投影返回错误并提示
-更细精度或五线谱，保留原指法与完整音符。
-谱面精度可选自动、1/16、1/32 或三连音，用于预览与导出的量化，原 MIDI 保留精确时值。
-谱面跟随来源拍号变更，缺省 4/4；支持分母 1、2、4、8、16、32。当前精度无法表示
-拍号边界时显示错误并允许切换精度。源 PPQN 与拍号经 `MidiNotationTiming` 传入，
-工具 SDK 的输入对象和结果对象均提供 `midiFile`，包含 `version: 1`、`ticksPerQuarterNote` 与
-`globalEvents`。窗口未选择输入时，状态的 `input` 为 `null`。
-`src/score/projection/{score,rhythm,voices,musicxml,guitar}.ts` 负责有界的记谱适配，`midi-notation-view.ts`
-通过 OpenSheetMusicDisplay 处理 MusicXML 排版。
-两种记谱视图共用 PDF、SVG、MusicXML、MXL 导出菜单；导出从当前输入或结果的所选来源
-part 汇集完整小节。PDF 为 A4 纵向白底黑色矢量页面，SVG 将这些页面纵向堆叠为
-独立文档，MusicXML 保存 UTF-8 记谱数据，MXL 压缩相同正文。导出限制为 1024 个来源小节、65536 个
-记谱事件与符头的合计工作量及 32 MiB 文件大小，超限返回错误。
-`notation/export.ts` 按需加载 jsPDF 与 svg2pdf.js，`notation/save-file.ts` 在可信顶层
-原生窗口调用 `NSSavePanel` 保存桥，浏览器使用下载。嵌入 SDK 发送请求 ID 和
-side、part、format、grid 选择，由父文档的 `tool-score-export.ts` 解析自有状态并导出。
-组件销毁时通过 `cancelScoreExport` 按 RPC `requestId` 中止父文档中的生成与保存；
-重载和 `pagehide` 同样中止导出。实现边界见 [架构说明](ARCHITECTURE.md)。
+The algorithm and the author's HTML run separately. The author page reads state and
+requests actions through `window.LiveSmithTool`. Use `savePreset(name)` to create a preset
+or `savePreset(name, id)` to update an existing preset at the current revision.
+
+The author page preloads `src/ui/styles/tool-author.css` for Live Smith fonts, colors,
+spacing, and basic control styles. Use `.tool-fields` on a container for a group of
+controls, `.tool-field` on labels stacked above their controls, and `aria-pressed` for
+toggle button states. CSS in the author's HTML can override the defaults. Custom
+interfaces can also use SVG, Canvas, and animation. The window provides the shared note
+preview and controls for versions, MIDI input, presets, and the seed. It also handles
+running the tool, saving, and exporting.
+The author page handles tool parameters and interactions specific to the tool.
+
+Call `LiveSmithTool.ui.mountMidiPreview(target, options?)` to place the shared MIDI
+preview in the author page's layout. The `target` must already be connected to the
+current author document's light DOM. The returned object exposes a read-only
+`element: HTMLElement` and a `dispose(): void` method. The `element` is the component's
+root node. The preview follows the tool state and UI language automatically. It supports
+switching between input and result, zooming, navigating to a position, and fitting the
+entire piece in view. Comparisons use the `input` snapshot stored with the result.
+Each mounted preview has its own view state. Calling `dispose()` multiple times is safe.
+Removing the component from the DOM also releases its subscriptions.
+
+The type of `options` is
+`{ view?: 'piano-roll' | 'guitar-fretboard' | 'guitar-tab' | 'staff' }`.
+The piano roll is the default. Users can switch views at any time within the component.
+The guitar fretboard uses exact beat positions from the original MIDI for selecting a
+beat and navigating to the previous or next note. Guitar tablature uses OSMD to display
+strings, frets, and rhythm, with automatic system and page breaks.
+
+Both guitar views use the same deterministic reference fingering for a six-string
+guitar in standard tuning. The open strings from 1 to 6 have MIDI pitches of 64, 59, 55,
+50, 45, and 40, respectively. Frets range from 0 to 24. The mapping reserves a string for
+the duration of each note. The views flag notes that fall outside the range or have no
+available string. The reference fingering shows how pitches map to string positions.
+Players still need to assess hand position and reach. Both views preserve the original
+MIDI notes and timing.
+
+The `staff` and `guitar-tab` views show read-only notation for one selected source part.
+If **All** is selected, entering either view selects the first part. **All** stays
+disabled in notation views. Leaving notation restores the previous selection. The tool
+keeps separate part selections for the original input and the result.
+
+The preview groups the score into segments of 8 measures. Dense segments
+split across pages according to an event budget. OSMD wraps systems to fit the window
+width. The viewport scrolls vertically and has a maximum height of 640px. Standard
+notation supports up to 4 rhythmically independent voices per staff. Tablature supports
+up to 6 on a single staff. Notes with identical start and end times form a chord.
+If quantization makes distinct notes on the same string overlap, projection returns an
+error and suggests a finer grid or standard notation. It preserves the original
+fingering and all notes.
+
+The notation grid can be set to automatic, 1/16, 1/32, or triplets. Quantization applies
+to previews and exports. The original MIDI retains its exact timing. Notation follows
+time signature changes in the source and defaults to 4/4. Supported denominators are
+1, 2, 4, 8, 16, and 32. If the current grid cannot represent a time signature boundary,
+the preview displays an error and lets the user switch grids.
+
+`MidiNotationTiming` carries the source PPQN and time signatures. Both the input and
+result objects in the tool SDK expose `midiFile`, which contains `version: 1`,
+`ticksPerQuarterNote`, and `globalEvents`. When the window has no input selected, the
+state's `input` is `null`. The modules in
+`src/score/projection/{score,rhythm,voices,musicxml,guitar}.ts` handle notation
+projection within these limits. `midi-notation-view.ts` uses OpenSheetMusicDisplay to
+lay out MusicXML.
+
+Both notation views share an export menu for PDF, SVG, MusicXML, and MXL. Exports
+include all measures of the selected source part from the current input or result.
+PDF produces A4 portrait pages with black vector graphics on a white background.
+SVG stacks those pages vertically in a standalone document. MusicXML stores the
+notation as UTF-8, and MXL compresses the same content. Exports are limited to 1024
+source measures, a combined total of 65536 notation events and noteheads, and a file
+size of 32 MiB. Exceeding any limit returns an error.
+
+`notation/export.ts` loads jsPDF and svg2pdf.js on demand. In a trusted top-level native
+window, `notation/save-file.ts` uses the `NSSavePanel` bridge to save files. In a browser,
+it starts a download. The embedded SDK sends a request ID and the selected `side`,
+`part`, `format`, and `grid`. The parent document's `tool-score-export.ts` resolves those
+selections against its own state and performs the export. When the component is
+destroyed, it calls `cancelScoreExport` with the RPC `requestId` to stop generation and
+saving in the parent document. Reloading and `pagehide` also cancel exports. See the
+[architecture guide](ARCHITECTURE.md) for implementation details.
+
 ```js
 const preview = LiveSmithTool.ui.mountMidiPreview(document.getElementById("preview"));
-// 页面主动结束该预览时释放组件。
+// Release the component when the page is done with this preview.
 preview.dispose();
 ```
 
-存在嵌入预览时，窗口隐藏默认预览；全部移除或作者页面重载后恢复默认预览。
-通用表单使用标准 HTML 控件和既有注入样式。`midi-preview.ts` 的 `createMidiPreview`
-统一四种视图，供聊天内联 MIDI、产物详情、素材库和工具预览复用。
-`tool-midi-preview.ts` 负责工具原始输入/结果的状态绑定；宿主与作者 SDK 共用这一层。
-组件样式由 `styles/components/midi-preview.css` 提供，沿用相同主题 token 和本地化。
-操作预览和产物差异视图继续通过钢琴卷帘显示 before/after 修改图层。
-DOM 测试覆盖坐标域、缩放和定位交互。
-发声验证使用保存后导入或拖入 Live 的 MIDI，并检查目标轨道上的乐器和效果。
-完整的隔离、参数与持久化边界见[架构文档](ARCHITECTURE.md#交互式-midi-工具)。
+The window hides its default preview while any embedded preview is mounted. It restores
+the default when all embedded previews are removed or the author page reloads.
 
-本地测试包含独立运行器、真实 SQLite 存储、模型工具调用、浏览器脚本和受限消息桥。
-`tests/ui/tools/fixtures/` 提供测试用的步进鼓机、和弦生成器和 MIDI 变换器定义。
-检查窗口布局时使用实际浏览器，检查 macOS 原生关闭与 MIDI 拖出时使用 Ableton Live
-宿主。窗口测试使用测试 Session；实际拖出前准备独立测试工程。
+Use standard HTML controls and the injected styles for common forms. The
+`createMidiPreview` function in `midi-preview.ts` provides all four views for inline MIDI
+in chat, artifact details, the library, and tool previews. Both the host and the author
+SDK use `tool-midi-preview.ts` to bind the preview to the tool's original input and
+result. Component styles come from `styles/components/midi-preview.css`. The views share
+theme tokens and localization. Operation previews and artifact diffs continue to use
+the piano roll to show before and after layers.
 
-### 嵌入乐谱编辑器
+DOM tests cover coordinate ranges, zooming, and navigation. To verify playback, save
+the MIDI, import it or drag it into Live, and check the instruments and effects on the
+destination track. The [architecture guide](ARCHITECTURE.md#interactive-midi-tools)
+describes isolation, parameter handling, and persistence in detail.
 
-`LiveSmithTool.ui.mountScoreEditor(target, { source, fresh? })` 复用独立窗口的乐谱工作区、
-选择、输入、撤销和导出控件。目标须已连接到作者文档的普通 DOM 树。
-`source` 支持以下四种精确来源：
+Local tests cover the standalone runner, real SQLite storage, model tool calls, browser
+scripts, and the restricted message bridge. `tests/ui/tools/fixtures/` includes test
+definitions for a step-sequenced drum machine, a chord generator, and a MIDI
+transformer. Check window layout in a real browser. Use Ableton Live on macOS to test
+native window closing and dragging MIDI out of the window. Use a test Session for
+window tests and prepare a separate test Live Set before dragging files into Live.
 
-- `{ kind: 'score-artifact', artifactRef }`：当前会话中的乐谱版本。
-- `{ kind: 'score-draft', draftId }`：当前会话中的已保存草稿。
-- `{ kind: 'midi-input', artifactRef }`：工具当前选择的 MIDI 输入。
-- `{ kind: 'midi-result', resultId }`：工具当前运行结果。
+### Embedding the score editor
 
-MIDI 来源读取完整文件并建立独立工作副本。相同来源默认恢复已有副本；显式设置
-`fresh: true` 可重新捕获 MIDI 来源。再次运行工具保留已打开的乐谱草稿。
-`LiveSmithTool.ui.listScoreDrafts()` 返回当前会话、当前工具作品组的已保存 MIDI 工作副本，
-可用于窗口关闭后的恢复入口。
+`LiveSmithTool.ui.mountScoreEditor(target, { source, fresh? })` reuses the standalone
+window's score workspace and its selection, note entry, undo, and export controls.
+The target must already be connected to the author document's light DOM.
+Use one of four forms of `source` to identify the exact content to open.
+
+- `{ kind: 'score-artifact', artifactRef }` opens a score version in the current Session.
+- `{ kind: 'score-draft', draftId }` opens a saved draft in the current Session.
+- `{ kind: 'midi-input', artifactRef }` opens the tool's selected MIDI input.
+- `{ kind: 'midi-result', resultId }` opens the result of the current tool run.
+
+For a MIDI source, the editor reads the entire file and creates an independent working
+copy. Opening the same source restores the existing copy by default. Set `fresh: true`
+to capture the MIDI source again. Running the tool again keeps the open score draft.
+`LiveSmithTool.ui.listScoreDrafts()` lists saved MIDI working copies for the current
+tool family in the current Session. Use it to reopen a draft after the window closes.
 
 ```js
 const toolState = await LiveSmithTool.ready();
@@ -253,206 +311,651 @@ const state = editor.getState();
 await editor.saveVersion(state.workspace.document.revision);
 ```
 
-多来源工程的 `state.workspace.sources` 列出各来源的 `id` 和标题。用 `editor.getSourceView(sourceId, expectedRevision)` 读取该来源的谱面 XML，再把其中的音符或标注 ID 传给 `editor.edit(edits, expectedRevision, sourceId)`。修订号取自 `state.workspace.document.revision`。一次撤销作用于整个工程，各个挂载窗口可以查看不同的来源。
+In a project with multiple sources, `state.workspace.sources` lists each source's `id`
+and title. Call `editor.getSourceView(sourceId, expectedRevision)` to read the score XML
+for that source. Pass note or annotation IDs from the XML to
+`editor.edit(edits, expectedRevision, sourceId)`. Use `state.workspace.document.revision`
+for the revision. Undo applies to the entire project. Each mounted editor can display a
+different source.
 
-`editor.getView(expectedRevision, { sourceId, layoutId, pitchView })` 可显式读取总谱、命名分谱或来源的音高表示；`sourceId` 与 `layoutId` 互斥，二者都省略时读取总谱。`pitchView` 为 `written` 或 `concert`。返回文档的 `pitchView` 表示该 XML 中音高值的解释方式。用 `editor.edit(edits, expectedRevision, sourceId, view.pitchView, layoutId)` 提交编辑，沿用读取时的来源或布局。省略选项时，叶谱和来源采用原生表示，工程总谱与命名分谱优先采用书写表示；按当前可见范围受标准记谱限制时返回可表达的实音。默认编辑采用同一解析结果，显式模式按所指定的表示解释。查询结果只交给调用方，各组件的查看模式独立。
+Use `editor.getView(expectedRevision, { sourceId, layoutId, pitchView })` to read the
+full score, a named part layout, or a source in a specific pitch view. Supply either
+`sourceId` or `layoutId`, or omit both for the full score. Set `pitchView` to `written` or
+`concert`. The returned document's `pitchView` tells you how to interpret pitches in the
+XML. Submit changes with
+`editor.edit(edits, expectedRevision, sourceId, view.pitchView, layoutId)`, using the
+same source or layout you read.
 
-在命名分谱上编辑音乐或审阅备注时，用分谱的显示谱表编号和可见 ID 构造命令，再调用 `editor.edit(edits, expectedRevision, undefined, view.pitchView, layoutId)`。总谱编辑省略来源和布局参数。
+By default, a leaf score or source uses its native pitch representation. A project's
+full score and named part layouts prefer written pitch. If standard notation cannot
+represent the visible range in written pitch, the editor returns concert pitch when
+possible. Edits use the same defaults unless you specify the pitch view explicitly.
+Only the caller receives the query result. Each component keeps its own view settings.
 
-#### 读取分部与谱表
+To edit music or review comments in a named part layout, build commands with the
+layout's displayed staff numbers and visible IDs. Call
+`editor.edit(edits, expectedRevision, undefined, view.pitchView, layoutId)`.
+For full score edits, omit the source and layout arguments.
 
-`editor.getStaffTuning(position, expectedRevision, { sourceId, layoutId, pitchView })` 读取指定谱表拍位的调弦。`position` 包含 `partId`、零基 `measureIndex`、精确四分音符分数 `offset` 和一基 `staff`。结果包含实际 `documentRevision`、`pitchView`、显示 `position`、原生 `source.position`、弦数、各弦的裸弦音名、有效空弦音高与 `declaredHere`，以及变调夹值。弦号从谱面最上方的 `1` 开始；未知值为 `null`。该读取保持组件当前视图和草稿内容。
+#### Reading parts and staves
 
-调弦写入使用 `set-staff-tuning`，字段为 `position`、可选 `strings: [{ string, pitch }]` 和可选 `capo`。`pitch` 沿用 `WrittenPitch`，表示加变调夹前的实际空弦音；两种音高视图使用相同值。省略字段保留现状，`null` 撤去本拍局部声明，`capo: 0` 明确关闭变调夹。
+`editor.getStaffTuning(position, expectedRevision, { sourceId, layoutId, pitchView })`
+reads the tuning at a specific beat on a staff. The `position` contains a `partId`, a
+zero-based `measureIndex`, an exact fractional `offset` in quarter notes, and a one-based
+`staff` number. The result includes the actual `documentRevision`, `pitchView`, the
+displayed `position`, the native `source.position`, the string count, and the capo
+setting. For each string it reports the open note name before applying the capo, the
+effective open-string pitch, and `declaredHere`. String numbering starts at `1` at the
+top of the staff. Unknown values are `null`. Reading the tuning leaves the component's
+current view and the draft unchanged.
 
-调弦命令的坐标与 `edit` 参数须来自同一视图。
+To change the tuning, use `set-staff-tuning` with `position` and the optional fields
+`strings: [{ string, pitch }]` and `capo`. The `pitch` uses `WrittenPitch` to represent the
+actual open-string pitch before applying the capo. Both pitch views use the same value.
+Omit a field to keep its current value, pass `null` to remove its local declaration at
+this beat, or set `capo: 0` to explicitly turn off the capo.
 
-| 编辑视图 | 命令的 `position` | 提交调用 |
+Use coordinates and `edit` arguments from the same view for tuning commands.
+
+| Editing view | Command `position` | Call |
 | --- | --- | --- |
-| 总谱 | `tuning.position` | `editor.edit(edits, tuning.documentRevision, undefined, tuning.pitchView)` |
-| 命名分谱 | `tuning.position` | `editor.edit(edits, tuning.documentRevision, undefined, tuning.pitchView, layoutId)` |
-| 工程原生来源 | `tuning.source.position` | `editor.edit(edits, tuning.documentRevision, tuning.source.sourceId, tuning.pitchView)` |
+| Full score | `tuning.position` | `editor.edit(edits, tuning.documentRevision, undefined, tuning.pitchView)` |
+| Named part layout | `tuning.position` | `editor.edit(edits, tuning.documentRevision, undefined, tuning.pitchView, layoutId)` |
+| Native project source | `tuning.source.position` | `editor.edit(edits, tuning.documentRevision, tuning.source.sourceId, tuning.pitchView)` |
 
-聊天及 MCP 使用 `inspect_score_artifact` 的 `staff-tuning` 分页读取调弦，并按上述坐标规则调用 `save_score_artifact` 保存新版本。
+Chat and MCP read tuning through the `staff-tuning` page of `inspect_score_artifact` and
+use the same coordinate rules to save a new version with `save_score_artifact`.
 
-通过 `editor.edit` 提交 `{type:'set-note-playback', noteId, muted, probability, velocityDeviation}` 可编辑完整持续音的播放设置。至少填写一个字段，省略保持原值，`null` 清除该字段的作者覆盖并恢复录制值或默认值。静音为布尔值；概率范围 0–1，力度偏移范围 −127–127，两者允许有限小数。明确的 `false`、`1` 和 `0` 与继承分别保存。聊天及 MCP 的 `inspect_score_artifact` 在 notes 分页返回可确定的三个有效值；无法确定的字段为 `unavailable`。`save_score_artifact` 接受同一命令，并沿当前修订与来源作用域写入。
+Pass `{type:'set-note-playback', noteId, muted, probability, velocityDeviation}` to
+`editor.edit` to change playback settings for the entire sustained note. Supply at least
+one playback field. Omitted fields retain their values. Pass `null` to clear the
+author's override for a field and restore its recorded or default value. The `muted`
+field is a boolean. Probability ranges from 0 to 1 and velocity deviation from −127 to
+127. Both accept finite fractional values. The editor stores explicit values of
+`false`, `1`, and `0` separately from inherited values. In chat and MCP, the `notes` page
+of `inspect_score_artifact` reports the three effective values where known and
+`unavailable` for each unknown field. `save_score_artifact` accepts the same command
+and applies it within the current revision and source scope.
 
-`editor.getStaffRole(position, expectedRevision, { sourceId, layoutId, pitchView })` 使用同一谱表坐标读取有效 MusicXML 角色，返回 `documentRevision`、`pitchView`、显示 `position` 和原生 `source`。读取得到的 `role` 可为 `regular`、`alternate`、`cue`、`editorial` 或 `ossia`。未知或冲突的导入值为 `null`，没有角色声明时沿用 `regular`。布尔字段 `declaredHere` 标识原生拍位是否含局部声明。读取可用 `sourceId` 或 `layoutId` 指定视图。
+`editor.getStaffRole(position, expectedRevision, { sourceId, layoutId, pitchView })`
+reads the effective MusicXML staff role at the same staff coordinates. It returns
+`documentRevision`, `pitchView`, the displayed `position`, and the native `source`.
+The `role` can be `regular`, `alternate`, `cue`, `editorial`, or `ossia`. Unknown or
+conflicting imported values yield `null`. The default in the absence of a declaration
+is `regular`. The boolean `declaredHere` indicates whether the native beat position has a
+local declaration. Select the view with `sourceId` or `layoutId`.
 
-用 `set-staff-role` 提交 `position: inspection.source.position` 与 `role`。可写入 `regular`、`alternate` 或 `ossia`，传 `null` 清除本拍局部声明并恢复继承。`alternate` 用于同一分部内有前一谱表的并列记谱。以 `editor.edit(edits, inspection.documentRevision, inspection.source.sourceId, inspection.pitchView)` 提交。工程写入使用查询返回的原生来源 ID，作用于该来源的各个出现项。
+Use `set-staff-role` with `position: inspection.source.position` and `role`. Set the role
+to `regular`, `alternate`, or `ossia`, or pass `null` to clear the local declaration at
+this beat and restore inheritance. Use `alternate` for a parallel notation of the
+preceding staff in the same part. Submit the command with
+`editor.edit(edits, inspection.documentRevision, inspection.source.sourceId, inspection.pitchView)`.
+In a project, use the native source ID returned by the query. The change applies to
+every occurrence of that source.
 
-`role: 'ossia'` 可带整数 `size`，表示标准谱表高度的百分比，范围 50–100，默认 75。`editor.getStaffRole` 在小谱表上返回有效的 `size`，在换乐器的拍位还会返回 `instrumentChange` 的 `presetId` 和 `label`。
+With `role: 'ossia'`, the optional integer `size` specifies a percentage of standard staff
+height, from 50 to 100, with a default of 75. For an ossia staff, `editor.getStaffRole`
+returns the effective `size`. At an instrument change, it also returns the `presetId` and
+`label` of `instrumentChange`.
 
-`set-instrument-change` 使用同一原谱 `position` 和乐器 `presetId`，可选 `label` 指定 1–120 个字符的谱面标记。命令的 `presetId` 枚举取自内置目录中带 MIDI 音色的单行有音高五线谱预设，如 `trumpet-bb`、`bass-clarinet-bb` 和 `baritone-saxophone`。删除时只传位置和 `presetId: null`。独立总谱或工程来源谱的单谱表分部可写入，程序会保留实音并更新书写音与演奏音色。通用文字和谱号操作保留切换标记的整组关联。
+`set-instrument-change` takes the same native `position` and an instrument `presetId`.
+An optional `label` specifies a printed marking of 1–120 characters. The allowed
+`presetId` values come from the built-in catalog of pitched single-staff presets with
+MIDI patches, including `trumpet-bb`, `bass-clarinet-bb`, and `baritone-saxophone`.
+To remove a change, pass only the position and `presetId: null`. Instrument changes
+apply to single-staff parts in standalone scores or project sources. The editor
+preserves concert pitch and updates written pitch and the playback sound. General text
+and clef operations keep all elements of the instrument change linked.
 
-#### 布局与标注
+#### Layouts and markings
 
-布局的 `frontMatter` 独立于纸张设置。通过 `set-layout` 提交完整布局，附加 `frontMatter: { cover: true, blankPages: 1 }` 即可在封面后留一页空白。两个字段均可单独使用。`blankPages` 接受 1–8 的整数，移除对应字段即可取消设置，两个字段都移除时省略 `frontMatter`。分页预览和整份 PDF、SVG 使用选定布局。导出小节选区只保留正文。原生来源视图独立于布局。
+A layout's `frontMatter` is independent of its paper settings. Submit the complete
+layout with `set-layout` and include `frontMatter: { cover: true, blankPages: 1 }` to
+leave one blank page after the cover. Either field can be used on its own. The
+`blankPages` field accepts integers from 1 to 8. Remove a field to clear that setting
+and omit `frontMatter` when both fields are gone. Paginated previews and full PDF and
+SVG exports use the selected layout. Exports of selected measures include only the
+score body. Native source views are independent of layouts.
 
-`pageOverrides` 按物理页码保存单页设置。每项包含唯一的正整数 `pageNumber`、`paper`、`orientation` 和毫米单位的 `margins`。例如 `{pageNumber: 2, paper: 'a4', orientation: 'landscape', margins: {top: 15, right: 15, bottom: 15, left: 25}}`。封面和空白页计入页码。各页共用布局的谱表高度与谱行间距。删除最后一项时省略该字段。
+`pageOverrides` stores individual page settings by physical page number. Each entry
+contains a unique positive integer `pageNumber`, `paper`, `orientation`, and `margins`
+in millimeters. For example, set page 2 to landscape A4 with
+`{pageNumber: 2, paper: 'a4', orientation: 'landscape', margins: {top: 15, right: 15, bottom: 15, left: 25}}`.
 
-通过 `set-layout` 在布局中加入 `measureSpacing: [{ partId: 'P1', measureIndex: 1, percent: 150 }]`，即可调整 P1 的第二小节。比例为 75–300 的整数，100 表示正常间距。读取结果的 `layout.measureSpacing` 存放持久位置和比例，`positions.measureSpacing` 提供当前小节坐标。修改已有行时保留该行的 `target`，删除对应行可移除设置。当前视图只包含可见位置，经裁切的小节坐标从零重新计数。
+The cover and blank pages count toward page numbers. All pages use the layout's
+staff height and system spacing. Omit `pageOverrides` after removing the last entry.
 
-`insert-annotation` 和 `update-annotation` 可为 `words`、`rehearsal`、`dynamics`、`tempo`、`harmony` 和 `figured-bass` 指定印刷偏移。已有的 `lyric` 也可更新偏移。字段 `relativeX` 向右为正，`relativeY` 向上为正，单位为十分之一谱间。文字组和力度组由首项定位，和弦更新时传入 `chordIndex`，偏移作用于整个和弦符号。读取 `editableFields` 确认可写的轴。更新时省略某一轴会保留原值，`0` 表示显式零偏移，`null` 移除该轴的偏移属性。工程段落由工程的段落命令管理。
+To adjust the second measure of P1, use `set-layout` and include
+`measureSpacing: [{ partId: 'P1', measureIndex: 1, percent: 150 }]` in the layout.
+The percentage must be an integer from 75 to 300, with 100 for normal spacing. When
+reading the layout, `layout.measureSpacing` holds persistent positions and percentages,
+and `positions.measureSpacing` provides the current measure coordinates. Keep the
+entry's `target` when updating it. Delete the entry to clear its setting. The current
+view includes only visible positions. In a cropped range, measure indexes start again
+at zero.
 
-在嵌入式编辑器中，`getMidiControls({}, expectedRevision)` 读取可编辑轨道和当前事件页。工程须传第三个参数 `{sourceId}`。选择带 `notation: true` 的分部轨道时，使用该轨道的 `groupId`、`trackId` 和 `channels` 中的通道号。写入刻度以 960 PPQ 计算，范围为 0 至 `endTick`。导入 MIDI 使用轨道自身的 `ticksPerQuarterNote`。将 `insert-midi-control`、`update-midi-control` 和 `remove-midi-control` 作为独立批次交给 `edit`。更新、删除时使用原事件的 `eventId`，同拍排序可指定 `beforeEventId`。
+Use `insert-annotation` and `update-annotation` to specify print offsets for `words`,
+`rehearsal`, `dynamics`, `tempo`, `harmony`, and `figured-bass`. You can also update the
+offset of an existing `lyric`. Positive `relativeX` moves right and positive `relativeY`
+moves up, in tenths of a staff space. The first item positions a group of words or
+dynamics. Pass `chordIndex` when updating a chord. The offset applies to the entire
+chord symbol. Check `editableFields` for the axes you can change. In an update, omit
+an axis to keep its current value, set it to `0` for an explicit zero offset, or pass
+`null` to remove its offset attribute. Use project section commands to manage project
+sections.
 
-#### 声部与编排
+In the embedded editor, `getMidiControls({}, expectedRevision)` reads the editable
+tracks and current page of events. For projects, pass `{sourceId}` as the third
+argument. When selecting a part track with `notation: true`, use its `groupId`,
+`trackId`, and a channel number from `channels`. Write positions use 960 PPQ and range
+from 0 to `endTick`. Imported MIDI uses the track's own `ticksPerQuarterNote`.
+Submit `insert-midi-control`, `update-midi-control`, and `remove-midi-control` to `edit`
+in a separate batch. Use the original `eventId` for updates and removals. Specify
+`beforeEventId` to order events at the same beat.
 
-`set-beaming` 的 `noteIds` 可跨连续小节和谱表，须选齐同一分部、同一书写声部中的连续节奏位置和已有符杠组。`change.kind` 支持 `group`、`auto`、`split-primary` 和 `split-secondary`。断开主杠或次级杠时，用 `change.beforeNoteId` 指定新组首音，使用音符身份区分不同小节的相同拍位。
+#### Voices and arrangements
 
-`split-voices` 和 `merge-voices` 均使用 `noteIds`，选中一个音头即包含整个和弦。拆分时可传 `voices` 指定从高音到低音的声部名称，数量至少覆盖最大的同时起音组。合并时用 `voice` 指定目标声部，默认值为 `"1"`。返回的 `edit.selection` 包含编辑后的音符 ID，可继续用于下一次编辑。选区跨越裁切或反复位置时，在对应的 `sourceId` 下使用来源音符 ID。
+The `noteIds` for `set-beaming` can span consecutive measures and multiple staves.
+Select all notes at consecutive rhythmic positions in one written voice of a single
+part. Include any existing beam groups in full. The supported values of
+`change.kind` are `group`, `auto`, `split-primary`, and `split-secondary`. When breaking a
+primary or secondary beam, use `change.beforeNoteId` to identify the first note of the
+new group. Note IDs distinguish identical beat positions in different measures.
 
-跨谱表命令沿用 `noteIds` 和 `edit.selection`，选区限定在同一分部，谱表编号从 1 开始。以钢琴为例，先提交 `{type: 'split-staves', noteIds, upperStaff: 1, lowerStaff: 2, splitPitch: 60}`。分界 `splitPitch` 是 1–127 的整数，按实音比较，等于分界的音归上方。可用 `upperVoice`、`lowerVoice` 分别指定声部，默认均为 `"1"`。合并时从至少两个谱表选音，提交 `{type: 'merge-staves', noteIds, staff: 1, voice: '1'}`，省略 `voice` 时使用 `"1"`。目标谱表须在乐段中存在。覆盖目标音符、破坏连音或改变录音控制路由的修改会使整批操作回滚。
+Both `split-voices` and `merge-voices` take `noteIds`. Selecting one notehead includes
+the entire chord. When splitting, you can pass `voices` to name the voices from highest
+to lowest. Supply enough names for the largest number of notes that start at the
+same time. When merging, use `voice` to specify the destination voice.
+The default is `"1"`. The returned `edit.selection` contains the resulting note IDs for
+use in the next edit. If a selection spans a crop boundary or repeat, use the source
+note IDs with the corresponding `sourceId`.
 
-工程视图可带 `sourceFingerings`，以显示音符 ID 为键，值为 `{ sourceId, localNoteId, measureIndex, staff }`。它标识无法在裁切位置表示、因而显示为括号来源指法的续音；`measureIndex` 是来源小节的零基序号，`staff` 是一基谱表号。该映射用于显示参考和定位原音符，弦品编辑仍提交当前可见 ID，由宿主按片段上下文映射。读取来源后，可用其 `localNoteId` 和 `sourceId` 编辑原起音。普通音符和来源视图省略该映射。
+Cross-staff commands also use `noteIds` and `edit.selection`. Keep the selection within
+a single part. Staff numbering starts at 1. For example, to split piano notes across
+two staves, submit
+`{type: 'split-staves', noteIds, upperStaff: 1, lowerStaff: 2, splitPitch: 60}`.
+The `splitPitch` threshold is an integer from 1 to 127. The editor compares concert
+pitches and places notes at or above the threshold on the upper staff. Set
+`upperVoice` and `lowerVoice` to specify the voices. Both default to `"1"`.
 
-`state.workspace.occurrences` 列出各出现项的 `id`、`sourceId`、`at` 和可选 `laneId`、`sourceStart`、`sourceEnd`。在整谱调用 `editor.edit([{ type: "move-occurrence", occurrenceId, at: "5/2" }], revision)` 可设置起拍。以 `place-occurrence` 提交 `sourceId` 和 `at` 放置一次，加入 `laneId: original.laneId ?? original.id` 可沿用原谱表。以 `set-occurrence-window` 提交 `occurrenceId` 和一对精确的来源演奏端点，可设置半开区间 `[sourceStart, sourceEnd)`。两个端点都传 `null` 时恢复完整来源。`place-occurrence` 也接受一对来源端点。原样重复现有片段时，传入相同的 `sourceId` 和 `repeatOf: occurrenceId`，省略来源端点和循环字段，保留原片段各遍的末端控制事件。以 `remove-occurrence` 提交 `occurrenceId` 可移除片段。编排命令单独成批提交。聊天工具用 `inspect_score_artifact` 的 `occurrences` 分页获取同一组标识。
+To merge notes, select them from at least two staves and submit
+`{type: 'merge-staves', noteIds, staff: 1, voice: '1'}`. The default `voice` is `"1"`.
+The destination staff must exist in the passage. The entire batch rolls back if a
+change would overwrite destination notes, break tuplets, or alter the routing of
+recorded controls.
 
-工程总谱支持以下编排命令。拍位为从零开始的四分音符拍数字符串，允许分数。整批沿用当前工程修订，省略 `sourceId` 与命名分谱的 `layoutId`。
+Project views may include a `sourceFingerings` map keyed by displayed note ID. Each
+value has the form `{ sourceId, localNoteId, measureIndex, staff }`. The map identifies
+sustained notes whose fingering cannot be represented at the crop boundary. The view
+shows their source fingering in parentheses. The `measureIndex` is the zero-based
+source measure index, and `staff` is the one-based staff number.
 
-- `{ type: "copy-project-range", start: "2", end: "8", at: "16" }` 将各谱表在工程区间 `[2,8)` 内的片段关联复制到第 16 拍。目标与现有片段冲突时整批回滚。
-- `{ type: "split-occurrence", occurrenceId, at: "9/2" }` 在工程第 4.5 拍拆开该片段。前段保留原 ID，后段使用新 ID。
-- `{ type: "join-occurrences", firstId, secondId }` 按播放顺序合并同来源、同谱表且能连成单一区间或循环的相邻片段。工作区的 `occurrences[].joinNext` 提供可组合的下一片段 ID。合并保留前段 ID。
+Use this map for display and to locate the original note. For string and fret edits,
+submit the currently visible ID. The host maps it in the context of the occurrence.
+After reading the source, use its `localNoteId` and `sourceId` to edit the original
+note onset. The map omits ordinary notes. Source views omit the map entirely.
 
-编辑后从返回的 `workspace.occurrences` 读取新标识。模型和 MCP 通过 `inspect_score_artifact` 重新读取 `occurrences` 与 `documentRevision`。
+`state.workspace.occurrences` lists each occurrence's `id`, `sourceId`, and `at`, plus
+the optional fields `laneId`, `sourceStart`, and `sourceEnd`. To set the starting beat
+in the full score, call
+`editor.edit([{ type: "move-occurrence", occurrenceId, at: "5/2" }], revision)`.
 
-创建独立乐章时，用 `inspect_score_artifact` 的 `movement-bars` 分页获取来源小节。每项的 `label` 是印刷编号，`index` 是从零开始的书写顺序。工程需指定 `sourceId`。向 `save_score_artifact` 提交 `label` 与 `movement`，生成新的乐谱产物。若本轮已选定继续创作的版本，保存操作只接收该版本的编辑。
+Use `place-occurrence` with `sourceId` and `at` to place a source once. Include
+`laneId: original.laneId ?? original.id` to use the original staff.
+Use `set-occurrence-window` with `occurrenceId` and two exact source playback positions
+to set the half-open interval `[sourceStart, sourceEnd)`. Pass `null` for both endpoints
+to restore the full source. The `place-occurrence` command also accepts a pair of
+source endpoints.
 
-- 提取使用 `movement: { artifactRef, expectedRevision, first, last }`。两个索引均包含在内，`expectedRevision` 取产物的 `documentRevision`。
-- 合并使用 `movement: { artifactRef, expectedRevision, append: { artifactRef, expectedRevision } }`。两端分别指定产物版本，工程来源在对应的对象中附上 `sourceId`。合并使用完整来源谱。
+To repeat an existing occurrence exactly, pass the same `sourceId` and
+`repeatOf: occurrenceId`. Omit the source endpoints and loop fields to preserve the
+control events at the end of each pass through the original occurrence. To remove an
+occurrence, use `remove-occurrence` with `occurrenceId`. Submit arrangement commands in
+a separate batch. Chat tools retrieve the same IDs from the `occurrences` page of
+`inspect_score_artifact`.
 
-#### 编辑命令与修订
+The project's full score supports the following arrangement commands. Beat positions
+are strings that count quarter notes from zero and may contain fractions. Use the
+current project revision for the whole batch and omit both `sourceId` and the named
+part's `layoutId`.
 
-调用方在挂载前检查来源是否可用。返回 handle 提供 `ready`、`getState`、`onStateChange`、
-`getView`、`getSourceView`、`getStaffTuning`、`getStaffRole`、`edit`、`history`、`save`、`reload`、`saveVersion`、`export` 和幂等 `dispose`。
-编辑采用 `ScoreOwnerEdit[]` 与 `expectedRevision`，整批原子提交；`history` 接受 `undo` 或
-`redo`。状态中的文档提供可编辑的 MusicXML 视图，宿主持有完整演奏来源。
-`set-cue` 使用 `noteId` 与 `enabled` 修改完整逻辑持续音；多选作为同一批命令提交。`ScoreNote.cue` 从规范 XML 派生，播放投影保留独立控制事件，来源 backing 和原件保持完整。
-`set-part-name` 与 `set-part-abbreviation` 使用分部 ID 编辑普通文字，后者接受 `null` 删除缩写；
-目标存在全局格式化显示时，设置 `resetDisplay: true` 可移除该字段的显示覆盖。
-`reorder-parts` 的 `partIds` 包含全部分部 ID，调整顺序时保留分部组成员。
-`delete-part` 使用 `partId` 删除分部及其演奏绑定；每个命令执行后至少保留一个分部。批次可先新增再删除，已保留的全谱控制随结构迁移。
-`add-staff` 使用 `partId`、一基 `referenceStaff`、`side: "above" | "below"` 和可选 `clef: {clef, octaveChange?}`。新谱表继承参照行的有效初始设置并采用 regular 角色；省略 clef 可保留 TAB、percussion 等原生谱号。`delete-staff` 使用 `partId` 与一基 `staff`，每个有效上下文至少保留一行。工程中须指定 `sourceId`，使用来源中的原生分部 ID。同一批命令按前一条完成后的编号执行。
-结构回执的 `staffChanges` 按执行顺序提供 `{type: "add" | "delete", partId, staff}`，staff 表示新增后的序号或删除前的序号。窗口、工具和工作区接受部分编辑反馈；仅明确的 `selection` 替换选区，省略时沿幸存对象 ID 保留选择。`cursor` 属于最终候选位置，调用方对旧数字位置应用结构映射后应避免再次映射最终 cursor。所有改动共享保存、撤销和重做历史。
+- `{ type: "copy-project-range", start: "2", end: "8", at: "16" }` copies the
+  occurrences on each staff in the project range `[2,8)` to beat 16. The copies share
+  their sources with the originals for linked editing. If the destination conflicts
+  with existing occurrences, the entire batch rolls back.
+- `{ type: "split-occurrence", occurrenceId, at: "9/2" }` splits the occurrence at
+  project beat 4.5. The first segment keeps the original ID. The second gets a new ID.
+- `{ type: "join-occurrences", firstId, secondId }` joins adjacent occurrences in
+  playback order if they share a source and staff and can form a single interval or
+  loop. The workspace's `occurrences[].joinNext` gives the ID of the next occurrence
+  eligible for joining. The joined occurrence keeps the first ID.
 
-`insert-measures` 使用 `partId`、`staff` 和可选 `voice` 选择参照谱表；`beforeMeasureIndex` 为参照分部的原小节边界，等于小节数时使用该部最后右小节线，省略时追加至完整乐谱末尾。可选 `count` 默认 1，自由节拍使用 `durationBeats` 指定每小节四分音符拍数。
-`create-tuplet` 使用 `position`、`actual`、`normal` 与 `unit`（`WrittenDuration`）建立完整的一组休止占位，回执给出 `tupletSelection` 和第一个输入游标。用相同单位的普通 `insert-event` 填充，按回执游标前进。`edit-tuplet` 使用组 ID `tupletId` 与 `change`。可设 `{kind:"ratio",actual,normal}`、`{kind:"bracket",visible}` 或 `{kind:"dissolve"}`。前者重排完整等分组，后者恢复各单位的普通时值。通过 `inspect_score_artifact` 的 `tuplets` 段读取组 ID 和音符成员。
-`transform-events.target` 使用 `{partId, measureIndex, offset}` 或 `{partId, sharedAt}`，两种时间地址互斥。粘贴目标复用该地址并携带 `voice` 与 `staff`；普通输入游标仍为原小节位置。
-提交 `pitchView` 时，`transform-events.pitch.basis: "written"` 按该表示的记谱音程解释；`sounding` 与保持实音的移动继续按发声处理。各持续音根据自身和目标谱表的有效上下文换算，预览与提交使用同一规则。
-`add-part` 要求唯一的 `partId`、`referencePartId` 和一基 `referenceStaff`，并指定内建 `presetId`。`name` 可选。可信工作区及本地模型还可用私有乐器的 `instrumentId` 与 `instrumentRevision` 代替 `presetId`。新分部沿用参考分部的小节和拍号，参照谱表确定初始调号。多谱表有效拍号不一致时拒绝。新增分部不自动绑定来源，回执提供首个输入位置。名称和顺序操作不产生反馈，混合批次返回最后一个有意义的选择或游标。
-`insert-event.placement` 可取 `empty` 或 `overwrite`；缺省 `empty`，界面输入使用 `overwrite`。覆盖限于目标谱表和声部的输入时段，延续片段与未覆盖来源保持可追踪。
-`set-clef` 要求 `partId`、一基 `staff`、零基 `measureIndex`、精确四分音符偏移 `offset` 和 `clef`，可选 `octaveChange` 和 `declarationId`。编辑初始谱号时显式提交目标分部的首小节与 `offset: "0"`。`set-key-signature` 指定升降号数、调式和谱表作用域。`set-time-signature` 用 `scope: 'part' | 'score'` 调整分部或来源全谱的小节划分。`move-declaration`、`delete-declaration` 使用 `inspect_score_artifact` 的 `declarations` 段返回的稳定 ID。
+After editing, read the new IDs from the returned `workspace.occurrences`. The model
+and MCP use `inspect_score_artifact` to read `occurrences` and `documentRevision` again.
 
-为下谱表指定 6/8，可提交 `{ type: 'set-time-signature', scope: 'staff', partId: 'P1', measureIndex: 0, offset: '0', staff: 2, groups: [{ beats: 6, beatType: 8 }] }`。新建时省略 `declarationId`，修改时沿用目标谱表拍号的 ID。局部范围要求一基 `staff`，弱起 `pickup` 由分部或全谱设置。移动时在 `position.staff` 指定目标行。分谱使用当前显示的谱表编号，宿主将其映射回来源。在 `scope: 'staff'` 中设置 `independentBarlines: true` 可按当前谱表的拍号独立划线。编辑时省略此字段保留已有选择，显式传 `false` 恢复共享小节线。工程拍号生效期间，工程视图支持新建和修改可见的独立拍号，其他局部拍号从来源视图编辑。
-音符标记、泛音、倚音、延音及演奏线条、小节线、反复与跳转共用 `insert-annotation`、`update-annotation`、`delete-annotation`。具体判别联合由 `src/score/symbol-types.ts` 定义，字段接纳由共享 Schema 提供。修改 imported 对象时先读取 `editableFields` 和诊断，再提交对应字段。
-`set-project-meter` 使用 `at`、`groups`、可选 `eventId` 与 `symbol`；零拍的 `pickup` 和后续位置的 `firstBarLength` 表示首个短小节长度，传 `null` 清除。`set-project-tempo` 使用 `at`、`bpm` 及可选 `ramp: {endAt,endBpm}`；省略 ramp 即普通速度点。`remove-project-timing` 使用 `eventId`。这些工程命令单独成批，在完整工程视图提交，可将独立文档升级为工程。模型以 `inspect_score_artifact` 的 `timing` 分页读取相同事件，组件从 `state.workspace.timing` 取得状态。
+To create a standalone movement, read the source measures from the `movement-bars` page
+of `inspect_score_artifact`. Each entry's `label` is its printed measure number, and
+`index` is its zero-based position in written order. Projects require a `sourceId`.
+Pass `label` and `movement` to `save_score_artifact` to create a new score artifact.
+If a version has already been selected for further editing in the current turn, the
+save operation accepts edits only to that version.
 
-工作区的 `layouts` 返回 `ScoreLayoutRead[]`，每项的 `layout` 是可原样回写的作者设置，`positions.breaks`、`positions.splitBefore` 和可选的 `positions.measureSpacing` 分别与作者行一一对应。位置项中的 `measureIndex` 仅在当前可打印时存在，`positionLabel` 描述原位置。`foldedPass: true` 表示该目标与另一遍共用同一印刷小节，重新选择该小节会捕获另一遍。通过省略 `sourceId` 的独立批次提交 `set-layout`（完整 `ScoreLayoutInput`）或 `remove-layout`；修改页面或文字显隐时展开读取项的 `layout`，保持其他字段。命名分谱的 `partIds` 使用完整文档中的规范分部 ID，省略时包含所有分部。`full-score` 是保留的总谱 ID。命名分谱的 `hiddenWords` 条目使用普通文字的原生 `annotationId`，工程条目还包含该文字的 `sourceId`。通过 `section="annotations"` 读取叶谱或指定来源的原生 ID；编辑布局时，仅在引用条目内提供来源 ID。移除一条引用即可恢复该文字。模型通过 `inspect_score_artifact(section="layouts")` 列出设置，使用 `section="xml", layoutId` 分页取得同一版本的可移植 MusicXML。
-`ScoreLayoutInput.partSelections?: {partId:string;staves:{staff:number;voices?:string[]}[]}[]` 细化命名分谱中的可见音乐。`partIds` 仍选择分部；未列入 `partSelections` 的可见分部完整保留。`staff` 使用原生一基编号，`voices` 使用区分大小写的原生声部字符串；省略 `voices` 包含整行，明确选择可在部分时段为空。选择数组非空，各层身份唯一。总谱保持完整内容。工程的分部地址使用 lane 的显示 ID，来源视图继续使用原生地址。
+- To extract a movement, use `movement: { artifactRef, expectedRevision, first, last }`.
+  Both indexes are inclusive. Set `expectedRevision` to the artifact's
+  `documentRevision`.
+- To combine movements, use
+  `movement: { artifactRef, expectedRevision, append: { artifactRef, expectedRevision } }`.
+  Specify each artifact's version separately. For a project source, include `sourceId`
+  in the corresponding object. Joining movements uses each source score in full.
 
-从分谱提交音符、拍位、标记、剪贴板和检查请求时传递同一 `layoutId`、修订号及音高视图。宿主将连续的显示谱表编号映射回原生行，再使用既有工程来源路由；返回光标映射到该分谱。`set-layout` 与 `remove-layout` 仍修改 owner 布局。只切换或保存选择不会修改音乐来源。完整文件保留筛选配置，独立分谱文件物化所选内容；MIDI 从来源演奏裁出相应连续段。
+#### Edit commands and revisions
 
-`ScoreLayoutInput.multiMeasureRests: { splitBefore: [{ partId, measureIndex }] }` 启用当前布局的自动多小节休止；空数组使用自动分界，省略该设置沿用原谱的休止写法。新建或重新定位分界使用完整文档的规范分部 ID 与零基小节索引。已有行使用读取结果中的 `{target}` 保留作者位置；换行和分页条目另含 `kind`。宿主在当前修订内解析小节地址，持久化精确的原生或工程来源位置。保留引用须属于同一布局的同一集合。`positions` 是读取结果，不提交到 `set-layout`。界面、MusicXML/MXL、PDF 与 SVG 使用同一可打印投影，窗口临时展开状态独立于保存布局。
-`insert-event`、`set-duration`、`delete-events` 和剪贴板剪切、粘贴可携带 `insertion: { scope: "voice" | "part" | "score" }`。范围作用于单份来源。多来源工程通过 `sourceId` 提交这些操作。
+Check that the source is available before mounting the editor. The returned handle
+provides `ready`, `getState`, `onStateChange`, `getView`, `getSourceView`,
+`getStaffTuning`, `getStaffRole`, `edit`, `history`, `save`, `reload`, `saveVersion`,
+`export` and an idempotent `dispose`. Submit a `ScoreOwnerEdit[]` with
+`expectedRevision` to commit the entire batch atomically. `history` accepts `undo` or
+`redo`. The document in the editor state exposes an editable MusicXML view. The host
+retains the complete performance source.
 
-#### 导出与组件生命周期
+`set-cue` takes `noteId` and `enabled` and applies to the entire sustained note, including
+all tied segments. Submit a multi-selection as one batch of commands. `ScoreNote.cue`
+derives from the canonical XML. The playback projection preserves independent control
+events, and both the source backing data and the original file remain intact.
 
-`export(format, expectedRevision, { signal, layoutId, pitchView }?)` 支持 `midi`、`musicxml`、`mxl`、`pdf`、`svg`，
-所有格式都可用 `layoutId` 导出已保存的分谱，省略时导出总谱。MusicXML、MXL、PDF、SVG 可用 `pitchView` 选择实音或书写表示。MIDI 按布局的分部、谱表和声部从来源演奏中导出可见片段，可传入 `signal` 取消。方法返回 `saved`、`downloaded` 或 `cancelled`。导出在发起时固定草稿、修订、布局和模式；文件交给系统保存对话框后，以系统实际结果为准。
+`set-part-name` and `set-part-abbreviation` edit plain text by part ID. The latter
+accepts `null` to remove the abbreviation. If the target has a global formatted display,
+pass `resetDisplay: true` to remove the display override for that field.
 
-模型和 MCP 的 `inspect_score_artifact` 可用 `layoutId` 读取命名分谱，用 `sourceId` 读取原生来源，两者均省略时读取总谱。`pitchView` 选择记谱音高表示。根据读取的音符或标注调用 `save_score_artifact` 修订时，将响应的 `documentRevision` 传给 `expectedRevision`，同时传入响应中的实际 `pitchView` 以及对应的 `layoutId` 或 `sourceId`。完整 MusicXML 与 MXL 重开时按文件的音高表示和当前投影核对正文及内嵌来源。
-`{ method, params }` 的 UTF-8 编码上限为 1 MiB，超限整批拒绝。
+`reorder-parts` requires every part ID in `partIds` and preserves part group membership.
+`delete-part` takes a `partId` and removes the part and its performance bindings. At
+least one part must remain after each command. A batch can add a part before deleting
+another. Retained score-wide controls move with the score structure.
 
-`element` 是承载可信编辑界面的 iframe。调用方使用公开 handle 读取状态和提交操作，
-组件内部 DOM 与剪贴板权限由宿主维护。剪切、复制、粘贴由组件中的用户操作发起，
-公开 SDK 保持文档编辑接口。组件的普通粘贴覆盖映射后的音符和休止实际占用区间；插入粘贴按已有 scope 推进，再清开目标映射的完整新窗口。两者在同一文档候选中更新记谱与演奏来源，并共享撤销。
+`add-staff` takes `partId`, a one-based `referenceStaff`, `side: "above" | "below"`
+and an optional `clef: {clef, octaveChange?}`. The new staff inherits the effective
+initial settings of the reference staff and takes the regular role. Omit the clef to
+keep a native clef such as TAB or percussion. `delete-staff` takes `partId` and a
+one-based `staff`. Each effective context must retain at least one staff. In a project,
+specify `sourceId` and use the source's native part ID. Each command in a batch uses
+the staff numbers in effect after the preceding command.
 
-同一草稿的多个组件共享修订，各自保留选择和游标。移除组件释放其视图和订阅；
-工具窗口负责草稿保存与关闭。组件的本地编辑通过普通乐谱操作入口接纳，Live 联动由
-独立乐谱窗口管理。`tests/ui/tools/fixtures/score-editor.json` 提供使用实际 SDK 的工具定义；
-`tests/app/tools/interactive-scores.test.ts` 覆盖临时存储、来源、修订和恢复边界。
+For structural edits, the result lists `staffChanges` in execution order. Each entry
+has the form `{type: "add" | "delete", partId, staff}`. The staff number is the new
+number after an addition or the old number before a deletion. The window, tools and
+workspace accept partial edit feedback. Only an explicit `selection` replaces the
+selection. Otherwise, the selection follows the IDs of surviving objects. The returned
+`cursor` already refers to the final candidate document. Apply the structural mapping
+to old numeric positions only, leaving the returned cursor as is. All changes share
+one save, undo and redo history.
 
-### 乐谱编辑器验证
+`insert-measures` selects the reference staff with `partId`, `staff` and an optional
+`voice`. `beforeMeasureIndex` identifies an original measure boundary in the reference
+part. A value equal to the measure count selects that part's final right barline.
+Omit the index to append measures at the end of the entire score. The optional `count`
+defaults to 1. In free meter, set `durationBeats` to the length of each measure in
+quarter notes.
 
-`tests/score/` 覆盖 MusicXML 与 MIDI 的原始数据保留、精确时值索引、原子编辑和撤销。
-来源模型用例核对演奏组与记谱绑定的保存、无变化操作、原子提交和 Undo/Redo。
-异步小节用例使用实际 MusicXML，核对控制组共享起点、重新汇合、重复路径、跨界长音、
-目标间隙和只读来源保留。小节插入用例核对全谱与分部局部时钟、原始 MIDI/Clip 端点、持久残差、控制事件次序、
-首端初始化与尾部空白区间；后续时值编辑和批次撤销同时验证 XML、来源与拍号基线。
-条件延音、反复边界、正负 offset 和倚音借时通过重新解析导出 MIDI 的端点验证，
-MusicXML XSD 检查负责格式与元素顺序。工程时间图用例覆盖裁切、循环、多来源、弱起前移、投影续音选择与原始控制事件；渐变速度需同时核对作者端点的精确 tick 和积分播放时长。共享命令另经作者 SDK、模型修订入口及 fake Live
-联动验证，Clip 几何与音符表达继续遵循原授权写入合同。
-混合导出需重新解析输出 MIDI，核对来源整数 tick、控制器与其他原始事件、打击乐通道、
-端口隔离和无来源音符；只统计音符数量不足以验证演奏保留。
-Live 来源刷新用例通过实际窗口事务核对重合音符归属、歌词与表现值、来源重排、持久化失败和撤销后的写入。工程控制用例核对 scope 收紧、窗口断开、定位点身份漂移、未知创建及多阶段同步；阶段之间的外部变化须保留无关标记和此前已确认的身份。SDK 模拟覆盖调用协议，实机检查另外确认当前 Live 版本的读写与设备行为。
-`tests/app/score/` 使用临时存储及真实 loopback HTTP/WebSocket 检查文件导入、草稿恢复、
-修订冲突、未知写入结果、MIDI 下载及取消与窗口关闭；`tests/ui/score/` 驱动实际文档脚本和 OSMD，验证
-音符与标注选择、连续输入、时值编辑、游标撤销、菜单键盘归属及编辑请求。标注用例覆盖
-复杂歌词的单字段修改、组合方向、跨行跨度、歧义候选、端点预览取消和多视图修订。
+`create-tuplet` takes `position`, `actual`, `normal` and `unit` (`WrittenDuration`).
+It creates a complete tuplet of placeholder rests and returns `tupletSelection` and
+the first input cursor. Fill the tuplet with ordinary `insert-event` commands using
+the same unit, advancing to the cursor returned after each command. `edit-tuplet` takes
+the group ID `tupletId` and a `change`. Use `{kind:"ratio",actual,normal}` to
+redistribute all equal units in the group, `{kind:"bracket",visible}` to control the
+bracket or `{kind:"dissolve"}` to restore each unit's ordinary duration. In
+`inspect_score_artifact`, the `tuplets` section lists group IDs and member notes.
 
-数字低音使用 `insert-annotation` 和 `update-annotation`。新建时将 `kind` 设为 `figured-bass`，指定 `noteId`，按从上到下的顺序传入 `figures`，例如 `[{"prefix":"sharp","number":"6"},{"number":"4"}]`。同一音符的前置列需要填写以四分音符为单位的 `duration` 字符串。更新时指定 `annotationId`，将末列的 `duration` 设为 `null` 可恢复自动时值。用例覆盖跨小节延续、分谱裁切和重复片段回写。验收时在导出后重开 MXL，核对各列拍位、SVG 和 PDF 中的变音符号及延续线，并逐字节比较编辑前后的 MIDI。
+Set `transform-events.target` to either `{partId, measureIndex, offset}` or
+`{partId, sharedAt}`. The two time addresses are mutually exclusive. Paste targets
+use the same addressing scheme with `voice` and `staff`. The regular input cursor
+still uses the original measure position.
 
-整组变换用例覆盖延音链中段锚点、跨谱表移动与复制、目标音程和演奏来源保留。
-拖动用例检查移动期间零写入、松开单次提交、取消与旧排版失效，并核对预览和领域写入
-使用相同目标。异步谱面用例核对临时片段与原音符、原小节线、零时长列和标注的归属，
-并检查间隙目标、跨分部映射及完整 SVG 导出。独立窗口与工具 SDK 都通过真实共享工作区提交和撤销。
-剪贴板验证覆盖持续音、连音组、乐器声明、演奏属性、跨分部映射和一次撤销；同时核对
-写入失败、准备期间修订变化、组件关闭及提交回执未知时的源音符状态。
-浏览器验收可在可信顶层安装内存剪贴板替身，通过实际菜单和已阻止默认行为的谱面快捷键
-验证组件。作者帧保持原有权限，检查真实跨源隔离、无 CSP 来源的 CORS 负例、多视图状态、
-焦点转移与长谱滚动。JSDOM 的 MessageChannel 用例覆盖消息和生命周期逻辑。
-原生程序的文件选择和系统确认框需另行在
-WKWebView 中验收；系统剪贴板、原生 Edit 菜单与嵌入谱面的快捷键同样需要实机验证。
-协议测试与编译只覆盖对应边界。
+When you supply `pitchView`, `transform-events.pitch.basis: "written"` interprets
+intervals as written in that view. `sounding` and moves that preserve sounding pitch
+continue to use sounding pitch. Both preview and commit use the effective contexts of
+each sustained note and its destination staff to convert pitches.
 
-谱面点选须使用真实浏览器坐标核对可见符头和空心中心，包含相邻和弦、多声部重叠、TAB 文字及异步小节的显示分片。
-同时核对点击、拖拽起点与分片偏移、取消、重绘焦点及录入模式。透明命中区不得遮住其他符头的可见绘图；
-JSDOM 事件派发只验证路由。系统浏览器入口分别使用 Chromium、WebKit 和 Firefox 验收，宿主 WebView 另行验证。
+`add-part` requires a unique `partId`, a `referencePartId`, a one-based
+`referenceStaff` and a built-in `presetId`. The `name` is optional. Trusted workspaces
+and local models can substitute a private instrument's `instrumentId` and
+`instrumentRevision` for `presetId`. The new part inherits the reference part's
+measures and time signatures. The reference staff supplies the initial key signature.
+The command fails if the effective time signatures differ across staves. The new
+part starts without a source binding, and the result gives its first input position.
+Naming and reordering commands return no selection or cursor feedback. A mixed batch
+returns the last meaningful selection or cursor.
 
-浏览器验收包含导入 MIDI/MusicXML、修改音高、撤销重做、刷新恢复、新建和切换草稿，
-并检查宽窗口与 480px 窄窗口下的文件菜单位置。输入验收还包含无音符的有效空谱、快速
-连续输入、跨小节续接及撤销后继续输入。MIDI、PDF、SVG、MusicXML 和 MXL 应从实际导出入口
-生成后重新读取；MIDI 使用独立解码器核对演奏事件，PDF 需渲染页面检查文字、符号与分页。
-标注验收需点击实际绘制区域，检查文字合并后的候选选择、跨行连奏线高亮、歌词连续输入、
-未提交端点的取消，以及独立窗口与嵌入组件在中英文和窄窗口中的字段布局。分别检查
-深色界面的选区颜色与白底导出文件的符号、歌词和线条。
-备用谱表验收同时核对保留的两套原生记谱、实际声音事件及原 Clip 的 muted 候选。反复与裁切需比较完整工程 MIDI、便携重开及独立标准正文，检查局部控制、真实偏移、全局速度、角色重入和结束时点。使用实际导出文件验证原件与来源的恢复，并核对独立正文在缺少演奏上下文时的输出。
-速度图验证比较工程、带载荷重开及独立标准正文的有效 SMF tempo 事件与 EOT，覆盖未放置来源、原始微秒周期、显式工程渐变、裁切、反复、插时和真实演奏尾。不可演奏来源的本地编辑与保存能力需另行保留；无法精确表示的速度点核对其位置诊断和完整工程演奏。
+`insert-event.placement` accepts `empty` or `overwrite`. The default is `empty`.
+The UI uses `overwrite`. Overwriting affects only the input interval on the target
+staff and voice. Continuation segments and unaffected sources remain traceable.
 
-版本与素材库验收包含保存 v1、收藏、继续编辑后保存 v2，以及打开旧版本时保留已修改草稿。
-检查源对话删除、移除收藏后其他副本仍可读取，原件下载与上传字节一致。产物和素材库的
-实际 chat DOM 用例位于 `tests/ui/inspector/chat-dialog.score-artifacts.test.ts`；窗口与
-HTTP 集成用例覆盖发布确认丢失、精确 Session 打开、原件导出及取消。模型工具和 MCP
-共用运行时，定向测试验证固定来源修订、分页、原件/MIDI 保留与未知结果核对。
-乐谱版本比较使用 `tests/score/note-version-diff.test.ts` 与 `tests/app/score/artifact-diff.test.ts` 核对来源身份、精确位置、分页和只读准入。真实聊天 DOM 与浏览器还覆盖基准删除、同名分部移动、反向版本查看、未放置来源、语言切换、迟到的读取和刻谱，以及返回后的高亮、焦点和导出身份。
+`set-clef` requires `partId`, a one-based `staff`, a zero-based `measureIndex`, an
+exact `offset` in quarter notes and a `clef`. The optional fields are `octaveChange`
+and `declarationId`. To edit the initial clef, explicitly specify the first measure
+of the target part and `offset: "0"`. `set-key-signature` specifies the number of
+sharps or flats, the mode and the staff scope. `set-time-signature` uses
+`scope: 'part' | 'score'` to rebar one part or the entire source score.
+`move-declaration` and `delete-declaration` use the stable IDs that
+`inspect_score_artifact` returns in the `declarations` section.
 
-#### 在 Live 中验证批量发布
+To set the lower staff to 6/8, submit
+`{ type: 'set-time-signature', scope: 'staff', partId: 'P1', measureIndex: 0, offset: '0', staff: 2, groups: [{ beats: 6, beatType: 8 }] }`.
+Omit `declarationId` when creating a time signature. To edit one, reuse the ID of
+the time signature on the target staff. Staff scope requires a one-based `staff`.
+Set the `pickup` at part or score scope. To move a declaration, specify the destination
+staff in `position.staff`. In a part layout, use the displayed staff numbers. The
+host maps them back to the source.
 
-1. 在独立测试 Set 中准备两条 MIDI 轨道，各加载一个乐器。使用手动审批，打开一份 4/4 拍、四小节、两个分部的乐谱。
-2. 在第二条轨道的前四小节放一个 Clip。选择 **Live → 发送到 Live… → 编曲视图 → 批量映射到已有轨道**，分别选轨，起始偏移填 `0`。确认提示占用，第一条轨道保持空白。
-3. 保留映射，将起始偏移改为 `16`。核对审核中的两条轨道和起止拍，取消一次后检查工程保持原样。重新提交并批准，两条轨道的 Clip 应从第 5 小节开始、长度一致。核对原 Clip、设备、速度和场景列表。
-4. 开启 **联动编辑**，修改一个分部的音符后撤销。核对对应 Clip 的变化、另一个分部的内容和实际发声的乐器。
-5. 在 **Session 视图 → 新建场景** 中复用两条轨道。确认新场景追加到末尾，两个 Clip 从各自第 0 拍开始，编曲视图中已创建的 Clip 保留。
+With `scope: 'staff'`, set `independentBarlines: true` to draw independent barlines
+according to that staff's meter. Omit the field on an edit to keep the current
+setting, or pass `false` to restore shared barlines. While project meter is active,
+use the project view to create and edit visible independent time signatures. Edit
+other local time signatures in the source view.
 
-遇到中断，先核对 Live 中的实际结果，再执行 **重新检查 Live**。
-[编曲发布测试](../tests/app/score/live-arrangement-batch.test.ts)与[联动批次测试](../tests/app/score/live-project-batches.test.ts)覆盖冲突、写入与恢复路径。
+Use `insert-annotation`, `update-annotation` and `delete-annotation` for note markings,
+harmonics, grace notes, ties and performance lines, barlines, repeats and jumps.
+`src/score/symbol-types.ts` defines the discriminated union. The shared schema
+determines which fields each variant accepts. Before editing an imported object,
+read its `editableFields` and diagnostics, then submit the applicable fields.
 
-### MCP 服务验证
+`set-project-meter` takes `at`, `groups` and optional `eventId` and `symbol` fields.
+Use `pickup` at beat zero or `firstBarLength` at a later position to specify the length
+of a short first measure. Pass `null` to clear the value. `set-project-tempo` takes
+`at`, `bpm` and an optional `ramp: {endAt,endBpm}`. Omit the ramp for a single tempo
+point. `remove-project-timing` takes `eventId`. Submit project timing commands in a
+separate batch from the full project view. They can promote a standalone document to
+a project. Models use `inspect_score_artifact` to page through the same events in
+the `timing` section. Components read them from `state.workspace.timing`.
 
-对外 MCP 使用官方 Server 与 Node Adapter，官方 Client 用于互操作验证；
-依赖版本由 `package.json` 与锁文件管理。`tests/app/mcp/` 覆盖真实 HTTP 工具发现、调用、凭据撤销、审批后的状态变化、
-共享写入队列及 Session 文件隔离。`tests/runtime/mcp-host.test.ts` 在受限 VM 中加载
-bundle，再通过真实 MCP Client 完成鉴权请求和工具调用。
+The workspace's `layouts` field returns `ScoreLayoutRead[]`. Each entry's `layout`
+contains the authored settings and can be written back unchanged. The entries in
+`positions.breaks`, `positions.splitBefore` and the optional `positions.measureSpacing`
+correspond one-to-one to the authored rows in each collection. A position includes
+`measureIndex` only when the measure is currently printable. Its `positionLabel`
+describes the original position. A value of `foldedPass: true` means the target
+shares a printed measure with another pass. Selecting that measure again captures
+the other pass.
 
-`tests/ui/inspector/chat-dialog.mcp-service.test.ts` 通过实际对话脚本的 DOM 事件
-验证服务配置、客户端创建、凭据清理和外部 Apply。真实宿主验证使用独立 Live Set：
-启用服务、创建客户端、读取上下文、观察目标，然后提交一次可撤销的小幅修改，
-确认界面审批和实际 Live 结果。宿主停止后确认监听端口释放。
+Omit `sourceId` and submit `set-layout` (with a complete `ScoreLayoutInput`) or
+`remove-layout` in a separate batch. When changing page settings or text visibility,
+spread the returned `layout` into the input to preserve the other fields. For a named
+part layout, `partIds` contains canonical part IDs from the full document. Omit it to
+include all parts. The ID `full-score` is reserved for the full score.
 
-私有 SQLite 数据库内的 `live-smith-mcp-server-clients.json` 记录保存 Session 绑定、客户端名称、凭据
-代次与摘要。客户端原始凭据由创建命令的一次性结果交付。操作状态和作者信息
-写入对应 Session 的事件记录，输出音频复用 Session 附件存储。
+Each `hiddenWords` entry in a named part layout uses the native `annotationId` of a
+plain text annotation. Project entries also include the text's `sourceId`. Use
+`section="annotations"` to read native IDs from a leaf score or a specified source.
+When editing a layout, supply source IDs only inside reference entries. Remove a
+reference to show the text again. Models can list settings with
+`inspect_score_artifact(section="layouts")` and use `section="xml", layoutId` to
+page through portable MusicXML for the same revision.
+
+`ScoreLayoutInput.partSelections?: {partId:string;staves:{staff:number;voices?:string[]}[]}[]`
+refines the music visible in a named part layout. `partIds` still selects the parts.
+Visible parts omitted from `partSelections` retain all their music. Use native
+one-based numbers for `staff` and native case-sensitive voice strings for `voices`.
+Omit `voices` to include the entire staff. An explicit selection can be empty during
+some intervals. Each selection array must be nonempty, with unique identities at each
+level. The full score retains all content. In a project, address parts by the display
+ID of the lane. The source view continues to use native addresses.
+
+When submitting requests for notes, beat positions, annotations, clipboard operations
+or inspection from a part layout, pass the same `layoutId`, revision and pitch view.
+The host maps consecutive display staff numbers back to native staves, then routes
+the request to the project source as usual. It maps the returned cursor back to the
+part layout. `set-layout` and `remove-layout` still edit the owner's layouts. Switching
+or saving a selection leaves the music source intact. The full file retains the
+filter settings. A standalone part file contains the selected music itself. MIDI
+export extracts the corresponding continuous passages from the source performance.
+
+`ScoreLayoutInput.multiMeasureRests: { splitBefore: [{ partId, measureIndex }] }`
+enables automatic multi-measure rests for the current layout. An empty array uses
+automatic boundaries. Omitting the setting preserves the original rest notation.
+To create or move a boundary, use the canonical part ID and zero-based measure index
+from the full document. To preserve an existing position, reuse `{target}` from the
+read result. System and page break entries also include `kind`. The host resolves
+measure addresses against the current revision and stores the exact native or project
+source position. Reused references must belong to the same collection in the same
+layout. The `positions` field is read-only. Omit it from `set-layout`. The UI,
+MusicXML/MXL, PDF and SVG all use the same print projection. Temporarily expanding
+rests in a window leaves the saved layout unchanged.
+
+`insert-event`, `set-duration`, `delete-events` and clipboard cut and paste operations
+accept `insertion: { scope: "voice" | "part" | "score" }`. The scope applies within a
+single source. Specify `sourceId` for these operations in a multi-source project.
+
+#### Export and component lifetime
+
+`export(format, expectedRevision, { signal, layoutId, pitchView }?)` supports `midi`,
+`musicxml`, `mxl`, `pdf` and `svg`. In every format, specify `layoutId` to export a
+saved part layout or omit it to export the full score. For MusicXML, MXL, PDF and
+SVG, `pitchView` selects concert or written pitch. MIDI export extracts visible
+passages from the source performance according to the parts, staves and voices in
+the layout. Pass `signal` to cancel. The method returns `saved`, `downloaded` or
+`cancelled`. Export captures the draft, revision, layout and mode when it starts.
+Once the file reaches the system save dialog, the system determines the final result.
+
+Models and MCP clients can call `inspect_score_artifact` with `layoutId` for a named
+part layout or `sourceId` for a native source. Omit both to read the full score.
+`pitchView` selects the pitch representation in the notation. When revising the notes
+or annotations you read, call `save_score_artifact` with the response's
+`documentRevision` as `expectedRevision`. Include the actual `pitchView` from the
+response and the corresponding `layoutId` or `sourceId`. When reopening a full
+MusicXML or MXL file, the host checks the score body and embedded sources against
+the file's pitch representation and the current projection.
+
+The UTF-8 encoding of `{ method, params }` is limited to 1 MiB. Exceeding the limit
+rejects the entire batch.
+
+`element` is the iframe that hosts the trusted editor UI. Use the public handle to
+read state and submit operations. The host manages the component's internal DOM and
+clipboard permissions. Users initiate cut, copy and paste inside the component.
+The public SDK exposes the document editing interface.
+
+A regular paste overwrites the intervals occupied by the mapped notes and rests.
+An insert paste shifts existing music according to the insertion scope, then clears
+the entire new interval mapped to the destination. Each operation updates the
+notation and performance source in a single candidate document. A single undo
+reverts both changes.
+
+Components that share a draft also share its revision. Each keeps its own selection
+and cursor. Removing a component releases its view and subscriptions. The tool window
+handles saving and closing the draft. Local edits go through the standard score
+operation interface. The standalone score window manages linked editing with Live.
+`tests/ui/tools/fixtures/score-editor.json` defines a tool that uses the actual SDK.
+`tests/app/tools/interactive-scores.test.ts` covers temporary storage, sources,
+revisions and recovery.
+
+### Testing the score editor
+
+`tests/score/` covers raw MusicXML and MIDI preservation, exact duration indexing,
+atomic edits and undo. Source model tests check that performance groups and their
+notation bindings survive saves, no-op edits, atomic commits, undo and redo.
+
+Tests for asynchronous measures use real MusicXML to check common start points
+within controlling groups, resynchronization, repeat paths, sustained notes across
+boundaries, gaps at the destination and preservation of read-only sources. Measure
+insertion tests check the shared score clock and local part clocks, original MIDI
+and Clip endpoints, persistent timing residuals, control event order, initialization
+at the beginning and trailing silence. Subsequent duration edits and batch undo
+check the XML, source and baseline meter together.
+
+Reparse exported MIDI and check event endpoints to verify conditional ties, repeat
+boundaries, positive and negative offsets and time borrowed by grace notes. MusicXML
+XSD validation checks the format and element order. Project timing map tests cover
+cropping, looping, multiple sources, moving a pickup earlier, selecting projected
+continuations and preserving raw control events. For tempo ramps, check the exact
+ticks of the authored endpoints and the playback duration obtained by integrating
+over the ramp.
+
+Shared commands also run through the author SDK, the model revision interface and
+linked editing with a fake Live host. Clip geometry and note expression remain
+subject to the original authorization rules for writes. For mixed exports, reparse
+the output MIDI and check integer ticks from each source, controller and other raw
+events, percussion channels, port isolation and notes without a source. A note count
+alone cannot establish that the performance survived.
+
+Live source refresh tests use actual window transactions to check ownership of
+overlapping notes, lyrics and expression values, source reordering, persistence
+failures and writes after undo. Project control tests cover narrower edit scopes,
+window disconnections, changes in locator identity, unknown creation outcomes and
+multi-stage sync. External changes between stages must preserve unrelated markers
+and previously confirmed identities. SDK mocks check the call protocol. Test reads,
+writes and device behavior separately in the installed version of Live.
+
+`tests/app/score/` uses temporary storage and real loopback HTTP/WebSocket connections
+to check file import, draft recovery, revision conflicts, unknown write outcomes,
+MIDI downloads, cancellation and window closure. `tests/ui/score/` drives the actual
+document scripts and OSMD to verify note and annotation selection, continuous note
+entry, duration edits, cursor restoration on undo, menu keyboard focus and edit
+requests. Annotation tests cover single-field edits to complex lyrics, compound
+directions, spans across systems, ambiguous candidates, cancelling endpoint previews
+and revisions across views.
+
+Use `insert-annotation` and `update-annotation` for figured bass. To create a column,
+set `kind` to `figured-bass`, specify `noteId` and supply `figures` from top to bottom,
+for example `[{"prefix":"sharp","number":"6"},{"number":"4"}]`. For multiple columns
+on one note, every column before the last needs a `duration` string in quarter notes.
+Specify `annotationId` when updating a column. Set `duration` to `null` on the last
+column to restore automatic duration. Tests cover extensions across measures, cropping
+in part layouts and writing edits back from repeated occurrences. For acceptance
+testing, reopen the exported MXL and check the beat position of each column. Check
+accidentals and extension lines in SVG and PDF, then compare the MIDI before and
+after editing byte for byte.
+
+Group transformation tests cover anchors in the middle of tie chains, moves and
+copies across staves, target intervals and preservation of the performance source.
+For dragging, check for zero writes during the drag and a single commit on release.
+Test cancellation and invalidation of stale layouts. Verify that the preview and
+the underlying edit use the same target.
+
+Tests for asynchronous notation check how temporary fragments map to original notes,
+barlines, zero-duration columns and annotations. They also check targets in gaps,
+mapping across parts and complete SVG export. Both the standalone window and the
+tool SDK submit and undo edits through the actual shared workspace.
+
+Clipboard tests cover sustained notes, tuplets, instrument declarations, performance
+attributes, mapping across parts and single-step undo. Check the state of the source
+notes if a write fails, the revision changes during preparation, the component closes
+or the commit outcome is unknown.
+
+For browser acceptance testing, install an in-memory clipboard substitute in the
+trusted top-level frame. Exercise the component through its actual menus and score
+shortcuts that prevent the browser's default action. Keep the author frame's existing
+permissions. Check cross-origin isolation, CORS rejection for an origin without CSP,
+state across views, focus transfers and scrolling in long scores. JSDOM MessageChannel
+tests cover messaging and lifecycle logic.
+
+Test the native file picker and system confirmation dialogs separately in WKWebView.
+The system clipboard, native Edit menu and shortcuts in the embedded score also need
+testing in the native app. Protocol tests and compilation cover only their respective
+interfaces.
+
+Use real browser coordinates to test picking on visible noteheads and in the centers
+of hollow noteheads. Include adjacent chords, overlapping voices, TAB text and
+display fragments of asynchronous measures. Check clicks, drag origins, fragment
+offsets, cancellation, focus after redrawing and note entry mode. Transparent hit
+areas must leave the visible shapes of other noteheads clickable. Dispatching events
+in JSDOM checks routing only. Test the system browser entry point in Chromium, WebKit
+and Firefox. Verify the host WebView separately.
+
+In the browser, import MIDI and MusicXML, change pitches, undo and redo, recover a
+draft after refreshing, then create and switch drafts. Check the File menu position
+in both a wide window and a narrow 480px window. For note entry, include a valid
+empty score with no notes, rapid sequential entry, ties across measures and continued
+entry after undo.
+
+Generate MIDI, PDF, SVG, MusicXML and MXL through the actual export controls and
+read the resulting files back. Use an independent MIDI decoder to check performance
+events. Render the PDF pages to inspect text, symbols and pagination.
+
+For annotations, click the actual rendered shapes. Check candidate selection after
+text merges, slur highlighting across systems, continuous lyric entry and cancellation
+of uncommitted endpoints. Check field layouts in English and Chinese at narrow window
+widths in both the standalone window and the embedded component. Inspect selection
+colors in the dark UI separately from symbols, lyrics and lines on white export
+backgrounds.
+
+For alternate staves, check that both sets of native notation survive. Verify the
+events that actually sound and the muted candidates in the original Clip. For repeats
+and crops, compare MIDI from the full project, a reopened portable file and the
+standalone standard score body. Check local controls, actual offsets, global tempo,
+staff roles on reentry and end times. Use real exports to verify recovery of the
+original files and sources. Check the standalone score body's output when performance
+context is absent.
+
+To verify tempo maps, compare effective Standard MIDI File (SMF) tempo events and
+end-of-track (EOT) positions across the project, a file reopened with its embedded
+payload and the standalone standard score body. Include unplaced sources, original
+tempo periods in microseconds, explicit project ramps, cropping, repeats, time
+insertion and the actual performance tail. Verify separately that sources unavailable
+for playback still support local editing and saving. For tempo points that cannot be
+represented exactly, check the position diagnostics and playback of the full project.
+
+For versions and the Material Library, save v1, mark it as a favorite, continue
+editing and save v2. Open an earlier version while retaining a modified draft. Check
+that other copies remain readable after deleting the original conversation or
+removing a favorite. Compare downloaded originals byte for byte with the uploads.
+`tests/ui/inspector/chat-dialog.score-artifacts.test.ts` exercises artifacts and the
+Material Library in the actual chat DOM. Window and HTTP integration tests cover
+lost publication acknowledgments, opening the exact Session, exporting originals
+and cancellation. Model tools and MCP share a runtime. Focused tests check pinned
+source revisions, pagination, preservation of originals and MIDI, and reconciliation
+of unknown outcomes.
+
+`tests/score/note-version-diff.test.ts` and `tests/app/score/artifact-diff.test.ts`
+check source identity, exact positions, pagination and read-only access for score
+version comparisons. Tests in the actual chat DOM and browser also cover deletion
+of the baseline, moves between identically named parts, comparing versions in reverse
+order, unplaced sources, language changes and late read or engraving results. On
+return, check highlighting, focus and which version the export targets.
+
+#### Testing batch publishing in Live
+
+1. In a separate test Live Set, create two MIDI tracks and load an instrument on each.
+   Use manual approval and open a four-measure score in 4/4 with two parts.
+2. Place a Clip in the first four measures of the second track. Choose
+   **Live → Send to Live… → Arrangement View → Map parts to existing tracks**.
+   Assign each part to a different track and set **Start offset (beats)** to `0`.
+   Check that Live Smith flags the occupied range and the first track stays empty.
+3. Keep the mapping and change the start offset to `16`. Check both tracks and their
+   start and end beats in the review. Cancel once and verify that the Live Set stays
+   unchanged. Resubmit and approve. Both Clips should start at measure 5 and have the
+   same length. Check the original Clip, devices, tempo and scene list.
+4. Turn on **Linked editing**, change a note in one part and undo the edit. Check
+   the changes in the corresponding Clip, the contents of the other part and which
+   instrument actually sounds.
+5. Reuse both tracks under **Session View → New Scene**. Check that the new scene
+   appears at the end of the list, both Clips start at their own beat 0 and the Clips
+   you created in Arrangement View remain in place.
+
+If publishing is interrupted, inspect the actual result in Live before choosing
+**Check Live result**. The
+[Arrangement publishing tests](../tests/app/score/live-arrangement-batch.test.ts) and
+[linked batch tests](../tests/app/score/live-project-batches.test.ts) cover conflicts,
+writes and recovery.
+
+### Testing the MCP server
+
+The external MCP service uses the official Server and Node Adapter. Interoperability
+tests use the official Client. `package.json` and the lockfile manage dependency
+versions. `tests/app/mcp/` covers tool discovery and calls over real HTTP, credential
+revocation, state changes after approval, the shared write queue and file isolation
+between Sessions. `tests/runtime/mcp-host.test.ts` loads the bundle in a restricted
+VM, then makes authenticated requests and tool calls through a real MCP Client.
+
+`tests/ui/inspector/chat-dialog.mcp-service.test.ts` drives the actual chat dialog
+scripts through DOM events to verify service configuration, client creation,
+credential cleanup and external Apply requests. To test in the actual host, use a
+separate Live Set. Enable the service, create a client, read the context and observe
+the target. Submit a small reversible change and verify both the approval in the UI
+and the result in Live. Stop the host and confirm that it releases the listening port.
+
+The `live-smith-mcp-server-clients.json` record in the private SQLite database stores
+Session bindings, client names, credential generations and digests. The command that
+creates a client returns the raw credential once. The corresponding Session's event
+log records operation status and authorship. Output audio uses the Session attachment
+store.
 
 ### Audio service verification
 
@@ -481,7 +984,7 @@ and confirm both an accepted generation receipt and a valid downloaded file.
 Check remote generation, online preview, download authorization, and Live import
 as separate steps. Use the Live dialog for the embedded player and download
 confirmation. JSDOM covers their interactions; the host check covers WebView
-playback and network policy. See [原生窗口与文件拖放](#原生窗口与文件拖放)
+playback and network policy. See [native windows and file drag and drop](#native-windows-and-file-drag-and-drop)
 for checks involving local audio files dragged from chat.
 
 ### UI styling conventions
@@ -773,100 +1276,134 @@ host exits. OAuth credentials, installed Plugins, MIDI/audio artifacts,
 interactive tools, Material Library favorites and device parameter snapshots
 require persistent storage.
 
-持久化数据由 `live-smith.sqlite3` 和 `live-smith-media/` 共同保存。数据库包含
-Profiles、Integration Connections、Session 元数据与事件、模型缓存、凭据、参数
-记录、User Skill、Plugin ZIP/配置及媒体引用。附件、音频和 MIDI 的原件位于独立
-媒体目录。数据库与旧源备份可能包含明文 API key、OAuth token 或 Cookie，整个
-存储目录均按私有数据维护。
+Live Smith stores persistent data in `live-smith.sqlite3` and `live-smith-media/`.
+The database holds Profiles, Integration Connections, Session metadata and events,
+the model cache, credentials, parameter records, User Skills, Plugin ZIP archives
+and configuration, and media references. The separate media directory holds original
+attachments, audio and MIDI files. Treat the entire storage directory as private.
+The database and backups of legacy files may contain plaintext API keys, OAuth
+tokens or cookies.
 
-私有存储目录所在的文件系统需要支持硬链接。Windows 可使用本地 NTFS；exFAT 和
-FAT32 不满足当前媒体文件发布要求。此要求针对私有存储目录，导入附件的原文件可以
-位于其他文件系统。文件发布与引用关系见[持久化契约](ARCHITECTURE.md#durable-local-storage)。
+The file system for the private storage directory must support hard links. On Windows,
+use a local NTFS volume. The current media publishing process requires features
+unavailable on exFAT and FAT32. This requirement applies only to private storage.
+Files imported as attachments can reside on other file systems. See
+[Durable local storage](ARCHITECTURE.md#durable-local-storage) for details on file
+publication and references.
 
-| 位置 | 内容与生命周期 |
+| Location | Contents and lifecycle |
 | --- | --- |
-| `live-smith.sqlite3` | 结构化记录、历史事件、内联内容和媒体引用，含长度、摘要和版本 |
-| `live-smith-media/` | 以内容摘要命名的媒体原件，由独立记录共享 |
-| `live-smith.sqlite3-journal` | 可能存在的 SQLite 恢复日志 |
-| `live-smith.sqlite3.v1-backup` | SQLite v1 升级前生成的只读数据库副本 |
-| `live-smith-plugins/data/<pluginId>/<dataGeneration>/` | 新安装的独立可变数据目录。替换保留代次，卸载按代次清理 |
-| `live-smith-plugins/data/<pluginId>/` | 迁移前安装沿用的数据目录 |
-| `live-smith-plugins/runtime-cache/` | 从数据库中的 ZIP 重建的运行缓存 |
-| `live-smith-exports/` | 原生文件拖出副本，生命周期由原生窗口的领取状态控制 |
-| 迁移前的 JSON、媒体、Skill、Plugin `packages/` 与 `runtime/` | 保留的历史原件 |
+| `live-smith.sqlite3` | Structured records, event history, inline content and media references, including lengths, digests and versions |
+| `live-smith-media/` | Original media files named by content digest and shared across records |
+| `live-smith.sqlite3-journal` | SQLite recovery journal, when present |
+| `live-smith.sqlite3.v1-backup` | Read-only copy of the database made before upgrading from SQLite schema v1 |
+| `live-smith-plugins/data/<pluginId>/<dataGeneration>/` | Separate writable data directory for each new installation. Replacement retains the generation. Uninstallation cleans up that generation. |
+| `live-smith-plugins/data/<pluginId>/` | Data directory still used by Plugins installed before migration |
+| `live-smith-plugins/runtime-cache/` | Runtime cache rebuilt from ZIP archives in the database |
+| `live-smith-exports/` | Copies for native drag and drop. Their lifetime depends on whether the native window has claimed them. |
+| Legacy JSON, media, Skills and Plugin `packages/` and `runtime/` directories | Original files retained from before migration |
 
-数据库逻辑键沿用原来的相对路径，例如 `live-smith-settings.json`、
-`oauth/credentials.json`、`suno-session-<serviceId>.json`、
-`live-smith-midi/<sessionId>/` 和 `live-smith-device-parameters/<sessionId>/`。
-交互式工具的版本、预设与运行回执使用 `live-smith-tool-artifacts/<sessionId>/`，
-跨 Session 收藏使用 `live-smith-material-library/`。
-这些键继续支持原有 ID、格式版本和跨记录引用。各域的存储边界见
-[持久化契约](ARCHITECTURE.md#durable-local-storage)。
+The database keeps the original relative paths as logical keys. Examples include
+`live-smith-settings.json`, `oauth/credentials.json`, `suno-session-<serviceId>.json`,
+`live-smith-midi/<sessionId>/` and `live-smith-device-parameters/<sessionId>/`.
+Interactive tool versions, presets and run receipts use
+`live-smith-tool-artifacts/<sessionId>/`. Favorites shared across Sessions use
+`live-smith-material-library/`. These keys preserve existing IDs, format versions
+and cross-record references. See
+[Durable local storage](ARCHITECTURE.md#durable-local-storage) for details on what
+each store owns.
 
-### 首次打开已有数据
+### Opening existing data
 
-打开旧数据前，关闭使用该目录的 Extension Host 与 Plugin 子进程，为完整目录建立
-离线备份。预留能同时容纳旧源、数据库及事务日志、新媒体原件和 SQLite v1 备份的磁盘
-空间。每个存储目录由一个 Extension Host 实例使用。
+Before opening legacy data, shut down the Extension Host and any Plugin subprocesses
+using the directory. Make an offline backup of the entire directory. Allow enough
+disk space for the legacy files, the database and its transaction journal, the new
+copies of the original media and the SQLite v1 backup to coexist. Use one instance of
+the Extension Host per storage directory.
 
-初始化逐块读取旧普通文件，校验源身份、大小、修改时间和导入前后的文件清单。媒体
-原件进入 `live-smith-media/`，数据库提交结构化记录、媒体引用和迁移完成标记。
-已有 SQLite v1 数据库先生成 `live-smith.sqlite3.v1-backup`，再将内联媒体转为
-文件引用。旧源和已有备份保持原样。迁移失败时数据库事务回滚，排除故障后可重新
-打开。迁移完成后，使用当前数据库与媒体目录读写。
+During initialization, Live Smith reads regular files from the legacy store in
+chunks. It verifies source identity, size and modification time and compares the
+file lists before and after import. Original media files go into `live-smith-media/`.
+The database commits the structured records, media references and migration
+completion marker. For an existing SQLite v1 database, Live Smith creates
+`live-smith.sqlite3.v1-backup` before converting inline media to file references.
+Legacy files and existing backups remain intact. If migration fails, the database
+transaction rolls back. Resolve the problem and reopen the directory to retry.
+After migration, all reads and writes use the current database and media directory.
 
-迁移时的 Plugin data 普通文件另存为数据库中的 `preserved` 快照。已有 Plugin
-运行继续访问原 data 目录，该目录可以更新；快照保持迁移时内容。新安装使用独立
-的随机代次目录，替换保持代次，卸载后重装创建新代次。目录清理遇到失败时会重试；
-断电后可能重现的旧目录与新安装保持逻辑隔离。
-Skill 的未完成安装、替换、删除，以及 Plugin 的未完成清理，在导入后的数据库记录上
-恢复。Plugin 运行缓存使用独立的 `runtime-cache/` 路径。
+Migration also saves regular files from Plugin data directories as `preserved`
+snapshots in the database. Existing Plugins keep using their original writable data
+directories. The snapshots retain the contents as they were at migration. Each new
+installation gets its own directory with a random generation ID. Replacing a Plugin
+retains that generation. Reinstalling after removal creates a new one. Live Smith
+retries failed directory cleanups. If an old directory reappears after a power loss,
+it stays logically isolated from the new installation.
 
-### 存储维护
+Live Smith resumes unfinished Skill installations, replacements and removals and
+pending Plugin cleanup from the imported database records. The Plugin runtime cache
+uses a separate `runtime-cache/` path.
 
-设置页提供占用统计、旧备份清理和数据库空间回收，操作见
-[用户指南](USER_GUIDE.md#storage-management)。占用按实际文件长度统计，同一文件的
-多个硬链接只计一次；数据库空闲页是数据库占用的子集。
+### Storage maintenance
 
-旧备份清理使用具有迁移来源记录且保持原样的旧文件清单，包含旧 JSON、媒体、Skill、
-Plugin packages 和 SQLite v1 备份。迁移后新放入或修改的文件仍保留在原路径，
-占用归入对应的文件类别。
-当前数据库、媒体目录、Plugin data、运行缓存、导出副本及其他
-文件保持独立生命周期。清理完成后，这些已删除副本不再用于旧版本恢复。
-数据库空间回收通过 SQLite `VACUUM` 执行。缺少持久存储目录时，磁盘管理操作不可用。
+Settings shows storage usage and lets you clear old backups and reclaim database
+space. See the [User guide](USER_GUIDE.md#storage-management) for instructions.
+Usage is measured by actual file length. Multiple hard links to the same file count
+once. Free database pages are part of the database total.
 
-### 备份与恢复
+Backup cleanup uses the migration records to identify legacy files that remain
+unchanged. Eligible files include legacy JSON, media, Skills, Plugin packages and
+the SQLite v1 backup. Files added or modified after migration stay in place and
+count toward their respective storage categories.
 
-完整备份应在 Extension Host 和 Plugin 子进程关闭后复制整个私有数据目录。
-同时保存 `live-smith.sqlite3`、完整的 `live-smith-media/`、存在的 SQLite 日志、
-Plugin 当前 data 目录、v1 备份及历史原件。异常退出后留存的事务日志属于数据库
-恢复状态。恢复前关闭所有使用者，再将整份备份恢复到单独目录并通过
-`--storage-directory` 选择该目录。
+The current database, media directory, Plugin data, runtime cache, export copies and
+other files each have their own lifecycle. Clearing old backups permanently removes
+those copies as recovery options for earlier versions. Live Smith reclaims database
+space with SQLite `VACUUM`. Disk management requires a persistent storage directory.
 
-运行期间备份数据库应使用 [SQLite Online Backup API](https://sqlite.org/backup.html)
-或 `VACUUM INTO` 创建一致快照。直接复制正在写入的单个数据库文件可能混合不同
-事务的内容；事务日志与数据库也需要保持匹配。详见
-[SQLite 备份与事务日志说明](https://sqlite.org/howtocorrupt.html#_backup_or_restore_while_a_transaction_is_active)。
-在线数据库快照只包含 SQLite 记录和媒体引用。完整恢复点需要离线保存同一时点的
-数据库、媒体目录和 Plugin data。
+### Backup and restore
 
-旧原件与 v1 备份反映迁移时的状态。需要旧版时，使用独立的迁移前完整备份目录，
-同时保留当前数据的完整备份。当前数据库或媒体损坏时，从同一恢复点的完整备份
-恢复。
+For a complete backup, shut down the Extension Host and all Plugin subprocesses,
+then copy the entire private data directory. Include `live-smith.sqlite3`, all of
+`live-smith-media/`, any SQLite journals, current Plugin data directories, the v1
+backup and legacy originals. Transaction journals left by an abnormal shutdown form
+part of the database recovery state. Before restoring, close all processes that use
+the data. Restore the entire backup to a separate directory and select it with
+`--storage-directory`.
 
-### 长会话读取边界
+To back up the database while Live Smith is running, use the
+[SQLite Online Backup API](https://sqlite.org/backup.html) or `VACUUM INTO` to
+create a consistent snapshot. Copying a database file during writes can mix data
+from different transactions. The transaction journal must also match the database.
+See [SQLite guidance on backups and transaction journals](https://sqlite.org/howtocorrupt.html#_backup_or_restore_while_a_transaction_is_active).
+An online database snapshot contains only SQLite records and media references.
+For a complete recovery point, back up the database, media directory and Plugin
+data together offline so they all reflect the same point in time.
 
-会话事件逐条写入 SQLite。首次打开和后续分页每次读取至多 100 条事件。用户主动
-加载的连续页面保留在当前视图，DOM 随加载量增长。会话附件库读取独立的历史附件
-元数据。会话搜索在保存的用户和助手消息文本中匹配子串，扫描成本仍随候选文本量增长。
-模型上下文和审批恢复从保存的历史独立读取。
+Legacy originals and the v1 backup reflect the state at migration. To run an older
+version, use a separate directory containing a complete pre-migration backup. Keep
+a full backup of the current data as well. If the current database or media files
+are damaged, restore them together from a complete backup at a single recovery point.
 
-内置 Skills 随扩展打包。已启用 Plugin 的 Skills 来自数据库保存的不可变 ZIP，
-使用 `<plugin-id>:<skill-id>` 标识；导入的 User Skills 使用独立数据库键空间。
-Suno Cookie 的导入、验证、过期与断开流程见
-[Cookie connection workflow](MODEL_PROVIDERS.md#sunocom-website-sign-in)。
-历史 `suno-browser/<serviceId>/` 可能包含私有浏览器数据；当前运行时保持其原样，
-它们由所有者在关闭相关旧浏览器后单独维护。
+### Reading long conversations
 
-私有开发数据的删除、分享、同步和归档遵循所有者授权。移除 worktree 或更换启动
-位置时保留该目录。凭据归属见[credential storage](MODEL_PROVIDERS.md#credential-storage)。
+Live Smith writes Session events to SQLite one at a time. The initial view and each
+subsequent page load at most 100 events. The current view retains consecutive pages
+that the user loads, so the DOM grows with the number of loaded events. The Session
+attachment library reads historical attachment metadata separately. Conversation
+search matches substrings in saved user and assistant messages. Scan cost grows with
+the volume of candidate text. Model context and approval recovery read the saved
+history independently.
+
+Built-in Skills ship with the extension. Skills from enabled Plugins come from
+immutable ZIP archives in the database and use `<plugin-id>:<skill-id>` identifiers.
+Imported User Skills have their own database key space. For details on importing,
+validating and disconnecting Suno cookies and handling expiration, see the
+[Cookie connection workflow](MODEL_PROVIDERS.md#sunocom-website-sign-in).
+Legacy `suno-browser/<serviceId>/` directories may contain private browser data.
+The current runtime leaves them intact. The owner maintains them separately after
+closing the associated legacy browsers.
+
+Deleting, sharing, syncing or archiving private development data requires the
+owner's authorization. Keep the directory when removing a worktree or changing
+the launch location. See [credential storage](MODEL_PROVIDERS.md#credential-storage)
+for details on credential ownership.
