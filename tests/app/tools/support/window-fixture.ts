@@ -16,26 +16,31 @@ import { toolAlgorithmFixture } from '../../../runtime/support/tool-algorithm-ha
 import type { renderInteractiveToolDocument } from '../../../../src/ui/interactive-tool-document.js';
 import type { ToolDefinition } from '../../../../src/tools/contracts.js';
 
-export async function toolDocumentFixture(directory: string) {
-  const [sdk, client, styles, toolStyles, authorStyles, component] = await Promise.all([
+// Each newly required bundle stays in Node's module cache. Share the stateless
+// renderer and SDK while each window owns its storage, runtime and connection.
+let toolDocument: ReturnType<typeof buildToolDocument> | undefined;
+async function buildToolDocument(directory: string) {
+  const [sdk, client, styles, toolStyles, authorStyles, component, i18n, host] = await Promise.all([
     buildClientScript('src/ui/client/interactive-tool-sdk.ts', false),
     buildClientScript('src/ui/client/interactive-tool-window.ts', false),
     compileUiStyles('src/ui/styles/chat.css', false),
     compileUiStyles('src/ui/styles/tool.css', false),
     compileUiStyles('src/ui/styles/tool-author.css', false),
     buildClientScript('src/ui/client/score-component.ts', false),
+    readFile('src/ui/client/i18n.script.html', 'utf8'),
+    readFile('src/ui/client/host-adapter.script.html', 'utf8'),
   ]);
-  Object.assign(globalThis, { __LIVE_SMITH_SCORE_COMPONENT_SCRIPT__: component, __LIVE_SMITH_TOOL_I18N_SCRIPT__: await readFile('src/ui/client/i18n.script.html', 'utf8'), __LIVE_SMITH_TOOL_AUTHOR_STYLES__: authorStyles });
+  Object.assign(globalThis, { __LIVE_SMITH_SCORE_COMPONENT_SCRIPT__: component, __LIVE_SMITH_TOOL_I18N_SCRIPT__: i18n, __LIVE_SMITH_TOOL_AUTHOR_STYLES__: authorStyles });
   const bundle = await build({ entryPoints: ['src/ui/interactive-tool-document.ts'], platform: 'node', format: 'cjs', bundle: true, write: false, loader: { '.html': 'text' },
-    define: { __LIVE_SMITH_TOOL_I18N_SCRIPT__: JSON.stringify(await readFile("src/ui/client/i18n.script.html", "utf8")), __LIVE_SMITH_TOOL_HOST_SCRIPT__: JSON.stringify(await readFile("src/ui/client/host-adapter.script.html", "utf8")), __LIVE_SMITH_TOOL_SDK_SCRIPT__: JSON.stringify(sdk), __LIVE_SMITH_TOOL_WINDOW_SCRIPT__: JSON.stringify(client), __LIVE_SMITH_CHAT_STYLES__: JSON.stringify(styles), __LIVE_SMITH_TOOL_STYLES__: JSON.stringify(toolStyles), __LIVE_SMITH_TOOL_AUTHOR_STYLES__: JSON.stringify(authorStyles) } });
+    define: { __LIVE_SMITH_TOOL_I18N_SCRIPT__: JSON.stringify(i18n), __LIVE_SMITH_TOOL_HOST_SCRIPT__: JSON.stringify(host), __LIVE_SMITH_TOOL_SDK_SCRIPT__: JSON.stringify(sdk), __LIVE_SMITH_TOOL_WINDOW_SCRIPT__: JSON.stringify(client), __LIVE_SMITH_CHAT_STYLES__: JSON.stringify(styles), __LIVE_SMITH_TOOL_STYLES__: JSON.stringify(toolStyles), __LIVE_SMITH_TOOL_AUTHOR_STYLES__: JSON.stringify(authorStyles) } });
   const file = join(directory, 'tool-page.cjs'); await writeFile(file, bundle.outputFiles[0]!.contents);
   const render = (createRequire(import.meta.url)(file) as { renderInteractiveToolDocument: typeof renderInteractiveToolDocument }).renderInteractiveToolDocument;
-  return { render, sdk, client };
+  return { render, sdk };
 }
 export async function interactiveWindowFixture(t: { after(fn: () => Promise<void>): void }, example = 'drum', locale: 'en' | 'zh-CN' = 'en', native = false) {
   const directory = await mkdtemp(join(tmpdir(), 'interactive-window-'));
   const cleanups: Array<() => Promise<void>> = [];
-  const document = await toolDocumentFixture(directory);
+  const document = await (toolDocument ??= buildToolDocument(directory));
   const { runtime } = await toolAlgorithmFixture({ after(fn) { cleanups.push(fn); } });
   const session = await createSession(directory, { title: 'Interactive tools', projectKey: 'fixture', scope: { kind: 'selection', identity: 'set', label: 'Set' } });
   const definition = JSON.parse(await readFile(`tests/ui/tools/fixtures/${example}.json`, 'utf8')) as ToolDefinition;
