@@ -8,12 +8,13 @@ import { nativePitchView, projectPitchView } from './layout-pitch.js';
 import { isScorePitchView, type ScorePitchView } from './types.js';
 import type { RestStyleBaseline } from './layout-rests.js';
 import { indexMusicXml } from './index.js';
+import { scorePrintView } from './export-contracts.js';
 import { captureLayoutBaseline, restoreLayoutBaseline, restoreRestStyles, standaloneLayout } from './layout-interchange.js';
 import {adoptProjectTiming} from './midi-export-mixed.js';
 import {editProjectTiming,snapshotProjectTiming,relocateProjectMeter} from './project-timing.js';
 import { cloneJsonValue } from '../model/json-clone.js';
 import { layoutWordLookup, layoutWordOrigin } from './layout-words.js';
-import { FULL_SCORE_LAYOUT_ID, layoutPartMeasures, namedScoreLayout, snapshotLayouts, printScoreLayout, readScoreLayout, mapLayoutTargets } from './layouts.js';
+import { FULL_SCORE_LAYOUT_ID, namedScoreLayout, snapshotLayouts, readLayoutMetadata, validateLayoutPages, printScoreLayout, readScoreLayout, mapLayoutTargets } from './layouts.js';
 import { LAYOUT_FIELD, layoutXml, printedLayoutBreaks, projectScoreLayout, takeScoreFields, writeScoreField, pruneEmptyScoreMetadata } from './layout-xml.js';
 import type {ScoreDocumentInfo,StoredScoreLayout,ScoreProjectTiming} from './types.js';
 import { Buffer } from 'node:buffer';
@@ -103,7 +104,7 @@ export function snapshotScoreOwner(value: unknown): ScoreOwnerDocument {
   Object.assign(project,projectReviewReferences(project));
   if (value.layouts !== undefined) {
     const projection=projectNotation(project,'native-pitch');
-    const layouts=snapshotLayouts(value.layouts,layoutPartMeasures(parseMusicXml(projection.view.xml,true).documentElement!),layoutWordLookup(projection),t=>projection.layoutResolver().partFor(t),layoutSelectionValidator(project,projection));
+    const layouts=snapshotLayouts(value.layouts,parseMusicXml(projection.view.xml,true).documentElement!,layoutWordLookup(projection),t=>projection.layoutResolver().partFor(t),layoutSelectionValidator(project,projection));
     if (layouts.length) { project.layouts=layouts; validateExtractedLayouts(project,projection); }
   }
   return project;
@@ -341,8 +342,7 @@ export function scoreLayoutView(owner:ScoreOwnerDocument,layoutId?:string,pitchV
 export function publishedScoreView(owner: ScoreOwnerDocument,sourceId?:string): ScoreDocumentView {
   const layout=sourceId===undefined?scoreLayoutContext(owner):undefined;
   const view=layout?.view??scoreOwnerView(owner,sourceId);
-  return {...scoreDocumentView(view),...(view.frontMatter && {frontMatter:view.frontMatter}),
-    ...(view.measureSpacing && {measureSpacing:view.measureSpacing}),
+  return {...scoreDocumentView(view),...scorePrintView(view),
     ...(owner.reviewComments?{reviewCommentViews:reviewProjection(owner,view.xml,sourceId,layout?.project).list()}:{})};
 }
 
@@ -438,7 +438,7 @@ function restorePortableScore(leaf:ScoreDocument,root:Element,pitchView:ScorePit
       const metadata:unknown=JSON.parse(layoutFields[0]!);
       if (!isPlainJsonObject(metadata)) throw Error('Invalid layout metadata.');
       const resolver=scoreLayoutResolver(visible);
-      const layouts=snapshotLayouts(metadata.layouts,layoutPartMeasures(root),layoutWordLookup(()=>indexMusicXml(root.ownerDocument!)),undefined,layoutSelectionValidator(visible));
+      const layouts=readLayoutMetadata(metadata.layouts,root,layoutWordLookup(()=>indexMusicXml(root.ownerDocument!)),undefined,layoutSelectionValidator(visible));
       const full=layouts.find(layout=>layout.id===FULL_SCORE_LAYOUT_ID);
       const standalone=metadata.standalone!==undefined && layouts.length===1 && layouts[0]!.id===metadata.standalone ? layouts[0]:undefined;
       const active=standalone??full;
@@ -473,6 +473,12 @@ function restorePortableScore(leaf:ScoreDocument,root:Element,pitchView:ScorePit
         }
       }
       if (layouts.length) {
+        if (layouts.some(layout => layout.pageOverrides)) {
+          const native = visible.xml === standard ? root : parseMusicXml(visible.xml,true).documentElement!;
+          let omitted = false;
+          validateLayoutPages(layouts,native,()=>{ omitted = true; });
+          if (omitted) warnings.push('Some page settings could not fit the imported staff size. Those pages use the layout defaults.');
+        }
         validateExtractedLayouts({...visible,layouts});
         visible.layouts=layouts;
         if (standalone && !fields.length && !performanceFields.length && !notationFields.length)

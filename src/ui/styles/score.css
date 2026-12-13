@@ -335,7 +335,7 @@
 }
 
 .score-canvas.score-page-view { max-width: 100%; margin-inline: auto; }
-.score-page-view > div > svg { display: block; outline: 1px solid var(--color-divider); }
+.score-page-view > div > svg { display: block; margin-inline: auto; outline: 1px solid var(--color-divider); }
 .score-page-view > div + div { margin-top: var(--spacing-4); }
 
 .score-canvas :is([data-note-id][role='button'], .score-note-hit-area) {
@@ -591,6 +591,12 @@
 .score-layout-fields { display: flex; flex-wrap: wrap; align-items: end; gap: var(--spacing-2); margin-block: var(--spacing-1); }
 .score-layout-breaks { flex-basis: 100%; min-width: 0; }
 .score-layout-breaks:empty { display: none; }
+.score-layout-individual { flex-basis: 100%; }
+.score-layout-page { border-top: 1px solid var(--color-divider); padding-block-start: var(--spacing-2); }
+.score-layout-page label:has(.score-layout-page-role) { display: grid; grid-template-columns: auto minmax(0, 1fr); flex-basis: 14em; }
+.score-layout-page input[name='layout-override-number'] { grid-column: 1 / -1; width: 100%; box-sizing: border-box; }
+.score-layout-page-role { color: var(--color-accent); overflow-wrap: anywhere; }
+.score-layout-page .score-layout-target-hint { color: var(--color-accent); }
 .score-layout-breaks label { min-width: 0; max-width: 100%; }
 .score-layout-breaks select { text-overflow: ellipsis; }
 .score-layout-fields label:has(input[type='checkbox']) { flex-direction: row; align-items: center; }

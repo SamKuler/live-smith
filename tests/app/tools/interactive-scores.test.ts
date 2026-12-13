@@ -245,6 +245,30 @@ test('SDK score reads select a named layout without changing the base score stat
   assert.deepEqual(await h.call('scoreSourceView', selected(opened)), opened);
 });
 
+test('SDK page overrides follow the selected layout and revision through preview and export', async t => {
+  const h = await setup(t), document = clarinetLayoutProject();
+  const draft = await createScoreDraft(h.directory, h.session.id, { id: 'sdk-pages', document });
+  const opened = await h.call('scoreOpen', { source: { kind: 'score-draft', draftId: draft.id } }) as ToolScoreState;
+  const layout = document.layouts![0]!, pageOverrides = [
+    { pageNumber: 2, paper: 'a3', orientation: 'landscape', margins: { left: 15, top: 10, right: 15, bottom: 10 } },
+  ];
+  const edited = await h.call('scoreEdit', { ...selected(opened), edits: [
+    { type: 'set-layout', layout: { ...layout, frontMatter: { cover: true }, pageOverrides } },
+  ] }) as ToolScoreState;
+  const request = { ...selected(edited), layoutId: layout.id };
+  const preview = await h.call('scoreSourceView', request) as ToolScoreState;
+  const print = (params: unknown) => h.state.operate('scoreExportState', { scope: h.scope, params }) as Promise<ToolScoreState>;
+  assert.deepEqual(preview.workspace.document.pageOverrides, pageOverrides);
+  assert.deepEqual((await print(request)).workspace.document.pageOverrides, pageOverrides);
+  assert.equal((await print(selected(edited))).workspace.document.pageOverrides, undefined);
+  const excerpt = await print({ ...request, excerpt: { first: 0, last: 0, partIds: layout.partIds } });
+  assert.equal(excerpt.workspace.document.pageOverrides, undefined);
+  assert.equal(excerpt.workspace.document.frontMatter, undefined);
+  const cleared = await h.call('scoreEdit', { ...selected(edited), edits: [{ type: 'set-layout', layout }] }) as ToolScoreState;
+  await assert.rejects(print(request));
+  assert.equal((await print({ ...selected(cleared), layoutId: layout.id })).workspace.document.pageOverrides, undefined);
+});
+
 test('SDK layout exports retain only their visible generated relations and playback metadata',async t=>{
   const h=await setup(t),opened=await h.call('scoreOpen',{source:{kind:'midi-input',artifactRef:h.midi.id}}) as ToolScoreState;
   const native=inspectScoreDocument(opened.workspace.document).notes.filter(n=>n.kind==='pitched');

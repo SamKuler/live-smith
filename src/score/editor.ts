@@ -228,6 +228,7 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
     const spacing = full?.measureSpacing?.length
       ? printScoreLayout(readScoreLayout(full,scoreLayoutResolver(score,'sourceNode' in prepared ? prepared : undefined))).measureSpacing : undefined;
     const view={...notation,...(full?.frontMatter && {frontMatter:full.frontMatter}),
+      ...(full?.pageOverrides && {pageOverrides:full.pageOverrides}),
       ...(spacing?.length && {measureSpacing:spacing}),...viewPlayback(notation,sourceId,layoutId)};
     return cloneJsonValue(!score.reviewComments?.length ? view :
       {...view,reviewCommentViews:reviewProjection(score,view.xml,sourceId,!sourceId && 'resolve' in prepared?prepared:undefined,layoutId?namedScoreLayout(score.layouts,layoutId):undefined).list()});
@@ -416,7 +417,7 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
       if (work.sourceId!==undefined || work.layoutId!==undefined || commands.length!==layoutEdits.length) throw new ScoreError('invalid-edit','Edit layouts together in a separate score transaction.');
       const body=parseMusicXml(prepared.view.xml,true);
       const words=layoutWordLookup('sourceNode' in prepared ? prepared : ()=>indexMusicXml(body));
-      const layouts=editLayouts(score.layouts,layoutEdits,layoutPartMeasures(body.documentElement!),words,scoreLayoutResolver(score,'sourceNode' in prepared?prepared:undefined),layoutSelectionValidator(score,'sourceNode' in prepared?prepared:undefined));
+      const layouts=editLayouts(score.layouts,layoutEdits,body.documentElement!,words,scoreLayoutResolver(score,'sourceNode' in prepared?prepared:undefined),layoutSelectionValidator(score,'sourceNode' in prepared?prepared:undefined));
       if (!isDeepStrictEqual(layouts,score.layouts??[])) {
         const {layouts:_old,...owner}=score;
         const candidate={...owner,...(layouts.length?{layouts}:{})};

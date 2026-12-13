@@ -22,7 +22,7 @@ const printOrder = ['page-layout','system-layout','staff-layout','measure-layout
 const systemOrder = ['system-margins','system-distance','top-system-distance','system-dividers'];
 export const LAYOUT_FIELD = 'Live Smith score layouts v1';
 
-function partsInScoreOrder(parts:readonly Element[]):readonly Element[] {
+export function partsInScoreOrder(parts:readonly Element[]):readonly Element[] {
   const root=parts[0]?.ownerDocument?.documentElement;
   const list=root && child(root,'part-list');
   if (!list) return parts;
@@ -103,7 +103,7 @@ function writePage(root:Element,page:ScorePageSettings) {
 /** Keep the host's canonical IDs when projecting a whole-score view in the browser. */
 export function projectScoreLayout(view:ScoreDocumentView, layouts:readonly ScoreLayout[]|undefined, layoutId?:string,restBaseline?:RestStyleBaseline[], wordOrigin?:(id:string)=>ScoreLayoutWord | undefined) {
   const {xml,layout}=projectLayoutXml(view.xml,namedScoreLayout(layouts,layoutId),restBaseline,wordOrigin);
-  const {frontMatter:_frontMatter, measureSpacing:_spacing, sourceFingerings, noteVelocities, noteReleaseVelocities, soundTieSources, rangeStatusOverrides, soundingPitchOverrides, generatedSymbolIds, ...fields} = view;
+  const {frontMatter:_frontMatter, pageOverrides:_pages, measureSpacing:_spacing, sourceFingerings, noteVelocities, noteReleaseVelocities, soundTieSources, rangeStatusOverrides, soundingPitchOverrides, generatedSymbolIds, ...fields} = view;
   let tieSources = soundTieSources, velocities = noteVelocities, releases = noteReleaseVelocities, references = sourceFingerings, rangeOverrides = rangeStatusOverrides, pitches = soundingPitchOverrides, symbols = generatedSymbolIds;
   if ((references || rangeOverrides || pitches || velocities || releases || tieSources || symbols) && (layout.partIds || layout.partSelections)) {
     const root = parseMusicXml(xml, true).documentElement!;
@@ -124,6 +124,7 @@ export function projectScoreLayout(view:ScoreDocumentView, layouts:readonly Scor
     }
   }
   return cloneJsonValue({...fields, xml, ...(layout.frontMatter && {frontMatter:layout.frontMatter}),
+    ...(layout.pageOverrides && {pageOverrides:layout.pageOverrides}),
     ...(layout.measureSpacing?.length && {measureSpacing:layout.measureSpacing}),
     ...(symbols?.length ? {generatedSymbolIds:symbols} : {}), ...(tieSources ? {soundTieSources:tieSources} : {}), ...(velocities ? {noteVelocities:velocities} : {}), ...(releases ? {noteReleaseVelocities:releases} : {}), ...(pitches ? {soundingPitchOverrides:pitches} : {}), ...(rangeOverrides ? {rangeStatusOverrides:rangeOverrides} : {}), ...(references ? {sourceFingerings: references} : {}), layout, page:layout.page??DEFAULT_SCORE_PAGE});
 }

@@ -7,6 +7,7 @@ import { build } from 'esbuild';
 import { JSDOM, VirtualConsole } from 'jsdom';
 import { createScoreDocument, importScoreDocument, inspectScoreDocument, scoreDocumentView } from '../../../src/score/document.js';
 import { createScoreOwnerEditor,createScoreEditor } from '../../../src/score/editor.js';
+import { scorePrintView } from '../../../src/score/export-contracts.js';
 import { importScoreFile } from '../../../src/score/files.js';
 import { compressMusicXml } from '../../../src/score/mxl-export.js';
 import { appendScoreSource, exportScoreExcerptView, exportScoreOwnerXml, scoreLayoutView, scoreOwnerView, type ScoreOwnerDocument } from '../../../src/score/project.js';
@@ -67,8 +68,8 @@ async function harness(t: test.TestContext, trackPositioning = false, trustedKey
           await notationWait; options.signal?.throwIfAborted();
           const owner = exportOwner();
           if (path === '/export/view') {
-            const { xml, frontMatter, measureSpacing } = excerpt ? exportScoreExcerptView(owner, excerpt, request) : scoreLayoutView(owner, layoutId, pitchView);
-            return { ok: true, json: async () => ({ xml, frontMatter, measureSpacing }) };
+            const view = excerpt ? exportScoreExcerptView(owner, excerpt, request) : scoreLayoutView(owner, layoutId, pitchView);
+            return { ok: true, json: async () => scorePrintView(view) };
           }
           const bytes = new TextEncoder().encode(exportScoreOwnerXml(owner, layoutId, pitchView));
           return { ok: true, arrayBuffer: async () => path === '/export/mxl' ? compressMusicXml(bytes).buffer : bytes.buffer };

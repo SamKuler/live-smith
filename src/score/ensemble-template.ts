@@ -5,7 +5,7 @@ import { SCORE_METER_BEAT_TYPES } from './ensemble-template-contract.js';
 import { appendDrumAppearance, drumAppearances } from './drum-appearance.js';
 import { indexMusicXml } from './index.js';
 import { nativePitchView } from './layout-pitch-interval.js';
-import { FULL_SCORE_LAYOUT_ID, layoutPartMeasures, snapshotLayouts } from './layouts.js';
+import { FULL_SCORE_LAYOUT_ID, snapshotLayouts } from './layouts.js';
 import { measureDeclarations, writeMeasureSetup } from './measure-declarations.js';
 import { isLocalMeter } from './meter-scope.js';
 import { groups } from './part-groups.js';
@@ -244,10 +244,11 @@ function templateLayouts(layouts: readonly ScoreLayout<unknown>[], aliases: Read
     return {id: layout.id === FULL_SCORE_LAYOUT_ID ? layout.id : fresh('layout'), name: layout.name,
       ...(partIds ? {partIds} : {}), ...(layout.page ? {page: layout.page} : {}),
       ...(layout.frontMatter && {frontMatter:{...layout.frontMatter}}),
+      ...(layout.pageOverrides && {pageOverrides:layout.pageOverrides}),
       ...(layout.multiMeasureRests ? {multiMeasureRests:{splitBefore:[]}} : {}),
     };
   });
-  snapshotLayouts(settings,layoutPartMeasures(root),()=>undefined);
+  snapshotLayouts(settings,root,()=>undefined);
   return settings;
 }
 

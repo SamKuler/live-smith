@@ -463,8 +463,9 @@ test('notation download selects the same layout and pitch view without packaging
   const clarinet = inspectScoreDocument(project.workspace.document).parts.find(part => part.name === 'B-flat Clarinet')!;
   const layoutId = 'clarinet-layout';
   const measureSpacing = [{ partId: clarinet.id, measureIndex: 0, percent: 150 }];
+  const pageOverrides = [{ pageNumber: 2, paper: 'letter', orientation: 'landscape', margins: { left: 8, top: 12, right: 8, bottom: 15 } }];
   const current = await h.state.operate('edit', { ...selected(project), edits: [{ type: 'set-layout',
-    layout: { id: layoutId, name: 'Clarinet', partIds: [clarinet.id], frontMatter: { cover: true }, measureSpacing } }] });
+    layout: { id: layoutId, name: 'Clarinet', partIds: [clarinet.id], frontMatter: { cover: true }, pageOverrides, measureSpacing } }] });
   const url = new URL(h.bridge.url), headers = { Origin: url.origin, 'Content-Type': 'application/json' };
   const post = (route: string, params: unknown, origin = url.origin) => {
     url.pathname = `/export/${route}`;
@@ -478,7 +479,7 @@ test('notation download selects the same layout and pitch view without packaging
     assert.equal(bytes.byteLength, Number(response.headers.get('content-length')));
     if (route === 'view') {
       const { xml, ...settings } = JSON.parse(new TextDecoder().decode(bytes));
-      assert.deepEqual(settings, layoutId === 'full-score' ? {} : { frontMatter: { cover: true }, measureSpacing });
+      assert.deepEqual(settings, layoutId === 'full-score' ? {} : { frontMatter: { cover: true }, pageOverrides, measureSpacing });
       return importScoreFile(Buffer.from(xml), 'score.musicxml');
     }
     return importScoreFile(bytes, 'score.musicxml');

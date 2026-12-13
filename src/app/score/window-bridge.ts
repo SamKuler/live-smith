@@ -11,7 +11,7 @@ import { scoreWindowError, type ScoreWindowState } from './window-state.js';
 import { uiMessage, UiMessageError } from '../../i18n/ui-message.js';
 import { createHostAbortController } from '../../runtime/host.js';
 import { assertJsonContentType, readJsonBody } from '../chat/chat-bridge-http.js';
-import { scoreMediaTypes } from '../../score/export-contracts.js';
+import { scoreMediaTypes, scorePrintView } from '../../score/export-contracts.js';
 
 const MAX_SCORE_WINDOW_MESSAGE_BYTES = 1024 * 1024;
 
@@ -93,8 +93,8 @@ export async function startScoreWindowBridge(options: {
           const format = url.pathname === '/export/midi' ? 'midi' : url.pathname === '/export/mxl' ? 'mxl' : 'musicxml';
           let bytes: Uint8Array, contentType: string;
           if (url.pathname === '/export/view') {
-            const { xml, frontMatter, measureSpacing } = (await options.state.exportNotationView(input, false, undefined, controller.signal)).workspace.document;
-            bytes = Buffer.from(JSON.stringify({ xml, frontMatter, measureSpacing }));
+            const { workspace } = await options.state.exportNotationView(input, false, undefined, controller.signal);
+            bytes = Buffer.from(JSON.stringify(scorePrintView(workspace.document)));
             contentType = 'application/json';
           } else {
             bytes = format === 'midi' ? await options.state.exportMidi(input, controller.signal) : await options.state.exportFile(input, format, controller.signal);

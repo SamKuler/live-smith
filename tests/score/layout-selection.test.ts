@@ -5,7 +5,7 @@ import { effectiveScoreDeclaration } from '../../src/score/declaration-index.js'
 
 import { indexScoreView } from '../../src/score/index.js';
 import { layoutXml, projectScoreLayout } from '../../src/score/layout-xml.js';
-import { layoutPartMeasures, printScoreLayout, snapshotLayouts } from '../../src/score/layouts.js';
+import { printScoreLayout, snapshotLayouts } from '../../src/score/layouts.js';
 import { layoutDisplayStaff, layoutNativeStaff, layoutNoteSelected, layoutPartChoices, validateLayoutPartSelection } from '../../src/score/layout-selection.js';
 import type { ScoreLayout, ScoreLayoutPartSelection } from '../../src/score/types.js';
 import { childElements, childText, localReferenceId, parseMusicXml, xmlAddressOwners } from '../../src/score/xml.js';
@@ -31,7 +31,7 @@ test('native choices include silent and changing staves and retain explicit futu
     attributes('<staves>4</staves>')+note('late',4,'Late',1)+note('four',4,'A',1));
   assert.deepEqual(layoutPartChoices(xml),[{partId:'P1',staves:[{staff:1,voices:['A']},{staff:2,voices:[]},{staff:3,voices:[]},{staff:4,voices:['A','Late']}]}]);
   const raw=layout({staff:4,voices:['Late','Absent']},{staff:2});
-  const accept=(candidate:unknown)=>snapshotLayouts([candidate],layoutPartMeasures(parseMusicXml(xml,true).documentElement!),()=>undefined,undefined,
+  const accept=(candidate:unknown)=>snapshotLayouts([candidate],parseMusicXml(xml,true).documentElement!,()=>undefined,undefined,
     selection=>validateLayoutPartSelection(xml,selection))[0]!;
   for (const duplicate of [layout({staff:2},{staff:2,voices:['A']}),{...raw,partSelections:[...raw.partSelections!,...layout({staff:1}).partSelections!]}])
     assert.throws(()=>parseScoreOwnerEdits([{type:'set-layout',layout:duplicate}]));

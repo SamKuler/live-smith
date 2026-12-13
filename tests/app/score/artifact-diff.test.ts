@@ -287,15 +287,16 @@ test('full-score layout differences open both versions, with boundaries only whe
   const before = projectFromLeaf(source), editor = await createScoreOwnerEditor(before);
   const partId = inspectScoreDocument(editor.documentView()).parts[0]!.id;
   const frontMatter = { cover:true, blankPages:2 } as const;
+  const pageOverrides = [{ pageNumber: 4, paper: 'a3' as const, orientation: 'landscape' as const, margins: { top: 8, right: 9, bottom: 10, left: 11 } }];
   const measureSpacing = [{partId,measureIndex:1,percent:100}];
-  await editor.apply([{type:'set-layout',layout:{id:'full-score',name:'Conductor',frontMatter,
+  await editor.apply([{type:'set-layout',layout:{id:'full-score',name:'Conductor',frontMatter,pageOverrides,
     breaks:[{partId,measureIndex:2,kind:'page'}],measureSpacing,multiMeasureRests:{splitBefore:[{partId,measureIndex:3}]}}}],before.revision);
   const after = editor.snapshot(), left = await h.save(before), right = await h.save(after,left.id);
   const pair = { storageDirectory:h.storageDirectory,sessionId:h.sessionId,signal:h.signal,artifactRef:right.id,baseArtifactRef:left.id };
   const diff = await readScoreArtifactDiff({...pair,scope:'markings-tempo-layouts'});
   assert.ok(isScoreArtifactDiff(JSON.parse(JSON.stringify(diff))));
   assert.deepEqual(diff.rows.map(row=>row.category==='layout' && row.field),
-    ['cover','blankPages','break-mode','break','multi-measure-rests','rest-split','measure-spacing']);
+    ['page-override','cover','blankPages','break-mode','break','multi-measure-rests','rest-split','measure-spacing']);
   for (const row of diff.rows) {
     assert.ok(row.category==='layout' && row.kind==='modified');
     for (const side of ['before','after'] as const) {
@@ -304,6 +305,7 @@ test('full-score layout differences open both versions, with boundaries only whe
       const location = await readScoreArtifactDiffLocation({...pair,side,target});
       assert.ok(isScoreArtifactDiffLocation(JSON.parse(JSON.stringify(location))));
       assert.deepEqual(location.document.frontMatter,side==='after' ? frontMatter : undefined);
+      assert.deepEqual(location.document.pageOverrides,side==='after' ? pageOverrides : undefined);
       assert.deepEqual(location.document.measureSpacing,side==='after' ? measureSpacing : undefined);
       assert.equal(location.document.xml,scoreLayoutView(side==='after' ? after : before).xml);
       const measure: number | undefined = row.field==='measure-spacing' ? 1 : row.field==='break' ? 2 : row.field==='rest-split' ? 3 : undefined;

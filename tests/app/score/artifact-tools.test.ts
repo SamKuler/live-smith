@@ -1006,7 +1006,8 @@ test('model and MCP layout reads carry saved boundaries through a page edit and 
   assert.deepEqual(JSON.parse((await h.inspect(first, 'layouts')).content).layouts, []);
 
   const settings = { ...DEFAULT_SCORE_PAGE, paper: 'letter', staffSize: 6 };
-  const batch = [{ ...firstRead.layout, page: settings, frontMatter: { blankPages: 1 } },
+  const pageOverrides = [{ pageNumber: 2, paper: 'legal', orientation: 'landscape', margins: { left: 14, top: 6, right: 8, bottom: 10 } }];
+  const batch = [{ ...firstRead.layout, page: settings, frontMatter: { blankPages: 1 }, pageOverrides },
     { id: 'full-score', name: 'Full score', page: settings, frontMatter: { cover: true, blankPages: 2 } }];
   const paged = await h.save({ revisionOf: second, expectedRevision: 1, edits: batch.map(layout => ({ type: 'set-layout', layout })) });
   assert.equal(paged.failed, undefined, paged.content);

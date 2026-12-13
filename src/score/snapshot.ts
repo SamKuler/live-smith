@@ -3,7 +3,7 @@ import { validateLayoutPartSelection } from './layout-selection.js';
 import { localGroupBindings } from './performance-groups.js';
 import { admitReviewReferences,snapshotReviewComments } from './review-comments.js';
 import { layoutWordLookup } from './layout-words.js';
-import { layoutPartMeasures, snapshotLayouts } from './layouts.js';
+import { snapshotLayouts } from './layouts.js';
 import { snapshotClipGroup } from './clip-validation.js';
 import { endpointResiduals } from './midi-endpoints.js';
 import { cloneJsonValue } from '../model/json-clone.js';
@@ -29,7 +29,7 @@ export function snapshotScoreDocument(value: unknown): ScoreDocument {
   if (Object.keys(input).some(key => !fields.includes(key))) invalid('unsupported score field.');
   const xml=input.xml;
   const parsed = parseMusicXml(xml), index = indexMusicXml(parsed);
-  const layouts = input.layouts === undefined ? undefined : snapshotLayouts(input.layouts,layoutPartMeasures(parsed.documentElement!),layoutWordLookup(()=>index),undefined,selection=>validateLayoutPartSelection(xml,selection));
+  const layouts = input.layouts === undefined ? undefined : snapshotLayouts(input.layouts,parsed.documentElement!,layoutWordLookup(()=>index),undefined,selection=>validateLayoutPartSelection(xml,selection));
   const review = admitReviewReferences(snapshotReviewComments(input.reviewComments).reviewComments,id=>id===undefined?index:undefined);
   const owner={ ...review, ...snapshotPerformance(input, index, serializeMusicXml(parsed)), ...(layouts?.length ? {layouts} : {}) };
   validateExtractedLayouts(owner);

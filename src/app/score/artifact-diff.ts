@@ -6,6 +6,7 @@ import { compareScoreNotationVersions, readNativeScoreDiffAnnotation,
   type ScoreNotationVersionDiff } from '../../score/notation-version-diff.js';
 import { SCORE_LAYOUT_DIFF_POSITIONS, type ScoreNotationDiffTarget, type ScoreReviewDiffTarget } from '../../score/version-diff-target.js';
 import { indexMusicXml } from '../../score/index.js';
+import { scorePrintView } from '../../score/export-contracts.js';
 import { FULL_SCORE_LAYOUT_ID } from '../../score/layouts.js';
 import { projectNotation } from '../../score/project-notation.js';
 import { projectTempoStartMarkId } from '../../score/project-tempo-notation.js';
@@ -117,9 +118,8 @@ export async function readScoreArtifactDiff(input: ArtifactReadInput): Promise<S
 }
 
 function previewDocument(view: ScoreDocumentView): ScoreDocumentView {
-  const { format, version, revision, xml, pitchView, frontMatter, measureSpacing } = view;
-  return { format, version, revision, xml, ...(pitchView === undefined ? {} : { pitchView }),
-    ...(frontMatter && { frontMatter }), ...(measureSpacing && { measureSpacing }) };
+  const { format, version, revision, pitchView } = view;
+  return { format, version, revision, ...scorePrintView(view), ...(pitchView === undefined ? {} : { pitchView }) };
 }
 
 function notationLocation(owner: ScoreOwnerDocument, target: ScoreNotationDiffTarget, other: ScoreOwnerDocument) {

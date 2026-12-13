@@ -1,7 +1,11 @@
 import { uiMessage, UiMessageError } from '../i18n/ui-message.js';
 import { ScoreError, type ScoreDocumentView } from './types.js';
 
-export type ScorePrintView = Pick<ScoreDocumentView, 'xml' | 'frontMatter' | 'measureSpacing'>;
+export type ScorePrintView = Pick<ScoreDocumentView, 'xml' | 'frontMatter' | 'pageOverrides' | 'measureSpacing'>;
+
+export function scorePrintView({ xml, frontMatter, pageOverrides, measureSpacing }: ScorePrintView): ScorePrintView {
+  return { xml, ...(frontMatter && { frontMatter }), ...(pageOverrides && { pageOverrides }), ...(measureSpacing && { measureSpacing }) };
+}
 
 export const MAX_SCORE_FILE_BYTES = 32 * 1024 * 1024;
 export function assertScoreXmlExportSize(byteLength: number): void {

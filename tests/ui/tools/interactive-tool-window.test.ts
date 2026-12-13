@@ -1884,7 +1884,10 @@ for (const format of ['musicxml', 'mxl'] as const) test(`${format} SDK and compo
   const { ui, sdk } = await connectAuthoredSdk(t, dom, fixture); installNotationDom(ui.window); await sdk.ready();
   const root = ui.window.document.getElementById('first')!, source = { kind: 'score-draft' as const, draftId: draft.id };
   const editor = sdk.ui.mountScoreEditor(root, { source }); await editor.ready();
-  await editor.edit([{ type: 'set-layout', layout: { id: 'solo', name: 'Solo', partIds: [part] } }], 0);
+  const pageOverrides = [{ pageNumber: 1, paper: 'a3' as const, orientation: 'landscape' as const,
+    margins: { left: 12, top: 7, right: 12, bottom: 10 } }];
+  const layout = { id: 'solo', name: 'Solo', partIds: [part], pageOverrides };
+  await editor.edit([{ type: 'set-layout', layout }], 0);
   const { importScoreFile } = await import('../../../src/score/files.js');
   const files: Buffer[] = [];
   Object.defineProperty(dom.window, 'webkit', { value: { messageHandlers: { scoreFile: { postMessage(value: { id: string; base64: string }) {
@@ -1900,6 +1903,7 @@ for (const format of ['musicxml', 'mxl'] as const) test(`${format} SDK and compo
   const exported = importPortableScore(soloFile);
   assert.equal(exported.version, 2); assert.deepEqual(inspectScoreDocument(scoreOwnerView(exported)).parts.map(row => row.id), [part]);
   assert.deepEqual(exported.layouts?.map(layout => layout.id), ['solo']);
+  assert.deepEqual(exported.layouts![0]!.pageOverrides, pageOverrides);
   await assert.rejects(editor.export(format, 0, { layoutId: 'solo' }));
   await assert.rejects(editor.export(format, 1, { layoutId: 'missing' }));
   await assert.rejects(editor.export('midi', 1, { layoutId: 'missing' }));
@@ -1919,6 +1923,7 @@ for (const format of ['musicxml', 'mxl'] as const) test(`${format} SDK and compo
   const fullFile = importScoreFile(files[1]!, `score.${format}`);
   assert.deepEqual(inspectScoreDocument(fullFile).notes.map(note => [note.pitch?.step, note.midiPitch]), [['C', 60], ['C', 60]]);
   const full = importPortableScore(fullFile); assert.equal(full.version, 3); assert.equal(full.layouts![0]!.id, 'solo');
+  assert.deepEqual(full.layouts![0]!.pageOverrides, pageOverrides);
   if (format === 'musicxml') {
     const { parseMidi } = await import('midi-file');
     assert.equal(await editor.export('midi', 1, {layoutId:'solo'}), 'saved');
@@ -1936,7 +1941,7 @@ for (const format of ['musicxml', 'mxl'] as const) test(`${format} SDK and compo
   await editor.save(1); editor.dispose();
   const reopened = sdk.ui.mountScoreEditor(root, { source }); const snapshot = await reopened.ready();
   assert.deepEqual(JSON.parse(JSON.stringify(snapshot.workspace.layouts)), [{
-    layout: { id: 'solo', name: 'Solo', partIds: [part] }, positions: { breaks: [], splitBefore: [] },
+    layout, positions: { breaks: [], splitBefore: [] },
   }]);
   assert.equal(inspectScoreDocument(snapshot.workspace.document).parts.length, 2); reopened.dispose();
 });
@@ -2098,13 +2103,13 @@ test('the public SDK returns a reusable staff meter ID in a one-staff layout of 
   const view = await editor.getView(opened.workspace.document.revision, scope);
   const position = { partId: 'P', measureIndex: 0, offset: '0', staff: 1 };
   const groups = [{ beats: 5, beatType: 8 }];
-  const result = await editor.edit([{ type: 'set-time-signature', scope: 'staff', ...position, groups }],
+  const result = await editor.edit([{ type: 'set-time-signature', scope: 'staff', ...position, groups, independentBarlines: true }],
     view.revision, undefined, view.pitchView, layout.id);
   const declarationId = result.edit?.declarationSelection;
   assert.ok(declarationId);
   const find = (document: { xml: string }) => inspectScoreDocument(document).declarations.find(d => d.id === declarationId);
   const updated = await editor.getView(result.workspace.document.revision, scope);
-  assert.deepEqual(find(updated), { ...position, id: declarationId, kind: 'time-signature', value: { groups } });
+  assert.deepEqual(find(updated), { ...position, id: declarationId, kind: 'time-signature', value: { groups, independentBarlines: true } });
   assert.equal(find(result.workspace.document)?.staff, 2);
   assert.deepEqual(inspectScoreDocument(result.workspace.document).parts, inspectScoreDocument(opened.workspace.document).parts);
 
@@ -2114,7 +2119,7 @@ test('the public SDK returns a reusable staff meter ID in a one-staff layout of 
   await editor.save(moved.workspace.document.revision);
   const reopened = await editor.reload();
   assert.deepEqual(find(reopened.workspace.document), {
-    ...position, measureIndex: 1, offset: '1/2', staff: 2, id: declarationId, kind: 'time-signature', value: { groups },
+    ...position, measureIndex: 1, offset: '1/2', staff: 2, id: declarationId, kind: 'time-signature', value: { groups, independentBarlines: true },
   });
   const deleted = await editor.edit([{ type: 'delete-declaration', declarationId }], reopened.workspace.document.revision);
   assert.deepEqual(inspectScoreDocument(deleted.workspace.document).declarations, inspectScoreDocument(opened.workspace.document).declarations);

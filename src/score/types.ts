@@ -38,6 +38,10 @@ export interface ScorePageSettings {
   staffSize: number;
   systemDistance: number;
 }
+/** One-based physical sheet, including the cover and any blank pages. */
+export interface ScorePageOverride extends Pick<ScorePageSettings, 'paper' | 'orientation' | 'margins'> {
+  pageNumber: number;
+}
 export interface ScoreLayoutMeasureRef { partId:string; measureIndex:number }
 export interface ScoreLayoutBreak extends ScoreLayoutMeasureRef { kind:'system'|'page' }
 export interface ScoreLayoutWord { sourceId?: string; annotationId: string }
@@ -57,7 +61,7 @@ export const MAX_MEASURE_SPACING_PERCENT = 300;
 export interface ScoreFrontMatter { cover?: true; blankPages?: number }
 export interface ScoreLayout<Row = ScoreLayoutMeasureRef> {
   id:string; name:string; partIds?:string[]; partSelections?:ScoreLayoutPartSelection[];
-  page?:ScorePageSettings; frontMatter?:ScoreFrontMatter; hiddenWords?:ScoreLayoutWord[];
+  page?:ScorePageSettings; pageOverrides?:ScorePageOverride[]; frontMatter?:ScoreFrontMatter; hiddenWords?:ScoreLayoutWord[];
   breaks?:(Row & {kind:ScoreLayoutBreak['kind']})[];
   measureSpacing?:(Row & {percent:number})[];
   multiMeasureRests?:{splitBefore:Row[]};
@@ -145,6 +149,7 @@ export type SoundTieSource = 'recorded' | number;
 export type NoteVelocityState = number | 'mixed' | 'unavailable';
 export interface ScoreDocumentView {
   frontMatter?: ScoreFrontMatter;
+  pageOverrides?: ScorePageOverride[];
   measureSpacing?: NonNullable<ScoreLayout['measureSpacing']>;
   reviewCommentViews?: ReviewCommentView[];
   pitchView?: ScorePitchView;

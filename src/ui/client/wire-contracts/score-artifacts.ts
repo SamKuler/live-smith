@@ -3,7 +3,7 @@ import type { ReviewAnchor,ReviewCommentView } from '../../../score/types.js';
 import type { ScoreArtifactSummary } from '../../../storage/score-artifacts.js';
 import type { ReviewDiffComment } from '../../../score/review-version-diff.js';
 import { isScorePitchView, isReviewResolution, MIN_MEASURE_SPACING_PERCENT, MAX_MEASURE_SPACING_PERCENT, type ScoreDocumentView } from '../../../score/types.js';
-import { isScoreFrontMatter } from '../../../score/layouts.js';
+import { isScoreFrontMatter, isScorePageOverrides } from '../../../score/layouts.js';
 import { MAX_SCORE_XML_CHARACTERS } from '../../../score/xml.js';
 
 const object = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -31,10 +31,11 @@ export function isScoreDocumentView(value: unknown): value is ScoreDocumentView 
   if (!object(value)) return false;
   const hasPitchView = Object.hasOwn(value, 'pitchView');
   if (Object.hasOwn(value, 'frontMatter') && !isScoreFrontMatter(value.frontMatter)) return false;
+  if (Object.hasOwn(value, 'pageOverrides') && !isScorePageOverrides(value.pageOverrides)) return false;
   if (Object.hasOwn(value, 'measureSpacing') && !(Array.isArray(value.measureSpacing) && value.measureSpacing.every(row =>
     object(row) && Object.keys(row).length === 3 && typeof row.partId === 'string' && row.partId.length > 0 && integer(row.measureIndex) &&
     integer(row.percent, MIN_MEASURE_SPACING_PERCENT) && row.percent <= MAX_MEASURE_SPACING_PERCENT))) return false;
-  return Object.keys(value).every(k=>['format','version','revision','xml','pitchView','reviewCommentViews','frontMatter','measureSpacing'].includes(k)) && (value.reviewCommentViews===undefined||Array.isArray(value.reviewCommentViews)&&value.reviewCommentViews.every(isReviewCommentView)) && (!hasPitchView || isScorePitchView(value.pitchView)) &&
+  return Object.keys(value).every(k=>['format','version','revision','xml','pitchView','reviewCommentViews','frontMatter','pageOverrides','measureSpacing'].includes(k)) && (value.reviewCommentViews===undefined||Array.isArray(value.reviewCommentViews)&&value.reviewCommentViews.every(isReviewCommentView)) && (!hasPitchView || isScorePitchView(value.pitchView)) &&
     value.format === 'musicxml' && value.version === 1 &&
     integer(value.revision) && text(value.xml, MAX_SCORE_XML_CHARACTERS) && value.xml.length > 0;
 }
