@@ -44,7 +44,7 @@ import { playbackControlMembers, receivesPlaybackControl, playbackBindingKey } f
 import { playbackLocation } from './playback-diagnostic.js';
 import { child, childElements, parseMusicXml } from './xml.js';
 import { ScoreError, type ScoreDocument, type ScoreLayout, type ScorePerformanceGroup, type MidiPerformanceGroup } from './types.js';
-import { authorMidiEvent, comparePlaybackEvents, isEnd, playbackStateKey, sourceTrackSteps, rawPlaybackTracks, sourceNoteProjector, recordedReleaseReader, recordedVisitPlays, linkedSourceAttack, type PlaybackEvent, type PlaybackNote, type PlaybackTrack } from './source-playback.js';
+import { authorMidiEvent, playbackTrackRouting, comparePlaybackEvents, isEnd, playbackStateKey, sourceTrackSteps, rawPlaybackTracks, sourceNoteProjector, recordedReleaseReader, recordedVisitPlays, linkedSourceAttack, type PlaybackEvent, type PlaybackNote, type PlaybackTrack } from './source-playback.js';
 
 export { performanceTempoBpm };
 
@@ -55,7 +55,7 @@ type PlacedControls = ReadonlyMap<ScorePerformanceGroup, ReadonlySet<string>>;
 type MixedPlaybackOptions = ScorePlaybackOptions & { placedControls?: PlacedControls };
 
 /** All source backends enter this rational projection before MIDI encoding. */
-function* scorePerformanceSteps(document: ScoreDocument, options: MixedPlaybackOptions = {}, output: 'midi' | 'project' | 'notes' | 'linked' = 'midi', inspectRecording?: Pick<RecordingRouteImpact,'sources'|'writtenNoteIds'>) {
+export function* scorePerformanceSteps(document: ScoreDocument, options: MixedPlaybackOptions = {}, output: 'midi' | 'project' | 'notes' | 'linked' = 'midi', inspectRecording?: Pick<RecordingRouteImpact,'sources'|'writtenNoteIds'>) {
   const includeMuted = output === 'notes';
   const projectionKind = output === 'notes' || output === 'linked' ? output : undefined;
   const projection = projectionKind !== undefined;
@@ -1386,9 +1386,8 @@ function* mixedTrackState(tracks: PlaybackTrack[], grid: ReturnType<typeof midiT
       if (grid.tick(note.off.at) <= grid.tick(note.on.at)) collapsedNote(note, grid.division);
       expectedPairs.push({ on: ids.get(note.on)!, off: ids.get(note.off)!, note });
     }
-    const routed: { event: MidiPerformanceEvent; port: number }[] = []; let ownEnd = 0;
-    let prefix: number | null = null, prefixUsed = false;
-    const unusedPrefixes: MidiPerformanceEvent[] = [], removedPrefixes = new Set<MidiPerformanceEvent>();
+    const routing = playbackTrackRouting();
+    let ownEnd = 0;
     for (const value of orderedTrackSends(track,(a,b) => grid.tick(a)-grid.tick(b))) {
       throwIfAborted(options.signal);
       const tick = grid.tick(value.at);
@@ -1396,42 +1395,19 @@ function* mixedTrackState(tracks: PlaybackTrack[], grid: ReturnType<typeof midiT
       if (value.exact && !value.at.mul(grid.division).equals(tick)) fail('Mixed MIDI export cannot preserve a source event on the available tick grid.');
       ownEnd = Math.max(ownEnd, tick);
       if (!isEnd(value.event)) {
-        const event = value.event;
-        if (event.kind === 'channel') {
-          prefix = null; prefixUsed = false; unusedPrefixes.length = 0;
-        } else if (event.kind === 'meta' && event.metaType === 0x20) {
-          prefix = Buffer.from(event.dataBase64, 'base64')[0]!;
-        } else if (value.association) {
-          const expected = value.association.channel;
-          if (expected !== prefix) {
-            if (expected === null) {
-              if (prefixUsed) throw new ScoreError('unsupported-musicxml', uiMessage('Track {track}, tick {tick}: this layout cannot preserve the channel prefix of a shared MIDI event.', {track:value.association.track,tick:value.association.tick}));
-              // A removed channel event may have been the only reset for these unused prefixes.
-              for (const unused of unusedPrefixes) removedPrefixes.add(unused);
-              unusedPrefixes.length = 0;
-            } else {
-              routed.push({event:{kind:'meta',id:'prefix:'+ids.get(value),tick,metaType:0x20,dataBase64:Buffer.from([expected]).toString('base64')},port:value.port});
-            }
-            prefix = expected;
-          }
-          if (expected !== null) {
-            prefixUsed = true;
-            unusedPrefixes.length = 0;
-          }
-        }
-        const encodedEvent = { ...event, id: ids.get(value)!, tick };
+        const encodedEvent = { ...value.event, id: ids.get(value)!, tick };
         if (value.placedControl) placed.add(encodedEvent.id);
-        if (encodedEvent.kind === 'meta' && encodedEvent.metaType === 0x20) unusedPrefixes.push(encodedEvent);
-        routed.push({ event: encodedEvent, port: value.port });
+        routing.append(value, encodedEvent);
       }
     }
+    const routed = routing.finish();
     if (trackIndex === 0 && sections.length) {
       for (const section of sections) routed.push({ port:0, event:{kind:'meta', id:'marker:'+section.id, metaType:0x06,
         tick:rational(section.at).mul(grid.division).valueOf(),dataBase64:Buffer.from(section.text,'utf8').toString('base64')} });
       routed.sort((a,b)=>a.event.tick-b.event.tick);
     }
     routed.push({ event: { id: `end:${trackIndex}`, tick: ownEnd, kind: 'meta', metaType: 0x2f, dataBase64: '' }, port: 0 });
-    const events = materializeMidiPorts(removedPrefixes.size ? routed.filter(value => !removedPrefixes.has(value.event)) : routed);
+    const events = materializeMidiPorts(routed);
     output.push({ id: `mixed:${trackIndex}`, events });
   }
   const state: MidiPerformanceState = { version: 2, format: 1, ticksPerQuarterNote: grid.division, nextNoteId: 1, tracks: output.length ? output : [{ id: 'empty', events: [{ id: 'empty-end', tick: 0, kind: 'meta', metaType: 0x2f, dataBase64: '' }] }] };

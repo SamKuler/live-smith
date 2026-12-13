@@ -76,6 +76,22 @@ export function definesXmlId(element: Element): boolean {
 export const XMLNS_NAMESPACE = 'http://www.w3.org/2000/xmlns/';
 export const XML_NAMESPACE = 'http://www.w3.org/XML/1998/namespace';
 
+/** Extension values can contain qualified names bound on the original ancestors. */
+export function copyWithInheritedNamespaces(source: Element, parent: Element): Element {
+  const copy = parent.ownerDocument!.importNode(source,true) as Element;
+  const declarations = new Set<string>();
+  for (let ancestor: Element | null = source.parentElement; ancestor; ancestor = ancestor.parentElement) {
+    for (const attribute of Array.from(ancestor.attributes)) {
+      if (attribute.namespaceURI !== XMLNS_NAMESPACE || declarations.has(attribute.name)) continue;
+      declarations.add(attribute.name);
+      const prefix = attribute.prefix ? attribute.localName : null;
+      if (!copy.hasAttribute(attribute.name) && parent.lookupNamespaceURI(prefix) !== attribute.value)
+        copy.setAttributeNS(XMLNS_NAMESPACE,attribute.name,attribute.value);
+    }
+  }
+  return copy;
+}
+
 export function clearXmlIdentity(element: Element): void {
   if (definesXmlId(element)) element.removeAttribute('id');
   element.removeAttributeNS(XML_NAMESPACE, 'id');

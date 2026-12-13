@@ -1,3 +1,4 @@
+import { isMidiKeyPressure } from './midi-performance.js';
 import { orderedPlaybackSends } from './playback-send-order.js';
 import { midiWindowState } from './midi-window-patch.js';
 import Fraction from 'fraction.js';
@@ -268,9 +269,12 @@ function* cropPlaybackTracks(tracks: PlaybackTrack[], {start,end,naturalEnd}: Pl
   const pastEnd = (at: Fraction) => naturalEnd ? at.compare(end) > 0 : at.compare(end) >= 0;
   let lastTraversal = 0, work = 0;
   const sends = new Map<PlaybackEvent,{track:PlaybackTrack; order:number}>();
+  const pressure = new Map<string, PlaybackEvent>();
+  const key = (point: PlaybackEvent) => point.event.kind === 'channel' ? channel(point) + ':' + point.event.data[0] : '';
   for (const {track,point} of orderedPlaybackSends(tracks)) {
     if (++work % 256 === 0) yield;
     sends.set(point,{track,order:sends.size});
+    if (isMidiKeyPressure(point.event) && point.at.compare(start) < 0) pressure.set(key(point), point);
     lastTraversal = Math.max(lastTraversal, point.traversal);
   }
   const order = (a: PlaybackEvent,b: PlaybackEvent) => sends.get(a)!.order-sends.get(b)!.order;
@@ -345,6 +349,16 @@ function* cropPlaybackTracks(tracks: PlaybackTrack[], {start,end,naturalEnd}: Pl
       for (const [i, point] of points.entries()) {
         point.order = i; point.intervalIndex = 0; output.events.push(point);
       }
+    }
+    // Key pressure belongs to the sounding key. Restore it after the clipped attacks
+    // and before any subsequent pressure or release at the entry beat.
+    if (pressure.size && output.onsets.length) {
+      const held = new Set<PlaybackEvent>();
+      for (const on of output.onsets) {
+        const value = pressure.get(key(on));
+        if (value && mayPrecede(origins.get(on)!, value)) held.add(value);
+      }
+      for (const value of held) output.events.push({ ...restoreControl(value, start, 1), intervalIndex:1, source:'window-pressure' });
     }
     outputs.push(output);
   }

@@ -4,7 +4,7 @@ import { materializePartTime } from './measure-structure.js';
 import { Decimal } from 'decimal.js';
 import { indexMusicXml, type IndexedScoreMeasure } from './index.js';
 import { measureKey, measureTimeline } from './measure-timeline.js';
-import type { Document, Element, Node } from '@xmldom/xmldom';
+import type { Document, Element } from '@xmldom/xmldom';
 import { carryLayoutDirections } from './layout-directions.js';
 import { wordKey } from './layout-words.js';
 import { groups } from './part-groups.js';
@@ -12,7 +12,7 @@ import { cloneJsonValue } from '../model/json-clone.js';
 import { uiMessage } from '../i18n/ui-message.js';
 import { DEFAULT_SCORE_PAGE, FULL_SCORE_LAYOUT_ID, namedScoreLayout, scorePageDimensions, scorePageTenths, validateScorePageGeometry } from './layouts.js';
 import { ScoreError, type ScoreDocumentView, type ScoreLayout, type ScoreLayoutBreak, type ScoreLayoutMeasureRef, type ScoreLayoutWord, type ScorePageSettings } from './types.js';
-import { appendElement, child, childElements, childText, orderedChild, parseMusicXml, pruneEmptyScoreMetadata, SCORE_PROJECT_FIELD, SCORE_PERFORMANCE_FIELD, SCORE_NOTATION_FIELD, replaceText, serializeMusicXml } from './xml.js';
+import { appendElement, child, childElements, childText, copyWithInheritedNamespaces, orderedChild, parseMusicXml, pruneEmptyScoreMetadata, SCORE_PROJECT_FIELD, SCORE_PERFORMANCE_FIELD, SCORE_NOTATION_FIELD, replaceText, serializeMusicXml } from './xml.js';
 
 const header = ['work','movement-number','movement-title','identification','defaults','credit','part-list','part'];
 const defaultsOrder = ['scaling','concert-score','page-layout','system-layout','staff-layout','appearance','music-font','word-font','lyric-font','lyric-language'];
@@ -286,23 +286,6 @@ function leadingPrint(measure:Element) {
   return print;
 }
 
-function copyPageLayout(page:Element,print:Element) {
-  const copy=page.cloneNode(true) as Element;
-  const declarations=new Set<string>();
-  // Extension values can contain qualified names whose bindings were declared on the original ancestors.
-  for (let ancestor:Node|null=page;ancestor?.nodeType===1;ancestor=ancestor.parentNode) {
-    for (const attribute of Array.from((ancestor as Element).attributes)) {
-      if (attribute.namespaceURI!=='http://www.w3.org/2000/xmlns/' || declarations.has(attribute.name)) continue;
-      declarations.add(attribute.name);
-      const prefix=attribute.prefix ? attribute.localName : null;
-      if (!copy.hasAttribute(attribute.name) && print.lookupNamespaceURI(prefix)!==attribute.value) {
-        copy.setAttributeNS(attribute.namespaceURI,attribute.name,attribute.value);
-      }
-    }
-  }
-  print.insertBefore(copy,print.firstChild);
-}
-
 export function layoutXml(xml:string, layout:ScoreLayout, restBaseline?:RestStyleBaseline[],wordOrigin?:((id:string)=>ScoreLayoutWord | undefined)) {
   return projectLayoutXml(xml,layout,restBaseline,wordOrigin).xml;
 }
@@ -389,7 +372,10 @@ export function applyLayoutProjection(document:Document,layout:ScoreLayout, opti
           print.setAttribute(flag,'yes');
         }
       }
-      if (page) copyPageLayout(page,print??leadingPrint(measure));
+      if (page) {
+        const target = print ?? leadingPrint(measure);
+        target.insertBefore(copyWithInheritedNamespaces(page,target),target.firstChild);
+      }
     }
   }
   if (visible) {

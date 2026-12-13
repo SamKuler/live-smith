@@ -332,3 +332,41 @@ export function rawPlaybackTracks(groupId: string, state: MidiPerformanceState, 
     return { id: `${groupId}:${track.id}`, events, notes: notes.filter(note => note.trackId === track.id).map(note => ({ on: byId.get(note.onEventId)!, off: byId.get(note.offEventId)!, groupId, sourceId: note.id, partId: '', releaseVelocity:note.releaseVelocity })) };
   });
 }
+
+/** Preserve the original FF20 channel association after selecting or relocating MIDI events. */
+export function playbackTrackRouting() {
+  const routed: { event: MidiPerformanceEvent; port: number }[] = [];
+  let prefix: number | null = null, prefixUsed = false;
+  const unusedPrefixes: MidiPerformanceEvent[] = [], removedPrefixes = new Set<MidiPerformanceEvent>();
+  function append(value: PlaybackEvent, event: MidiPerformanceEvent) {
+    const tick = event.tick;
+    if (event.kind === 'channel') {
+      prefix = null; prefixUsed = false; unusedPrefixes.length = 0;
+    } else if (event.kind === 'meta' && event.metaType === 0x20) {
+      prefix = Buffer.from(event.dataBase64, 'base64')[0]!;
+    } else if (value.association) {
+      const expected = value.association.channel;
+      if (expected !== prefix) {
+        if (expected === null) {
+          if (prefixUsed) throw new ScoreError('unsupported-musicxml', uiMessage('Track {track}, tick {tick}: this layout cannot preserve the channel prefix of a shared MIDI event.', {track:value.association.track,tick:value.association.tick}));
+          // A removed channel event may have been the only reset for these unused prefixes.
+          for (const unused of unusedPrefixes) removedPrefixes.add(unused);
+          unusedPrefixes.length = 0;
+        } else {
+          routed.push({event:{kind:'meta',id:'prefix:'+event.id,tick,metaType:0x20,dataBase64:Buffer.from([expected]).toString('base64')},port:value.port});
+        }
+        prefix = expected;
+      }
+      if (expected !== null) {
+        prefixUsed = true;
+        unusedPrefixes.length = 0;
+      }
+    }
+    if (event.kind === 'meta' && event.metaType === 0x20) unusedPrefixes.push(event);
+    routed.push({ event, port: value.port });
+  }
+  function finish() {
+    return removedPrefixes.size ? routed.filter(value => !removedPrefixes.has(value.event)) : routed;
+  }
+  return { append, finish };
+}
