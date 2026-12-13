@@ -50,7 +50,7 @@ export interface ScoreMovementSourcesReply {
 }
 
 export type ScoreOperationReply<Method extends string> = Method extends 'midi_controls' ? ScoreMidiControlsReply
-  : Method extends 'live_publish_scene_tracks' ? ScoreSceneTrackReply
+  : Method extends 'live_publish_mapped_tracks' ? ScoreMappedTrackReply
   : Method extends 'movement_sources' ? ScoreMovementSourcesReply : ScoreWindowCommandResult;
 
 export interface ScoreWindowCommandResult extends ScoreWindowSnapshot {
@@ -89,6 +89,7 @@ export interface ScoreLiveClipChoice {
   name: string;
   trackName?: string;
   trackIndex?: number;
+  context?: Pick<ScoreLiveSourceContext, 'startTime' | 'endTime'>;
   location: { kind: 'arrangement'; clipIndex: number } | { kind: 'session'; slotIndex: number } |
     { kind: 'take-lane'; laneIndex: number; laneName: string; clipIndex: number };
 }
@@ -104,8 +105,9 @@ export interface ScoreLaneFormReply { draftId: string; expectedRevision: number;
 export type ScoreTrackFormMethod = 'live_publish_tracks' | 'live_publish_binding';
 export interface ScoreTrackFormReply { draftId: string; expectedRevision: number; publicationTracks: ScorePublishTracks }
 export interface ScoreTrackRetry { tracks: ScorePublishTracks; selectedToken: string }
+export interface ScoreMappedTrackRetry { replacements: Record<string, string> }
 export class ScoreTrackRetryError extends UiMessageError {
-  constructor(message: UiMessage, readonly retry: ScoreTrackRetry) { super(message); }
+  constructor(message: UiMessage, readonly retry: ScoreTrackRetry | ScoreMappedTrackRetry) { super(message); }
 }
 export interface ScorePublishTracks {
   choices: Pick<ScorePublishSlotChoice, 'token' | 'trackIndex' | 'trackName'>[];
@@ -113,20 +115,21 @@ export interface ScorePublishTracks {
 }
 export type ScorePublicationView = { sourceId?: string; layoutId?: string };
 export type ScorePublicationTrackForm = ScorePublicationView & { draftId: string; expectedRevision: number; partId: string };
-export type ScoreSceneTrackForm = ScorePublicationView & { draftId: string; expectedRevision: number; partIds: string[] };
-export interface ScorePublishSceneTracks {
+export type ScoreMappedTrackForm = ScorePublicationView & { draftId: string; expectedRevision: number; partIds: string[] };
+export interface ScorePublishMappedTracks {
   choices: ScorePublishTracks['choices'];
   saved: { partId: string; trackLabel: string; choiceToken?: string }[];
 }
-export interface ScoreSceneTrackReply {
+export interface ScoreMappedTrackReply {
   draftId: string;
   expectedRevision: number;
-  sceneTracks: ScorePublishSceneTracks;
+  mappedTracks: ScorePublishMappedTracks;
 }
+export type ScoreMappedDestination = Pick<ScorePublishSlotChoice, 'trackIndex' | 'trackName'> & { partLabel?: string };
 export interface ScoreSceneDestination {
   sceneIndex: number;
   sceneName: string;
-  tracks: (Pick<ScorePublishSlotChoice, 'trackIndex' | 'trackName'> & { partLabel?: string })[];
+  tracks: ScoreMappedDestination[];
 }
 export type ScorePublicationInput = ScorePublicationView & {
   draftId: string;
@@ -134,6 +137,7 @@ export type ScorePublicationInput = ScorePublicationView & {
 } & (
   | { partIds: string[]; startBeat: number; syncTempo: boolean; destination?: never }
   | { partIds: [string]; startBeat: number; syncTempo?: never; destination: { kind: 'arrangement-track' | 'take-lane'; token: string } }
+  | { partIds: string[]; startBeat: number; syncTempo?: never; destination: { kind: 'arrangement-tracks'; trackTokens: string[] } }
   | { partIds: string[]; destination: { kind: 'new-scene'; name: string; trackTokens: string[] }; startBeat?: never; syncTempo?: never }
   | { partIds: [string]; destination: { kind: 'session'; token: string }; startBeat?: never; syncTempo?: never }
 );
@@ -162,6 +166,7 @@ export interface ScoreLiveView {
   preview?: {
     purpose: 'tempo' | 'locators' | 'notes' | 'publish';
     actions?: ScoreLivePlanAction[];
+    arrangementDestinations?: ScoreMappedDestination[];
     arrangementDestination?: Pick<ScorePublishSlotChoice, 'trackIndex' | 'trackName'>;
     takeLaneDestination?: Pick<ScorePublishSlotChoice, 'trackIndex' | 'trackName'> & Pick<ScorePublishLaneChoice, 'takeLaneIndex' | 'laneName'>;
     sceneDestination?: ScoreSceneDestination;

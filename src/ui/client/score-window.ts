@@ -1,7 +1,7 @@
-import { ScoreTrackRetryError, type ScoreTrackRetry } from '../score-state.js';
+import { ScoreTrackRetryError } from '../score-state.js';
 import { ScoreError } from '../../score/types.js';
 import { createActionPreview } from './action-preview.js';
-import type { NewScoreOptions, ScoreMidiControlsReply, ScoreMovementSourcesReply, ScorePassagePreviewReply, ScoreDocumentConfiguration, ScorePublicationInput, ScorePublishSlotChoice, ScoreTrackFormMethod, ScoreTrackFormReply, ScoreLaneFormReply, ScoreSceneTrackReply, ScoreWindowCommandResult, ScoreWindowSnapshot } from '../score-state.js';
+import type { NewScoreOptions, ScoreMidiControlsReply, ScoreMovementSourcesReply, ScorePassagePreviewReply, ScoreDocumentConfiguration, ScorePublicationInput, ScorePublishSlotChoice, ScoreTrackFormMethod, ScoreTrackFormReply, ScoreLaneFormReply, ScoreMappedDestination, ScoreMappedTrackReply, ScoreWindowCommandResult, ScoreWindowSnapshot } from '../score-state.js';
 import type { UiMessage } from '../../i18n/ui-message.js';
 import type { UiLocale } from '../../i18n/languages.js';
 import { createNewScoreForm } from './score/new-score-form.js';
@@ -13,9 +13,9 @@ import { createScoreCanvas } from './score/canvas.js';
 import { createScoreActionMenu } from './score/action-menu.js';
 import { createPublicationTrackPicker } from './score/publication-tracks.js';
 import { createPublicationLanePicker } from './score/publication-lanes.js';
-import { createPublicationScenePicker } from './score/publication-scene.js';
+import { createPublicationMappingPicker } from './score/publication-mapping.js';
 import { disambiguateScoreLabels } from './score/labels.js';
-import { createScoreLiveContext, liveClipStatus } from './score/live-context.js';
+import { createScoreLiveContext, liveClipStatus, liveClipLocation, liveClipAddress, liveTargetSummary } from './score/live-context.js';
 import { actionDiffGroups } from '../action-diff.js';
 import { readScoreClipboard, writeScoreClipboard } from './score/clipboard-adapter.js';
 import type { ScoreClipboardInspection } from '../../score/clipboard-inspect.js';
@@ -45,7 +45,7 @@ let closeTask: Promise<void> | undefined, exportController: AbortController | un
 let fileIdle: Promise<void> = Promise.resolve(), importController: AbortController | undefined;
 let stopPanelPositioning: (() => void) | undefined, panelGeneration = 0;
 let favorite: { draftId: string; revision: number } | undefined;
-type WindowReply = ScoreWindowCommandResult | ScoreTrackFormReply | ScoreLaneFormReply | ScoreSceneTrackReply | ScorePassagePreviewReply | ScoreMidiControlsReply | ScoreMovementSourcesReply;
+type WindowReply = ScoreWindowCommandResult | ScoreTrackFormReply | ScoreLaneFormReply | ScoreMappedTrackReply | ScorePassagePreviewReply | ScoreMidiControlsReply | ScoreMovementSourcesReply;
 const pending = new Map<string, { method: string; resolve(value: WindowReply): void; reject(reason: Error): void }>();
 
 const controls = document.createElement('div'); controls.className = 'score-file-controls';
@@ -123,8 +123,15 @@ const sourceChoice = document.createElement('select'); sourceChoice.name = 'live
 const readSource = button('Read Clip again'); readSource.type = 'submit'; sourceForm.append(field('Live Clip', sourceChoice), readSource);
 const publishForm = document.createElement('form'); publishForm.className = 'score-new-form score-live-publish'; publishForm.hidden = true;
 const publishDestination = document.createElement('select'); publishDestination.name = 'publish-destination';
-for (const [value, label] of [['new-tracks', 'New MIDI tracks'], ['arrangement-track', 'Existing Arrangement track'], ['take-lane', 'Existing Take Lane'], ['session', 'Empty Session slot'], ['new-scene', 'New Scene']] as const) {
-  const choice = option(value, t(label)); choice.dataset.text = label; publishDestination.append(choice);
+for (const [view, destinations] of [
+  ['Arrangement View', [['new-tracks', 'New MIDI tracks'], ['arrangement-tracks', 'Map parts to existing tracks'], ['arrangement-track', 'Existing Arrangement track'], ['take-lane', 'Existing Take Lane']]],
+  ['Session View', [['session', 'Empty Session slot'], ['new-scene', 'New Scene']]],
+] as const) {
+  const group = document.createElement('optgroup'); group.dataset.view = view; group.label = t(view);
+  for (const [value, label] of destinations) {
+    const choice = option(value, t(label)); choice.dataset.text = label; group.append(choice);
+  }
+  publishDestination.append(group);
 }
 const publishParts = document.createElement('fieldset'), publishLegend = document.createElement('legend'); publishLegend.dataset.text = 'Visible parts'; publishParts.append(publishLegend);
 const publishSessionPart = document.createElement('select'); publishSessionPart.name = 'publish-session-part'; publishSessionPart.required = true;
@@ -132,7 +139,11 @@ const publishSessionPartField = field('Part', publishSessionPart);
 const publishSlot = document.createElement('select'); publishSlot.name = 'publish-slot'; publishSlot.required = true;
 const publishSlotField = field('Session Slot', publishSlot);
 const publishStart = numberInput('publish-start-beat', '0', 0, Number.MAX_SAFE_INTEGER); publishStart.step = 'any';
-const publishStartField = field('Project beat', publishStart);
+const publishStartField = field('Start offset (beats)', publishStart);
+const publishError = document.createElement('small'); publishError.hidden = true; publishError.setAttribute('role', 'alert');
+function clearPublicationError() { publishError.hidden = true; publishError.textContent = ''; }
+publishForm.addEventListener('input', clearPublicationError);
+publishForm.addEventListener('change', clearPublicationError);
 const publishTempo = document.createElement('input'); publishTempo.type = 'checkbox'; publishTempo.name = 'publish-tempo';
 const publishTempoField = field('Sync starting tempo', publishTempo);
 const createPublication = button('Create MIDI tracks'); createPublication.type = 'submit'; createPublication.className = 'primary';
@@ -140,12 +151,12 @@ const trackPicker = createPublicationTrackPicker({ t, format: message => localiz
   changed: publicationTrackChanged, report: showError });
 const lanePicker = createPublicationLanePicker({t, format: message => localization.format(message), field, request,
   changed: updatePublishControls, report: showError});
-const scenePicker = createPublicationScenePicker({ t, format: message => localization.format(message), field, request,
+const mappingPicker = createPublicationMappingPicker({ t, format: message => localization.format(message), field, request,
   changed: updatePublishControls, report: showError });
 const publicationRestriction = 'Switch to the full score to send this part to Live.';
 const publishHint = document.createElement('p'); publishHint.setAttribute('role', 'status');
 publishHint.dataset.text = publicationRestriction; publishHint.className = 'score-layout-target-hint';
-publishForm.append(field('Destination', publishDestination), publishParts, publishSessionPartField, publishSlotField, trackPicker.element, lanePicker.element, scenePicker.element, publishStartField, publishTempoField, publishHint, createPublication);
+publishForm.append(field('Destination', publishDestination), publishParts, publishSessionPartField, publishSlotField, trackPicker.element, lanePicker.element, mappingPicker.element, publishStartField, publishError, publishTempoField, publishHint, createPublication);
 panel.append(tempoForm, sourceForm, publishForm);
 type PublishTarget = { input: Pick<ScorePublicationInput, 'draftId' | 'expectedRevision' | 'sourceId'>; layoutId: string; restrictedParts: ReadonlySet<string> };
 let publishTarget: PublishTarget | undefined;
@@ -196,7 +207,10 @@ function numberInput(name: string, value: string, min: number, max: number): HTM
 }
 function showError(reason: unknown) {
   const message = reason instanceof Error ? reason.message : typeof reason === 'string' ? reason : t('The score could not be updated. Try again.');
-  if (workspace) workspace.showError(new Error(message));
+  if (panelMode === 'publish') {
+    publishError.textContent = message; publishError.hidden = false;
+    publishError.scrollIntoView?.({block:'nearest'});
+  } else if (workspace) workspace.showError(new Error(message));
   else { const status = document.getElementById('scoreStartup'); if (status) { status.textContent = t(message); status.setAttribute('role', 'alert'); } }
 }
 function updateControls() {
@@ -236,7 +250,7 @@ function updateControls() {
   if (live?.sources?.length) {
     const checked = live.lastResult, available = live.sources.filter(source => source.available).length;
     const offline = live.sources.length - available;
-    const summary = [t('Live Clips')];
+    const summary = [liveTargetSummary(live.sources)];
     if (available) summary.push(localization.format({ source: live.status === 'synced' ? '{count} synced' : '{count} available', values: { count: available } }));
     if (offline) summary.push(localization.format({ source: '{count} offline', values: { count: offline } }));
     if (live.status === 'offline' && checked?.status === 'partial' && !incompletePublication) summary.push(t('Partially synced'));
@@ -244,13 +258,16 @@ function updateControls() {
     liveState.textContent = summary.join(' · ');
     const targets = live.sources.map(source => {
       const result = checked?.targets.find(target => target.targetId === source.targetId)?.outcome;
-      return [source.trackName, source.clipName, t(liveClipStatus(source.available, live.status)), result && t(outcomeLabels[result])].filter(Boolean).join(' · ');
+      return [liveClipAddress(source), source.trackName, source.clipName, t(liveClipStatus(source.available, live.status)), result && t(outcomeLabels[result])].filter(Boolean).join(' · ');
     });
     if (live.error) targets.push(localization.format(live.error));
     liveState.title = targets.join('\n');
   } else {
-    liveState.textContent = live?.source ? `${live.source.clipName} · ${t(labels[live.status])}` : live && live.status !== 'offline' ? t(labels[live.status]) : '';
-    liveState.title = live?.error ? localization.format(live.error) : live?.source ? `${live.source.trackName} · ${live.source.clipName}` : '';
+    if (live?.source) {
+      const status = live.status === 'offline' && live.canReadSource ? 'Available' : labels[live.status];
+      liveState.textContent = [liveClipLocation(live.source.location), live.source.clipName, t(status)].filter(Boolean).join(' · ');
+    } else liveState.textContent = live && live.status !== 'offline' ? t(labels[live.status]) : '';
+    liveState.title = live?.error ? localization.format(live.error) : live?.source ? `${liveClipAddress(live.source)} · ${live.source.trackName} · ${live.source.clipName}` : '';
   }
   const result = live?.lastResult, scene = result?.scene;
   if (scene && (result.status === 'applied' || result.status === 'partial') && (live?.status === 'offline' || live?.status === 'synced')) {
@@ -302,7 +319,16 @@ function renderSetPreview() {
   if (!actions?.length) return;
   const list = document.createElement('ul'); list.className = 'score-set-preview';
   const [action, firstClip] = actions, destination = preview?.sessionDestination;
-  if (action?.type === 'create_scene' && firstClip?.type === 'create_session_midi_clip' && preview?.sceneDestination) {
+  const arrangement = preview?.arrangementDestinations ?? (preview?.arrangementDestination ? [preview.arrangementDestination] : undefined);
+  if (action?.type === 'create_midi_clip' && arrangement) {
+    const heading = document.createElement('li');
+    heading.textContent = localization.format({
+      source: 'Arrangement · offset {start}–{end} beats',
+      values: { start: action.startBeat, end: action.startBeat + action.durationBeats },
+    });
+    list.append(heading);
+    appendMappings(arrangement, 0);
+  } else if (action?.type === 'create_scene' && firstClip?.type === 'create_session_midi_clip' && preview?.sceneDestination) {
     const { sceneIndex, sceneName, tracks } = preview.sceneDestination;
     const heading = document.createElement('li');
     heading.textContent = localization.format({
@@ -310,15 +336,7 @@ function renderSetPreview() {
       values: { number: sceneIndex + 1, name: sceneName, duration: firstClip.durationBeats },
     });
     list.append(heading);
-    tracks.forEach(({ trackIndex, trackName, partLabel }, index) => {
-      const clip = actions[index + 1];
-      if (clip?.type !== 'create_session_midi_clip') return;
-      const item = document.createElement('li');
-      item.textContent = localization.format({
-        source: clip.notes.length === 1 ? '{part} → Track {number} {name} ({count} note)' : '{part} → Track {number} {name} ({count} notes)',
-        values: { part: partLabel ?? clip.name ?? '', number: trackIndex + 1, name: trackName, count: clip.notes.length } });
-      list.append(item);
-    });
+    appendMappings(tracks, 1);
   } else if (action?.type === 'create_session_midi_clip' && destination) {
     const item = document.createElement('li');
     item.textContent = localization.format({
@@ -334,20 +352,26 @@ function renderSetPreview() {
       values: {clip: action.name ?? '', trackIndex: trackIndex + 1, trackName, laneIndex: takeLaneIndex + 1, laneName,
         start: action.startBeat, end: action.startBeat + action.durationBeats, duration: action.durationBeats, count: action.notes.length}});
     list.append(item);
-  } else if (action?.type === 'create_midi_clip' && preview?.arrangementDestination) {
-    const { trackIndex, trackName } = preview.arrangementDestination;
-    const item = document.createElement('li');
-    item.textContent = localization.format({ source: 'Create "{clip}" on track {trackIndex} {trackName}, beats {start}–{end} ({duration} beats, {count} notes)',
-      values: { clip: action.name ?? '', trackIndex: trackIndex + 1, trackName, start: action.startBeat,
-        end: action.startBeat + action.durationBeats, duration: action.durationBeats, count: action.notes.length } });
-    list.append(item);
   } else for (const group of actionDiffGroups(actions, {}, 'summary')) for (const row of group.rows) {
     const item = document.createElement('li'); item.textContent = localization.format(row); list.append(item);
   }
   previewContent.append(list);
+
+  function appendMappings(tracks: ScoreMappedDestination[], offset: number) {
+    tracks.forEach(({ trackIndex, trackName, partLabel }, index) => {
+      const clip = actions![index + offset];
+      if (clip?.type !== 'create_session_midi_clip' && clip?.type !== 'create_midi_clip') return;
+      const item = document.createElement('li');
+      item.textContent = localization.format({
+        source: clip.notes.length === 1 ? '{part} → Track {number} {name} ({count} note)' : '{part} → Track {number} {name} ({count} notes)',
+        values: { part: partLabel ?? clip.name ?? '', number: trackIndex + 1, name: trackName, count: clip.notes.length } });
+      list.append(item);
+    });
+  }
 }
 function translate() {
   for (const parent of [controls, fileControl, liveMenu.element]) for (const node of parent.querySelectorAll<HTMLElement>('[data-text]')) node.textContent = t(node.dataset.text!);
+  for (const group of publishDestination.querySelectorAll('optgroup')) group.label = t(group.dataset.view!);
   fileMenu.translate(); liveMenu.translate(); newScore.translate(); templateBrowser.translate();
   showScoreTemplateParts(templateParts,templateTarget?.parts ?? []);
   if (panelMode) panel.setAttribute('aria-label', panelTitle.textContent ?? '');
@@ -372,7 +396,7 @@ function apply(next: ScoreWindowSnapshot) {
   snapshot = next;
   if (localization.configure(next.uiLanguage)) {
     movementForm?.translate();
-    if (panelMode === 'publish') { renderPublishSlots(); trackPicker.render(); lanePicker.render(); scenePicker.render(); }
+    if (panelMode === 'publish') { renderPublishSlots(); trackPicker.render(); lanePicker.render(); mappingPicker.render(); }
   }
   browser.LiveSmithHostAdapter?.refreshLocale();
   const title = scoreTitle(next.draft.title);
@@ -457,7 +481,7 @@ function request(method: 'movement_sources', params: unknown): Promise<ScoreMove
 function request(method: 'passage_preview', params: unknown): Promise<ScorePassagePreviewReply>;
 function request(method: ScoreTrackFormMethod, params: unknown): Promise<ScoreTrackFormReply>;
 function request(method: 'live_publish_lanes', params: unknown): Promise<ScoreLaneFormReply>;
-function request(method: 'live_publish_scene_tracks', params: unknown): Promise<ScoreSceneTrackReply>;
+function request(method: 'live_publish_mapped_tracks', params: unknown): Promise<ScoreMappedTrackReply>;
 function request(method: string, params?: unknown): Promise<ScoreWindowCommandResult>;
 function request(method: string, params: unknown = {}): Promise<WindowReply> {
   if (workspace?.sourceId && (method === 'edit' || method === 'history' || (method.startsWith('clipboard_') || method.startsWith('passage_')))) params = { ...params as object, sourceId: workspace.sourceId };
@@ -587,7 +611,7 @@ function createScore(value:NewScoreOptions) {
 }
 function fileOperation(operation: () => Promise<unknown>, writesDocument = false): Promise<void> {
   if (fileBusy || closing || !connected || !workspace) return fileIdle;
-  fileBusy = true; fileMutation = writesDocument; updateControls(); workspace.clearError();
+  fileBusy = true; fileMutation = writesDocument; updateControls(); workspace.clearError(); clearPublicationError();
   fileIdle = (async () => {
     try { await workspace!.whenIdle(); await operation(); closePanel(); }
     catch (reason) { if (movementForm) movementForm.error(reason); else showError(reason); }
@@ -675,11 +699,9 @@ chooseLive.addEventListener('click', () => {
     clipChoiceDraft = { draftId: result.draft.id, expectedRevision: result.draft.revision };
     liveChoices.replaceChildren(...(result.liveClips ?? []).map(choice => {
       const option = document.createElement('option'); option.value = choice.token;
-      const place = choice.location.kind === 'arrangement' ? `${t('Arrangement')} ${choice.location.clipIndex + 1}`
-        : choice.location.kind === 'session' ? `${t('Session Slot')} ${choice.location.slotIndex + 1}`
-        : `${choice.location.laneName} · ${choice.location.clipIndex + 1}`;
+      const place = liveClipAddress(choice);
       option.dataset.location = choice.location.kind;
-      option.textContent = [choice.trackName === undefined ? '' : String((choice.trackIndex ?? 0) + 1) + ' · ' + choice.trackName, choice.name, place].filter(Boolean).join(' · '); return option;
+      option.textContent = [place, choice.trackName === undefined ? '' : String((choice.trackIndex ?? 0) + 1) + ' · ' + choice.trackName, choice.name].filter(Boolean).join(' · '); return option;
     }));
     openPanel('clips'); showBeat(); readLive.disabled = appendLive.disabled = !liveChoices.options.length; liveChoices.focus();
   }).catch(showError).finally(() => { chooseLive.disabled = false; });
@@ -729,7 +751,8 @@ function ownsPublishTarget(target: PublishTarget | undefined): boolean {
     target.input.sourceId === workspace?.sourceId && target.layoutId === workspace?.layoutId;
 }
 function resetPublishChoices() {
-  publishSlots = undefined; trackPicker.reset(); lanePicker.reset(); scenePicker.reset();
+  clearPublicationError();
+  publishSlots = undefined; trackPicker.reset(); lanePicker.reset(); mappingPicker.reset();
 }
 function selectedPublishParts() {
   return publishDestination.value === 'new-tracks'
@@ -742,24 +765,25 @@ function publishRestricted(target: PublishTarget | undefined, parts = selectedPu
 function updatePublishControls() {
   const session = publishDestination.value === 'session', arrangement = publishDestination.value === 'arrangement-track';
   const takeLane = publishDestination.value === 'take-lane', existingTrack = arrangement || takeLane;
-  const scene = publishDestination.value === 'new-scene', single = session || existingTrack;
+  const scene = publishDestination.value === 'new-scene', mapped = scene || publishDestination.value === 'arrangement-tracks';
+  const single = session || existingTrack;
   const inactive = panelMode !== 'publish' || fileBusy || closing || !connected;
   publishDestination.disabled = inactive;
-  publishParts.hidden = publishTempoField.hidden = single || scene;
-  publishParts.disabled = publishTempo.disabled = single || scene || inactive;
+  publishParts.hidden = publishTempoField.hidden = single || mapped;
+  publishParts.disabled = publishTempo.disabled = single || mapped || inactive;
   publishStartField.hidden = session || scene; publishStart.disabled = session || scene || inactive;
   publishSessionPartField.hidden = !single; publishSlotField.hidden = !session;
   publishSessionPart.disabled = !single || inactive;
   publishSlot.disabled = !session || inactive || !Array.isArray(publishSlots) || !publishSlots.length;
-  const restricted = scene ? !scenePicker.hasParts : publishRestricted(publishTarget);
+  const restricted = mapped ? !mappingPicker.hasParts : publishRestricted(publishTarget);
   publishHint.hidden = !restricted;
   publishHint.textContent = t(publicationRestriction);
   const hasTrack = trackPicker.update(existingTrack, inactive || restricted), hasLane = lanePicker.update(takeLane, inactive || restricted);
-  const sceneReady = scenePicker.update(scene, inactive);
-  createPublication.dataset.text = scene ? 'Create Scene' : session ? 'Create Session Clip'
+  const mappingReady = mappingPicker.update(mapped, inactive);
+  createPublication.dataset.text = scene ? 'Create Scene' : mapped ? 'Create Arrangement Clips' : session ? 'Create Session Clip'
     : takeLane ? 'Create Take Lane Clip' : arrangement ? 'Create Arrangement Clip' : 'Create MIDI tracks';
   createPublication.textContent = t(createPublication.dataset.text);
-  const ready = scene ? sceneReady : session ? !publishSlot.disabled && !!publishSlot.value
+  const ready = mapped ? mappingReady : session ? !publishSlot.disabled && !!publishSlot.value
     : existingTrack ? hasTrack && (!takeLane || hasLane) : !!publishParts.querySelector('input:checked');
   createPublication.disabled = inactive || restricted || single && !publishSessionPart.value || !ready;
 }
@@ -834,11 +858,12 @@ sendLive.addEventListener('click', () => { void (async () => {
 publishDestination.addEventListener('change', () => {
   if (!publishTarget || !ownsPublishTarget(publishTarget) || fileBusy) return;
   resetPublishChoices();
-  if (publishDestination.value === 'new-scene') {
+  const destination = publishDestination.value;
+  if (destination === 'new-scene' || destination === 'arrangement-tracks') {
     const target = publishTarget;
     const eligible = workspace!.visibleParts().filter(part => !target.restrictedParts.has(part.id));
-    scenePicker.load(trackView(target), scoreTitle(snapshot!.draft.title.trim()), eligible,
-      () => ownsPublishTarget(target) && publishDestination.value === 'new-scene');
+    mappingPicker.load(trackView(target), eligible, () => ownsPublishTarget(target) && publishDestination.value === destination,
+      destination === 'new-scene' ? scoreTitle(snapshot!.draft.title.trim()) : undefined);
     updatePublishControls();
   } else if (publishDestination.value === 'arrangement-track' || publishDestination.value === 'take-lane') loadPublishTracks(publishTarget);
   else if (publishDestination.value === 'session' && !publishRestricted(publishTarget)) loadPublishSlots(publishTarget);
@@ -856,9 +881,10 @@ for (const control of [publishParts, publishSlot]) control.addEventListener('cha
 publishForm.addEventListener('submit', event => {
   event.preventDefault();
   const target = publishTarget;
-  const scene = publishDestination.value === 'new-scene' ? scenePicker.selection() : undefined;
-  if (publishDestination.value === 'new-scene' && !scene) return;
-  const partIds = scene?.partIds ?? selectedPublishParts();
+  const mapped = publishDestination.value === 'new-scene' || publishDestination.value === 'arrangement-tracks';
+  const mapping = mapped ? mappingPicker.selection() : undefined;
+  if (mapped && !mapping) return;
+  const partIds = mapping?.partIds ?? selectedPublishParts();
   if (!target || !ownsPublishTarget(target) || publishRestricted(target, partIds) || createPublication.disabled || !publishForm.reportValidity()) return;
   if (publishDestination.value === 'arrangement-track' || publishDestination.value === 'take-lane') {
     const partId = publishSessionPart.value, startBeat = publishStart.valueAsNumber;
@@ -868,14 +894,17 @@ publishForm.addEventListener('submit', event => {
       if (!token || !ownsPublishTarget(target)) return;
       try { await request('live_publish_prepare', { ...trackView(target), partIds: [partId], startBeat, destination: { kind, token: kind === 'take-lane' ? laneToken : token } }); }
       catch (reason) {
-        if (ownsPublishTarget(target)) {lanePicker.reset(); trackPicker.afterFailedPreparation(token, reason instanceof ScoreTrackRetryError ? reason.retry : undefined);}
+        if (ownsPublishTarget(target)) {lanePicker.reset(); trackPicker.afterFailedPreparation(token, reason instanceof ScoreTrackRetryError && 'tracks' in reason.retry ? reason.retry : undefined);}
         throw reason;
       }
     });
     return;
   }
   const session = publishDestination.value === 'session';
-  const params: ScorePublicationInput = scene ? { ...trackView(target), ...scene } : session
+  const params: ScorePublicationInput = mapping ? mapping.destination.kind === 'new-scene'
+    ? { ...trackView(target), partIds, destination: mapping.destination }
+    : { ...trackView(target), partIds, destination: mapping.destination, startBeat: publishStart.valueAsNumber }
+    : session
     ? { ...trackView(target), partIds: [publishSessionPart.value], destination: { kind: 'session', token: publishSlot.value } }
     : { ...trackView(target), partIds,
       startBeat: publishStart.valueAsNumber, syncTempo: publishTempo.checked };
@@ -885,7 +914,10 @@ publishForm.addEventListener('submit', event => {
     try { await request('live_publish_prepare', params); }
     catch (reason) {
       if (session && ownsPublishTarget(target)) loadPublishSlots(target, false);
-      if (scene && ownsPublishTarget(target)) void scenePicker.refresh();
+      if (mapped && ownsPublishTarget(target)) {
+        if (reason instanceof ScoreTrackRetryError && 'replacements' in reason.retry) mappingPicker.retry(reason.retry);
+        else void mappingPicker.refresh();
+      }
       throw reason;
     }
   });
@@ -984,7 +1016,7 @@ fileControl.addEventListener('keydown', event => {
 socket.addEventListener('open', () => { connected = true; updateControls(); void request('state').catch(showError); });
 socket.addEventListener('message', event => {
   try {
-    const reply = JSON.parse(String(event.data)) as { id?: string; result?: WindowReply; state?: ScoreWindowSnapshot; passagesChanged?: boolean; error?: UiMessage; trackRetry?: ScoreTrackRetry; errorCode?: ScoreError['code'] };
+    const reply = JSON.parse(String(event.data)) as { id?: string; result?: WindowReply; state?: ScoreWindowSnapshot; passagesChanged?: boolean; error?: UiMessage; trackRetry?: ScoreTrackRetryError['retry']; errorCode?: ScoreError['code'] };
     const waiter = reply.id ? pending.get(reply.id) : undefined;
     if (reply.passagesChanged === true) workspace?.invalidatePassages();
     if (reply.state) apply(reply.state);

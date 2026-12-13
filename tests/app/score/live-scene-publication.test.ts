@@ -36,7 +36,7 @@ async function fixture(t: test.TestContext, xml = publicationScore) {
   const params = () => ({draftId: window.snapshot().draft.id, expectedRevision: window.snapshot().draft.revision});
   const call = (method: string, extra = {}) => window.trustedOperate(method, {...params(), ...extra});
   const choices = async (form: Selection = full) =>
-    (await window.trustedOperate('live_publish_scene_tracks', {...params(), ...form})).sceneTracks;
+    (await window.trustedOperate('live_publish_mapped_tracks', {...params(), ...form})).mappedTracks;
   const tokens = async () => (await choices()).choices.map(choice => choice.token);
   const prepare = (trackTokens: string[], form: Selection = full, name = 'Chorus') =>
     call('live_publish_prepare', {...form, destination: {kind: 'new-scene', name, trackTokens}});

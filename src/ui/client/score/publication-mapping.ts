@@ -1,4 +1,4 @@
-import type { ScorePublishSceneTracks, ScoreSceneTrackForm, ScoreSceneTrackReply } from '../../score-state.js';
+import type { ScorePublishMappedTracks, ScoreMappedTrackForm, ScoreMappedTrackReply, ScoreMappedTrackRetry } from '../../score-state.js';
 import type { UiMessage } from '../../../i18n/ui-message.js';
 import { createScoreIconButton } from './icon-button.js';
 import { disambiguateScoreLabels } from './labels.js';
@@ -6,7 +6,7 @@ import { disambiguateScoreLabels } from './labels.js';
 type Part = { id: string; name: string };
 type Row = { label: string; check: HTMLInputElement; track: HTMLSelectElement; manual?: string };
 
-function sceneDefaults(parts: Part[], { choices, saved }: ScorePublishSceneTracks) {
+function mappingDefaults(parts: Part[], { choices, saved }: ScorePublishMappedTracks) {
   const defaults = new Map<string, string>();
   const bound = new Map(saved.map(binding => [binding.partId, binding.choiceToken]));
   const reserved = new Set(bound.values());
@@ -23,13 +23,13 @@ function sceneDefaults(parts: Part[], { choices, saved }: ScorePublishSceneTrack
   return defaults;
 }
 
-export function createPublicationScenePicker(ui: {
+export function createPublicationMappingPicker(ui: {
   t(label: string): string; format(message: UiMessage): string;
   field(label: string, control: HTMLElement): HTMLLabelElement;
-  request(method: 'live_publish_scene_tracks', params: ScoreSceneTrackForm): Promise<ScoreSceneTrackReply>;
+  request(method: 'live_publish_mapped_tracks', params: ScoreMappedTrackForm): Promise<ScoreMappedTrackReply>;
   changed(): void; report(error: unknown): void;
 }) {
-  const element = document.createElement('div'); element.className = 'score-publication-scene'; element.hidden = true;
+  const element = document.createElement('div'); element.className = 'score-publication-mapping'; element.hidden = true;
   const title = document.createElement('input'); title.name = 'publish-scene-name'; title.required = true; title.maxLength = 120;
   const parts = document.createElement('fieldset'), legend = document.createElement('legend');
   const caption = document.createElement('span'); caption.dataset.text = 'Visible parts';
@@ -37,10 +37,11 @@ export function createPublicationScenePicker(ui: {
   const conflict = document.createElement('small'); conflict.setAttribute('role', 'status');
   conflict.dataset.text = 'Choose a different MIDI track for each part.';
   legend.append(caption, refresh); parts.append(legend);
-  element.append(ui.field('Scene name', title), parts, conflict);
+  const sceneName = ui.field('Scene name', title);
+  element.append(sceneName, parts, conflict);
   let rows: Row[] = [];
-  let current: { form: ScoreSceneTrackForm; parts: Part[]; valid(): boolean } | undefined;
-  let reply: ScorePublishSceneTracks | undefined, pending: Promise<ScoreSceneTrackReply> | undefined;
+  let current: { form: ScoreMappedTrackForm; parts: Part[]; valid(): boolean } | undefined;
+  let reply: ScorePublishMappedTracks | undefined, pending: Promise<ScoreMappedTrackReply> | undefined;
 
   function render(defaults?: Map<string, string>) {
     refresh.dataset.tooltip = ui.t('Refresh MIDI tracks'); refresh.setAttribute('aria-label', refresh.dataset.tooltip);
@@ -64,20 +65,20 @@ export function createPublicationScenePicker(ui: {
   async function read() {
     const target = current;
     if (!target?.valid()) return;
-    const work = ui.request('live_publish_scene_tracks', target.form);
+    const work = ui.request('live_publish_mapped_tracks', target.form);
     pending = work; reply = undefined; render(); ui.changed();
     try {
       const result = await work;
       if (pending !== work || !target.valid()) return;
-      if (result.draftId !== target.form.draftId || result.expectedRevision !== target.form.expectedRevision || !result.sceneTracks)
+      if (result.draftId !== target.form.draftId || result.expectedRevision !== target.form.expectedRevision || !result.mappedTracks)
         throw Error(ui.t('The score changed. Review its current changes.'));
-      reply = result.sceneTracks;
+      reply = result.mappedTracks;
     } catch (error) {
       if (pending === work && target.valid()) ui.report(error);
     } finally {
       if (pending === work) {
         pending = undefined;
-        render(reply && sceneDefaults(target.parts, reply)); ui.changed();
+        render(reply && mappingDefaults(target.parts, reply)); ui.changed();
       }
     }
   }
@@ -95,22 +96,32 @@ export function createPublicationScenePicker(ui: {
       if (check.checked && duplicates.has(track.value)) track.setAttribute('aria-invalid', 'true');
       else track.removeAttribute('aria-invalid');
     }
-    if (!current?.valid() || !reply || !name || name.length > title.maxLength ||
+    if (!current?.valid() || !reply || !sceneName.hidden && (!name || name.length > title.maxLength) ||
         !selected.length || assigned.size !== selected.length) return;
-    return { partIds: selected.map(row => row.check.value), destination: { kind: 'new-scene' as const, name, trackTokens } };
+    const partIds = selected.map(row => row.check.value);
+    return sceneName.hidden
+      ? { partIds, destination: { kind: 'arrangement-tracks' as const, trackTokens } }
+      : { partIds, destination: { kind: 'new-scene' as const, name, trackTokens } };
   }
   refresh.addEventListener('click', () => { void read(); });
   title.addEventListener('input', ui.changed); parts.addEventListener('change', ui.changed);
   return {
     element, render, selection, refresh: read,
+    retry({ replacements }: ScoreMappedTrackRetry) {
+      if (!reply) return;
+      for (const row of rows) row.manual = replacements[row.track.value] ?? '';
+      for (const choice of reply.choices) choice.token = replacements[choice.token]!;
+      render(); ui.changed();
+    },
     get hasParts() { return rows.length > 0; },
     reset() {
       current = reply = pending = undefined; rows = []; parts.replaceChildren(legend);
     },
-    load(view: Omit<ScoreSceneTrackForm, 'partIds'>, scoreTitle: string, eligible: Part[], valid: () => boolean) {
+    load(view: Omit<ScoreMappedTrackForm, 'partIds'>, eligible: Part[], valid: () => boolean, scoreTitle?: string) {
       if (!eligible.length) return;
+      sceneName.hidden = scoreTitle === undefined;
       let name = '';
-      for (const character of scoreTitle) {
+      for (const character of scoreTitle ?? '') {
         if (name.length + character.length > title.maxLength) break;
         name += character;
       }
@@ -118,9 +129,9 @@ export function createPublicationScenePicker(ui: {
       const labels = disambiguateScoreLabels(eligible.map(part => part.name.trim() || part.id));
       rows = eligible.map((part, i) => {
         const row = document.createElement('div'), label = document.createElement('label');
-        const check = document.createElement('input'); check.type = 'checkbox'; check.name = 'publish-scene-part';
+        const check = document.createElement('input'); check.type = 'checkbox'; check.name = 'publish-mapped-part';
         check.value = part.id; check.checked = true; label.append(check, labels[i]!);
-        const track = document.createElement('select'); track.name = 'publish-scene-track'; track.required = true;
+        const track = document.createElement('select'); track.name = 'publish-mapped-track'; track.required = true;
         track.dataset.partId = part.id; row.append(label, track); parts.append(row);
         const entry: Row = { label: labels[i]!, check, track };
         track.addEventListener('change', () => { entry.manual = track.value; });
@@ -131,7 +142,8 @@ export function createPublicationScenePicker(ui: {
     },
     update(active: boolean, busy: boolean) {
       element.hidden = !active || !rows.length;
-      title.disabled = parts.disabled = element.hidden || busy;
+      parts.disabled = element.hidden || busy;
+      title.disabled = sceneName.hidden || parts.disabled;
       refresh.disabled = parts.disabled || !!pending;
       for (const { check, track } of rows) track.disabled = !check.checked || !reply?.choices.length;
       return !!selection();

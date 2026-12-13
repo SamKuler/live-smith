@@ -1,3 +1,4 @@
+import { prepareMappedTracks, type ObservedTrack } from './publication-mapping.js';
 import { prepareSceneAppend, readPublishedScene, sceneChanged, type SceneAppendDestination } from './publication-scene.js';
 import { MidiClip, MidiTrack, TakeLane, type ExtensionContext } from '@ableton-extensions/sdk';
 import { isDeepStrictEqual } from 'node:util';
@@ -8,7 +9,7 @@ import { requiredEditScopesForAction, requiredEditScopesForPlan } from '../../li
 import { captureScoreClip, type ScoreClipSnapshot } from '../../live/score-binding.js';
 import { publishedClipNotes, scoreClipGeometryMatches, scoreClipSnapshotMatches, sourcesFromScoreClipReadback } from '../../live/score-edit.js';
 import { AgentPlanExecutionError, executeAgentPlanWithProgress, type MidiCreationHooks } from '../../live/executor.js';
-import { ArrangementRangeOccupiedError, overlappingArrangementClips } from '../../live/resolve.js';
+import { ArrangementRangeOccupiedError, assertArrangementRangeAvailable, overlappingArrangementClips } from '../../live/resolve.js';
 import { midiClipHasAuthoringTiming, midiClipMarkersCoverSection } from '../../live/midi-clip-timing.js';
 import type { LiveInteractionContext } from '../../live/context.js';
 import { type PerformanceOrigin, projectScoreNotes } from '../../score/note-performance.js';
@@ -35,6 +36,7 @@ type Host={context:Api;interaction:LiveInteractionContext;mutationQueue:LiveMuta
 export type ScorePublicationRequest = {sourceId?: string} & (
   | {partIds: string[]; startBeat: number; syncTempo: boolean; destination?: never}
   | {partIds: [string]; startBeat: number; destination: {kind: 'arrangement-track'; trackId: string}; syncTempo?: never}
+  | {partIds: string[]; startBeat: number; destination: {kind: 'arrangement-tracks'; tracks: ObservedTrack[]}; syncTempo?: never}
   | {partIds: [string]; startBeat: number; destination: {kind: 'take-lane'; trackId: string; lane: ScorePublicationTakeLane}; syncTempo?: never}
   | {partIds: string[]; destination: SceneAppendDestination; startBeat?: never; syncTempo?: never}
   | {partIds: [string]; destination: {kind: 'session'; slot: ScorePublicationSessionSlot}; startBeat?: never; syncTempo?: never}
@@ -244,7 +246,10 @@ export async function prepareScorePublication(owner:Owner,host:Host,session:Agen
   const {storageDirectory:dir,sessionId,draftId,projectKey}=owner,{context}=host;
   const destination = request.destination;
   const scene = destination?.kind === 'new-scene' ? prepareSceneAppend(context, destination, request.partIds.length) : undefined;
-  const changed = scene ? sceneChanged : request.destination?.kind === 'take-lane' ? takeLaneChanged : request.destination?.kind === 'arrangement-track' ? existingArrangementChanged : request.destination ? sessionUnconfirmed : arrangementChanged;
+  const mapped = destination?.kind === 'arrangement-tracks'
+    ? prepareMappedTracks(context, destination.tracks, request.partIds.length, existingArrangementChanged) : undefined;
+  const changed = scene ? sceneChanged : destination?.kind === 'take-lane' ? takeLaneChanged :
+    mapped || destination?.kind === 'arrangement-track' ? existingArrangementChanged : destination ? sessionUnconfirmed : arrangementChanged;
   const songId=String(context.application.song.handle.id),options={projectKey,signal,assertCurrent};
   const selected=request.sourceId===undefined?document:document.version===3?document.sources.find(s=>s.id===request.sourceId)?.document:undefined;
   if(!selected)throw changed();
@@ -277,17 +282,20 @@ export async function prepareScorePublication(owner:Owner,host:Host,session:Agen
         if (lanes.length !== 1) throw new UiMessageError(uiMessage('This part needs {count} Live Clips to preserve its notes. Create MIDI tracks or export MIDI.', {count: lanes.length}));
         const part = { targetId: createStorageId('score-target'), partId, name: name.trim() || partId, durationBeats, sources: lanes[0]! };
         if (request.destination.kind === 'new-scene') return [{ ...part, sceneTrackId: request.destination.tracks[index]!.trackId }];
-        return [{ ...part,
-          ...(request.destination.kind === 'session' ? { sessionSlot: request.destination.slot } :
-            { existingArrangement: { projectKey, trackId: request.destination.trackId,
-              ...(request.destination.kind === 'take-lane' ? {takeLane: request.destination.lane} : {}) }, startBeat: request.startBeat! }) }];
+        if (request.destination.kind === 'session') return [{ ...part, sessionSlot: request.destination.slot }];
+        const trackId = request.destination.kind === 'arrangement-tracks'
+          ? request.destination.tracks[index]!.trackId : request.destination.trackId;
+        return [{ ...part, startBeat: request.startBeat!, existingArrangement: {projectKey, trackId,
+          ...(request.destination.kind === 'take-lane' ? {takeLane: request.destination.lane} : {})} }];
       }
       return lanes.map((sources,laneIndex)=>({targetId:createStorageId('score-target'),partId,laneIndex,name:laneIndex?`${name} · ${laneIndex+1}`:name,
         startBeat:request.startBeat,durationBeats,sources}));
     })};
   if(request.syncTempo && performance.initialTempo!==undefined)operation.tempo={before:context.application.song.tempo,value:performance.initialTempo};
   operation.digest=scorePublicationDigest(operation);
-  const message = scene ? scene.plan.message : destination?.kind === 'take-lane' ? 'Publish score to Take Lane Clip' : destination?.kind === 'arrangement-track' ? 'Publish score to Arrangement Clip' : destination ? 'Publish score to Session Clip' : 'Create MIDI tracks from score';
+  const message = scene ? scene.plan.message : destination?.kind === 'take-lane' ? 'Publish score to Take Lane Clip' :
+    mapped ? 'Publish score to Arrangement Clips' : destination?.kind === 'arrangement-track' ? 'Publish score to Arrangement Clip' :
+    destination ? 'Publish score to Session Clip' : 'Create MIDI tracks from score';
   const stages: AgentPlan[] = operation.parts.map(part => {
     const notes = publishedClipNotes(part.sources);
     if (scene || part.sessionSlot || part.existingArrangement) {
@@ -338,7 +346,7 @@ export async function prepareScorePublication(owner:Owner,host:Host,session:Agen
     const part = operation.parts[partIndex];
     const trackId = part?.sceneTrackId ?? part?.sessionSlot?.trackId ?? part?.existingArrangement?.trackId;
     const interaction = trackId ? { ...host.interaction, target: {
-      get track() { return publicationTrack(context, trackId).track; },
+      get track() { return mapped ? mapped.selectedTrack(partIndex) : publicationTrack(context, trackId).track; },
     } } : host.interaction;
     const step: Step = { plan, interaction, partIndex };
     if (!scene) step.guard = await preflight(plan, interaction);
@@ -352,8 +360,13 @@ export async function prepareScorePublication(owner:Owner,host:Host,session:Agen
     if (current?.approvalMode !== 'everything' && !(current?.approvalMode === 'low-risk' && !requiresExplicitConfirmation(approval)))
       throw new UiMessageError(uiMessage('Approval settings changed. Review the publication again.'));
   }
+  function checkDestinations() {
+    scene?.beforeAppend();
+    if (mapped) for (const track of mapped.selectedTracks())
+      assertArrangementRangeAvailable(track.arrangementClips, request.startBeat!, durationBeats, track);
+  }
   const decision=await decidePlanApproval(dir,sessionId,approval,async()=>false);check();
-  scene?.beforeAppend();
+  checkDestinations();
   const reviewed = destination?.kind === 'session' && emptyPublicationSlot(context, destination.slot);
   const sessionDestination = reviewed && { trackIndex: reviewed.trackIndex, trackName: reviewed.track.name,
     sceneName: context.application.song.scenes[destination.slot.slotIndex]?.name ?? '' };
@@ -362,13 +375,13 @@ export async function prepareScorePublication(owner:Owner,host:Host,session:Agen
   const takeLane = destination?.kind === 'take-lane' && publicationTakeLane(context, destination.trackId, destination.lane);
   const takeLaneDestination = takeLane && {trackIndex: takeLane.trackIndex, trackName: takeLane.track.name,
     takeLaneIndex: takeLane.takeLaneIndex, laneName: takeLane.lane.name};
-  return {actions,sessionDestination,arrangementDestination,takeLaneDestination,sceneDestination:scene?.preview,requiresReview:!decision.confirmed,async execute(confirmed:boolean) {
+  return {actions,sessionDestination,arrangementDestination,arrangementDestinations:mapped?.preview,takeLaneDestination,sceneDestination:scene?.preview,requiresReview:!decision.confirmed,async execute(confirmed:boolean) {
     scope.subscribe();
     try {
       await host.mutationQueue.run(signal,async()=>{
         await recoveryAvailable();check();
         for (const { guard } of steps) if (guard) { await guard(); check(); }
-        scene?.beforeAppend();
+        checkDestinations();
         await withProjectClipLedger(dir,sessionId,draftId,options,async(ledger,head,tx,persist)=>{
           if(!isDeepStrictEqual(head,document)||!isDeepStrictEqual(publicationGuardState(ledger),publicationGuardState(saved))||publicationPending(ledger)||unresolvedProjectOperation(ledger)||ledger.set?.operation)throw changed();
           await checkAuthorization(tx, confirmed);
@@ -415,6 +428,11 @@ export async function prepareScorePublication(owner:Owner,host:Host,session:Agen
             let initialContentsChecked = false;
             const assertAction=(index:number)=>{
               authorize(index);
+              if (mapped) {
+                // The first reservation crosses an async storage boundary. Recheck every range before the first SDK call.
+                if (partIndex === 0 && part?.clipStarted && !part.clipId) checkDestinations();
+                else mapped.selectedTrack(partIndex);
+              }
               if (part?.sessionSlot && hasExistingDestination(part)) {
                 const { track, trackIndex, slot } = publicationSlot(context, part.sessionSlot);
                 scene?.checkTrack(current, partIndex, trackIndex, track.name);

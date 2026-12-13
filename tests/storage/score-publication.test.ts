@@ -7,7 +7,8 @@ import type { ScoreClipSnapshot } from '../../src/live/score-binding.js';
 import { importClipScore } from '../../src/score/clip-source.js';
 import { createScoreDraft, ScoreDraftRevisionError, ScoreDraftStorageError } from '../../src/storage/score-drafts.js';
 import {
-  readProjectClipLedger, readProjectClipLedgerInTransaction, scorePublicationDigest, withProjectClipLedger,
+  readProjectClipLedger, readProjectClipLedgerInTransaction, scorePublicationDigest, scorePublicationPending, withProjectClipLedger,
+  type ScorePublicationIntent,
 } from '../../src/storage/score-live-project.js';
 import { createSession } from '../../src/storage/sessions.js';
 import { writeStoredJson } from '../../src/storage/sqlite.js';
@@ -132,6 +133,64 @@ test('an existing Arrangement destination pins the original project, track and s
     const parts = [{ ...part, ...progress }];
     await h.write({ ...publication, parts, digest: scorePublicationDigest({ ...publication, parts } as never) });
     await assert.rejects(h.read(), ScoreDraftRevisionError);
+  }
+});
+
+async function arrangementFixture(t: test.TestContext) {
+  const h = await fixture(t);
+  const first = { ...h.output, startBeat: 32, existingArrangement: { projectKey: 'score', trackId: '12' } };
+  const second = { ...first, targetId: 'other', partId: 'P2', existingArrangement: { projectKey: 'score', trackId: '-13' } };
+  return { ...h, first, second, arrangement: { ...h.identity, parts: [first, second] } };
+}
+
+test('Arrangement publication reopens each Clip reservation and returned identity under the original track assignments', async t => {
+  const h = await arrangementFixture(t);
+  const { first, second, arrangement } = h;
+  const digest = scorePublicationDigest(arrangement);
+  const snapshot = (trackIndex: number): ScoreClipSnapshot => ({
+    ...h.createdSnapshot, location: { kind: 'arrangement', trackIndex, clipIndex: 0 }, startTime: 32, endTime: 36,
+  });
+  const created = { ...first, clipStarted: true as const, clipId: '31', createdSnapshot: snapshot(0) };
+  const reserved = { ...second, clipStarted: true as const };
+  const returned = { ...reserved, clipId: '32' };
+  for (const parts of [
+    arrangement.parts, [created, second], [created, reserved], [created, returned], [created, { ...returned, createdSnapshot: snapshot(1) }],
+  ]) {
+    const publication = { ...arrangement, parts, digest };
+    await withProjectClipLedger(h.directory, h.session.id, h.draftId, h.options, async (ledger, _head, _tx, persist) => {
+      ledger.publication = publication;
+      await persist();
+    }, true);
+    const stored = (await h.read())!;
+    assert.deepEqual(stored.publication, publication);
+    assert.ok(scorePublicationPending(stored));
+  }
+  await h.write({ ...arrangement, digest, parts: [
+    { ...first, existingArrangement: second.existingArrangement }, { ...second, existingArrangement: first.existingArrangement },
+  ] });
+  await assert.rejects(h.read(), ScoreDraftRevisionError);
+});
+
+test('Arrangement publication requires distinct parts and main tracks in one project and time range', async t => {
+  const { first, second, arrangement, output, part, write, read } = await arrangementFixture(t);
+  const takeLane = { laneId: '42', takeLaneIndex: 1, laneName: 'Alternate' };
+  const newTrack = { ...output, startBeat: 32, laneIndex: 0 };
+  for (const change of [
+    { projectKey: 'score' }, { tempo: { before: 120, value: 100 } },
+    { parts: [first, { ...second, partId: first.partId }] },
+    { parts: [first, { ...second, existingArrangement: first.existingArrangement }] },
+    { parts: [first, { ...second, existingArrangement: { ...second.existingArrangement, projectKey: 'other' } }] },
+    { parts: [first, { ...second, startBeat: 36 }] },
+    { parts: [first, { ...second, durationBeats: 8 }] },
+    { parts: [first, { ...second, existingArrangement: { ...second.existingArrangement, takeLane } }] },
+    { parts: [{ ...first, existingArrangement: { ...first.existingArrangement, takeLane } }, second] },
+    { parts: [second, newTrack] }, { projectKey: 'score', parts: [newTrack, second] },
+    { parts: [second, part] }, { projectKey: 'score', parts: [part, second] },
+    { parts: [first, { ...second, clipId: '32' }] },
+  ]) {
+    const invalid: Omit<ScorePublicationIntent, 'digest'> = { ...arrangement, ...change };
+    await write({ ...invalid, digest: scorePublicationDigest(invalid) });
+    await assert.rejects(read(), ScoreDraftRevisionError);
   }
 });
 

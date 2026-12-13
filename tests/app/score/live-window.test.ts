@@ -613,6 +613,7 @@ test('metadata listing does not read note arrays and selection captures the exac
   let reads = 0; Object.defineProperty(second, 'notes', { configurable: true, get() { reads++; return secondData.notes; } });
   const listed = await h.state.trustedOperate('live_list', {}); assert.equal(reads, 0); assert.equal(listed.liveClips!.length, 2);
   assert.equal(listed.liveClips![0]!.name, listed.liveClips![1]!.name);
+  assert.deepEqual(listed.liveClips![1]!.context, {startTime: second.startTime, endTime: second.endTime});
   await h.state.trustedOperate('live_import', { token: listed.liveClips![1]!.token });
   assert.ok(reads > 0); assert.equal(clipGroup((await readScoreDraft(h.directory, h.session.id, h.input().draftId)).document).sources[0]!.pitch, 72);
 });

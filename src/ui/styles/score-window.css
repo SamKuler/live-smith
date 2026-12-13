@@ -50,17 +50,17 @@
 .score-new-meter :is(label, input) { min-width: 0; }
 .score-publication-tracks { display: grid; gap: var(--spacing-2); }
 .score-publication-tracks small { color: var(--color-muted); overflow-wrap: anywhere; }
-.score-file-panel:has(.score-live-publish:not([hidden]) .score-publication-scene:not([hidden])) { width: min(460px, calc(100vw - 32px)); }
-.score-live-publish, .score-publication-scene { grid-template-columns: minmax(0, 1fr); }
-.score-publication-scene { display: grid; gap: var(--spacing-2); container-type: inline-size; }
-.score-publication-scene legend { display: flex; width: 100%; justify-content: space-between; align-items: center; gap: var(--spacing-2); }
-.score-publication-scene :is(label, input, fieldset) { min-width: 0; }
-.score-publication-scene fieldset > div { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: var(--spacing-2); }
-.score-publication-scene select { text-overflow: ellipsis; }
-.score-publication-scene select[aria-invalid="true"] { border-color: var(--color-danger); }
-.score-publication-scene small { color: var(--color-danger); overflow-wrap: anywhere; }
+.score-file-panel:has(.score-live-publish:not([hidden]) .score-publication-mapping:not([hidden])) { width: min(460px, calc(100vw - 32px)); }
+.score-live-publish, .score-publication-mapping { grid-template-columns: minmax(0, 1fr); }
+.score-publication-mapping { display: grid; gap: var(--spacing-2); container-type: inline-size; }
+.score-publication-mapping legend { display: flex; width: 100%; justify-content: space-between; align-items: center; gap: var(--spacing-2); }
+.score-publication-mapping :is(label, input, fieldset) { min-width: 0; }
+.score-publication-mapping fieldset > div { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: var(--spacing-2); }
+.score-publication-mapping select { text-overflow: ellipsis; }
+.score-publication-mapping select[aria-invalid="true"] { border-color: var(--color-danger); }
+.score-live-publish > [role='alert'], .score-publication-mapping small { color: var(--color-danger); overflow-wrap: anywhere; }
 @container (max-width: 19rem) {
-  .score-publication-scene fieldset > div { grid-template-columns: minmax(0, 1fr); gap: var(--spacing-1); }
+  .score-publication-mapping fieldset > div { grid-template-columns: minmax(0, 1fr); gap: var(--spacing-1); }
 }
 .score-meter { display: grid; grid-template-columns: 1fr 1fr; gap: var(--spacing-2); }
 .score-save-state { display: inline-flex; align-items: center; min-height: var(--spacing-control); }

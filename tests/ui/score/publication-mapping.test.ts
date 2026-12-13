@@ -8,7 +8,7 @@ import { JSDOM, VirtualConsole } from 'jsdom';
 import { createScoreDocument } from '../../../src/score/document.js';
 import { createScoreOwnerEditor } from '../../../src/score/editor.js';
 import { scoreWorkspaceState } from '../../../src/score/workspace-state.js';
-import type { ScoreLiveView, ScorePublishSceneTracks, ScoreWindowSnapshot } from '../../../src/ui/score-state.js';
+import type { ScoreLiveView, ScorePublishMappedTracks, ScoreWindowSnapshot } from '../../../src/ui/score-state.js';
 import { scoreDocumentFixture, waitForScore } from '../../app/score/support/window-fixture.js';
 import { installNotationDom } from '../tools/support/notation-dom.js';
 
@@ -47,8 +47,8 @@ async function openWindow(t: test.TestContext, names: string[]) {
   t.after(() => { window.dispatchEvent(new window.Event('pagehide')); window.close(); assert.deepEqual(errors, []); });
   const receive = (data: unknown) => socket.dispatchEvent(new window.MessageEvent('message', { data: JSON.stringify(data) }));
   const reply = (call: Call, result: unknown) => receive({ id: call.id, result });
-  const tracks = (call: Call, sceneTracks: ScorePublishSceneTracks) => reply(call, {
-    draftId: call.params.draftId, expectedRevision: call.params.expectedRevision, sceneTracks,
+  const tracks = (call: Call, mappedTracks: ScorePublishMappedTracks) => reply(call, {
+    draftId: call.params.draftId, expectedRevision: call.params.expectedRevision, mappedTracks,
   });
   async function next(method: string) {
     await waitForScore(() => requests.length > 0, method);
@@ -60,18 +60,18 @@ async function openWindow(t: test.TestContext, names: string[]) {
   const destination = doc.querySelector<HTMLSelectElement>('[name=publish-destination]')!;
   const form = destination.form!, submit = form.querySelector<HTMLButtonElement>('button[type=submit]')!;
   const title = form.querySelector<HTMLInputElement>('[name=publish-scene-name]')!;
-  const checks = () => [...form.querySelectorAll<HTMLInputElement>('[name=publish-scene-part]')];
-  const selects = () => [...form.querySelectorAll<HTMLSelectElement>('[name=publish-scene-track]')];
-  const refresh = form.querySelector<HTMLButtonElement>('.score-publication-scene button')!;
+  const checks = () => [...form.querySelectorAll<HTMLInputElement>('[name=publish-mapped-part]')];
+  const selects = () => [...form.querySelectorAll<HTMLSelectElement>('[name=publish-mapped-track]')];
+  const refresh = form.querySelector<HTMLButtonElement>('.score-publication-mapping button')!;
   function change(control: HTMLSelectElement | HTMLInputElement, value: string) {
     control.value = value;
     control.dispatchEvent(new window.Event(control === title ? 'input' : 'change', { bubbles: true }));
   }
-  async function open() {
+  async function open(kind = 'new-scene') {
     button('Live').click(); button('Send to Live…').click();
     await waitForScore(() => !destination.closest('[hidden]') && !destination.disabled);
-    change(destination, 'new-scene');
-    return next('live_publish_scene_tracks');
+    change(destination, kind);
+    return next('live_publish_mapped_tracks');
   }
   return { doc, open, requestList: requests, reply, tracks, next, receive, state, button, change, destination, title, checks, selects, submit, refresh, editor };
 }
@@ -155,7 +155,7 @@ test('late and refreshed choices never assign ambiguous names, shared defaults o
   h.change(h.destination, 'new-tracks');
   assert.equal(h.submit.disabled, false);
   h.change(h.destination, 'new-scene');
-  const current = await h.next('live_publish_scene_tracks');
+  const current = await h.next('live_publish_mapped_tracks');
   const choices = ['Flute', 'Viola', 'Harp', 'Harp', 'Cello', 'Bass'].map((trackName, trackIndex) => ({ trackName, trackIndex, token: 't' + trackIndex }));
   h.tracks(current, { choices, saved: [
     { partId: 'P1', trackLabel: 'Flute', choiceToken: 't0' }, { partId: 'P2', trackLabel: 'Flute', choiceToken: 't0' },
@@ -171,13 +171,13 @@ test('late and refreshed choices never assign ambiguous names, shared defaults o
   h.checks()[0]!.click(); assert.equal(h.submit.disabled, false);
   h.change(h.title, 'Coda'); h.refresh.click();
   assert.equal(h.submit.disabled, true);
-  const refresh = await h.next('live_publish_scene_tracks');
+  const refresh = await h.next('live_publish_mapped_tracks');
   assert.deepEqual(refresh.params, current.params);
   h.tracks(refresh, { choices: [], saved: [] });
   await waitForScore(() => !h.refresh.disabled);
   assert.equal(h.submit.disabled, true); assert.equal(h.selects()[0]!.disabled, true);
   h.refresh.click();
-  h.tracks(await h.next('live_publish_scene_tracks'), { choices: [{ token: 'new', trackIndex: 3, trackName: 'Flute' }], saved: [] });
+  h.tracks(await h.next('live_publish_mapped_tracks'), { choices: [{ token: 'new', trackIndex: 3, trackName: 'Flute' }], saved: [] });
   await waitForScore(() => !h.refresh.disabled);
   assert.equal(h.selects()[0]!.value, '');
   assert.equal(h.submit.disabled, true);
@@ -193,11 +193,11 @@ test('refresh and preparation errors keep manual destinations only while the sam
   const track = h.selects()[0]!;
   assert.equal(track.value, 'flute');
   h.change(track, 'strings'); h.refresh.click();
-  h.tracks(await h.next('live_publish_scene_tracks'), choices('strings'));
+  h.tracks(await h.next('live_publish_mapped_tracks'), choices('strings'));
   await waitForScore(() => !h.refresh.disabled);
   assert.equal(track.value, 'strings');
   h.refresh.click();
-  h.tracks(await h.next('live_publish_scene_tracks'), choices('new'));
+  h.tracks(await h.next('live_publish_mapped_tracks'), choices('new'));
   await waitForScore(() => !h.refresh.disabled);
   assert.equal(track.value, ''); assert.equal(h.submit.disabled, true);
   h.change(track, 'new'); h.submit.click();
@@ -206,7 +206,7 @@ test('refresh and preparation errors keep manual destinations only while the sam
   assert.equal(h.refresh.disabled, true);
   h.refresh.click(); assert.deepEqual(h.requestList, []);
   h.receive({ id: prepare.id, error: 'Choose a current MIDI track.' });
-  const retry = await h.next('live_publish_scene_tracks');
+  const retry = await h.next('live_publish_mapped_tracks');
   assert.equal(h.submit.disabled, true);
   h.tracks(retry, choices('another'));
   await waitForScore(() => !h.refresh.disabled);
@@ -231,4 +231,43 @@ test('new Scene choices follow the full visible parts of the active layout and e
   await waitForScore(() => !!h.destination.closest('[hidden]'));
   h.reply(await h.next('source_view'), h.state({ workspace: scoreWorkspaceState(h.editor, undefined, undefined, 'desk') }));
   assert.deepEqual(h.requestList, []);
+});
+
+test('an occupied Arrangement range keeps per-part choices for a new offset and reviews the selected tracks in order', async t => {
+  const h = await openWindow(t, ['Lead', 'Bass', 'Pad']);
+  const read = await h.open('arrangement-tracks');
+  const pairs = ['One', 'Two'].map((trackName, trackIndex) => ({ token: 't' + trackIndex, trackName, trackIndex }));
+  h.tracks(read, { choices: pairs, saved: [] });
+  await waitForScore(() => !h.selects()[0]!.disabled);
+  assert.ok(h.title.disabled);
+  const start = h.destination.form!.querySelector<HTMLInputElement>('[name=publish-start-beat]')!;
+  h.checks()[1]!.click();
+  h.change(h.selects()[0]!, 't1'); h.change(h.selects()[2]!, 't1');
+  assert.ok(h.submit.disabled);
+  h.change(h.selects()[2]!, 't0'); h.submit.click();
+  const prepare = await h.next('live_publish_prepare');
+  assert.deepEqual(prepare.params, {
+    draftId: 'draft', expectedRevision: 0, layoutId: 'full-score', partIds: ['P1', 'P3'],
+    startBeat: 0, destination: { kind: 'arrangement-tracks', trackTokens: ['t1', 't0'] },
+  });
+  h.receive({ id: prepare.id, error: { source: 'Occupied', values: {} }, trackRetry: { replacements: { t0: 'new0', t1: 'new1' } } });
+  await waitForScore(() => !h.submit.disabled);
+  assert.deepEqual(h.selects().map(track => track.value), ['new1', '', 'new0']);
+  const alert = h.destination.form!.querySelector<HTMLElement>('[role=alert]')!;
+  assert.equal(alert.hidden, false);
+  h.change(start, '8.5'); assert.equal(alert.hidden, true);
+  h.submit.click();
+  const retry = await h.next('live_publish_prepare');
+  assert.deepEqual(retry.params, { ...prepare.params, startBeat: 8.5,
+    destination: { kind: 'arrangement-tracks', trackTokens: ['new1', 'new0'] } });
+  const actions = ['Lead', 'Pad'].map(name => ({type:'create_midi_clip' as const, requireEmpty:true, name, startBeat:8.5,
+    durationBeats:8, notes:[{pitch:60,startTime:0,duration:1,velocity:88}]}));
+  h.reply(retry, h.state({live:{...live, status:'review', preview:{ purpose:'publish', token:'approval', revision:0,
+    actions, previews:[], arrangementDestinations: [{trackIndex:1,trackName:'Two'}, {trackIndex:0,trackName:'One'}] }}}));
+  await waitForScore(() => !h.button('Apply to Live').closest('[hidden]'));
+  const rows = [...h.doc.querySelectorAll('.score-set-preview li')].map(item => item.textContent ?? '');
+  assert.match(rows[0]!, /8\.5–16\.5/);
+  assert.match(rows[1]!, /Lead.*Two/); assert.match(rows[2]!, /Pad.*One/);
+  h.button('Apply to Live').click();
+  assert.equal((await h.next('live_confirm_project')).params.token, 'approval');
 });

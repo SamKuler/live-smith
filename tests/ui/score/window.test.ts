@@ -575,7 +575,7 @@ test('explicit reload rebuilds a lower document revision and disconnect rejects 
   const reload = await h.next('reload'); const initial = importScoreDocument(annotatedScore); h.reply(reload, h.state({ workspace: { document: scoreDocumentView(initial), canUndo: false, canRedo: false } }));
   await h.clickNote('melody'); await wait(() => !h.button('Delete note').disabled); h.button('Delete note').click(); await h.next('edit');
   h.socket.disconnect(); await wait(() => h.button('Undo').disabled && h.button('Reload saved score').disabled);
-  assert.ok(h.dom.window.document.querySelector('[role=alert]')!.textContent?.includes('disconnected'));
+  assert.ok(h.dom.window.document.querySelector('[role=alert]:not([hidden])')?.textContent?.includes('disconnected'));
   h.chooseExport('MusicXML'); await wait(() => h.files.length === 1);
   (h.dom.window as unknown as { LiveSmithScoreFiles: { receive(value: unknown): void } }).LiveSmithScoreFiles.receive({ id: h.files[0]!.id, status: 'saved' });
   const before = h.requests.length; h.dom.window.document.querySelector<HTMLElement>('.score-canvas-scroll')!.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
@@ -660,7 +660,7 @@ test('MIDI export rejection preserves the score and cancelling a pending export 
   const h = await harness(t), exportButton = h.button('Export score');
   const run = () => h.chooseExport('MIDI');
   h.midiResult({ ok: false, error: { error: 'Unsupported playback marking', state: h.state() } }); run();
-  await wait(() => h.dom.window.document.querySelector('[role=alert]')!.textContent?.includes('Unsupported playback marking') === true);
+  await wait(() => h.dom.window.document.querySelector('[role=alert]:not([hidden])')?.textContent?.includes('Unsupported playback marking') === true);
   assert.equal(h.files.length, 0); assert.equal(h.editor.documentView().revision, 0);
   const previousCall = h.uploadCall(), held = Promise.withResolvers<void>(); h.midiResult({ ok: true, bytes: new Uint8Array([1, 2, 3]) }, held.promise); run();
   await wait(() => h.uploadCall() !== previousCall);
@@ -1351,7 +1351,7 @@ test('Session publication retries with fresh slots and cancels the review from a
   assert.deepEqual(refresh.params, read.params);
   assert.equal(slot.value, '');
   assert.equal(slot.disabled, true);
-  const error = h.dom.window.document.querySelector('.score-error');
+  const error = slot.form!.querySelector<HTMLElement>('[role=alert]:not([hidden])');
   assert.equal(error?.textContent, expired);
   h.socket.receive({ id: refresh.id, error: { source: 'The score could not be updated. Try again.', values: {} }, state: state() });
   await wait(() => slot.selectedOptions[0]?.textContent === expired);
@@ -1362,7 +1362,7 @@ test('Session publication retries with fresh slots and cancels the review from a
   const fresh = { ...choice, token: 'fresh-slot' };
   h.reply(readAgain, { ...state(), publicationSlots: [fresh] });
   await wait(() => !slot.disabled);
-  assert.equal(error?.textContent, expired);
+  assert.equal(error?.hidden, true);
   assert.deepEqual([...slot.options].map(option => option.value), ['', fresh.token]);
   assert.equal(h.button('Create Session Clip').disabled, true);
   change(slot, fresh.token);
@@ -1468,11 +1468,12 @@ test('Live picker distinguishes identical names by location and follows Chinese 
   h.socket.receive({ state: h.state({ uiLanguage: 'zh-CN', live: { status: 'offline', linked: false, canChoose: true } }) });
   h.button('Live').click(); h.button('Read Live Clip').click(); const list = await h.next('live_list');
   h.reply(list, { ...h.state({ uiLanguage: 'zh-CN', live: { status: 'offline', linked: false, canChoose: true } }), liveClips: [
-    { token: 'first-choice', name: 'Phrase', location: { kind: 'arrangement', clipIndex: 0 } },
+    { token: 'first-choice', name: 'Phrase', location: { kind: 'arrangement', clipIndex: 0 }, context: {startTime: 16, endTime: 32} },
     { token: 'second-choice', name: 'Phrase', location: { kind: 'take-lane', laneIndex: 0, laneName: 'Take 1', clipIndex: 0 } },
   ] });
   const picker = h.field<HTMLSelectElement>('live-clip'); await wait(() => picker.options.length === 2);
-  assert.notEqual(picker.options[0]!.textContent, picker.options[1]!.textContent);
+  assert.match(picker.options[0]!.label, /编曲.*16–32/);
+  assert.match(picker.options[1]!.label, /Take 1/);
   assert.equal(h.button('Read Live Clip').textContent, '读取 Live Clip');
   picker.value = 'second-choice'; h.button('Open Clip').click(); const chosen = await h.next('live_import');
   assert.deepEqual(chosen.params, { token: 'second-choice' }); h.reply(chosen);
@@ -1972,8 +1973,8 @@ test('Live summary, tooltip and Project details follow each Clip across linked a
   show(live);
   const doc = h.dom.window.document;
   const status = doc.querySelector<HTMLElement>('.score-live-state[role=status]')!;
-  assert.equal(status.textContent,'Live Clips · 1 synced · 1 offline');
-  assert.deepEqual(status.title.split('\n'),['A · Bass · Offline','Explicit destination · Piano · Synced to Live · Matches score change']);
+  assert.equal(status.textContent,'Arrangement · 1 synced · 1 offline');
+  assert.deepEqual(status.title.split('\n'),['Arrangement · Beats 8–9 · A · Bass · Offline','Arrangement · Beats 0–1 · Explicit destination · Piano · Synced to Live · Matches score change']);
   doc.querySelector<HTMLButtonElement>('[data-icon-label=Sidebar]')!.click(); h.button('Project').click();
   const rows = () => [...doc.querySelectorAll<HTMLElement>('[role=tabpanel]:not([hidden]) .score-live-source')];
   const detail = (row: HTMLElement, label: string) => [...row.querySelectorAll('dt')].find(term => term.textContent === label)?.nextElementSibling?.textContent;
@@ -1984,7 +1985,7 @@ test('Live summary, tooltip and Project details follow each Clip across linked a
   h.button('Linked editing').click(); const off = await h.next('live_off');
   const unlinked = {...live,linked:false,status:'offline' as const};
   h.reply(off,h.state({live:unlinked})); await wait(()=>!h.button('Live').disabled);
-  assert.equal(status.textContent,'Live Clips · 1 available · 1 offline');
+  assert.equal(status.textContent,'Arrangement · 1 available · 1 offline');
   assert.deepEqual(details('Clip status'),['Offline','Available']);
   assert.match(status.title,/Piano · Available · Matches score change/);
   h.button('Capture as new score').click();const capture=await h.next('live_capture_new');
@@ -1993,13 +1994,13 @@ test('Live summary, tooltip and Project details follow each Clip across linked a
 
   const availability = (available:boolean) => live.sources!.map(source=>({...source,available}));
   show({...unlinked,canLink:false,canCaptureSource:false,sources:availability(false)});
-  assert.equal(status.textContent,'Live Clips · 2 offline'); assert.deepEqual(details('Clip status'),['Offline','Offline']);assert.ok(h.button('Linked editing').disabled);
+  assert.equal(status.textContent,'Arrangement · 2 offline'); assert.deepEqual(details('Clip status'),['Offline','Offline']);assert.ok(h.button('Linked editing').disabled);
   show({...unlinked,sources:availability(true)});
-  assert.equal(status.textContent,'Live Clips · 2 available'); assert.deepEqual(details('Clip status'),['Available','Available']);
+  assert.equal(status.textContent,'Arrangement · 2 available'); assert.deepEqual(details('Clip status'),['Available','Available']);
   show({...live,sources:availability(true)});
-  assert.equal(status.textContent,'Live Clips · 2 synced'); assert.deepEqual(details('Clip status'),['Synced to Live','Synced to Live']);
+  assert.equal(status.textContent,'Arrangement · 2 synced'); assert.deepEqual(details('Clip status'),['Synced to Live','Synced to Live']);
   show(live,'zh-CN');
-  assert.equal(status.textContent,'Live Clip · 1 个已同步 · 1 个离线');
+  assert.equal(status.textContent,'编曲 · 1 个已同步 · 1 个离线');
   assert.deepEqual(details('Clip 状态'),['离线','已同步到 Live']);assert.match(status.title,/Bass · 离线/);
 });
 

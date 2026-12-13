@@ -168,6 +168,23 @@ function key(sessionId: string, draftId: string) {
   return SCORE_DRAFT_ROOT + '/' + requireSafeStorageId(sessionId, 'Session ID') + '/live-project/' + requireSafeStorageId(draftId, 'Draft ID') + '.json';
 }
 
+function validateArrangementPublication(parts: ScorePublicationPart[]) {
+  const first = parts[0]!;
+  const projectKey = first.existingArrangement?.projectKey;
+  if (typeof projectKey !== 'string' || !projectKey) throw new ScoreDraftRevisionError();
+  const tracks = new Set<string>();
+  for (const part of parts) {
+    const destination = part.existingArrangement;
+    if (!destination || destination.projectKey !== projectKey || part.sessionSlot !== undefined ||
+        part.startBeat !== first.startBeat || part.durationBeats !== first.durationBeats ||
+        !isLiveObjectId(destination.trackId) || tracks.has(destination.trackId)) throw new ScoreDraftRevisionError();
+    tracks.add(destination.trackId);
+    const lane = destination.takeLane;
+    if (lane !== undefined && (parts.length !== 1 || !lane || !isLiveObjectId(lane.laneId) ||
+        !Number.isSafeInteger(lane.takeLaneIndex) || lane.takeLaneIndex < 0 || typeof lane.laneName !== 'string')) throw new ScoreDraftRevisionError();
+  }
+}
+
 function validateScenePublication(scene: NonNullable<ScorePublicationIntent['scene']>, parts: ScorePublicationPart[]) {
   if (!scene || typeof scene.name !== 'string' || scene.started !== undefined && scene.started !== true ||
       scene.sceneId !== undefined && (!scene.started || !isLiveObjectId(scene.sceneId))) throw new ScoreDraftRevisionError();
@@ -175,7 +192,7 @@ function validateScenePublication(scene: NonNullable<ScorePublicationIntent['sce
   const tracks = new Set<string>(), slots = new Set<string>();
   for (const part of parts) {
     const { sceneTrackId, sessionSlot } = part;
-    if (!isLiveObjectId(sceneTrackId) || part.existingArrangement !== undefined) throw new ScoreDraftRevisionError();
+    if (!isLiveObjectId(sceneTrackId)) throw new ScoreDraftRevisionError();
     tracks.add(sceneTrackId);
     if (sessionSlot === undefined) {
       if (part.clipStarted !== undefined) throw new ScoreDraftRevisionError();
@@ -239,16 +256,20 @@ function validate(ledger: ProjectClipLedger) {
   }
   const publication=ledger.publication;
   if(publication) {
-    if ((publication.parts?.[0]?.existingArrangement === undefined
-      ? typeof publication.projectKey !== 'string' || !publication.projectKey : publication.projectKey !== undefined) ||
-      !isSafeStorageId(publication.id) || !Number.isSafeInteger(publication.revision) || !Number.isFinite(publication.projectBeat) || !isLiveObjectId(publication.songId) ||
+    if (!isSafeStorageId(publication.id) || !Number.isSafeInteger(publication.revision) || !Number.isFinite(publication.projectBeat) || !isLiveObjectId(publication.songId) ||
       publication.sourceId!==undefined && !isSafeStorageId(publication.sourceId) || !Array.isArray(publication.parts) || !publication.parts.length ||
       new Set(publication.parts.map(p=>p.targetId)).size!==publication.parts.length ||
       new Set(publication.parts.map(p=>JSON.stringify([p.partId,p.laneIndex??0]))).size!==publication.parts.length || publication.digest!==scorePublicationDigest(publication)) throw new ScoreDraftRevisionError();
     if(publication.tempo && (!Number.isFinite(publication.tempo.before) || !Number.isFinite(publication.tempo.value))) throw new ScoreDraftRevisionError();
-    const { scene } = publication;
-    if (scene !== undefined) validateScenePublication(scene, publication.parts);
-    for (const part of publication.parts) {
+    const { scene, parts, projectKey } = publication;
+    if (parts.some(part => part.existingArrangement !== undefined)) {
+      if (projectKey !== undefined || scene !== undefined) throw new ScoreDraftRevisionError();
+      validateArrangementPublication(parts);
+    } else {
+      if (typeof projectKey !== 'string' || !projectKey) throw new ScoreDraftRevisionError();
+      if (scene !== undefined) validateScenePublication(scene, parts);
+    }
+    for (const part of parts) {
       if (!isSafeStorageId(part.targetId) || typeof part.partId !== 'string' || !part.partId || typeof part.name !== 'string' ||
           !(part.durationBeats > 0) || !Number.isFinite(part.durationBeats) || !Array.isArray(part.sources)) throw new ScoreDraftRevisionError();
       validateLiveScoreSources(part.sources);
@@ -257,17 +278,13 @@ function validate(ledger: ProjectClipLedger) {
       const { sessionSlot } = part;
       const existing = part.existingArrangement;
       if (part.sceneTrackId !== undefined || sessionSlot !== undefined || existing !== undefined) {
-        if (!scene && (part.sceneTrackId !== undefined || publication.parts.length !== 1) || publication.tempo !== undefined ||
+        if (!scene && (part.sceneTrackId !== undefined || sessionSlot !== undefined && parts.length !== 1) || publication.tempo !== undefined ||
             part.laneIndex !== undefined || part.trackStarted !== undefined || part.trackId !== undefined ||
             part.clipStarted !== undefined && part.clipStarted !== true ||
             part.clipId !== undefined && (!isLiveObjectId(part.clipId) || part.clipStarted !== true) ||
             part.createdSnapshot !== undefined && part.clipId === undefined) throw new ScoreDraftRevisionError();
         if (existing !== undefined) {
-          if (!existing || sessionSlot !== undefined || typeof existing.projectKey !== 'string' || !existing.projectKey ||
-              !isLiveObjectId(existing.trackId)) throw new ScoreDraftRevisionError();
           const lane = existing.takeLane;
-          if (lane !== undefined && (!lane || !isLiveObjectId(lane.laneId) ||
-              !Number.isSafeInteger(lane.takeLaneIndex) || lane.takeLaneIndex < 0 || typeof lane.laneName !== 'string')) throw new ScoreDraftRevisionError();
           validateAgentPlan({ message: 'Publish score part', actions: [{ type: 'create_midi_clip', startBeat: part.startBeat,
             ...(lane ? {laneIndex: lane.takeLaneIndex} : {}),
             requireEmpty: true, name: part.name, durationBeats: part.durationBeats, notes }] });

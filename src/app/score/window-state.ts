@@ -54,7 +54,7 @@ import { MAX_SEARCH_QUERY_LENGTH } from '../session/search-contracts.js';
 import { MaterialLibraryError, readLibraryPassage, saveLibraryPassage, saveLibraryMaterial } from '../../storage/material-library.js';
 import { listSessions } from '../../storage/sessions.js';
 import { invalidateSessionState } from '../session/session-state-events.js';
-import type { NewScoreOptions, ScoreMidiControlsReply, ScoreMovementRequest, ScoreMovementSourcesReply, ScoreOperationReply, ScorePassagePreviewReply, ScorePublicationInput, ScorePublicationTrackForm, ScorePublicationView, ScoreTrackFormMethod, ScoreTrackFormReply, ScoreLaneFormReply, ScoreSceneTrackReply, ScoreWindowCommandResult, ScoreWindowDraft, ScoreWindowSnapshot } from '../../ui/score-state.js';
+import type { NewScoreOptions, ScoreMidiControlsReply, ScoreMovementRequest, ScoreMovementSourcesReply, ScoreOperationReply, ScorePassagePreviewReply, ScorePublicationInput, ScorePublicationTrackForm, ScorePublicationView, ScoreTrackFormMethod, ScoreTrackFormReply, ScoreLaneFormReply, ScoreMappedTrackReply, ScoreWindowCommandResult, ScoreWindowDraft, ScoreWindowSnapshot } from '../../ui/score-state.js';
 import { operateInstrumentLibrary, resolveEditInstruments } from './instrument-library.js';
 import { captureScoreEnsemble } from '../../score/ensemble-template.js';
 import { changeScoreTemplateInTransaction } from '../../storage/score-templates.js';
@@ -78,20 +78,24 @@ function publicationPartIds(partIds: unknown): string[] {
 }
 function publicationInput(value: unknown): ScorePublicationInput {
   const hasDestination = value !== null && typeof value === 'object' && 'destination' in value;
-  const scene = hasDestination && value.destination !== null && typeof value.destination === 'object' &&
-    'kind' in value.destination && value.destination.kind === 'new-scene';
-  const destination = hasDestination ? record(value.destination, scene ? ['kind', 'name', 'trackTokens'] : ['kind', 'token']) : undefined;
-  const arrangement = destination?.kind === 'arrangement-track' || destination?.kind === 'take-lane';
+  const kind = hasDestination && value.destination !== null && typeof value.destination === 'object' &&
+    'kind' in value.destination ? value.destination.kind : undefined;
+  const mapped = kind === 'new-scene' || kind === 'arrangement-tracks';
+  const destination = hasDestination ? record(value.destination, mapped
+    ? ['kind', 'trackTokens', ...(kind === 'new-scene' ? ['name'] : [])] : ['kind', 'token']) : undefined;
+  const arrangement = kind === 'arrangement-track' || kind === 'arrangement-tracks' || kind === 'take-lane';
   const input = record(value, ['draftId', 'expectedRevision', 'partIds', ...(destination ? ['destination', ...(arrangement ? ['startBeat'] : [])] : ['startBeat', 'syncTempo'])], ['sourceId', 'layoutId']);
   publicationView(input);
   const partIds = publicationPartIds(input.partIds);
-  if (destination?.kind === 'new-scene') {
-    const name = typeof destination.name === 'string' ? destination.name.trim() : '';
-    if (!name || name.length > 120) throw new UiMessageError(uiMessage('Enter a Scene name of up to 120 characters.'));
+  if (destination && mapped) {
+    if (kind === 'new-scene') {
+      const name = typeof destination.name === 'string' ? destination.name.trim() : '';
+      if (!name || name.length > 120) throw new UiMessageError(uiMessage('Enter a Scene name of up to 120 characters.'));
+      destination.name = name;
+    }
     const { trackTokens } = destination;
     if (!Array.isArray(trackTokens) || trackTokens.length !== partIds.length || trackTokens.some(token => typeof token !== 'string' || !token)) throw invalid();
     if (new Set(trackTokens).size !== trackTokens.length) throw new UiMessageError(uiMessage('Choose a different MIDI track for each part.'));
-    destination.name = name;
   } else if (destination && (partIds.length !== 1 || typeof destination.token !== 'string' || (!arrangement && destination.kind !== 'session'))) throw invalid();
   if ((!destination || arrangement) && (typeof input.startBeat !== 'number' || !Number.isFinite(input.startBeat) || input.startBeat < 0) ||
       (!destination && typeof input.syncTempo !== 'boolean')) throw invalid();
@@ -784,9 +788,9 @@ export async function createScoreWindowState(options: {
   function trustedOperate(method: 'passage_preview', value: unknown, assertConnection?: () => void): Promise<ScorePassagePreviewReply>;
   function trustedOperate(method: ScoreTrackFormMethod, value: unknown, assertConnection?: () => void): Promise<ScoreTrackFormReply>;
   function trustedOperate(method: 'live_publish_lanes', value: unknown, assertConnection?: () => void): Promise<ScoreLaneFormReply>;
-  function trustedOperate(method: 'live_publish_scene_tracks', value: unknown, assertConnection?: () => void): Promise<ScoreSceneTrackReply>;
+  function trustedOperate(method: 'live_publish_mapped_tracks', value: unknown, assertConnection?: () => void): Promise<ScoreMappedTrackReply>;
   function trustedOperate(method: string, value: unknown, assertConnection?: () => void): Promise<ScoreWindowCommandResult>;
-  function trustedOperate(method: string, value: unknown, assertConnection?: () => void): Promise<ScoreWindowCommandResult | ScoreTrackFormReply | ScoreLaneFormReply | ScoreSceneTrackReply | ScorePassagePreviewReply | ScoreMidiControlsReply | ScoreMovementSourcesReply> {
+  function trustedOperate(method: string, value: unknown, assertConnection?: () => void): Promise<ScoreWindowCommandResult | ScoreTrackFormReply | ScoreLaneFormReply | ScoreMappedTrackReply | ScorePassagePreviewReply | ScoreMidiControlsReply | ScoreMovementSourcesReply> {
       const authority = trustedAuthority(assertConnection);
       try { value = cloneJsonValue(value); } catch { return Promise.reject(invalid()); }
       if (method === 'movement_sources') return enqueue(async () => {
@@ -828,7 +832,7 @@ export async function createScoreWindowState(options: {
         if (method === 'live_off') { const input = record(value, ['draftId']); selected(input, false); authority(); liveGeneration++; live.stop(); return Promise.resolve(snapshot()); }
         if (method === 'live_recheck') { const input = record(value, ['draftId']); selected(input, false); return live.recheck(authority).then(() => run(async () => { authority(); if (summary.id === input.draftId && live!.view().sources) await attachDraft(); })); }
       } catch (error) { return Promise.reject(error); }
-      if (method === 'live_publish_scene_tracks') return enqueue(async () => {
+      if (method === 'live_publish_mapped_tracks') return enqueue(async () => {
         await ensureOwner(); authority();
         const input = record(value, ['draftId', 'expectedRevision', 'partIds'], ['sourceId', 'layoutId']);
         const view = publicationView(input), partIds = publicationPartIds(input.partIds);
@@ -836,8 +840,8 @@ export async function createScoreWindowState(options: {
         const parts = publicationAddresses(editor.snapshot(), view, partIds);
         await save(input); authority();
         const form = { ...view, draftId: summary.id, expectedRevision: editor.revision, partIds };
-        const sceneTracks = await live!.publicationSceneTracks(form, parts, authority);
-        return { draftId: form.draftId, expectedRevision: form.expectedRevision, sceneTracks };
+        const mappedTracks = await live!.publicationMappedTracks(form, parts, authority);
+        return { draftId: form.draftId, expectedRevision: form.expectedRevision, mappedTracks };
       }, false);
       if (method === 'live_publish_tracks' || method === 'live_publish_binding' || method === 'live_publish_lanes') return enqueue(async () => {
         await ensureOwner(); authority();

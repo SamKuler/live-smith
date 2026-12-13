@@ -1,6 +1,32 @@
-import type { ScoreLiveView, ScoreLiveSourceContext } from '../../score-state.js';
+import type { ScoreLiveView, ScoreLiveSourceContext, ScoreLiveClipChoice } from '../../score-state.js';
 
 const t = (text: string) => window.LiveSmithI18n?.t(text) ?? text;
+
+type Location = ScoreLiveClipChoice['location'];
+
+export function liveClipLocation(location?: Location) {
+  if (!location) return '';
+  if (location.kind === 'session') return `${t('Scene')} ${location.slotIndex + 1}`;
+  if (location.kind === 'take-lane') return `${t('Take Lane')} · ${location.laneName || location.laneIndex + 1}`;
+  return t('Arrangement');
+}
+
+export function liveClipAddress({location, context}: {location?: Location; context?: ScoreLiveClipChoice['context']}) {
+  const place = liveClipLocation(location);
+  if (!context || !location || location.kind === 'session') return place;
+  const format = new Intl.NumberFormat(document.documentElement.lang || undefined, { maximumFractionDigits: 4 });
+  const beats = `${format.format(context.startTime)}–${format.format(context.endTime)}`;
+  return `${place} · ${window.LiveSmithI18n?.t('Beats {range}', { range: beats }) ?? beats}`;
+}
+
+export function liveTargetSummary(sources: NonNullable<ScoreLiveView['sources']>) {
+  const groups = new Map<string, number>();
+  for (const { location } of sources) {
+    const label = location?.kind === 'take-lane' ? t('Take Lane') : liveClipLocation(location) || t('Live Clips');
+    groups.set(label, (groups.get(label) ?? 0) + 1);
+  }
+  return [...groups].map(([label, count]) => groups.size === 1 ? label : `${label} × ${count}`).join(' · ');
+}
 
 export function liveClipStatus(available: boolean, status: ScoreLiveView['status']) {
   if (!available) return 'Offline';
@@ -30,8 +56,7 @@ export function createScoreLiveContext(onMeter: (sourceId: string | undefined) =
         function detail(label: string, value: string) { const term = document.createElement('dt'), text = document.createElement('dd'); term.textContent = t(label); text.textContent = value; values.append(term, text); }
         if ('available' in source) detail('Clip status', t(liveClipStatus(source.available, current!.status)));
         const location = source.location;
-        if (location) detail('Live location', location.kind === 'session' ? `${t('Scene')} ${location.slotIndex + 1}`
-          : location.kind === 'take-lane' ? `${t('Take Lane')} · ${location.laneName}` : t('Arrangement'));
+        if (location) detail('Live location', liveClipLocation(location));
         const context: ScoreLiveSourceContext | undefined = source.context;
         if (context) {
           if (location?.kind !== 'session') detail('Arrangement beats', range(context.startTime, context.endTime));

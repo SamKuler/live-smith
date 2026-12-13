@@ -40,7 +40,7 @@ test('signed SDK identities survive Scene publication, reopening and a linked ed
   const { publicationTracks } = await window.trustedOperate('live_publish_tracks', part);
   await window.trustedOperate('live_publish_binding', { ...part, token: publicationTracks.choices[1]!.token });
   const form = { ...params, layoutId: 'full-score', partIds: ['P1'] };
-  const tracks = (await window.trustedOperate('live_publish_scene_tracks', form)).sceneTracks;
+  const tracks = (await window.trustedOperate('live_publish_mapped_tracks', form)).mappedTracks;
   const destination = { kind: 'new-scene', name: 'Verse 2', trackTokens: [tracks.saved[0]!.choiceToken] };
   await window.trustedOperate('live_publish_prepare', { ...form, destination });
   await window.trustedOperate('live_confirm_project', { ...params, token: window.snapshot().live!.preview!.token });

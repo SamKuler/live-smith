@@ -1,16 +1,17 @@
-import { MidiTrack, type ExtensionContext } from '@ableton-extensions/sdk';
+import type { ExtensionContext } from '@ableton-extensions/sdk';
 import { validateAgentPlan } from '../../agent/actions.js';
 import { uiMessage, UiMessageError } from '../../i18n/ui-message.js';
 import type { SceneCreationHooks } from '../../live/executor.js';
 import type { ScorePublicationIntent, ScorePublicationSessionSlot } from '../../storage/score-live-project.js';
 import type { ScoreSceneDestination } from '../../ui/score-state.js';
+import { prepareMappedTracks, type ObservedTrack } from './publication-mapping.js';
 
 type Api = ExtensionContext<'1.0.0'>;
 type SceneIntent = NonNullable<ScorePublicationIntent['scene']>;
 export interface SceneAppendDestination {
   kind: 'new-scene';
   name: string;
-  tracks: (ScoreSceneDestination['tracks'][number] & {trackId: string})[];
+  tracks: ObservedTrack[];
 }
 
 export const sceneChanged = () => new UiMessageError(uiMessage('The Scene or selected MIDI tracks changed. Review the destinations again.'));
@@ -27,36 +28,26 @@ export function readPublishedScene(context: Api, scene: SceneIntent, mode: 'writ
 
 export function prepareSceneAppend(context: Api, destination: SceneAppendDestination, partCount: number) {
   const { name, tracks } = destination;
-  if (tracks.length !== partCount || new Set(tracks.map(t => t.trackId)).size !== partCount)
-    throw new UiMessageError(uiMessage('Choose a different MIDI track for each part.'));
+  const mapped = prepareMappedTracks(context, tracks, partCount, sceneChanged);
   const song = context.application.song;
   const original = song.scenes.map(scene => scene.handle.id);
   const index = original.length;
   const plan = validateAgentPlan({ message: 'Publish score to new Scene', actions: [{type:'create_scene', index:-1, name}] });
   const preview: ScoreSceneDestination = {
-    sceneIndex: index, sceneName: name, tracks: tracks.map(({trackIndex, trackName, partLabel}) => ({trackIndex, trackName, ...(partLabel && {partLabel})})),
+    sceneIndex: index, sceneName: name, tracks: mapped.preview,
   };
-
-  function selectedTracks() {
-    const all = song.tracks;
-    return tracks.map(({ trackId, trackIndex, trackName }) => {
-      const track = all[trackIndex];
-      if (!(track instanceof MidiTrack) || String(track.handle.id) !== trackId || track.name !== trackName) throw sceneChanged();
-      return track;
-    });
-  }
 
   // The clip slots do not exist at review time. Bind the real tracks and the append boundary now.
   function beforeAppend() {
     const rows = song.scenes;
     if (rows.length !== index || original.some((id, i) => rows[i]!.handle.id !== id)) throw sceneChanged();
-    for (const track of selectedTracks()) if (track.clipSlots.length !== index) throw sceneChanged();
+    for (const track of mapped.selectedTracks()) if (track.clipSlots.length !== index) throw sceneChanged();
   }
   beforeAppend();
 
   function slots(scene: SceneIntent) {
     readPublishedScene(context, scene, 'write');
-    return selectedTracks().map((track): ScorePublicationSessionSlot => {
+    return mapped.selectedTracks().map((track): ScorePublicationSessionSlot => {
       const slot = track.clipSlots[index];
       if (!slot || slot.parent?.handle.id !== track.handle.id || slot.clip !== null) throw sceneChanged();
       return { trackId: String(track.handle.id), slotIndex: index, slotId: String(slot.handle.id) };
@@ -66,7 +57,7 @@ export function prepareSceneAppend(context: Api, destination: SceneAppendDestina
   function checkCreated(operation: ScorePublicationIntent, expectedName = name) {
     const row = readPublishedScene(context, operation.scene!, 'write');
     if (row.name !== expectedName) throw unconfirmed();
-    const selected = selectedTracks();
+    const selected = mapped.selectedTracks();
     for (const [i, part] of operation.parts.entries()) {
       const slot = selected[i]!.clipSlots[index];
       if (!slot || String(slot.handle.id) !== part.sessionSlot?.slotId || slot.clip !== null) throw sceneChanged();
