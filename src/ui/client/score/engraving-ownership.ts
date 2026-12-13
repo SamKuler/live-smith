@@ -1,8 +1,9 @@
 import { engraveStaffSizes, prepareStaffSizes, installStaffSpacing, scaleStaffLayer, staffFrame } from './staff-engraving.js';
 import { applyWrittenBeamLevels, beamMarkAddress, installSharedBeams, prepareSharedBeams, type WrittenBeamStems } from './beam-engraving.js';
 import { applyClefVisibility, clefEngraver } from '../notation/clef-engraving.js';
-import { installHarmonySymbols, installHarmonySpacing, installHarmonyDividers, minimumHarmonyWidth, withHarmonyLabels } from './harmony-engraving.js';
+import { installHarmonySymbols, installSymbolSpacing, installHarmonyDividers, minimumSymbolWidth, withHarmonyLabels } from './harmony-engraving.js';
 import { identifyEngravedWords, type EngravedWordOwners } from './word-engraving.js';
+import { installFiguredBass } from './figured-bass-engraving.js';
 import { installLyricExtends } from './lyric-engraving.js';
 import { placeRehearsals } from './rehearsal-engraving.js';
 import { installMixedMeters } from './mixed-meter-engraving.js';
@@ -221,8 +222,8 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
   ]);
   const endClefVisibility = new WeakMap<object, boolean>();
   return class extends clefEngraver(library, endClefVisibility) {
-    private harmonyWidth = 0;
-    protected override getContainerContentWidth() { return Math.max(super.getContainerContentWidth(), this.harmonyWidth); }
+    private symbolWidth = 0;
+    protected override getContainerContentWidth() { return Math.max(super.getContainerContentWidth(), this.symbolWidth); }
     private bindWords: ReturnType<typeof identifyEngravedWords>;
     private writtenBeamLevels: WrittenBeamStems = new WeakMap();
     private manualBeamStems = new WeakSet<GraphicalVoiceEntry>();
@@ -268,7 +269,7 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
       prepareSharedBeams(beams, this.EngravingRules);
     }
     override render() {
-      this.harmonyWidth = 0;
+      this.symbolWidth = 0;
       const calculator = this.GraphicSheet.GetCalculator as unknown as {
         calculateRehearsalMark(measure: SourceMeasure): void;
         prepareMetronomePlacement(measure: VexFlowMeasure, expression: InstantaneousTempoExpression, modifier: StaveModifier, index: number, x: number, y: number): void;
@@ -278,7 +279,9 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
       const engine = this, restore: (() => void)[] = [];
       expressions.length = 0;
       const source = getSource?.();
-      if (source?.renderIndex.annotations.some(mark => mark.kind === 'harmony')) restore.push(installHarmonySpacing(this, library.unitInPixels));
+      const figures = source?.figuredBass.length ? installFiguredBass(this, source, library.unitInPixels) : undefined;
+      if (figures) restore.push(figures.restore);
+      if (figures || source?.renderIndex.annotations.some(mark => mark.kind === 'harmony')) restore.push(installSymbolSpacing(this, library.unitInPixels, figures?.widths));
       if (source?.lyricStops.size) restore.push(installLyricExtends(this,source,library.unitInPixels));
       if (source?.beamMarks.size) for (const row of this.GraphicSheet.MeasureList) for (const measure of row) {
         if (!measure) continue;
@@ -406,8 +409,12 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
         super.render();
         // Endless editing keeps a dense measure at its measured width and lets the canvas scroll.
         if (source && this.EngravingRules.PageFormat.IsUndefined) {
-          const minimum = minimumHarmonyWidth(this, library.unitInPixels);
-          if (minimum > super.getContainerContentWidth()) { this.harmonyWidth = minimum; expressions.length = 0; super.render(); }
+          const minimum = minimumSymbolWidth(this, library.unitInPixels, figures?.widths);
+          if (minimum > super.getContainerContentWidth()) { this.symbolWidth = minimum; expressions.length = 0; super.render(); }
+        }
+        if (figures) {
+          const glyphs = figures.draw(captureGlyphs);
+          if (captureGlyphs) expressions.push(...glyphs);
         }
       } catch (error) { expressions.length = 0; throw error; }
       finally { for (const reset of restore) reset(); }

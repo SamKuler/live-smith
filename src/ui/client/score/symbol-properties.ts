@@ -12,7 +12,7 @@ export type ScoreSymbolTarget = AnnotationTarget | ScoreDeclaration | ProjectTim
 export type ScoreSymbolCategory = AnnotationCategory | DeclarationCategory | SymbolInsert['kind'] | ProjectTimingTarget['kind'];
 export function isNoteOwnedSymbol(category: ScoreSymbolCategory): boolean {
   switch (category) {
-    case 'lyric': case 'articulation': case 'note-mark': case 'grace':
+    case 'lyric': case 'figured-bass': case 'articulation': case 'note-mark': case 'grace':
     case 'slur': case 'tie': case 'slide': case 'hammer-on': case 'pull-off': case 'paired-tremolo':
       return true;
     default:

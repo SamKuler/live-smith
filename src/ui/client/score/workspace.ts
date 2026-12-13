@@ -1681,7 +1681,8 @@ export function createScoreWorkspace(options: {
     if (!measure) return;
     cursor = { ...position, voice }; positionDirty = false;
     const at = measure.start.add(position.offset);
-    const note = head ?? (isNoteOwnedSymbol(choice.kind) ? index.notes.find(note => note.partId === position.partId && note.staff === position.staff && note.voice === voice && new Fraction(note.at).equals(at)) : undefined);
+    const note = head ?? (isNoteOwnedSymbol(choice.kind) ? index.notes.find(note => note.partId === position.partId && note.staff === position.staff && note.voice === voice
+      && (choice.kind !== 'figured-bass' || !note.grace) && new Fraction(note.at).equals(at)) : undefined);
     selection = { kind: 'notes', ids: new Set(note ? [note.id] : []), ...(note ? { anchor: note.id } : {}) };
     const replace = target && 'kind' in target && target.kind === choice.kind && !(isDeclaration(target) && target.generated) ? target : undefined;
     openSymbol(choice.kind, replace, { preset: choice.preset, staff: position.staff }); symbolForm?.focus();
@@ -1712,7 +1713,7 @@ export function createScoreWorkspace(options: {
     return cursor;
   }
   function openSymbol(category: ScoreSymbolCategory = 'words', target?: ScoreSymbolTarget, draft: {
-    preservePrior?: boolean; initialVerse?: string; preset?: ScoreSymbolPreset | undefined; moving?: boolean; staff?: number | undefined;
+    preservePrior?: boolean; initialVerse?: string; appendFigures?: boolean; preset?: ScoreSymbolPreset | undefined; moving?: boolean; staff?: number | undefined;
   } = {}) {
     const { preservePrior = false, initialVerse, preset, moving = false } = draft;
     const projectTiming = category === 'project-meter' || category === 'project-tempo' || target && isProjectTiming(target);
@@ -1724,7 +1725,13 @@ export function createScoreWorkspace(options: {
     const previous = preservePrior ? symbolPrior : capturePosition(), menuOrigin = preservePrior && symbolMenuOrigin;
     closeContextDrafts(); symbolPrior = previous; symbolMenuOrigin = menuOrigin; symbolRevision = state.document.revision;
     if (entering) { stopEntry(); }
-    const anchor = selectedAnchor(), note = anchor ? index.notes.find(note => note.id === anchor) : undefined;
+    const anchor = selectedAnchor(), selected = anchor ? indexed.notes.get(anchor) : undefined;
+    const kind = target && 'kind' in target ? target.kind : category;
+    const figureOwner = target && 'kind' in target && target.kind === 'figured-bass' ? target.noteId : selected?.chordLeaderId;
+    const note = kind === 'figured-bass' && figureOwner ? indexed.notes.get(figureOwner)?.view : selected?.view;
+    if (kind === 'figured-bass' && !target && !draft.appendFigures && note) {
+      target = index.annotations.find(mark => mark.kind === 'figured-bass' && mark.noteId === note.id);
+    }
     let where = target ? symbolPosition(target) : inputPosition(); if (!where) return;
     if (target && isDeclaration(target) && target.kind === 'time-signature') {
       const here = cursor?.partId === where.partId && cursor.measureIndex === where.measureIndex && cursor.offset === where.offset;
@@ -1739,11 +1746,21 @@ export function createScoreWorkspace(options: {
       else openInstrumentChange(change);
       return;
     }
-    const lyricNote = target && 'kind' in target && target.kind === 'lyric' ? index.notes.find(note => note.id === target.noteId) : note;
-    const lyricPosition = lyricNote ? notePosition(indexed,lyricNote) : {...where, staff:where.staff ?? 1, voice:where.voice ?? '1'};
+    const entryNote = target && 'kind' in target && target.kind === 'lyric' ? indexed.notes.get(target.noteId)?.view : note;
+    const entryPosition = entryNote ? notePosition(indexed, entryNote) : {...where, staff:where.staff ?? 1, voice:where.voice ?? '1'};
     const lyricSelection = selection.kind === 'notes' && selection.writtenIds || selectedNotes().map(n => n.id);
-    const nextLyricNote = lyricNote && (category === 'lyric' || target && 'kind' in target && target.kind === 'lyric') ?
-      lyricAttacks(indexed,{kind:'voice',position:lyricPosition},ties).eligible.find(slot => slot.at.compare(lyricNote.at) > 0 && !slot.ambiguous)?.attack?.view : undefined;
+    const nextAttack = entryNote && (kind === 'lyric' || kind === 'figured-bass') ?
+      lyricAttacks(indexed, { kind: 'voice', position: entryPosition }, ties).eligible.find(slot => slot.at.compare(entryNote.at) > 0 && !slot.ambiguous)?.attack?.view : undefined;
+    async function continueAt(destination: ScoreNote, open: () => void) {
+      const accepted = await submitSymbol();
+      if (!accepted || disposed || readOnly || symbolStale || !indexed.notes.has(destination.id)) return;
+      const focused = document.activeElement;
+      const focusNext = focused === document.body || symbolForm?.element.contains(focused);
+      select({ noteId: destination.id, additive: false, range: false });
+      open();
+      if (focusNext) symbolForm?.focus();
+      if (cursor) canvas.revealPosition?.(cursor);
+    }
     if (target) selection = { kind: 'symbol', id: target.id };
     const clock = measureTimeline(indexed), measure = clock.measureMap.get(JSON.stringify([where.partId,where.measureIndex]));
     const projectBeat = allowsStructure && !selectedSource && measure
@@ -1763,14 +1780,14 @@ export function createScoreWorkspace(options: {
       },
       onPick: active => { pickingEndpoint = active; if (active) canvas.element.focus({ preventScroll: true }); render(); },
       onTarget: id => { const next = uniqueTarget(id); if (next) openSymbol('words', next, { preservePrior: true }); },
-      onLyricFlow: verse => openLyricFlow(target ? lyricPosition : inputPosition() ?? lyricPosition,
-        lyricSelection.length ? lyricSelection : lyricNote ? [lyricNote.id] : [], verse),
-      onNextLyric: nextLyricNote ? verse => { void submitSymbol().then(accepted => {
-        if (!accepted || disposed || readOnly || symbolStale || !indexed.notes.has(nextLyricNote.id)) return;
-        select({ noteId: nextLyricNote.id, additive: false, range: false });
-        const lyrics = index.annotations.filter(value => value.kind === 'lyric' && value.noteId === nextLyricNote.id && value.verse === verse);
-        openSymbol('lyric', lyrics.length === 1 ? lyrics[0] : undefined, { initialVerse: verse }); symbolForm?.focus();
-      }); } : undefined,
+      onLyricFlow: verse => openLyricFlow(target ? entryPosition : inputPosition() ?? entryPosition,
+        lyricSelection.length ? lyricSelection : entryNote ? [entryNote.id] : [], verse),
+      onNextLyric: nextAttack ? verse => continueAt(nextAttack, () => {
+        const lyrics = index.annotations.filter(value => value.kind === 'lyric' && value.noteId === nextAttack.id && value.verse === verse);
+        openSymbol('lyric', lyrics.length === 1 ? lyrics[0] : undefined, { initialVerse: verse });
+      }) : undefined,
+      onNextFigures: nextAttack ? () => continueAt(nextAttack, () => openSymbol('figured-bass')) : undefined,
+      onAppendFigures: note ? () => continueAt(note, () => openSymbol('figured-bass', undefined, { appendFigures: true })) : undefined,
     });
     properties.append(symbolForm.element); render();
   }

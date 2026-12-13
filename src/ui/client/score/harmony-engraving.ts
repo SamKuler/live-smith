@@ -195,7 +195,7 @@ function setFrameInset(chord: GraphicalChordSymbolContainer, inset: number) {
 }
 
 /** Feed the measured label width to VexFlow's per-note spacing before OSMD fits measures into systems. */
-export function installHarmonySpacing(engine: OpenSheetMusicDisplay, unitInPixels: number) {
+export function installSymbolSpacing(engine: OpenSheetMusicDisplay, unitInPixels: number, figures?: ReadonlyMap<GraphicalStaffEntry, {left: number; right: number}>) {
   const rules = engine.EngravingRules;
   const restore: (() => void)[] = [];
   const padded = new WeakSet<GraphicalStaffEntry>();
@@ -205,14 +205,23 @@ export function installHarmonySpacing(engine: OpenSheetMusicDisplay, unitInPixel
     for (const entry of measure?.staffEntries ?? []) {
       for (const chord of entry.graphicalChordContainers) setFrameInset(chord, 0);
       const note = noteAt(entry);
-      if (!entry.graphicalChordContainers.length || !note || seen.has(note)) continue;
+      const figure = figures?.get(entry);
+      if ((!entry.graphicalChordContainers.length && !figure) || !note || seen.has(note)) continue;
       seen.add(note);
-      const right = Math.max(...entry.graphicalChordContainers.map(chord => chord.PositionAndShape.BorderMarginRight));
-      const left = Math.min(...entry.graphicalChordContainers.map(chord => chord.PositionAndShape.BorderMarginLeft));
-      padded.add(entry);
-      const pixels = (right - left + rules.ChordSymbolXSpacing) * unitInPixels;
+      let pixels = 0;
+      if (entry.graphicalChordContainers.length) {
+        const right = Math.max(...entry.graphicalChordContainers.map(chord => chord.PositionAndShape.BorderMarginRight));
+        const left = Math.min(...entry.graphicalChordContainers.map(chord => chord.PositionAndShape.BorderMarginLeft));
+        padded.add(entry);
+        pixels = (right - left + rules.ChordSymbolXSpacing) * unitInPixels;
+      }
       const metrics = note.getMetrics, own = Object.hasOwn(note, 'getMetrics');
-      note.getMetrics = function() { const value = metrics.call(this); return { ...value, extraRightPx: Math.max(value.extraRightPx, pixels - value.noteWidth) }; };
+      note.getMetrics = function() {
+        const value = metrics.call(this), half = value.noteWidth / 2;
+        const before = figure ? (figure.left + .15) * unitInPixels - half : 0;
+        const after = figure ? (figure.right + .15) * unitInPixels - half : 0;
+        return { ...value, extraLeftPx: Math.max(value.extraLeftPx, before), extraRightPx: Math.max(value.extraRightPx, pixels - value.noteWidth, after) };
+      };
       restore.push(() => { if (own) note.getMetrics = metrics; else Reflect.deleteProperty(note, 'getMetrics'); });
     }
   }
@@ -236,7 +245,7 @@ export function installHarmonySpacing(engine: OpenSheetMusicDisplay, unitInPixel
   calculator.calculateMeasureXLayout = function(measures) {
     const multiplier = rules.VoiceSpacingMultiplierVexflow;
     // Compact note spacing can shrink below VexFlow's minimum; chord text keeps its measured size.
-    if (measures.some(measure => measure?.staffEntries.some(entry => entry.graphicalChordContainers.length))) rules.VoiceSpacingMultiplierVexflow = Math.max(1, multiplier);
+    if (measures.some(measure => measure?.staffEntries.some(entry => entry.graphicalChordContainers.length || figures?.has(entry)))) rules.VoiceSpacingMultiplierVexflow = Math.max(1, multiplier);
     try { return layout.call(this, measures); }
     finally { rules.VoiceSpacingMultiplierVexflow = multiplier; }
   };
@@ -251,10 +260,10 @@ export function installHarmonySpacing(engine: OpenSheetMusicDisplay, unitInPixel
   return () => { for (const reset of restore) reset(); };
 }
 
-export function minimumHarmonyWidth(engine: OpenSheetMusicDisplay, unitInPixels: number): number {
+export function minimumSymbolWidth(engine: OpenSheetMusicDisplay, unitInPixels: number, figures?: ReadonlyMap<GraphicalStaffEntry, unknown>): number {
   let width = 0;
   for (const column of engine.GraphicSheet.MeasureList) for (const measure of column) {
-    if (!measure?.staffEntries.some(entry => entry.graphicalChordContainers.length)) continue;
+    if (!measure?.staffEntries.some(entry => entry.graphicalChordContainers.length || figures?.has(entry))) continue;
     width = Math.max(width, measure.ParentStaffLine.PositionAndShape.AbsolutePosition.x + measure.beginInstructionsWidth + measure.minimumStaffEntriesWidth + measure.endInstructionsWidth + engine.EngravingRules.PageRightMargin);
   }
   return width * unitInPixels * engine.Zoom;

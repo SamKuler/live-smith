@@ -6,13 +6,14 @@ import { clefLabel } from './clef-labels.js';
 import { NOTATION_SYMBOL_LABELS, noteMarkLabel, SYMBOL_VALUE_LABELS } from './notation-symbol-labels.js';
 import type { ScoreSymbolCategory as Category, ScoreSymbolChoice } from './symbol-palette.js';
 import type { ScoreSymbolCategory, ScoreSymbolPreset } from './symbol-properties.js';
+import type { ScoreSymbolFocus } from './symbol-preview.js';
 import { symbolNote, symbolScore } from './symbol-score.js';
 
 export interface ScoreSymbolCatalogChoice extends ScoreSymbolChoice {
   kind: ScoreSymbolCategory;
   preset?: ScoreSymbolPreset;
   xml: string;
-  focus?: string;
+  focus?: ScoreSymbolFocus;
 }
 export const SCORE_SYMBOL_CATEGORIES: readonly Category[] = [
   { id: 'clefs', label: 'Clefs' }, { id: 'keys', label: 'Key signatures' }, { id: 'meters', label: 'Time signatures' },
@@ -90,6 +91,9 @@ mark('guitar', 'harmonic-artificial', { type: 'harmonic', harmonic: 'artificial'
 for (const [kind, label, text] of [['words', 'Text', 'dolce'], ['rehearsal', 'Rehearsal mark', 'A']] as const) choice({ id: kind, category: 'text', label, kind, preset: { kind, text: kind === 'words' ? '' : text }, xml: symbolScore(direction(`<${kind}>${text}</${kind}>`) + symbolNote()) });
 choice({ id: 'lyrics', category: 'text', label: 'Lyrics', kind: 'lyric', xml: symbolScore(symbolNote(quarter, undefined, '<lyric><text>la</text></lyric>')) });
 choice({ id: 'harmony', category: 'text', label: 'Chord symbol', kind: 'harmony', xml: symbolScore('<harmony><root><root-step>C</root-step></root><kind>major-seventh</kind></harmony>' + symbolNote()) });
+choice({ id: 'figured-bass', category: 'text', label: 'Figured bass', keywords: ['continuo', 'thoroughbass', '通奏低音'], kind: 'figured-bass',
+  xml: symbolScore('<figured-bass><figure><figure-number>6</figure-number></figure><figure><figure-number>4</figure-number></figure></figured-bass>' + symbolNote()),
+  focus: { annotation: '.score-figured-bass' } });
 for (const style of BAR_STYLES) choice({ id: `bar-${style}`, category: 'navigation', label: SYMBOL_VALUE_LABELS[style] ?? style, kind: 'barline', preset: { kind: 'barline', style }, xml: symbolScore(symbolNote() + `<barline><bar-style>${style}</bar-style></barline>`) });
 for (const direction of ['forward', 'backward'] as const) choice({ id: `repeat-${direction}`, category: 'navigation', label: direction === 'forward' ? 'Repeat start' : 'Repeat end', kind: 'repeat', preset: { kind: 'repeat', direction }, xml: symbolScore(`<barline location="${direction === 'forward' ? 'left' : 'right'}"><repeat direction="${direction}"/></barline>` + symbolNote()) });
 choice({ id: 'ending', category: 'navigation', label: 'Repeat ending', kind: 'ending', xml: symbolScore('<barline location="left"><ending type="start" number="1"/></barline>' + symbolNote() + '<barline location="right"><ending type="stop" number="1"/></barline>') });

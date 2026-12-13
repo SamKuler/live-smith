@@ -1,11 +1,13 @@
 import { clefEngraver } from '../notation/clef-engraving.js';
 import type { OpenSheetMusicDisplay } from 'opensheetmusicdisplay';
 import { selectionEngraver, type EngravingGlyph } from './engraving-ownership.js';
+import { prepareScoreEngraving } from './binding.js';
 
 let renderQueue = Promise.resolve();
+export type ScoreSymbolFocus = string | { modifier: string } | { annotation: string };
 
 /** Palette graphics use the same music renderer as the score, with a decorative SVG result. */
-export function createScoreSymbolPreview(xml: string, focus?: string | { modifier: string }) {
+export function createScoreSymbolPreview(xml: string, focus?: ScoreSymbolFocus) {
   const element = document.createElement('span');
   element.className = 'score-symbol-art';
   let disposed = false, scheduled = false, intersects = typeof window.IntersectionObserver !== 'function';
@@ -21,7 +23,10 @@ export function createScoreSymbolPreview(xml: string, focus?: string | { modifie
     let renderer: OpenSheetMusicDisplay | undefined;
     try {
       const glyphs: EngravingGlyph[] = [];
-      const Engraver = typeof focus === 'object' ? selectionEngraver(library, { glyphs }) : clefEngraver(library);
+      const source = typeof focus === 'object' && 'annotation' in focus ? prepareScoreEngraving(xml) : undefined;
+      const Engraver = typeof focus === 'object'
+        ? selectionEngraver(library, { glyphs, getSource: () => source, captureGlyphs: !source })
+        : clefEngraver(library);
       renderer = new Engraver(host, {
         backend: 'svg', autoResize: false, autoBeam: true, disableCursor: true, drawingParameters: 'compacttight',
         drawTitle: false, drawSubtitle: false, drawComposer: false, drawLyricist: false,
@@ -33,14 +38,14 @@ export function createScoreSymbolPreview(xml: string, focus?: string | { modifie
       renderer.EngravingRules.StaffLineColor = '#888888';
       renderer.EngravingRules.RenderMultipleRestMeasures = false;
       renderer.EngravingRules.TabRhythmRendered = true;
-      await renderer.load(xml);
+      await renderer.load(source?.xml ?? xml);
       if (disposed) return;
       renderer.render();
       const svg = host.querySelector('svg');
       if (!svg) return;
       let bounds: Pick<DOMRect, 'x' | 'y' | 'width' | 'height'> = svg.getBBox();
-      const target = typeof focus === 'string' ? svg.querySelector<SVGGraphicsElement>(focus)
-        : focus ? glyphs.find(glyph => glyph.category === focus.modifier)?.element : undefined;
+      const target = typeof focus === 'object' && 'modifier' in focus ? glyphs.find(glyph => glyph.category === focus.modifier)?.element
+        : focus ? svg.querySelector<SVGGraphicsElement>(typeof focus === 'string' ? focus : focus.annotation) : undefined;
       const matrix = svg.getScreenCTM();
       if (target && matrix) {
         const box = target.getBoundingClientRect(), point = svg.createSVGPoint();

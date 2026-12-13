@@ -15,9 +15,12 @@ import { HARMONY_SYMBOL_ERROR, parseHarmonySymbol } from '../../../score/harmony
 import { initializeHarmony, previewHarmonyChange } from '../../../score/harmony-write.js';
 import { requireNumeralKey } from '../../../score/harmony-numeral.js';
 import { readHarmony } from '../../../score/annotation-index.js';
+import { figuredBassRoom } from '../../../score/figured-bass.js';
+import { formatBassFigures, parseBassFigures } from '../../../score/figured-bass-input.js';
+import { rational } from '../../../score/rhythm-time.js';
 
 export type AnnotationTarget = ScoreAnnotation | ScoreDirection;
-export type AnnotationCategory = 'section' | 'words' | 'rehearsal' | 'dynamics' | 'tempo' | 'harmony' | 'lyric' | 'articulation' | 'slur' | 'wedge';
+export type AnnotationCategory = 'section' | 'words' | 'rehearsal' | 'dynamics' | 'tempo' | 'harmony' | 'figured-bass' | 'lyric' | 'articulation' | 'slur' | 'wedge';
 export type AnnotationPreset =
   | { kind: 'words' | 'rehearsal'; text: string }
   | { kind: 'dynamics'; marks: DynamicMark[] }
@@ -25,7 +28,7 @@ export type AnnotationPreset =
   | { kind: 'harmony'; kindValue: typeof HARMONY_KINDS[number] }
   | { kind: 'articulation'; articulation: typeof SCORE_ARTICULATIONS[number] }
   | { kind: 'wedge'; shape: 'crescendo' | 'diminuendo' };
-export const ANNOTATION_CATEGORIES: readonly [AnnotationCategory, string][] = [['words', 'Text'], ['rehearsal', 'Rehearsal mark'], ['dynamics', 'Dynamics'], ['tempo', 'Tempo'], ['harmony', 'Chord symbol'], ['lyric', 'Lyrics'], ['articulation', 'Articulations'], ['slur', 'Slur'], ['wedge', 'Crescendo / diminuendo']];
+export const ANNOTATION_CATEGORIES: readonly [AnnotationCategory, string][] = [['words', 'Text'], ['rehearsal', 'Rehearsal mark'], ['dynamics', 'Dynamics'], ['tempo', 'Tempo'], ['harmony', 'Chord symbol'], ['figured-bass', 'Figured bass'], ['lyric', 'Lyrics'], ['articulation', 'Articulations'], ['slur', 'Slur'], ['wedge', 'Crescendo / diminuendo']];
 const t = (text: string) => window.LiveSmithI18n?.t(text) ?? text;
 function annotationTypeLabel(target: AnnotationTarget): string {
   const kind = 'kind' in target ? target.kind : 'direction';
@@ -48,6 +51,10 @@ export function annotationLabel(target: AnnotationTarget, index: ReturnType<type
     else if (target.kind === 'tempo') value = target.value ? `${t(noteValueLabel(target.value.beat.value))}${'.'.repeat(target.value.beat.dots)} = ${target.value.perMinute}` : '';
     else if (target.kind === 'dynamics') value = target.marks.map(mark => 'symbol' in mark ? mark.symbol : mark.text).join(' ');
     else if (target.kind === 'harmony') value = target.chords.map(chord => `${chord.symbol} · ${t(harmonyKindLabel(chord.kind))}`).join(' · ');
+    else if (target.kind === 'figured-bass') {
+      const figures = formatBassFigures(target.figures);
+      value = target.parentheses ? `(${figures})` : figures;
+    }
     else if (target.kind === 'wedge' && target.shape) value = t(target.shape === 'crescendo' ? 'Crescendo' : 'Diminuendo');
     else if (target.kind === 'endpoint') value = (isNotationSymbolKind(target.spanKind) ? t(NOTATION_SYMBOL_LABELS[target.spanKind]) + ' · ' : '') + String(target.number);
     else if (target.kind === 'note-mark') value = target.mark ? t(noteMarkLabel(target.mark)) : '';
@@ -80,12 +87,14 @@ export function createAnnotationProperties(options: {
   onPick(active: boolean): void; onTarget(id: string): void;
   projectBeat?: string | undefined; section?: ScoreSection | undefined;
   initialVerse?: string | undefined; onNextLyric?: ((verse: string) => void) | undefined;
+  onNextFigures?: (() => void) | undefined; onAppendFigures?: (() => void) | undefined;
   preset?: AnnotationPreset | undefined;
 }) {
   const element = document.createElement('div'); element.className = 'score-annotation-properties';
   const controls: (HTMLInputElement | HTMLSelectElement | HTMLButtonElement)[] = [];
   let frameFields: HTMLFieldSetElement | undefined;
   let harmonyFocus: (() => HTMLElement | undefined) | undefined;
+  let figuresInput: HTMLInputElement | undefined;
   const translations: (() => void)[] = [];
   const locked = new Set<Element>();
   const target = options.target, kind = options.section ? 'section' : target ? 'kind' in target ? target.kind : 'direction' : options.category;
@@ -406,6 +415,58 @@ export function createAnnotationProperties(options: {
       if (Object.keys(frame).length) changes.push(...patch({ kind: 'harmony', chordIndex: Number(chord.value), ...frame }));
       return changes;
     };
+  } else if (kind === 'figured-bass') {
+    const column = target && 'figures' in target ? target : undefined;
+    const note = options.note;
+    const columns = options.index.view.annotations.filter((a): a is Extract<ScoreAnnotation, { kind: 'figured-bass' }> =>
+      a.kind === 'figured-bass' && a.noteId === note?.id);
+    const initial = column ? formatBassFigures(column.figures) : '';
+    const text = input('figures', initial, 'Figures'); figuresInput = text;
+    text.placeholder = '#6 4'; text.spellcheck = false; text.autocomplete = 'off';
+    const length = input('duration', column?.duration ?? '', 'Duration (quarter notes)');
+    const side = place((column ?? columns.at(-1))?.placement ?? 'below');
+    const parentheses = input('parentheses', '', 'Parentheses', 'checkbox'); parentheses.checked = column?.parentheses ?? false;
+    const visible = input('visible', '', 'Visible', 'checkbox'); visible.checked = column?.visible ?? true;
+    permit(text, 'figures'); permit(length, 'duration'); permit(side, 'placement'); permit(parentheses, 'parentheses'); permit(visible, 'visible');
+    const duration = () => length.value.trim() ? rational(length.value.trim()) : null;
+    const append = button('Add figures on this note', () => options.onAppendFigures?.());
+    append.hidden = !!column && column !== columns.at(-1);
+    const next = button('Apply and continue', () => options.onNextFigures?.());
+    if (!options.onNextFigures) locked.add(next);
+    const appendTitle = () => {
+      append.title = t(locked.has(append) ? 'Set a shorter duration to add another column on this note.' : 'Add figures on this note');
+    };
+    const translate = () => {
+      text.title = [t('Enter figures such as #6 4 or 6_.'), t('Space separates figures. Enter advances to the next note.')].join(' ');
+      length.placeholder = t('Automatic');
+      appendTitle();
+      next.title = t('Apply and move to the next note');
+    };
+    const preceding = columns.filter(a => a !== column);
+    if (!append.hidden && note && options.onAppendFigures && preceding.every(a => a.duration)) {
+      const remaining = preceding.reduce((left, a) => left.sub(a.duration!), figuredBassRoom(options.index, options.index.notes.get(note.id)!));
+      const allowAppend = () => {
+        locked.add(append);
+        let beats;
+        try { beats = duration(); } catch { return appendTitle(); }
+        if (beats && beats.compare(0) > 0 && beats.compare(remaining) < 0 && text.value.trim()) locked.delete(append);
+        appendTitle();
+      };
+      allowAppend(); group.addEventListener('input', allowAppend); group.addEventListener('change', allowAppend);
+    } else locked.add(append);
+    translate(); translations.push(translate);
+    read = () => {
+      if (!note) throw new Error('Select a note for this annotation.');
+      if (note.grace) throw new Error('Select a regular note or rest for figured bass.');
+      if (!column && !text.value.trim()) return [];
+      const figures = column && text.value === initial ? column.figures : parseBassFigures(text.value);
+      if (!figures) throw new Error('Enter figures such as #6 4 or 6_.');
+      const beats = duration();
+      if (beats && beats.compare(0) <= 0) throw new Error('Keep the figures within the duration of this note.');
+      const value = { figures, placement: side.value as Placement, parentheses: parentheses.checked, visible: visible.checked };
+      if (column) return patch({ kind, ...value, duration: beats?.toFraction() ?? null });
+      return [{ type: 'insert-annotation', annotation: { kind, noteId: note.id, ...value, ...(beats && { duration: beats.toFraction() }) } }];
+    };
   } else if (kind === 'lyric') {
     const lyric = target && 'runs' in target ? target : undefined;
     const existingLyrics = options.index.view.annotations.filter((value): value is Extract<ScoreAnnotation, { kind: 'lyric' }> => value.kind === 'lyric' && value.noteId === options.note?.id);
@@ -530,7 +591,11 @@ export function createAnnotationProperties(options: {
   element.addEventListener('keydown', event => {
     if (event.defaultPrevented || isImeKeyboardEvent(event)) return;
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); options.onCancel(); }
-    else if (event.key === 'Enter' && event.target instanceof HTMLInputElement && !event.ctrlKey && !event.metaKey && !event.altKey) { event.preventDefault(); event.stopPropagation(); options.onSubmit(); }
+    else if (event.key === 'Enter' && event.target instanceof HTMLInputElement && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      event.preventDefault(); event.stopPropagation();
+      if (figuresInput && options.onNextFigures) options.onNextFigures();
+      else options.onSubmit();
+    }
   });
   const fieldValues = new WeakMap<EventTarget, string>();
   const fieldChanged = (event: Event) => {
@@ -560,6 +625,7 @@ export function createAnnotationProperties(options: {
       else if (target.kind === 'rehearsal') original = { text: target.text, relativeX: target.relativeX ?? null, relativeY: target.relativeY ?? null };
       else if (target.kind === 'dynamics') original = { marks: target.marks };
       else if (target.kind === 'tempo') original = { ...target.value };
+      else if (target.kind === 'figured-bass') original = { figures: target.figures, duration: target.duration ?? null, placement: target.placement ?? 'below', parentheses: target.parentheses ?? false, visible: target.visible ?? true };
       else if (target.kind === 'lyric') original = { verse: target.verse, runs: target.runs.map(run => ({ index: run.index, text: run.text })), syllabics: target.syllabics, extend: target.extend };
       else if (target.kind === 'slur') original = { startNoteId: 'noteId' in target.start ? target.start.noteId : undefined, endNoteId: 'noteId' in target.end ? target.end.noteId : undefined, placement: target.placement };
       else if (target.kind === 'wedge') original = { start: target.start, end: target.end, shape: target.shape, placement: target.placement ?? '', niente: target.niente ?? false };
@@ -580,7 +646,10 @@ export function createAnnotationProperties(options: {
     setBusy(value: boolean) { blocked = value; refreshDisabled(); },
     invalidate() { invalidated = true; picking = undefined; options.onPick(false); reload.hidden = false; stale.hidden = false; refreshDisabled(); },
     pick(note: ScoreNote) { return pickNote(note); }, preview: () => preview(),
-    focus() { (category ?? harmonyFocus?.() ?? element.querySelector<HTMLInputElement | HTMLSelectElement>('input:not(:disabled),select:not(:disabled)'))?.focus(); },
+    focus() {
+      if (figuresInput && !figuresInput.disabled) { figuresInput.focus(); figuresInput.select(); }
+      else (category ?? harmonyFocus?.() ?? element.querySelector<HTMLInputElement | HTMLSelectElement>('input:not(:disabled),select:not(:disabled)'))?.focus();
+    },
     dispose() { picking = undefined; element.remove(); },
   };
 }

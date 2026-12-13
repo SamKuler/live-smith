@@ -24,6 +24,7 @@ import type { ScoreIndex, ScoreLayout, ScoreNote } from '../../../score/types.js
 import { appendElement, child, childElements, childText, directText, parseMusicXml, serializeMusicXml } from '../../../score/xml.js';
 import { addScoreSpacingAnchors } from './spacing-anchors.js';
 import { harmonySpacingAnchors } from './harmony-anchors.js';
+import { prepareFiguredBass } from './figured-bass-engraving.js';
 
 export interface EngravingTimeSignature {
   numerator: number;
@@ -35,6 +36,7 @@ export interface EngravingTimeSignature {
 }
 export interface ScoreEngravingSource {
   documentInfo: ReturnType<typeof readScoreDocumentInfo>;
+  figuredBass: ReturnType<typeof prepareFiguredBass>;
   lyricStops: Map<string, { start: LyricAddress; stop: LyricAddress; verse: string }>;
   restRanges: {start:number;end:number}[];
   canonical: ReturnType<typeof indexMusicXml>;
@@ -167,7 +169,11 @@ export function prepareScoreEngraving(xml: string, expandRests=false, preserveGa
   const owners = new Map(index.notes.map(note => [note.id, note.id]));
   let sequence = 0;
   const newId = () => { let id: string; do { id = `ls-engraving-${++sequence}`; } while (owners.has(id)); return id; };
-  const segments = alignScoreBoundaries(newId, document, working, timeline, sourceIntervals);
+  // Figure timing belongs to the unsliced attack. A visual cut can fall between
+  // two changes where no independent MusicXML note can carry the second one.
+  const figures = working.annotations.annotations.filter(({ view }) => view.kind === 'figured-bass');
+  for (const { element } of figures) element.parentNode!.removeChild(element);
+  const segments = alignScoreBoundaries(newId, document, figures.length ? indexMusicXml(document) : working, timeline, sourceIntervals);
   for (const segment of segments) owners.set(segment.noteId, owners.get(segment.originalId) ?? segment.originalId);
   // Presentation belongs to every displayed fragment; onset and ending annotations remain with their source endpoints.
   for (const fragment of indexMusicXml(document).notes.values()) {
@@ -387,10 +393,11 @@ export function prepareScoreEngraving(xml: string, expandRests=false, preserveGa
   const clefVisibility = new Map(spacingIndex.declarations.flatMap(({ element, view }) =>
     view.kind === 'clef' && !view.additional ? [[JSON.stringify([view.partId, view.staff, view.measureIndex, view.offset]), element.getAttribute('print-object') !== 'no'] as const] : []));
   const anchors=[...clefSpacingAnchors(spacingIndex),...harmonySpacingAnchors(spacingIndex)];
+  const figuredBass = prepareFiguredBass(canonical, measureColumns, intervals, spacingIndex, anchors);
   addScoreSpacingAnchors(document, spacingIndex, anchors);
   if(preserveGaps) separatePassageBeamGaps(anchors.length ? indexMusicXml(document) : spacingIndex, voices);
   const documentInfo = readScoreDocumentInfo(nativeDocument.documentElement!);
-  return { canonical, documentInfo, widthFactors: measureWidthFactors(measureColumns, measureSpacing), staffScales: staffScales(spacingIndex.measures), lyricStops, restRanges, index, beamMarks, sharedBeams, ordinaryCueSizeVoices, entryGrid, tuplets:[...brackets.values()].map(group=>group.view), xml: serializeMusicXml(document), voices, renderIndex, rehearsalMarks, fragments, intervals, barlines, leftRepeats, repeatColumns, measureNumbers, measureColumns, timeSignatures, clefVisibility, sliced, separateNumbers, timeline };
+  return { canonical, documentInfo, widthFactors: measureWidthFactors(measureColumns, measureSpacing), staffScales: staffScales(spacingIndex.measures), figuredBass, lyricStops, restRanges, index, beamMarks, sharedBeams, ordinaryCueSizeVoices, entryGrid, tuplets:[...brackets.values()].map(group=>group.view), xml: serializeMusicXml(document), voices, renderIndex, rehearsalMarks, fragments, intervals, barlines, leftRepeats, repeatColumns, measureNumbers, measureColumns, timeSignatures, clefVisibility, sliced, separateNumbers, timeline };
 }
 
 export function writtenCueClass(source: ScoreEngravingSource, note: Note): boolean {
