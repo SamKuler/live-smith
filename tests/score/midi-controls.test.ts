@@ -61,10 +61,11 @@ test('inspection prefers the first musical track, filters before pagination and 
 test('native track scope excludes part-routed recordings and rejects invalid filters or incomplete addresses', async () => {
   const document = await load([end()]);
   assert.equal(hasMidiTracks(document), true);
-  const uneditable = { ...document, groups: [{ ...midiGroup(document), routing:'part' as const }] };
-  assert.equal(hasMidiTracks(uneditable), false);
-  assert.throws(() => inspectMidiControls(uneditable, {}), ScoreError);
-  assert.throws(() => editControls(uneditable, [insert]), ScoreError);
+  const routed = { ...document, groups: [{ ...midiGroup(document), routing:'part' as const }] };
+  assert.equal(hasMidiTracks(routed), true);
+  assert.deepEqual(inspectMidiControls(routed, {}).tracks.map(track => [track.notation, track.trackId]), [[true, 'P1']]);
+  assert.throws(() => inspectMidiControls(routed, target), ScoreError);
+  assert.throws(() => editControls(routed, [insert]), ScoreError);
   assert.equal(inspectMidiControls(document, {limit:64}).trackId, 'track-0');
   for (const query of [null, [], {start:1}, {groupId:'midi'}, {trackId:'track-0'}, {...target,groupId:'wrong'},
     {channel:0}, {channel:17}, {kind:'pressure'}, {controller:0}, {kind:'pitch-bend',controller:1}, {kind:'cc',controller:128},

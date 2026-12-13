@@ -5,7 +5,7 @@ import type { AnnotationEdit, ScoreAnnotation, ScoreDirection } from './annotati
 import type { ScoreDeclaration, ScoreDeclarationEdit } from './declaration-types.js';
 export type { ScoreDeclaration, ScoreDeclarationPosition, ScoreDeclarationEdit } from './declaration-types.js';
 import type { NotePlaybackPatch } from './note-playback.js';
-import type { ScoreMidiControlEdit } from './midi-control-types.js';
+import type { ScoreControlTrack, ScoreMidiControlEdit } from './midi-control-types.js';
 import type { MidiPerformanceState } from './midi-performance.js';
 import { UiMessageError, uiMessage, type UiMessage, type UiMessageDescriptor } from '../i18n/ui-message.js';
 
@@ -127,6 +127,7 @@ export interface ScoreDocument {
   layouts?: StoredScoreLayout[];
   format: 'musicxml'; version: 2; revision: number; xml: string;
   groups: ScorePerformanceGroup[];
+  controlTracks?: ScoreControlTrack[];
   bindings: { noteId: string; source: { groupId: string; sourceId: string } }[];
   defaults: { partId: string; groupId: string }[];
   /** After authoring meter, the first written part supplies the SMF time signatures. */

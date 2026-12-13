@@ -1,5 +1,5 @@
 import { selectedPlaybackSpans } from './layout-selection-playback.js';
-import { authoredChannelControl, channelStateField, MidiChannelState } from './midi-channel-state.js';
+import { authoredChannelControl, channelStateField, controllerCommand, initialControllerValue, isAuthoredChannelControl, MidiChannelState } from './midi-channel-state.js';
 import { MidiOutputLimitation } from './midi-output-limitation.js';
 import { Buffer } from 'node:buffer';
 import Fraction from 'fraction.js';
@@ -30,6 +30,7 @@ export interface PlaybackEvent {
   intervalIndex: number;
   source: string;
   controlOwner?: string;
+  notationControl?: true;
   /** This projected control immediately precedes this recorded attack on its track. */
   beforeAttack?: PlaybackEvent | undefined;
   /** The allocated channel carries its notes and copies of the source receiver's controls in send order. */
@@ -38,7 +39,7 @@ export interface PlaybackEvent {
   /** Newly inserted or moved control, including its copies on the projected MIDI timeline. */
   placedControl?: true;
   /** Private to recording admission; follows the event through window clipping and entry-state restoration. */
-  recordingCheck?: {issue?: ScoreError | undefined; instrumentIssue?: ScoreError | undefined; authored?: Pick<TimedEvent,'part' | 'instrumentId' | 'phase'>; placement?: string};
+  recordingCheck?: {issue?: ScoreError | undefined; instrumentIssue?: ScoreError | undefined; authored?: Pick<TimedEvent,'part' | 'instrumentId' | 'phase'>; placement?: string; sourceId?: string};
   writtenPedal?: {part:string; instrument:string; traversal:number; origin:'written'|'jump'|'entry'|'exit'};
   /** Original FF20 association of a metadata or device event, before tracks are sliced and merged. */
   association?: { channel: number | null; track: string; tick: number };
@@ -88,7 +89,7 @@ export function playbackStateKey(event: MidiPerformanceEvent, port: number): str
 /** Convert already interpreted author events without a MIDI encode/parse round trip. */
 export function authorMidiEvent(event: MidiEvent, id: string): MidiPerformanceEvent {
   const base = { id, tick: 0 };
-  if (event.type === 'controller' || event.type === 'programChange') return {...base,...authoredChannelControl(event)};
+  if (isAuthoredChannelControl(event)) return {...base,...authoredChannelControl(event)};
   if (event.type === 'noteOn' || event.type === 'noteOff') return { ...base, kind: 'channel', status: (event.type === 'noteOn' ? 0x90 : 0x80) | event.channel, data: [event.noteNumber, event.velocity] };
   let metaType: number, bytes: Buffer;
   if (event.type === 'setTempo') { metaType = 0x51; bytes = Buffer.alloc(3); bytes.writeUIntBE(event.microsecondsPerBeat, 0, 3); }
@@ -104,7 +105,10 @@ export function initialPlaybackState(value: PlaybackEvent): PlaybackEvent | unde
   if (event.kind === 'meta' && event.metaType === 0x51) return { ...value, event: authorMidiEvent({ type: 'setTempo', deltaTime: 0, microsecondsPerBeat: DEFAULT_PLAYBACK_TEMPO }, event.id) };
   if (event.kind !== 'channel') return undefined;
   const kind = event.status & 0xf0;
-  const data = kind === 0xc0 || kind === 0xd0 ? [0] : kind === 0xe0 ? [0, 64] : kind === 0xb0 && [0, 32, 7, 10, 64, 66, 67].includes(event.data[0]!) ? [event.data[0]!, event.data[0] === 7 ? 100 : event.data[0] === 10 ? 64 : 0] : undefined;
+  const controller = event.data[0]!;
+  const reset = kind === 0xb0 && (value.notationControl ? !controllerCommand(controller,true) : [0,32,7,10,64,66,67].includes(controller));
+  const data = kind === 0xc0 || kind === 0xd0 ? [0] : kind === 0xe0 ? [0,64]
+    : reset ? [controller,initialControllerValue(controller)] : undefined;
   return data ? { ...value, event: { ...event, data } } : undefined;
 }
 

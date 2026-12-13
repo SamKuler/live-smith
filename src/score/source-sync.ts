@@ -6,7 +6,7 @@ import { instrumentPartAtNote } from './percussion-position.js';
 import type { PlaybackRoute } from './mixed-part-route.js';
 import { serializeMusicXml } from './xml.js';
 import { projectedMeterMaps } from './meter-projection.js';
-import { mapScoreTime, mappedBeat, type TimeChange } from './time-map.js';
+import { shiftControlTracks, mapScoreTime, mappedBeat, type TimeChange } from './time-map.js';
 import Fraction from 'fraction.js';
 import type { Document, Element } from '@xmldom/xmldom';
 import { partInstrumentDefinitions } from './playback-instruments.js';
@@ -103,7 +103,8 @@ export function sourceBackend<Source>(groupId: string, initial: Map<string, Sour
 }
 
 /** Apply each notation edit once and distribute its effects to the owning sources. */
-export function createSourceScoreTransaction(backends: SourceBackend[], defaults: ReadonlyMap<string, string>, meterProjections?:ScoreDocument['meterProjections'],pitchView?:ScorePitchView, groups:readonly ScorePerformanceGroup[] = [], review?:import('./review-comments.js').NativeReviewChange,layoutTime?:LayoutTimeChange) {
+export function createSourceScoreTransaction(backends: SourceBackend[], defaults: ReadonlyMap<string, string>, working?: Pick<ScoreDocument, 'meterProjections' | 'controlTracks' | 'groups'>, pitchView?:ScorePitchView, review?:import('./review-comments.js').NativeReviewChange,layoutTime?:LayoutTimeChange) {
+  const groups = working?.groups ?? [];
   const partRoutedGroups = new Set(groups.filter(group => group.routing === 'part').map(group => group.id));
   const byGroup = new Map(backends.map(backend => [backend.groupId, backend]));
   const bindings = new Map(backends.flatMap(backend => [...backend.bindings]));
@@ -371,6 +372,7 @@ export function createSourceScoreTransaction(backends: SourceBackend[], defaults
       for(const segment of effect.sourceSegments) { const source=bindings.get(segment.originalId);if(source)bindings.set(segment.noteId,source); }
       const afterIndex=indexMusicXml(document);
       const change:TimeChange={scope:'score',at:boundary,delta:new Fraction(effect.durationBeats),position:effect.cursor};
+      shiftControlTracks(working?.controlTracks, change);
       review?.time(change,beforeIndex,afterIndex,effect.sourceSegments);
       layoutChanged?.(change,afterIndex);
       finishGeneratedTies(afterIndex,drumTies(afterIndex,effect.sourceSegments),groups);
@@ -396,9 +398,11 @@ export function createSourceScoreTransaction(backends: SourceBackend[], defaults
         return new Map([...groups].map(([source,ids])=>[source,{local:local.get(sourceIds.get(source)!)!,shared:sharedSpan(index,ids,timeline)}]));
       };
       const previous=capture(before,clock), drumTies=captureStructuralDrumTies(before);
+      const meterProjections = working?.meterProjections;
       const meters=change.scope==='score'&&meterProjections?.length?projectedMeterMaps(serializeMusicXml(document)):undefined;
       const layoutChanged=change.scope==='voice'?undefined:layoutTime?.(before,clock);
-      const segments=mapScoreTime(document,change,layoutScope);
+      const controlEnd = shiftControlTracks(working?.controlTracks, change);
+      const segments = mapScoreTime(document, change, layoutScope, controlEnd);
       if(meters)for(const projection of meterProjections!){
         const authored=new Set(meters.get(projection.partId)?.map(value=>JSON.stringify(value)));
         projection.changes=projection.changes.filter(value=>authored.has(JSON.stringify(value))).map(value=>({...value,at:value.at==='0'?'0':mappedBeat(change,new Fraction(value.at)).toFraction()}));

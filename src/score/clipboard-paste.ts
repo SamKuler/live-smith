@@ -49,7 +49,7 @@ export function pasteScoreFragment(document: Document, working: ScoreDocument, t
     return group.kind==='midi'?createMidiScoreTransaction(group,bindings,document):createClipScoreTransaction(group,bindings);
   });
   const defaults = new Map(working.defaults.map(value => [value.partId, value.groupId]));
-  const transaction = createSourceScoreTransaction(backends, defaults, working.meterProjections, undefined, working.groups, review, layoutTime);
+  const transaction = createSourceScoreTransaction(backends, defaults, working, undefined, review, layoutTime);
   let clearEnvelope: ClipboardClearEnvelope | undefined;
   const insertion=target.insertion;
   if(insertion!==undefined) {

@@ -29,7 +29,8 @@ import {
   appendOrderedNoteChild,
 } from './score-xml-structure.js';
 import { measureDivisions, normalizeMeasureDivisions } from './rhythm-xml.js';
-import { decimalText, onWrittenGrid, spellDuration } from './rhythm-time.js';
+import { NOTATION_CONTROL_PPQ, type ScoreControlTrack } from './midi-control-types.js';
+import { decimalText, onWrittenGrid, roundTick, spellDuration } from './rhythm-time.js';
 import { appendElement, child, childElements, childText, replaceText } from './xml.js';
 import { ScoreError, type ScoreInsertion, type ScorePosition } from './types.js';
 import { uiMessage } from '../i18n/ui-message.js';
@@ -49,6 +50,23 @@ export function mappedBeat(change: TimeChange, beat: Fraction, release = false) 
   const moved = beat.add(change.delta);
   return moved.compare(change.at) < 0 ? change.at : moved;
 }
+/** Include control events in the destination span even if the last bar has no notes. */
+export function shiftControlTracks(tracks: ScoreControlTrack[] | undefined, change: TimeChange) {
+  if (!tracks || change.scope === 'voice') return;
+  const boundary = change.at.mul(NOTATION_CONTROL_PPQ);
+  const start = boundary.ceil().valueOf(), cut = roundTick(boundary);
+  const delta = roundTick(change.delta.mul(NOTATION_CONTROL_PPQ));
+  let lastTick = 0;
+  for (const track of tracks) {
+    if (change.scope === 'part' && track.partId !== change.position.partId) continue;
+    for (const event of track.events) {
+      if (event.tick >= start) event.tick = Math.max(cut, event.tick + delta);
+    }
+    lastTick = Math.max(lastTick, track.events.at(-1)!.tick);
+  }
+  return new Fraction(lastTick, NOTATION_CONTROL_PPQ);
+}
+
 const located = (part: string, measure: number, reason: string) =>
   new ScoreError(
     'unsupported-musicxml',
@@ -56,7 +74,7 @@ const located = (part: string, measure: number, reason: string) =>
   );
 
 /** Project one physical interval through the existing measure clocks and keep written segment identities. */
-export function mapScoreTime(document: Document, change: TimeChange, layoutScope?:EditScope) {
+export function mapScoreTime(document: Document, change: TimeChange, layoutScope?:EditScope, controlEnd?: Fraction) {
   let index = indexMusicXml(document),
     clock = measureTimeline(index);
   const end = clock.scoreEnd;
@@ -144,6 +162,7 @@ export function mapScoreTime(document: Document, change: TimeChange, layoutScope
     return {at, oldEnd, start, stop};
   }
   let through = change.delta.s > 0n ? change.at.add(change.delta) : change.at;
+  if (controlEnd && controlEnd.compare(through) > 0) through = controlEnd;
   const moved = layoutScope && new Set<string>();
   for (const n of index.notes.values())
     if (lane(n.view.partId, n.view.staff, n.view.voice)) {

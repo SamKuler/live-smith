@@ -35,7 +35,7 @@ export class MidiOutputLimitation extends ScoreError {
     throw new MidiOutputLimitation(new ScoreError('unsupported-musicxml','MIDI export requires one explicit MIDI device port per part.'),
       'part-device-ports', [part,devices]);
   }
-  static channelError(reason: 'shared-transitions' | 'shared-state' | 'authored-source-state' | 'recorded-control-state',
+  static channelError(reason: 'shared-transitions' | 'authored-source-state' | 'recorded-control-state',
     message: ConstructorParameters<typeof ScoreError>[1], address: string, input: unknown): MidiOutputLimitation {
     return new MidiOutputLimitation(new ScoreError('unsupported-musicxml',message), reason, [address,input],address);
   }

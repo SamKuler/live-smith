@@ -4,6 +4,7 @@ import { migrateLayoutStaves } from './layout-selection-state.js';
 import { retainStaffRecordings } from './staff-structure-recordings.js';
 import { changeScoreStaff } from './staff-structure.js';
 import { mapStaffNumber, type ScoreStaffChange } from './staff-structure-types.js';
+import { reconcileControlTracks } from './notation-control-tracks.js';
 import { leafLayoutTime, type LayoutTimeChange } from './layout-time.js';
 import { harmonyGroups } from './annotation-index.js';
 import { numeralMeaning, requireNumeralKey } from './harmony-numeral.js';
@@ -79,7 +80,7 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
       : createClipScoreTransaction(group,bindings);
   });
   const defaults = new Map(working.defaults.map(value => [value.partId, value.groupId]));
-  const sourceTransaction = createSourceScoreTransaction(backends, defaults,working.meterProjections,pitchView,working.groups,review,leafLayoutTime(working,layoutTime));
+  const sourceTransaction = createSourceScoreTransaction(backends, defaults, working, pitchView, review, leafLayoutTime(working,layoutTime));
   const staffChanges: ScoreStaffChange[] = [];
   const instrumentParts = new Set<string>();
   let hasFeedback = false;
@@ -221,6 +222,10 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
         });
         defaults.delete(edit.partId);
         working.defaults = working.defaults.filter(value => value.partId !== edit.partId);
+        if (working.controlTracks) {
+          working.controlTracks = working.controlTracks.filter(track => track.partId !== edit.partId);
+          if (!working.controlTracks.length) delete working.controlTracks;
+        }
         if (working.meterProjections) working.meterProjections = working.meterProjections.filter(value => value.partId !== edit.partId);
         for (const group of working.groups) if (group.kind === 'midi') {
           const position = group.parts.findIndex(value => value.partId === edit.partId);
@@ -311,7 +316,9 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
       if (staffChanges.length) working.layouts=migrateLayoutStaves(working.layouts,staffChanges,[...measures.keys()],id=>id,target=>target.partId);
       working.layouts=pruneLayouts(working.layouts,measures,layoutWordLookup(()=>finalIndex));
     }
-    const candidate = snapshotScoreDocument({ ...working, xml: serializeMusicXml(next), groups, bindings });
+    const assembled = { ...working, xml: serializeMusicXml(next), groups, bindings };
+    if (instrumentParts.size) reconcileControlTracks(document, assembled, finalIndex);
+    const candidate = snapshotScoreDocument(assembled);
     let impact = sourceTransaction.recordingRouteImpact(finalIndex, bindings, () => indexMusicXml(parseMusicXml(document.xml)));
     if (instrumentParts.size && document.xml !== candidate.xml) {
       impact ??= { beforeParts: new Set(), afterParts: new Set(), sources: new Set() };
@@ -436,7 +443,9 @@ export function pasteLeafScoreClipboard(document: ScoreDocument, text: string, t
     inspectMarks?.(finalIndex);
     if (working.layouts) working.layouts=pruneLayouts(working.layouts,layoutPartMeasures(next.documentElement!),layoutWordLookup(()=>finalIndex));
   }
-  const candidate = snapshotScoreDocument({ ...working, xml: serializeMusicXml(next) });
+  working.xml = serializeMusicXml(next);
+  reconcileControlTracks(document, working);
+  const candidate = snapshotScoreDocument(working);
   if (impact) checkRecordingRoutes(document, candidate, impact, onImpact);
   return { document: candidate, ...feedback };
 }

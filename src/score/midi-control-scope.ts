@@ -1,6 +1,7 @@
 import { FULL_SCORE_LAYOUT_ID } from './layouts.js';
-import type { ScoreMidiControlQuery, ScoreMidiControlScope } from './midi-control-types.js';
+import type { ScoreControlTrack, ScoreMidiControlQuery, ScoreMidiControlScope } from './midi-control-types.js';
 import { hasMidiTracks, inspectMidiControls } from './midi-controls.js';
+import { notationControlLayout } from './notation-control-tracks.js';
 import { midiPortPrefix, type MidiPerformanceTrack } from './midi-performance.js';
 import { editableScoreSource, type ScoreOwnerDocument } from './project.js';
 import { ScoreError, type ScoreDocument } from './types.js';
@@ -22,6 +23,23 @@ export function inspectOwnerMidiControls(owner: ScoreOwnerDocument, query: Score
 // A single controller can reach another track or a written part with no recorded notes.
 export function midiControlImpact(previous: ScoreDocument, candidate: ScoreDocument) {
   const controlAddresses = new Set<string>();
+  if (previous.controlTracks !== candidate.controlTracks) {
+    // The physical destination of a written instrument is allocated per output layout.
+    const { routes } = notationControlLayout(previous);
+    const controlInstruments = new Map<string,Set<string>>();
+    const record = (partId:string, channel:number) => {
+      const instruments = controlInstruments.get(partId) ?? new Set<string>();
+      instruments.add(routes.get(partId)!.get(channel)!.instrumentId);
+      controlInstruments.set(partId,instruments);
+    };
+    const remaining = new Map<ScoreControlTrack['events'][number],string>();
+    for (const track of previous.controlTracks ?? []) for (const event of track.events) remaining.set(event,track.partId);
+    for (const track of candidate.controlTracks ?? []) for (const event of track.events) {
+      if (!remaining.delete(event)) record(track.partId,event.channel);
+    }
+    for (const [event,partId] of remaining) record(partId,event.channel);
+    return { controlAddresses, controlInstruments };
+  }
   function recordChanged(track: MidiPerformanceTrack, other: MidiPerformanceTrack) {
     const unchanged = new Set(other.events);
     let port = 0;

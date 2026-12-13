@@ -366,7 +366,7 @@ function readPortableData(raw: string) {
 }
 
 function hasPortablePerformance(document: ScoreDocument) {
-  return document.groups.length > 0 || document.meterPlayback !== undefined || !!document.meterProjections?.length;
+  return document.groups.length > 0 || !!document.controlTracks?.length || document.meterPlayback !== undefined || !!document.meterProjections?.length;
 }
 
 function portableScoreBody(owner:ScoreOwnerDocument, context:ReturnType<typeof scoreLayoutContext>, standalone=false) {

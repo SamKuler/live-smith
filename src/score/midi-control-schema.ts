@@ -39,6 +39,23 @@ const point = {
   ] },
 } satisfies Record<string, Schema>;
 
+export const NOTATION_CONTROL_TRACKS_SCHEMA = {
+  type: 'array', minItems: 1,
+  items: {
+    type: 'object', additionalProperties: false, required: ['partId', 'events'],
+    properties: {
+      partId: identity,
+      events: {
+        type: 'array', minItems: 1,
+        items: {
+          type: 'object', additionalProperties: false, required: ['eventId', 'tick', 'channel', 'control'],
+          properties: { eventId: identity, tick, channel, control: point.control },
+        },
+      },
+    },
+  },
+} satisfies Schema;
+
 export const MIDI_CONTROL_EDIT_SCHEMAS: Schema[] = [
   { type: 'object', additionalProperties: false, required: ['type', 'groupId', 'trackId', 'tick', 'channel', 'control'],
     properties: { type: { const: 'insert-midi-control' }, ...target, ...point } },

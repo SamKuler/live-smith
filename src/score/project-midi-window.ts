@@ -4,7 +4,7 @@ import Fraction from 'fraction.js';
 import { yieldPlayback } from './playback-steps.js';
 import { uiMessage } from '../i18n/ui-message.js';
 import { comparePlaybackEvents, initialPlaybackState, isEnd, playbackPatchField, playbackStateKey, restorePlaybackPatch, type PlaybackEvent, type PlaybackNote, type PlaybackTrack, type XmlPlayback } from './source-playback.js';
-import { channelStateField, type MidiChannelState } from './midi-channel-state.js';
+import { channelStateField, controllerCommand, type MidiChannelState } from './midi-channel-state.js';
 import { ScoreError } from './types.js';
 
 const channel = (point: PlaybackEvent) => point.event.kind === 'channel' ? point.port + ':' + (point.event.status & 15) : undefined;
@@ -315,7 +315,8 @@ function* cropPlaybackTracks(tracks: PlaybackTrack[], start: Fraction, end: Frac
     const port = Number(route.split(':', 1)[0]);
     if (opaquePorts.has(port)) reject('The MIDI window cannot restore earlier device-specific messages on this port.');
     const output = history.outputs.values().next().value!;
-    if (history.prior.some(point => [6, 38, 96, 97, 98, 99, 100, 101, 120, 121, 123].some(controller => isControl(point, controller)))) {
+    if (history.prior.some(({event,notationControl}) => event.kind === 'channel' && (event.status & 0xf0) === 0xb0 &&
+      controllerCommand(event.data[0]!,notationControl))) {
       reject('The MIDI window cannot restore earlier parameter selection or channel-mode commands.');
     }
     if (!sustainsPatch) reject('The MIDI window starts after a program change while notes still sound with an earlier patch.');

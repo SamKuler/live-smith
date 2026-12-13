@@ -38,7 +38,7 @@ export interface PlaybackItinerary {
   counterFor(owner: WrittenPassOwner): string | undefined;
   visits: PlaybackVisit[];
   terminal: { reason: 'fine' | 'end'; point: PlaybackPoint; cursor: Fraction; fine?: PlaybackFine[] };
-  point(measure: IndexedScoreMeasure, at: Fraction, element?: Element): PlaybackPoint;
+  point(measure: IndexedScoreMeasure, at: Fraction, element?: Element | 'control-track'): PlaybackPoint;
   pass(point: PlaybackPoint, context: PlaybackContext): number;
   condition(passes: readonly number[] | undefined, point: PlaybackPoint, context: PlaybackContext): PlaybackCondition;
   applies(passes: readonly number[] | undefined, point: PlaybackPoint, context: PlaybackContext): boolean;
@@ -86,11 +86,13 @@ function* navigationGraph(timeline: MeasureTimeline, signal?: AbortSignal, histo
   let resolvedPositions = false;
   const key = (point: PlaybackPoint) => JSON.stringify([point.intervalIndex, point.at.toFraction(), point.order]);
   const node = (point: PlaybackPoint) => { const id = key(point); let value = nodesByKey.get(id); if (!value) { value = { point, instructions: [] }; nodesByKey.set(id, value); } return value; };
-  const point = (measure: IndexedScoreMeasure, at: Fraction, element?: Element): PlaybackPoint => {
+  const point: PlaybackItinerary['point'] = (measure, at, element) => {
     const intervalIndex = timeline.intervalAt(measure, at) ?? (at.compare(0) < 0 ? -1 : timeline.intervals.length);
-    let owner = element;
+    // Independent track writes follow the XML controls at a beat, after navigation entries and before exits.
+    const track = element === 'control-track';
+    let owner = track ? undefined : element;
     while (owner && owner.parentNode !== measure.element && owner.parentNode?.nodeType === 1) owner = owner.parentNode as Element;
-    const order = element ? measure.entries.findIndex(entry => entry.node === owner) * 4 : 0;
+    const order = track ? measure.entries.length * 4 : owner ? measure.entries.findIndex(entry => entry.node === owner) * 4 : 0;
     const original: PlaybackPoint = { at, intervalIndex, phase: timeline.controlPhase(at, intervalIndex), order };
     if (!resolvedPositions) return original;
     let lower: PlaybackPoint | undefined, upper: PlaybackPoint | undefined;
@@ -101,7 +103,7 @@ function* navigationGraph(timeline: MeasureTimeline, signal?: AbortSignal, histo
     }
     const markers = navigationPositions.get(coordinate(original)) ?? [], inherited: NavigationPosition[] = [];
     for (const marker of markers) {
-      const local = marker.origins.find(origin => origin.measure === measure) ?? marker.origins.find(origin => origin.measure.partId === measure.partId);
+      const local = track ? undefined : marker.origins.find(origin => origin.measure === measure) ?? marker.origins.find(origin => origin.measure.partId === measure.partId);
       if (!local) { inherited.push(marker); continue; }
       const preceding = local.measure.measureIndex < measure.measureIndex || local.measure === measure && local.order * 4 + (marker.before ? -1 : 1) < order;
       if (preceding) after(marker.point); else before(marker.point);

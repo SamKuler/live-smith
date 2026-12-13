@@ -1,10 +1,43 @@
 import type { MidiEvent } from 'midi-file';
+import type { ScoreMidiControl } from './midi-control-types.js';
 import type { MidiPerformanceEvent } from './midi-performance.js';
 
 type ChannelMessage = Pick<Extract<MidiPerformanceEvent,{kind:'channel'}>,'kind' | 'status' | 'data'>;
-export type AuthoredChannelControl = Extract<MidiEvent,{type:'programChange' | 'controller'}>;
+export type AuthoredChannelControl = Extract<MidiEvent,{type:'programChange' | 'controller' | 'pitchBend'}>;
+
+export function isAuthoredChannelControl(event: MidiEvent): event is AuthoredChannelControl {
+  return event.type === 'controller' || event.type === 'programChange' || event.type === 'pitchBend';
+}
+
+export function notationMidiEvent(control: ScoreMidiControl, channel: number): AuthoredChannelControl {
+  switch (control.kind) {
+    case 'cc': return { type:'controller', deltaTime:0, channel, controllerType:control.controller, value:control.value };
+    case 'program-change': return { type:'programChange', deltaTime:0, channel, programNumber:control.value };
+    case 'pitch-bend': return { type:'pitchBend', deltaTime:0, channel, value:control.value };
+  }
+}
+
+export function initialControllerValue(controller: number) {
+  if (controller === 7) return 100;
+  if (controller === 8 || controller === 10) return 64;
+  return controller === 11 ? 127 : 0;
+}
+
+/** Parameter selection, data entry and channel-mode messages cannot be replayed as independent values. */
+export function controllerCommand(controller: number, notation = false) {
+  return controller === 6 || controller === 38 || controller >= 96 && controller <= 101 ||
+    (notation ? controller >= 120 : controller === 120 || controller === 121 || controller === 123);
+}
+
+export function authoredStateField(event: AuthoredChannelControl) {
+  return event.type === 'controller' ? event.controllerType : event.type === 'programChange' ? 0xc0 : 0xe0;
+}
 
 export function authoredChannelControl(event: AuthoredChannelControl): ChannelMessage {
+  if (event.type === 'pitchBend') {
+    const value = event.value + 8192;
+    return {kind:'channel',status:0xe0 | event.channel,data:[value & 127,value >> 7]};
+  }
   return event.type === 'programChange'
     ? {kind:'channel',status:0xc0 | event.channel,data:[event.programNumber]}
     : {kind:'channel',status:0xb0 | event.channel,data:[event.controllerType,event.value]};
@@ -38,8 +71,7 @@ export class MidiChannelState<T> {
 
   /** Written instruments still have logical channels until audible routes are allocated. */
   writeAuthored(event: AuthoredChannelControl, point: T) {
-    if (event.type === 'programChange') this.set(0xc0, event.programNumber, point);
-    else this.set(event.controllerType, event.value, point);
+    this.set(authoredStateField(event),event.type === 'programChange' ? event.programNumber : event.value,point);
   }
 
   private set(field: number, amount: number, point: T) {

@@ -5,6 +5,7 @@ import { admitReviewReferences,snapshotReviewComments } from './review-comments.
 import { layoutWordLookup } from './layout-words.js';
 import { snapshotLayouts } from './layouts.js';
 import { snapshotClipGroup } from './clip-validation.js';
+import { snapshotControlTracks } from './notation-control-tracks.js';
 import { endpointResiduals } from './midi-endpoints.js';
 import { cloneJsonValue } from '../model/json-clone.js';
 import { indexMusicXml } from './index.js';
@@ -25,13 +26,15 @@ export function snapshotScoreDocument(value: unknown): ScoreDocument {
   if (input.format !== 'musicxml' || input.version !== 2 || !Number.isSafeInteger(input.revision) || (input.revision as number) < 0 || typeof input.xml !== 'string') {
     invalid('format, version, revision or XML is unsupported.');
   }
-  const fields = ['format', 'version', 'revision', 'xml', 'groups', 'bindings', 'defaults', 'layouts', 'reviewComments', 'meterPlayback', 'meterProjections'];
+  const fields = ['format', 'version', 'revision', 'xml', 'groups', 'bindings', 'defaults', 'layouts', 'reviewComments', 'meterPlayback', 'meterProjections', 'controlTracks'];
   if (Object.keys(input).some(key => !fields.includes(key))) invalid('unsupported score field.');
   const xml=input.xml;
   const parsed = parseMusicXml(xml), index = indexMusicXml(parsed);
   const layouts = input.layouts === undefined ? undefined : snapshotLayouts(input.layouts,parsed.documentElement!,layoutWordLookup(()=>index),undefined,selection=>validateLayoutPartSelection(xml,selection));
   const review = admitReviewReferences(snapshotReviewComments(input.reviewComments).reviewComments,id=>id===undefined?index:undefined);
   const owner={ ...review, ...snapshotPerformance(input, index, serializeMusicXml(parsed)), ...(layouts?.length ? {layouts} : {}) };
+  const tracks = snapshotControlTracks(input.controlTracks, index, owner.groups, parsed.documentElement!);
+  if (tracks) owner.controlTracks = tracks;
   validateExtractedLayouts(owner);
   return owner;
 }

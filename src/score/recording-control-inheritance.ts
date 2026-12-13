@@ -1,6 +1,6 @@
 import { isInstrumentChangeElement } from './instrument-change-read.js';
 import type Fraction from 'fraction.js';
-import { type AuthoredChannelControl, channelStateField, MidiChannelState } from './midi-channel-state.js';
+import { type AuthoredChannelControl, authoredStateField, channelStateField, isAuthoredChannelControl, MidiChannelState } from './midi-channel-state.js';
 import type { TimedEvent } from './midi-export.js';
 import type { PlaybackRoute } from './mixed-part-route.js';
 import { playbackBindingKey, receivesPlaybackControl, type PlaybackBindings } from './playback-bindings.js';
@@ -11,13 +11,13 @@ import { ScoreError } from './types.js';
 type AuthoredControl = TimedEvent & {event:AuthoredChannelControl};
 
 function isControl(point:TimedEvent): point is AuthoredControl {
-  return point.event.type === 'controller' || point.event.type === 'programChange';
+  return isAuthoredChannelControl(point.event);
 }
 
 interface AuthoredHistory {
   points: AuthoredControl[];
   next: number;
-  state: MidiChannelState<TimedEvent>;
+  state: MidiChannelState<AuthoredControl>;
   hasPatch: boolean;
   instrumentId: string | undefined;
   staff: number | undefined;
@@ -82,8 +82,8 @@ export function* inheritRecordingControls(
     const route = {port:point.port,channel,track:track.id,owner:note.groupId};
     const bound = bindings.get(playbackBindingKey(note.groupId,note.sourceId))?.notes ?? [];
     const received = (field: number) => current.latestPoint(field) ?? receiver.latestPoint(field);
-    const destination = (value: TimedEvent) => received(value.event.type === 'controller' ? value.event.controllerType : 0xc0);
-    const needs = (value: TimedEvent) => {
+    const destination = (value: AuthoredControl) => received(authoredStateField(value.event));
+    const needs = (value: AuthoredControl) => {
       const prior = destination(value);
       return !prior || prior.at.compare(value.at)<0;
     };
@@ -116,11 +116,11 @@ export function* inheritRecordingControls(
         return forProgram || needs(point);
       });
       if (restoreProgram && program.event.type === 'programChange') {
-        const select: TimedEvent[] = [];
+        const select: AuthoredControl[] = [];
         for (const {field,amount,active,pending} of history.state.bankAtProgram()) {
           const prior = received(field);
           if (prior?.event.kind !== 'channel' || prior.event.data[1] === amount) continue;
-          const control = (value:number): TimedEvent => ({...(active ?? program),
+          const control = (value:number): AuthoredControl => ({...(active ?? program),
             event:{type:'controller',channel:route.channel,controllerType:field,value,deltaTime:0}});
           // A Program can commit bank zero before the source ever writes either Bank Select component.
           if (!active) select.push(control(amount));

@@ -50,8 +50,25 @@ export function channelAddress(point: PlaybackEvent) {
   return point.event.kind === 'channel' ? point.port + ':' + (point.event.status & 15) : undefined;
 }
 
-export function captureAddresses(tracks: PlaybackTrack[], controls?: ReadonlySet<string>) {
-  const addresses = new Set(controls);
+export interface ControlImpact {
+  controlAddresses: ReadonlySet<string>;
+  controlInstruments?: ReadonlyMap<string,ReadonlySet<string>>;
+  sourceId?: string;
+}
+
+export function captureAddresses(tracks: PlaybackTrack[], controls?: ControlImpact) {
+  const addresses = new Set(controls?.controlAddresses);
+  // Resolve automatic channels only after each layout and project lane has been routed.
+  if (controls?.controlInstruments) for (const track of tracks) for (const point of track.events) {
+    const check = point.recordingCheck;
+    if (!check?.authored?.instrumentId || check.sourceId !== controls.sourceId ||
+        !controls.controlInstruments.get(check.authored.part)?.has(check.authored.instrumentId)) continue;
+    const address = channelAddress(point);
+    if (address) {
+      addresses.add(address);
+      addresses.add(point.port + ':sysex');
+    }
+  }
   for (const track of tracks) for (const note of track.notes) {
     if (!note.reassignedRecording) continue;
     for (const point of [note.on,note.off]) {
@@ -85,10 +102,11 @@ export function* checkCaptureSends(tracks: PlaybackTrack[]) {
     const status = point.event.status & 0xf0, channel = point.event.status & 15;
     const [data,amount] = point.event.data;
     const event = status === 0xc0 ? {type:'programChange' as const,deltaTime:0,channel,programNumber:data!}
+      : status === 0xe0 ? {type:'pitchBend' as const,deltaTime:0,channel,value:data! + amount! * 128 - 8192}
       : status === 0xb0 ? {type:'controller' as const,deltaTime:0,channel,controllerType:data!,value:amount!} : undefined;
     if (!event) continue;
     const placement = check.placement ?? '', values = controls.get(placement) ?? [];
-    values.push({...check.authored,port:point.port,at:point.at,traversal:point.traversal,order:point.order,event});
+    values.push({...check.authored,...(point.notationControl && {notationControl:true}),port:point.port,at:point.at,traversal:point.traversal,order:point.order,event});
     controls.set(placement,values);
   }
   for (const values of controls.values()) yield* sharedChannelChecks(values,new Map());

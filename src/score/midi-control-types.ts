@@ -1,4 +1,7 @@
-/** Native SMF ticks, one-based channels, zero-based controller and program numbers. */
+export const NOTATION_CONTROL_PPQ = 960;
+export const NOTATION_CONTROL_GROUP = 'notation';
+
+/** One-based channels and zero-based controller and program numbers. */
 export type ScoreMidiControl =
   | { kind: 'cc'; controller: number; value: number }
   | { kind: 'pitch-bend'; value: number }
@@ -13,6 +16,12 @@ interface MidiControlPoint {
   tick: number;
   channel: number;
   control: ScoreMidiControl;
+}
+
+/** Equal ticks retain array order. Channels address the part's initial instrument declarations. */
+export interface ScoreControlTrack {
+  partId: string;
+  events: (MidiControlPoint & { eventId: string })[];
 }
 
 export type ScoreMidiControlEdit = MidiTrackTarget & (
@@ -43,6 +52,7 @@ export interface ScoreMidiControlQuery extends Partial<MidiTrackTarget> {
 
 export interface ScoreMidiControlInspection extends MidiTrackTarget {
   tracks: (MidiTrackTarget & {
+    notation?: true;
     name: string;
     index: number;
     ticksPerQuarterNote: number;

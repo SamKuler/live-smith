@@ -1,3 +1,5 @@
+import { NOTATION_CONTROL_PPQ, type ScoreMidiControl } from './midi-control-types.js';
+import { notationControlRoutes } from './notation-control-tracks.js';
 import { playableInstrumentChange } from './instrument-change-read.js';
 import { MidiOutputLimitation } from './midi-output-limitation.js';
 import type { captureRouteChecks } from './recording-route-scope.js';
@@ -43,9 +45,9 @@ import { projectedMeterMaps } from './meter-projection.js';
 
 const fail = (message: string | UiMessageDescriptor): never => { throw new ScoreError('unsupported-musicxml', message); };
 export interface Instrument { recordingIssues?: ReadonlyMap<string,ScoreError>; id: string; port: number; channel: number; explicit: boolean; program: number; unpitched?: number; bank?: number; volume?: number; pan?: number }
-export interface SourceEvent { recordingIssue?: ScoreError; element?: Element; nodeId?: string; intervalIndex?:number; part: string; measure: number; at: Fraction; key: string; event?: MidiEvent; dynamics?: number; staff?: number | undefined; pass?: number[] | undefined; instrumentId?: string; instrumentPatch?: Element; pedal?: { controller: number; value: number } }
+export interface SourceEvent { notationControl?: ScoreMidiControl; recordingIssue?: ScoreError; element?: Element; nodeId?: string; intervalIndex?:number; part: string; measure: number; at: Fraction; key: string; event?: MidiEvent; dynamics?: number; staff?: number | undefined; pass?: number[] | undefined; instrumentId?: string; instrumentPatch?: Element; pedal?: { controller: number; value: number } }
 type RecordingInstrumentHistory = Map<string,(RecordingInstrumentState & {at:Fraction; traversal:number})[]>;
-export interface TimedEvent { restoredState?: RecordingInstrumentState; phase?: number; port?: number; traversal?:number; intervalIndex?:number; at: Fraction; event: MidiEvent; part: string; order: number; instrumentId?: string; sourceControl?: SourceEvent; initial?: boolean; restored?: true }
+export interface TimedEvent { notationControl?: true; restoredState?: RecordingInstrumentState; phase?: number; port?: number; traversal?:number; intervalIndex?:number; at: Fraction; event: MidiEvent; part: string; order: number; instrumentId?: string; sourceControl?: SourceEvent; initial?: boolean; restored?: true }
 const passes=playbackPasses;
 export { hasDeclaredInstrumentControl, instrumentControlField } from './playback-control-specs.js';
 export function hasExplicitInitialControl(value: TimedEvent, declaration: Element | undefined): boolean {
@@ -226,6 +228,25 @@ function* prepareXmlPlayback(document: ScoreDocument, options: ScorePlaybackOpti
     const measure=clock.measureMap.get(JSON.stringify([event.part,event.measure]))!;
     event.at=clock.at(measure,event.at);event.intervalIndex=clock.intervalAt(measure,event.at)??(event.at.compare(0)<0?-1:clock.intervals.length);
   }
+  // Track ticks use the shared written clock. Assign a bar once, before repeats and grace timing.
+  if (!projection && document.controlTracks?.length) {
+    const routes = notationControlRoutes(partList);
+    let work = 0;
+    for (const {partId, events:points} of document.controlTracks) {
+      if (!selectedParts.has(partId)) continue;
+      const measures = index.measures.filter(measure => measure.partId === partId);
+      let bar = 0;
+      for (const {tick,channel,control} of points) {
+        if (++work % 256 === 0) yield;
+        const at = new Fraction(tick,NOTATION_CONTROL_PPQ);
+        while (bar+1 < measures.length && clock.start(measures[bar+1]!).compare(at) <= 0) bar++;
+        const owner = measures[bar]!, route = routes.get(partId)?.get(channel);
+        if (!route) return fail('Choose an unambiguous destination instrument for MIDI playback.');
+        appendPlaybackControl(events, {part:partId,measure:owner.measureIndex,at,intervalIndex:clock.intervalAt(owner,at) ?? clock.intervals.length,
+          key:'notation',instrumentId:route.instrumentId,notationControl:control});
+      }
+    }
+  }
   events.sort((a,b)=>a.at.compare(b.at)||(a.intervalIndex??0)-(b.intervalIndex??0));
   const eventsByPart = new Map(index.view.parts.map(part => [part.id, events.filter(event => event.part === part.id)]));
   const { itinerary, clock: playbackTimeline, maps } = yield* playbackMapSteps(document, index, events, mixed, signal, clock);
@@ -278,7 +299,8 @@ export function* xmlPlaybackSteps(document: ScoreDocument, options: ScorePlaybac
   const timelines = new Map<string, SourceTimeline | null>();
   let stateWork = 0;
   const atNote = (note: IndexedScoreNote) => { const measure = clock.measureMap.get(JSON.stringify([note.view.partId, note.view.measureIndex]))!; return itinerary.point(measure, clock.at(measure, new Fraction(note.view.at)), note.element); };
-  const atEvent = (event: SourceEvent) => itinerary.point(clock.measureMap.get(JSON.stringify([event.part,event.measure]))!,event.at,event.element);
+  const atEvent = (event: SourceEvent, owner = clock.measureMap.get(JSON.stringify([event.part,event.measure]))!) =>
+    itinerary.point(owner,event.at,event.notationControl ? 'control-track' : event.element);
   const appliesNote = (run: PlaybackRun, note: IndexedScoreNote, value: string | null) => { const point = atNote(note); return itinerary.applies(passes(value), point, playbackContext(run, point)); };
   const eventApplies = (run: PlaybackRun, event: SourceEvent) => {
     const point = atEvent(event);
@@ -374,7 +396,7 @@ export function* xmlPlaybackSteps(document: ScoreDocument, options: ScorePlaybac
     const final=playbackHasTail(itinerary,run);
     const contains=(event:SourceEvent)=>{
       const owner=clock.measureMap.get(JSON.stringify([event.part,event.measure]))!,interval=clock.intervalAt(owner,event.at);
-      return interval===undefined?final&&event.at.compare(run.end)>=0:playbackContains(run,itinerary.point(owner,event.at,event.element));
+      return interval===undefined?final&&event.at.compare(run.end)>=0:playbackContains(run,atEvent(event,owner));
     };
     const atEntry = (event: SourceEvent) => event.at.equals(run.start) && atEvent(event).phase === run.from.phase && contains(event);
     const entryMaps = maps.filter(event => atEntry(event) && itinerary.applies(event.pass,atEvent(event),playbackContext(run,atEvent(event))));
@@ -409,7 +431,7 @@ export function* xmlPlaybackSteps(document: ScoreDocument, options: ScorePlaybac
       const context = yield* contextFor(part.id, run, timeline);
       if (runIndex) {
         const immediate = timeline.controls.filter(value => value.event && atEntry(value) && (!includeControl || includeControl(value)));
-        for (const restored of timeline.restore(immediate)) {
+        for (const restored of timeline.restore(immediate,runs[runIndex-1]!.to)) {
           const restoredState = entryStates?.get(restored.instrumentId);
           appendPlaybackControl(timed, {
             traversal:runIndex, intervalIndex:run.firstInterval, at:cursor, event:restored.event, part:part.id,
@@ -451,6 +473,7 @@ export function* xmlPlaybackSteps(document: ScoreDocument, options: ScorePlaybac
     cursor=cursor.add(run.end.sub(run.start));
   }
   for (const event of timed) {
+    if (event.sourceControl?.notationControl) event.notationControl = true;
     const run = runs[event.traversal ?? 0];
     const physical = run ? run.start.add(event.at.sub(run.cursor)) : event.at;
     if (event.part) {
@@ -750,6 +773,8 @@ export function* xmlScoreMidiSteps(document: ScoreDocument, options: ScorePlayba
   yield* sharedChannelChecks(controls, declarations, part => index.view.parts.find(value => value.id === part)?.name ?? part);
   const entries = notes.map(note=>({note,start:note.start,end:note.end,pitch:note.pitch!,port:note.port,channel:note.channel,fixed:false,percussion:note.source.view.kind==='unpitched'}));
   const lanes = allocatePlaybackLanes(entries, occupied, signal), timed = [...controls];
+  // Match mixed-track sends: release the old key before a same-tick track write and the new attack.
+  for (const value of controls) if (value.notationControl && !value.restored) value.order = 2;
   for (const entry of entries) entry.note.channel=entry.channel;
   for (const lane of lanes) {
     const part=entries.find(entry=>entry.port===lane.port && entry.channel===lane.channel)!.note.part;
@@ -758,7 +783,7 @@ export function* xmlScoreMidiSteps(document: ScoreDocument, options: ScorePlayba
     }
   }
   for (const note of notes) {
-    timed.push({ traversal:note.traversal??0,intervalIndex:note.intervalIndex??0,at: note.start, part: note.part, order: 2, event: { type: 'noteOn', deltaTime: 0, channel: note.channel, noteNumber: note.pitch!, velocity: note.velocity } },
+    timed.push({ traversal:note.traversal??0,intervalIndex:note.intervalIndex??0,at: note.start, part: note.part, order: 3, event: { type: 'noteOn', deltaTime: 0, channel: note.channel, noteNumber: note.pitch!, velocity: note.velocity } },
       { traversal:note.traversal??0,intervalIndex:note.endIntervalIndex??0,at: note.end, part: note.part, order: 1, event: { type: 'noteOff', deltaTime: 0, channel: note.channel, noteNumber: note.pitch!, velocity: note.release } });
   }
   const grid = notationMidiTickGrid(timed.map(value => value.at), endOfScore, timed.flatMap(value=>value.event.type==='setTempo' ? [value.at] : []), notes);

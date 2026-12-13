@@ -370,7 +370,7 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
       if (controls.length !== commands.length) throw new ScoreError('invalid-edit', 'Apply MIDI events in a separate transaction.');
       const source = leaf(work.sourceId);
       const { placedControls, ...result } = applyMidiControlEdits(source, controls);
-      const impacts = { ...midiControlImpact(source, result.document), placedControls };
+      const impacts = { ...midiControlImpact(source, result.document), placedControls, ...(work.sourceId && { sourceId: work.sourceId }) };
       return edit(source, result, revision, work, { localOnly: true, impacts });
     }
     if(reviewEdits.length) {
