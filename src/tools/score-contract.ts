@@ -29,7 +29,9 @@ export const SCORE_ORCHESTRATION_GUIDE =
   'To split or merge voices or staves, pass noteIds from the full score, a whole-part layout or a source. Use sourceId and local IDs for cropped or repeated occurrences. Select measured pitched notes. Any head selects its entire chord. Rests are skipped. ' +
   'For split-voices, supply distinct voices in descending pitch order at each onset on each staff (default "1", "2", …). For merge-voices, select at least two voices on the same staff and set the destination voice (default "1"). ' +
   'For split-staves and merge-staves, use existing one-based staff numbers in a single part. For split-staves, choose upperStaff < lowerStaff. Sounding MIDI pitches at or above splitPitch (integer 1–127) go to upperStaff, lower pitches to lowerStaff. Both upperVoice and lowerVoice default to "1". ' +
-  'For merge-staves, select notes from at least two staves and specify the destination staff and optional voice (default "1").';
+  'For merge-staves, select notes from at least two staves and specify the destination staff and optional voice (default "1"). ' +
+  'For insert-annotation with kind "figured-bass", use the bass noteId and list figures from top to bottom, e.g. [{"number":"6"},{"prefix":"sharp","number":"4"}]. ' +
+  'Insert successive columns on the same note in order. Each preceding column needs a duration in quarter notes, e.g. "1/2". Use update-annotation with annotationId and duration:null to let the final column fill the rest of the note. Figured bass leaves playback unchanged.';
 
 export interface ToolScoreEditor {
   readonly element: HTMLElement;

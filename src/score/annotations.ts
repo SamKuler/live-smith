@@ -1,6 +1,8 @@
 import { isInstrumentChangeElement } from './instrument-change-read.js';
 import { requireNumeralKey } from './harmony-numeral.js';
 import { uiMessage } from '../i18n/ui-message.js';
+import { protectRetiredFigures } from './figured-bass-rhythm.js';
+import { insertFiguredBass, updateFiguredBass } from './figured-bass-edit.js';
 import { initializeHarmony, writeHarmony, type AuthoredNumeral } from './harmony-write.js';
 import { planLyricFlow, lyricLocation } from './lyric-flow.js';
 import { annotationIds } from './annotation-xml.js';
@@ -150,6 +152,7 @@ function insert(document: Document, value: AnnotationInsert, authored?: Authored
   if (value.kind === 'slur' || value.kind === 'wedge')
     return insertSpan(document, value);
   if ('startNoteId' in value || 'start' in value) return insertPaired(document,value);
+  if (value.kind === 'figured-bass') return insertFiguredBass(document, value);
   if (value.kind==='note-mark') return insertMark(document,value);
   if (value.kind==='grace') return insertGrace(document,value);
   if (value.kind==='barline' || value.kind==='repeat') return insertBar(document,value);
@@ -327,6 +330,7 @@ export function applyAnnotationEdit(document: Document, edit: ScoreAnnotationEdi
   if (edit.type === 'delete-annotation') {
     if (view.kind === 'endpoint')
       failAnnotation('Resolve the span or explicitly delete its unresolved endpoint.');
+    if (view.kind === 'figured-bass') protectRetiredFigures([entry.element]);
     if ('endEndpointId' in view) deleteSpan(document,view);
     else if(view.kind==='grace') removeGrace(document,entry);
     else if(view.kind==='note-mark') removeMark(entry.element);
@@ -352,6 +356,9 @@ export function applyAnnotationEdit(document: Document, edit: ScoreAnnotationEdi
       break;
     case 'harmony':
       writeHarmony(entry.element, change, authored ?? atHarmonyPosition(document, view.position));
+      break;
+    case 'figured-bass':
+      updateFiguredBass(document, entry.element, entry.note!, change);
       break;
     case 'lyric':
       lyric(entry.element, change);

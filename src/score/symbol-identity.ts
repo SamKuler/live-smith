@@ -37,7 +37,7 @@ export function symbolIdentityLeaf(node: Element): boolean {
       return false;
   }
 }
-const identifiedTags = new Set(['fermata', 'slide', 'tied', 'octave-shift', 'pedal', 'segno', 'coda']);
+const identifiedTags = new Set(['fermata', 'slide', 'tied', 'octave-shift', 'pedal', 'segno', 'coda', 'figured-bass']);
 export function isScoreSymbolElement(element: Element): boolean {
   return !element.namespaceURI && (identifiedTags.has(element.localName!) || symbolIdentityLeaf(element));
 }

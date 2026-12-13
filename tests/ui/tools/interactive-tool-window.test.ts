@@ -1993,6 +1993,35 @@ test('embedded staff editing uses the chosen project source and preserves siblin
   assert.equal(inspectScoreDocument(await b.getSourceView(target!.id,revision + 2)).notes.find(note => note.id === 'voice')?.staff,2);
 });
 
+test('the public SDK reuses a figured bass selection in a concert layout and reopens its native stack', async t => {
+  const { fixture, dom } = await setup(t, false, 'transform');
+  const { createScoreDraft } = await import('../../../src/storage/score-drafts.js');
+  const project = clarinetLayoutProject(), sourceId = project.sources[0]!.id;
+  const draft = await createScoreDraft(fixture.directory, fixture.session.id, { id: 'continuo', document: project, projectKey: 'fixture' });
+  const { ui, sdk } = await connectAuthoredSdk(t, dom, fixture);
+  await sdk.ready();
+  const editor = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source: { kind: 'score-draft', draftId: draft.id } });
+  t.after(() => editor.dispose());
+  const opened = await editor.ready(), layout = { layoutId: 'solo', pitchView: 'concert' } as const;
+  const view = await editor.getView(opened.workspace.document.revision, layout);
+  const noteId = inspectScoreDocument(view).notes[0]!.id;
+  const result = await editor.edit([{ type: 'insert-annotation', annotation: {
+    kind: 'figured-bass', noteId, figures: [{ number: '7' }], duration: '2',
+  } }], view.revision, undefined, view.pitchView, layout.layoutId);
+  const annotationId = result.edit?.annotationSelection;
+  assert.ok(annotationId);
+  const figures = [{ number: '6', suffix: 'plus' }, { number: '4' }];
+  const updated = await editor.edit([{ type: 'update-annotation', annotationId, change: {
+    kind: 'figured-bass', figures, duration: null,
+  } }], result.workspace.document.revision, undefined, view.pitchView, layout.layoutId);
+  await editor.save(updated.workspace.document.revision);
+  const reopened = await editor.reload();
+  const source = inspectScoreDocument(await editor.getSourceView(sourceId, reopened.workspace.document.revision));
+  const mark = source.annotations.find(entry => entry.kind === 'figured-bass');
+  assert.ok(mark);
+  assert.deepEqual([mark.noteId, mark.figures, mark.duration], [source.notes[0]!.id, figures, undefined]);
+});
+
 test('the public SDK reads an instrument change and ossia at the same beat and undoes them together', async t => {
   const { fixture, dom } = await setup(t, false, 'transform');
   const { createScoreDraft } = await import('../../../src/storage/score-drafts.js');

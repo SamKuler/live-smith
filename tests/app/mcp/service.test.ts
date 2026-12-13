@@ -42,6 +42,7 @@ import { exportScoreOwnerXml } from "../../../src/score/project.js";
 import { event, midiBytes, noteTrack } from "../../attachments/support/midi-test-helpers.js";
 import type { ScoreStaffTuningInspection } from "../../../src/score/staff-tuning-types.js";
 import type { ScoreNote } from "../../../src/score/types.js";
+import type { ScoreAnnotation } from "../../../src/score/annotation-types.js";
 import type { ScoreStaffRoleInspection } from "../../../src/score/staff-role-types.js";
 import { annotatedScore, twoNotePhrase } from "../../score/support/musicxml.js";
 
@@ -163,6 +164,35 @@ async function setupScoreTools(t: test.TestContext) {
   };
   return { ...h, save, notes };
 }
+
+test("MCP pages successive figured bass columns and revises a duration by annotation ID", async t => {
+  const h = await setupScoreTools(t);
+  const first = await h.save({ label: "Continuo", xml: twoNotePhrase });
+  const initial = await h.notes(first);
+  const noteId = initial.notes[1]!.id;
+  const suspension = [{ number: "6", extend: "start" }, { number: "4" }], resolution = [{ extend: "stop" }, { number: "3" }];
+  const marked = await h.save({ revisionOf: first, expectedRevision: initial.documentRevision, edits: [
+    { type: "insert-annotation", annotation: { kind: "figured-bass", noteId, figures: suspension, duration: "1/2" } },
+    { type: "insert-annotation", annotation: { kind: "figured-bass", noteId, figures: resolution } },
+  ] });
+  const column = async (artifactRef: string, offset: number) => {
+    const reply = await h.result("inspect_score_artifact", { artifactRef, section: "annotations", offset, limit: 1 });
+    assert.equal(reply.status, "completed", JSON.stringify(reply));
+    const page = reply.result as { annotations: ScoreAnnotation[]; documentRevision: number; nextOffset?: number };
+    const mark = page.annotations[0];
+    assert.ok(mark?.kind === "figured-bass");
+    return { mark, next: page.nextOffset, revision: page.documentRevision };
+  };
+  const a = await column(marked, 0), b = await column(marked, a.next!);
+  assert.deepEqual([a.mark.figures, b.mark.figures], [suspension, resolution]);
+  assert.deepEqual([a.mark.noteId, a.mark.at, a.mark.duration, b.mark.noteId, b.mark.at], [noteId, "1/2", "1/2", noteId, "1"]);
+  const revised = await h.save({ revisionOf: marked, expectedRevision: a.revision, edits: [
+    { type: "update-annotation", annotationId: a.mark.id, change: { kind: "figured-bass", duration: "1/4" } },
+  ] });
+  const moved = (await column(revised, 1)).mark;
+  assert.deepEqual([moved.id, moved.position.offset, moved.figures], [b.mark.id, "3/4", resolution]);
+  assert.deepEqual(h.writes, []);
+});
 
 test("MCP distributes a phrase across staves and merges it into a named voice", async t => {
   const h = await setupScoreTools(t);

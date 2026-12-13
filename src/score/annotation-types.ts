@@ -74,6 +74,21 @@ export interface AnnotationBase {
   editableFields: string[];
   diagnostics: AnnotationDiagnostic[];
 }
+export interface BassFigure {
+  prefix?: string;
+  number?: string;
+  suffix?: string;
+  extend?: 'start' | 'continue' | 'stop' | true;
+}
+interface FiguredBass {
+  kind: 'figured-bass';
+  noteId: string;
+  figures: BassFigure[];
+  /** Exact quarter-note beats. An omitted final duration uses the rest of the attack. */
+  duration?: string;
+  parentheses?: boolean;
+  visible?: boolean;
+}
 export type AnnotationOwner = {
   kind: 'direction';
   directionId: string;
@@ -84,6 +99,7 @@ export type AnnotationOwner = {
 export const REHEARSAL_OFFSETS = [['relativeX','relative-x'], ['relativeY','relative-y']] as const;
 type TextMark = { kind: 'words' } | { kind: 'rehearsal'; relativeX?: number; relativeY?: number };
 export type PointAnnotation = AnnotationBase & (
+  | FiguredBass
   | { kind: 'note-mark'; noteId: string; mark: NoteMark | null }
   | { kind: 'grace'; noteId: string | null; graceNoteId: string; pitch: WrittenPitch | null; style: 'acciaccatura' | 'appoggiatura' }
   | { kind: 'barline'; barPosition: BarPosition; style: string }
@@ -190,7 +206,7 @@ export interface ScoreDirection {
   } | null;
   diagnostics: AnnotationDiagnostic[];
 }
-export type AnnotationInsert = SymbolInsert | TextMark & {
+export type AnnotationInsert = SymbolInsert | (FiguredBass & { placement?: Placement }) | TextMark & {
   position: DirectionPosition;
   placement: Placement;
   text: string;
@@ -223,6 +239,13 @@ export type AnnotationInsert = SymbolInsert | TextMark & {
   niente: boolean;
 };
 export type AnnotationChange = SymbolChange | {
+  kind: 'figured-bass';
+  figures?: BassFigure[];
+  duration?: string | null;
+  parentheses?: boolean;
+  placement?: Placement;
+  visible?: boolean;
+} | {
   kind: 'words';
   text: string;
 } | {

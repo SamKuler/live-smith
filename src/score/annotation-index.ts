@@ -1,4 +1,5 @@
 import { isInstrumentChangeElement } from './instrument-change-read.js';
+import { figuredBassGroups, readFiguredBass } from './figured-bass.js';
 import { romanRoot } from './harmony-numeral.js';
 import { readNoteMark, gracePrincipal, barPosition, readNavigation } from './symbol-read.js';
 import { endpointGroup, spanKind, spanProperties, spanStart, spanStop } from './symbol-span-index.js';
@@ -234,6 +235,23 @@ export function indexAnnotations(document: Document, measures: IndexedScoreMeasu
       annotations.push(entry);
   }
   for (const measure of measures) {
+    const bass = figuredBassGroups(measure.element);
+    if (bass.size) {
+      const divisions = new Map(measure.entries.map(entry => [entry.node, entry.divisions]));
+      for (const [owner, columns] of bass) {
+        const note = notes.get(owner.getAttribute('id')!)!;
+        const { partId, measureIndex, staff, voice, id } = note.view;
+        let offset = new Fraction(note.view.at).sub(measure.start);
+        for (const element of columns) {
+          const common = base(element, { partId, measureIndex, staff, voice, offset: offset.toFraction() }, measure);
+          const column = readFiguredBass(element, divisions.get(element)!);
+          if (!ambiguousIds.has(common.id)) common.editableFields = ['figures', 'duration', 'placement', 'parentheses', 'visible'];
+          annotations.push({ element, note, order: order.get(element)!,
+            view: { ...common, kind: 'figured-bass', noteId: id, ...column } });
+          if (column.duration) offset = offset.add(column.duration);
+        }
+      }
+    }
     for (const anchor of measure.entries) {
       if (anchor.node.nodeType !== 1)
         continue;

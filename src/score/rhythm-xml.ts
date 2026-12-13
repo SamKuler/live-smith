@@ -13,7 +13,7 @@ function timeFields(element: Element, units: Fraction): TimeField[] {
     if (node.namespaceURI !== element.namespaceURI) return;
     const name = node.localName!, parent = node.parentNode?.localName;
     if (name === 'duration' && ['note', 'backup', 'forward', 'figured-bass'].includes(parent ?? '') || name === 'offset' && ['direction', 'harmony', 'sound', 'listening'].includes(parent ?? '')) {
-      fields.push({ value: new Fraction(directText(node)).div(units), write: value => replaceText(node,value) });
+      fields.push({ value: new Fraction(directText(node).trim()).div(units), write: value => replaceText(node,value) });
     }
     const fine = name === 'sound' ? node.getAttribute('fine')?.trim() : undefined;
     if (fine && /^\+?(?:\d+(?:\.\d*)?|\.\d+)$/u.test(fine)) {

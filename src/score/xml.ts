@@ -117,7 +117,7 @@ export function xmlReferenceTokens(node: Element, attribute: Attr): XmlReference
   return tokens;
 }
 
-export const ANNOTATION_ELEMENTS = new Set(['direction', 'words', 'rehearsal', 'dynamics', 'metronome', 'harmony', 'lyric', 'slur', 'wedge']);
+export const ANNOTATION_ELEMENTS = new Set(['direction', 'words', 'rehearsal', 'dynamics', 'metronome', 'harmony', 'figured-bass', 'lyric', 'slur', 'wedge']);
 
 export function isDeclarationElement(node: Element): boolean {
   if (node.namespaceURI || !['key','clef','time'].includes(node.localName!) && !(node.localName==='for-part' && child(node,'part-clef'))) return false;
@@ -195,7 +195,7 @@ export function parseMusicXml(source: string, preserveMarkerIds?: true | 'projec
       if (address) ids.add(address);
     }
     if (ANNOTATION_ELEMENTS.has(node.localName!) && node.namespaceURI === root.namespaceURI) annotations.push(node);
-    if (isScoreSymbolElement(node)) symbols.push(node);
+    else if (isScoreSymbolElement(node)) symbols.push(node);
     if (isDeclarationElement(node)) declarations.push(node);
     if (node.localName === 'tuplet' && node.namespaceURI === root.namespaceURI && node.getAttribute('type') === 'start') tuplets.push(node);
     if (node.localName === 'note' && node.namespaceURI === root.namespaceURI) notes.push(node);

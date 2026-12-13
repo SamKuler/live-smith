@@ -19,6 +19,7 @@ import { DEFAULT_SCORE_PAGE } from '../../../src/score/layouts.js';
 import { parseMusicXml } from '../../../src/score/xml.js';
 import { importScoreFile } from '../../../src/score/files.js';
 import { importMidiScore } from '../../../src/score/midi.js';
+import { exportScoreMidi } from '../../../src/score/midi-export.js';
 import { appendScoreSource, projectFromLeaf, scoreOwnerStructure } from '../../../src/score/project.js';
 import type { ScoreAnnotation } from '../../../src/score/annotation-types.js';
 import type { ScoreMidiControlInspection } from '../../../src/score/midi-control-types.js';
@@ -747,6 +748,31 @@ test('annotation pages retain complete item boundaries and explicitly omit overs
   assert.equal(fallback.documentRevision, concert.documentRevision);
   assert.equal(fallback.pitchView, 'concert');
   assert.equal(fallback.xml, JSON.parse((await h.inspect(id, 'xml', { pitchView: 'concert', limit: 16384 })).content).xml);
+});
+
+test('model figured bass attaches to a recorded bass note and preserves the MIDI performance', async t => {
+  const h = await setup(t), { storageDirectory, sessionId } = h.input;
+  const bytes = midiBytes({ tracks: [[...event(0, 0xc2, 6), ...noteTrack({ channel: 3, pitch: 43, velocity: 73 })]] });
+  const { document } = await importMidiScore(bytes, { title: 'Continuo' });
+  const source = await saveScoreArtifact(storageDirectory, sessionId, { label: 'Continuo', document, source: { kind: 'editor' } });
+  const page = JSON.parse((await h.inspect(source.id, 'notes')).content) as { documentRevision: number; notes: ScoreNote[] };
+  const noteId = page.notes.find(note => note.midiPitch === 43)!.id;
+  const figures = [{ number: '6' }, { prefix: 'sharp', number: '4' }];
+  const insert = { type: 'insert-annotation', annotation: { kind: 'figured-bass', noteId, figures, parentheses: true, placement: 'below' } };
+  const revision = { revisionOf: source.id, expectedRevision: page.documentRevision };
+  const invalid = await h.save({ ...revision, edits: [insert, insert] });
+  assert.equal(invalid.invalidArguments, true, invalid.content);
+  assert.equal((await listScoreArtifacts(storageDirectory, sessionId)).artifacts.length, 1);
+
+  const saved = await h.save({ ...revision, edits: [insert] });
+  assert.equal(saved.failed, undefined, saved.content);
+  const ref = saved.artifacts![0]!.id;
+  const read = JSON.parse((await h.inspect(ref, 'annotations')).content) as { annotations: ScoreAnnotation[] };
+  const mark = read.annotations.find(entry => entry.kind === 'figured-bass');
+  assert.ok(mark);
+  assert.deepEqual([mark.noteId, mark.figures, mark.parentheses, mark.placement], [noteId, figures, true, 'below']);
+  const updated = await readScoreArtifact(storageDirectory, sessionId, ref);
+  assert.deepEqual(await exportScoreMidi(updated.document), await exportScoreMidi(document));
 });
 
 test('model annotation revisions retain original file bytes and every source backing field',async t=>{
