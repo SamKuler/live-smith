@@ -1,4 +1,4 @@
-import type { ScorePublicationTrackForm, ScorePublishLaneChoice, ScoreLaneFormReply } from '../../score-state.js';
+import type { ScorePublicationTrackForm, ScorePublishLaneChoice, ScoreLaneFormReply, ScoreTrackRetry } from '../../score-state.js';
 import type { UiMessage } from '../../../i18n/ui-message.js';
 import { createScoreIconButton } from './icon-button.js';
 
@@ -14,9 +14,9 @@ export function createPublicationLanePicker(ui: {
   element.append(ui.field('Take Lane', select), refresh);
   let current: {form: ScorePublicationTrackForm; token: string; valid(): boolean} | undefined;
   let choices: ScorePublishLaneChoice[] | undefined, pending: Promise<ScoreLaneFormReply> | undefined;
-  function render() {
+  function render(selected = select.value) {
     refresh.dataset.tooltip = ui.t('Refresh Take Lanes'); refresh.setAttribute('aria-label', refresh.dataset.tooltip);
-    const selected = select.value, placeholder = document.createElement('option'); placeholder.value = ''; placeholder.disabled = true;
+    const placeholder = document.createElement('option'); placeholder.value = ''; placeholder.disabled = true;
     placeholder.textContent = ui.t(pending ? 'Loading Take Lanes…' : choices && !choices.length ? 'No Take Lanes on this track' : 'Choose a current Take Lane.');
     select.replaceChildren(placeholder, ...(choices ?? []).map(choice => {
       const option = document.createElement('option'); option.value = choice.token;
@@ -47,6 +47,12 @@ export function createPublicationLanePicker(ui: {
     element, render,
     get trackToken() {return current?.token;},
     reset() {current = choices = pending = undefined; select.value = ''; render();},
+    retry(result: ScoreTrackRetry) {
+      if (!current?.valid() || !result.lane) return;
+      current.token = result.selectedToken;
+      choices = result.lane.choices;
+      render(result.lane.selectedToken);
+    },
     load(form: ScorePublicationTrackForm, token: string, valid: () => boolean) {
       current = {form, token, valid}; void read(current);
     },

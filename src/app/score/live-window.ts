@@ -103,7 +103,7 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
   type TrackChoice = { kind: 'track'; form: TrackForm; trackId: string } | { kind: 'clear'; form: TrackForm };
   type MappedTrackScope = Omit<ScoreMappedTrackForm, 'partIds'> & { labels: ReadonlyMap<string, string | undefined> };
   type MappedTrackChoice = { kind: 'mapped-track'; form: MappedTrackScope; track: ObservedTrack };
-  type LaneChoice = {kind: 'take-lane'; input: ScorePublicationTrackForm; trackId: string; lane: ScorePublicationTakeLane};
+  type LaneChoice = {kind: 'take-lane'; form: TrackForm; trackId: string; lane: ScorePublicationTakeLane};
   const choices = new Map<string, TrackChoice | LaneChoice | MappedTrackChoice | { kind: 'slot'; draftId: string; revision: number; slot: ScorePublicationSessionSlot } | { kind: 'clip'; clip: MidiClip<'1.0.0'>; trackId: bigint; parentId: bigint; draftId: string; location: ScoreClipSnapshot['location'] }>();
   const capturedDrafts = new Map<string, ScoreClipBinding>();
   let targetAvailability: { draftId: string; revision: number; groupId: string; partId: string; available: boolean } | undefined;
@@ -406,9 +406,10 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
     }
     // Saving a preference keeps the current Lane observation; reading new tracks replaces it.
     const lanes = choice ? [...choices].filter((entry): entry is [string, LaneChoice] =>
-      entry[1].kind === 'take-lane' && isDeepStrictEqual(entry[1].input, form)) : [];
-    const result = publishTrackChoices({ input: form, address, before }, ledger, previous);
-    for (const [key, lane] of lanes) choices.set(key, lane);
+      entry[1].kind === 'take-lane' && isDeepStrictEqual(entry[1].form.input, form)) : [];
+    const updatedForm = { input: form, address, before };
+    const result = publishTrackChoices(updatedForm, ledger, previous);
+    for (const [key, lane] of lanes) choices.set(key, { ...lane, form: updatedForm });
     return result;
   }
   function publicationLanes(form: ScorePublicationTrackForm, token: string, authority: () => void): ScorePublishLaneChoice[] {
@@ -421,11 +422,11 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
       if (lane.parent?.handle.id !== track.handle.id) throw problem('Choose a current Take Lane.');
       const destination = {laneId: String(lane.handle.id), takeLaneIndex, laneName: lane.name};
       const token = createStorageId('lane-choice');
-      choices.set(token, {kind: 'take-lane', input: form, trackId: choice.trackId, lane: destination});
+      choices.set(token, {kind: 'take-lane', form: choice.form, trackId: choice.trackId, lane: destination});
       return {token, takeLaneIndex, laneName: destination.laneName};
     });
   }
-  function publicationRequest(input: ScorePublicationInput): { request: ScorePublicationRequest; trackChoice?: Extract<TrackChoice, {kind:'track'}>; mappedChoices?: [string, MappedTrackChoice][] } {
+  function publicationRequest(input: ScorePublicationInput): { request: ScorePublicationRequest; trackChoice?: Extract<TrackChoice, {kind:'track'}> | LaneChoice; mappedChoices?: [string, MappedTrackChoice][] } {
     if (!input.destination) return { request: input };
     if (input.destination.kind === 'new-scene' || input.destination.kind === 'arrangement-tracks') {
       const { partIds, sourceId, destination } = input;
@@ -451,9 +452,9 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
       const { draftId, expectedRevision, sourceId } = input, layoutId = 'layoutId' in input ? input.layoutId : undefined;
       const form = { draftId, expectedRevision, partId: input.partIds[0], ...(sourceId ? { sourceId } : { layoutId }) };
       if (input.destination.kind === 'take-lane') {
-        if (choice?.kind !== 'take-lane' || !isDeepStrictEqual(choice.input, form)) throw problem('Choose a current Take Lane.');
+        if (choice?.kind !== 'take-lane' || !isDeepStrictEqual(choice.form.input, form)) throw problem('Choose a current Take Lane.');
         publicationTakeLane(context, choice.trackId, choice.lane);
-        return {request: {partIds: [form.partId], ...(sourceId ? {sourceId} : {}), startBeat: input.startBeat!,
+        return {trackChoice: choice, request: {partIds: [form.partId], ...(sourceId ? {sourceId} : {}), startBeat: input.startBeat!,
           destination: {kind: 'take-lane', trackId: choice.trackId, lane: choice.lane}}};
       }
       if (choice?.kind !== 'track' || !isDeepStrictEqual(choice.form.input, form)) throw problem('Choose a current MIDI track.');
@@ -911,7 +912,11 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
           if (head.revision !== form.input.expectedRevision || !isDeepStrictEqual(readPartTrackBinding(ledger,form.address),form.before)) return;
           const selectedToken = createStorageId('track-choice');
           const tracks = publishTrackChoices(form, ledger, new Map([[trackId,selectedToken]]));
-          if (tracks.choices.some(track => track.token === selectedToken)) return { tracks, selectedToken };
+          if (!tracks.choices.some(track => track.token === selectedToken)) return;
+          if (trackChoice.kind === 'track') return { tracks, selectedToken };
+          const { takeLaneIndex } = publicationTakeLane(context, trackId, trackChoice.lane);
+          const lanes = publicationLanes(form.input, selectedToken, check);
+          return { tracks, selectedToken, lane: { choices: lanes, selectedToken: lanes[takeLaneIndex]!.token } };
         },true);
         check();
         if (retry) throw new ScoreTrackRetryError(reason.displayMessage,retry);

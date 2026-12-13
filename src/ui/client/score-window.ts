@@ -965,7 +965,12 @@ publishForm.addEventListener('submit', event => {
       if (!token || !ownsPublishTarget(target)) return;
       try { return await request('live_publish_prepare', { ...trackView(target), partIds: [partId], startBeat, destination: { kind, token: kind === 'take-lane' ? laneToken : token } }); }
       catch (reason) {
-        if (ownsPublishTarget(target)) {lanePicker.reset(); trackPicker.afterFailedPreparation(token, reason instanceof ScoreTrackRetryError && 'tracks' in reason.retry ? reason.retry : undefined);}
+        if (ownsPublishTarget(target)) {
+          const retry = reason instanceof ScoreTrackRetryError && 'tracks' in reason.retry ? reason.retry : undefined;
+          if (retry?.lane) lanePicker.retry(retry);
+          else lanePicker.reset();
+          trackPicker.afterFailedPreparation(token, retry);
+        }
         throw reason;
       }
     }, false, prepared);

@@ -104,7 +104,11 @@ export interface ScorePublishLaneChoice { token: string; takeLaneIndex: number; 
 export interface ScoreLaneFormReply { draftId: string; expectedRevision: number; publicationLanes: ScorePublishLaneChoice[] }
 export type ScoreTrackFormMethod = 'live_publish_tracks' | 'live_publish_binding';
 export interface ScoreTrackFormReply { draftId: string; expectedRevision: number; publicationTracks: ScorePublishTracks }
-export interface ScoreTrackRetry { tracks: ScorePublishTracks; selectedToken: string }
+export interface ScoreTrackRetry {
+  tracks: ScorePublishTracks;
+  selectedToken: string;
+  lane?: { choices: ScorePublishLaneChoice[]; selectedToken: string };
+}
 export interface ScoreMappedTrackRetry { replacements: Record<string, string> }
 export class ScoreTrackRetryError extends UiMessageError {
   constructor(message: UiMessage, readonly retry: ScoreTrackRetry | ScoreMappedTrackRetry) { super(message); }

@@ -1485,7 +1485,26 @@ test('the connected score form restores the part, track and offset but requires 
   assert.equal(field<HTMLInputElement>('publish-start-beat').value, '9.5');
   await waitForScore(() => !lane.disabled);
   assert.equal(track.selectedIndex, 1); assert.equal(lane.value, ''); assert.equal(button('Create Take Lane Clip').disabled, true);
+
+  const offset = field<HTMLInputElement>('publish-start-beat');
+  change(lane, lane.options[2]!.value);
+  const previous = {track: track.value, lane: lane.value};
+  offset.value = '9.75';
+  button('Create Take Lane Clip').click();
+  await waitForScore(() => !button('Live').disabled && lane.value !== previous.lane);
+  assert.equal(track.selectedIndex, 1); assert.notEqual(track.value, previous.track);
+  assert.equal(lane.selectedIndex, 2); assert.equal(offset.value, '9.75');
+  assert.equal(h.state.snapshot().live?.preview, undefined);
   assert.deepEqual(host.writes, {create: 1, name: 1, notes: 1});
+
+  offset.value = '16';
+  button('Create Take Lane Clip').click();
+  await waitForScore(() => !!h.state.snapshot().live?.preview && !button('Apply to Live').closest('[hidden]') && !button('Apply to Live').disabled);
+  assert.equal(h.state.snapshot().live!.preview!.takeLaneDestination!.takeLaneIndex, 1);
+  button('Apply to Live').click();
+  await waitForScore(() => host.other.lane.clips.length === 2 && !button('Live').disabled);
+  assert.deepEqual(host.other.lane.clips.map(c => c.startTime), [9.5, 16]);
+  assert.equal(host.selected.lane.clips.length, 0);
 });
 
 
