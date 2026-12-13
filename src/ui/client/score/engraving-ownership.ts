@@ -5,6 +5,7 @@ import { installHarmonySymbols, installHarmonySpacing, installHarmonyDividers, m
 import { identifyEngravedWords, type EngravedWordOwners } from './word-engraving.js';
 import { installLyricExtends } from './lyric-engraving.js';
 import { placeRehearsals } from './rehearsal-engraving.js';
+import { installMixedMeters } from './mixed-meter-engraving.js';
 import Fraction from 'fraction.js';
 import type { InstantaneousTempoExpression } from 'opensheetmusicdisplay/build/dist/src/MusicalScore/VoiceData/Expressions/InstantaneousTempoExpression.js';
 import type { MultiExpression } from 'opensheetmusicdisplay/build/dist/src/MusicalScore/VoiceData/Expressions/MultiExpression.js';
@@ -302,6 +303,7 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
           } else if (owner) this.writtenBeamLevels.set(voice,{owner,levels:mark});
         }
       }
+      const mixedMeters = new Map<import('opensheetmusicdisplay').RhythmInstruction, string[]>();
       if (source) for (const row of this.GraphicSheet.MeasureList) {
         const meters = row.filter(measure => measure?.parentSourceMeasure).map(measure => {
           const owner = measure.ParentStaff, column = measure.parentSourceMeasure.measureListIndex;
@@ -328,6 +330,7 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
           if (signature) {
             const symbol = signature.symbol === 'common' ? library.RhythmSymbolEnum.COMMON : signature.symbol === 'cut' ? library.RhythmSymbolEnum.CUT : library.RhythmSymbolEnum.NONE;
             const rhythm = new library.RhythmInstruction(new library.Fraction(signature.numerator, signature.denominator, 0, false), symbol, signature.groups);
+            if (signature.fractions) mixedMeters.set(rhythm, signature.fractions);
             rhythm.PrintObject = signature.visible; rhythm.Parent = entry; entry.Instructions.push(rhythm);
           } else if (inherited && parent.measureListIndex === 0) {
             const rhythm = inherited.clone(); rhythm.PrintObject = false; rhythm.Parent = entry; entry.Instructions.push(rhythm);
@@ -396,6 +399,7 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
         restore.push(() => { calculator.calculateRehearsalMark = place; });
       }
       try {
+        if (mixedMeters.size) restore.push(installMixedMeters(library, mixedMeters));
         if (source?.widthFactors.size) applyMeasureWidths(this, source, library.unitInPixels, restore);
         if (source?.tuplets.length) restore.push(installColumnTuplets(this.GraphicSheet, source.staffScales));
         if (source && (source.staffScales.size || source.sharedBeams.groups.length)) restore.push(installStaffSpacing(this.GraphicSheet, source.staffScales, library));

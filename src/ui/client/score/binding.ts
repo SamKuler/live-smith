@@ -25,7 +25,14 @@ import { appendElement, child, childElements, childText, directText, parseMusicX
 import { addScoreSpacingAnchors } from './spacing-anchors.js';
 import { harmonySpacingAnchors } from './harmony-anchors.js';
 
-export interface EngravingTimeSignature { numerator: number; denominator: number; groups?: number[]; symbol: 'common' | 'cut' | 'normal'; visible: boolean }
+export interface EngravingTimeSignature {
+  numerator: number;
+  denominator: number;
+  groups?: number[];
+  fractions?: string[];
+  symbol: 'common' | 'cut' | 'normal';
+  visible: boolean;
+}
 export interface ScoreEngravingSource {
   documentInfo: ReturnType<typeof readScoreDocumentInfo>;
   lyricStops: Map<string, { start: LyricAddress; stop: LyricAddress; verse: string }>;
@@ -274,8 +281,15 @@ export function prepareScoreEngraving(xml: string, expandRests=false, preserveGa
       let signature: EngravingTimeSignature | null = null;
       if (parts) {
         const denominator = parts.reduce((value, part) => value.lcm(part.beatType), new Fraction(1));
-        const groups = parts.map(part => denominator.div(part.beatType).mul(part.beats).valueOf());
-        signature = { numerator: groups.reduce((sum, value) => sum + value, 0), denominator: denominator.valueOf(), ...(groups.length > 1 ? { groups } : {}), symbol: time.getAttribute('symbol') === 'common' ? 'common' : time.getAttribute('symbol') === 'cut' ? 'cut' : 'normal', visible: time.getAttribute('print-object') !== 'no' };
+        const numerator = parts.reduce((sum, part) => sum.add(denominator.div(part.beatType).mul(part.beats)), new Fraction(0));
+        const symbol = time.getAttribute('symbol');
+        signature = { numerator: numerator.valueOf(), denominator: denominator.valueOf(),
+          symbol: symbol === 'common' || symbol === 'cut' ? symbol : 'normal', visible: time.getAttribute('print-object') !== 'no' };
+        // A plus within <beats> shares a denominator. Each following pair starts a new fraction.
+        const units = childElements(time, 'beat-type');
+        if (units.length > 1) signature.fractions = childElements(time, 'beats').map((field, i) =>
+          directText(field).split('+').map(Number).join('+') + '/' + Number(directText(units[i]!)));
+        else if (parts.length > 1) signature.groups = parts.map(part => part.beats);
       }
       const number = Number(time.getAttribute('number') ?? 0), staffCount = measure.contexts.findLast(value => value.at.equals(0))!.staffCount;
       for (let staff = 1; staff <= staffCount; staff++) if (!number || number === staff) timeSignatures.set(JSON.stringify([measure.partId, staff, measure.measureIndex]), signature);
