@@ -687,8 +687,8 @@ Live 时钟同步和实时 MIDI 流在当前合同之外。
 ### 工具内的乐谱工作副本
 
 `LiveSmithTool.ui.mountScoreEditor` 接受乐谱产物、草稿、当前 MIDI 输入或当前运行结果。
-`tools/score-contract.ts` 统一来源、状态、handle 和 UTF-8 请求预算；作者合同复用
-`SCORE_PUBLIC_EDITS_SCHEMA`。`app/tools/interactive-scores.ts` 在工具窗口内按草稿 ID 管理
+`tools/score-contract.ts` 统一来源、状态、handle 和 UTF-8 请求预算。工具作者按同一工具目录中
+`save_score_artifact` 的 `edits` 结构提交批量编辑。组件的 `add-part` 只接受内置 `presetId`。`app/tools/interactive-scores.ts` 在工具窗口内按草稿 ID 管理
 `createScoreWindowState`，公开组件命令调用普通 `operate`。剪贴板使用同一所有者队列的
 私有入口，可信独立窗口的手势授权与 Live 联动入口保持独立。
 
