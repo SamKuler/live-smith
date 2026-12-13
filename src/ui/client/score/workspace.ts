@@ -2883,7 +2883,10 @@ export function createScoreWorkspace(options: {
     screenMode = kind;
     if (entering) refreshControls();
     else toggleEntry(true);
-    if (!screenInput.element.hidden) screenInput.focus();
+    if (!screenInput.element.hidden) {
+      const notes = selectedNotes();
+      screenInput.focus(notes.length === 1 ? notes[0] : undefined);
+    }
   }
   function closeScreenInput() {
     screenMode = undefined;

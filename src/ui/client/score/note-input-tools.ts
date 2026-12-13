@@ -16,7 +16,8 @@ export interface NoteInputToolState {
   pitchEnabled: boolean;
   inputEnabled: boolean;
 }
-const values: WrittenDuration['value'][] = ['whole', 'half', 'quarter', 'eighth', '16th', '32nd', '64th'];
+const primaryValues: WrittenDuration['value'][] = ['whole', 'half', 'quarter', 'eighth', '16th'];
+const values: WrittenDuration['value'][] = [...primaryValues, '32nd', '64th'];
 const alterations = [[-2, 'flat-flat'], [-1, 'flat'], [0, 'natural'], [1, 'sharp'], [2, 'double-sharp']] as const;
 const t = (text: string) => window.LiveSmithI18n?.t(text) ?? text;
 
@@ -42,14 +43,28 @@ export function createNoteInputTools(options: {
   }
   const lengths = group('Length');
   const durations = values.map(value => ({ value, button: button(lengths, noteValueLabel(value), symbolScore(symbolNote({ value, dots: 0 })), '.vf-stavenote', () => options.onDuration({ value, dots: state?.duration?.dots ?? 0 })) }));
-  const moreValues = NOTE_VALUES.filter(value => !values.includes(value)).map(value => {
+  const compact = window.matchMedia?.('(max-width: 42rem)');
+  const moreValues = NOTE_VALUES.filter(value => !primaryValues.includes(value)).map(value => {
     const button = document.createElement('button'); button.type = 'button'; button.dataset.label = noteValueLabel(value); button.textContent = t(button.dataset.label);
+    button.value = value;
     button.addEventListener('click', () => { if (!disposed) options.onDuration({ value, dots: state?.duration?.dots ?? 0 }); }); return button;
   });
   const tripleDot = document.createElement('button'); tripleDot.type = 'button'; tripleDot.dataset.label = 'Triple-dotted'; tripleDot.textContent = t(tripleDot.dataset.label);
   tripleDot.addEventListener('click', () => { if (!disposed) options.onDuration({ value: state?.duration?.value ?? 'quarter', dots: state?.duration?.dots === 3 ? 0 : 3 }); });
   const more = createScoreActionMenu('More note values', [...moreValues, 'separator', tripleDot]);
   more.button.classList.add('score-note-tool', 'action-tooltip'); lengths.append(more.element);
+  function arrangeLengths() {
+    const shown = new Set<string>(compact?.matches ? primaryValues : values);
+    if (!more.menu.hidden) more.close(true);
+    for (const { value, button } of durations) {
+      if (!shown.has(value) && document.activeElement === button) more.button.focus();
+      button.hidden = !shown.has(value);
+    }
+    for (const button of moreValues) button.hidden = shown.has(button.value);
+    if (state) update(state);
+  }
+  arrangeLengths();
+  compact?.addEventListener('change', arrangeLengths);
   const dotted = group('Dots');
   const dotButtons = [1, 2].map(dots => {
     const node = document.createElement('button'); node.type = 'button'; node.className = 'score-note-tool action-tooltip';
@@ -79,7 +94,7 @@ export function createNoteInputTools(options: {
   function update(next: NoteInputToolState) {
     state = next;
     more.button.disabled = !next.durationEnabled; if (!next.durationEnabled) more.close();
-    more.button.setAttribute('aria-pressed', String(!!next.duration && (!values.includes(next.duration.value) || next.duration.dots === 3)));
+    more.button.setAttribute('aria-pressed', String(!!next.duration && (moreValues.some(item => !item.hidden && item.value === next.duration?.value) || next.duration.dots === 3)));
     for (const { value, button } of durations) { button.disabled = !next.durationEnabled; button.setAttribute('aria-pressed', String(next.duration?.value === value)); }
     for (const { dots, button } of dotButtons) { button.disabled = !next.durationEnabled; button.setAttribute('aria-pressed', String(next.duration?.dots === dots)); }
     for (const { alter, button } of alters) { button.disabled = !next.pitchEnabled; button.setAttribute('aria-pressed', String(next.alter === alter)); }
@@ -90,5 +105,5 @@ export function createNoteInputTools(options: {
     voice.value = next.voice; voice.disabled = !next.entering || !next.inputEnabled;
   }
   translate();
-  return { element, update, translate, dispose() { disposed = true; more.dispose(); for (const preview of previews) preview.dispose(); element.remove(); } };
+  return { element, update, translate, dispose() { disposed = true; compact?.removeEventListener('change', arrangeLengths); more.dispose(); for (const preview of previews) preview.dispose(); element.remove(); } };
 }

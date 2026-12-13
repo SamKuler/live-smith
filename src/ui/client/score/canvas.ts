@@ -481,6 +481,12 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     } else { clearEntry(); geometry?.clearCursor(); }
   }
   function cancelInteraction() { clearEntry(); cancelDrag(); geometry?.clearCursor(); }
+  function revealEditingTarget() {
+    if (!layoutReady || decoration.revealAnnotation) return;
+    const target = geometry?.entryCursor ?? (selected.size === 1 ? bindings.find(binding => selected.has(binding.note.id))?.element : undefined);
+    const nearest = { block: 'nearest', inline: 'nearest', container: 'nearest' } as const;
+    target?.scrollIntoView?.(nearest);
+  }
   const pointercancel = (event: PointerEvent) => { clearEntry(); if (event.pointerId === drag?.pointerId) cancelDrag(); };
   const escapeDrag = (event: KeyboardEvent) => { if (event.key === 'Escape' && drag && !event.isComposing) { event.preventDefault(); event.stopPropagation(); cancelDrag(); } };
   if (onSelect || options.entry || options.clef) { element.addEventListener('click', click); element.addEventListener('keydown', keydown); element.addEventListener('focusin', focusin); }
@@ -582,14 +588,18 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
         if (!disposed && ticket === generation) { renderer?.clear(); canvas.replaceChildren(); unresolved = source?.index.notes ?? []; options.onFallback?.(unresolved); element.tabIndex = 0; }
         throw error;
       } finally {
-        if (ticket === generation) { canvas.style.minHeight = ''; element.setAttribute('aria-busy', 'false'); refreshEntry(); }
+        if (ticket === generation) {
+          canvas.style.minHeight = ''; element.setAttribute('aria-busy', 'false');
+          refreshEntry(); revealEditingTarget();
+        }
       }
     });
     work = job.catch(() => {}); return job;
   }
   function reveal() { if (!decoration.revealAnnotation) return; const glyph = [...annotationBindings.glyphs, ...declarationBindings.glyphs].find(value => value.ids.some(id => id === decoration.revealAnnotation || decoration.projectSymbolIds?.includes(id))); glyph?.element.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }); }
   const observer = typeof window.ResizeObserver === 'function' ? new window.ResizeObserver(() => {
-    if (!element.clientWidth || element.clientWidth === previousWidth || disposed || resizeFrame !== undefined) return;
+    if (!element.clientWidth || disposed || resizeFrame !== undefined) return;
+    if (element.clientWidth === previousWidth) { revealEditingTarget(); return; }
     cancelInteraction(); layoutGeneration++; layoutReady = false;
     resizeFrame = window.requestAnimationFrame(() => { resizeFrame = undefined; void enqueue().catch(() => {}); });
   }) : undefined;

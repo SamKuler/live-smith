@@ -63,6 +63,23 @@ test('screen keyboard queues consecutive clicks using confirmed cursor and captu
   assert.deepEqual(notes(h).map(note => [note.at, note.midiPitch]), [['3', 60], ['4', 60], ['9/2', 62], ['5', 64]]);
 });
 
+test('opening the keyboard focuses the selected sounding note and keeps manual octave changes during entry', async t => {
+  const h = await scoreWorkspaceHarness(t, blank());
+  await h.view.whenIdle();
+  pick(h, 'Piano keyboard');
+  control(h, 'Previous octave').click();
+  control(h, 'G3').click(); await h.view.whenIdle();
+  control(h, 'Next octave').click();
+  h.control('Note input').click();
+  await h.clickNote(notes(h)[0]!.id);
+  pick(h, 'Piano keyboard');
+  assert.equal(h.dom.window.document.activeElement, control(h, 'G3'));
+  control(h, 'Next octave').click(); control(h, 'E4').click();
+  await h.view.whenIdle();
+  assert.equal(control(h, 'E4').disabled, false);
+  assert.ok(notes(h).some(note => note.midiPitch === 64));
+});
+
 test('native key activation adds one chord tone and repeated pitch spends no revision', async t => {
   const h = await scoreWorkspaceHarness(t, blank());
   await h.view.whenIdle();
@@ -113,7 +130,6 @@ for (const mode of ['written', 'concert'] as const) {
     await h.clickNote('edge');
     pick(h, 'Piano keyboard');
     pick(h, 'Chord input');
-    control(h, 'Previous octave').click();
     const press = async () => { control(h, 'A♯3').click(); await h.view.whenIdle(); };
     await press();
     const chord = [...indexScoreView(h.editor.snapshot()).notes.values()].filter(note => note.view.pitch);

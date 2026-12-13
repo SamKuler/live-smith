@@ -2,7 +2,7 @@ import type { Element as MusicXmlElement } from '@xmldom/xmldom';
 import { fretForPitch, tabInputSoundingPitch } from '../../../score/note-input-pitch.js';
 import { spellPitchInKey } from '../../../score/key-notation.js';
 import { midiToPitch, pitchFraction, shiftedPitch } from '../../../score/pitch-arithmetic.js';
-import type { ScoreNoteInput, WrittenPitch } from '../../../score/types.js';
+import type { ScoreNote, ScoreNoteInput, WrittenPitch } from '../../../score/types.js';
 import { respellScorePitch } from '../../../score/event-transform-pitch.js';
 import { isMidiBlackKey, midiNoteName } from '../midi-piano-roll.js';
 import { createScoreIconButton } from './icon-button.js';
@@ -228,6 +228,18 @@ export function createScreenNoteInput(options: {
     element,
     update(value: InputSurface) { surface = value; refresh(); },
     translate: refresh,
-    focus() { (playable.find(button => !button.disabled) ?? close).focus({ preventScroll: true }); },
+    focus(note?: ScoreNote) {
+      let target: string | undefined;
+      if (surface.mode === 'piano' && note?.midiPitch !== undefined) {
+        octave = Math.max(0, Math.min(9, Math.floor(note.midiPitch / 12) - 1));
+        target = String(note.midiPitch);
+      } else if (surface.mode === 'fretboard' && note?.tab) {
+        fretStart = Math.floor(note.tab.fret / fretsPerWindow) * fretsPerWindow;
+        target = `${note.tab.string}:${note.tab.fret}`;
+      }
+      if (target) refresh();
+      const key = playable.find(button => button.value === target && !button.disabled) ?? playable.find(button => !button.disabled);
+      (key ?? close).focus({ preventScroll: true });
+    },
   };
 }

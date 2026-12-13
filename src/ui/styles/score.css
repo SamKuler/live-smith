@@ -105,14 +105,13 @@
 .score-symbol-palette { display: grid; grid-template-columns: 5.3rem minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); gap: var(--spacing-2); min-height: 0; height: 100%; padding: var(--spacing-2); }
 .score-symbol-palette > input { grid-column: 1 / -1; min-width: 0; font-size: var(--text-label); min-height: var(--spacing-control-compact); }
 .score-symbol-categories { display: flex; flex-direction: column; align-items: stretch; gap: var(--spacing-1); overflow: auto; min-height: 0; grid-row: 2; grid-column: 1; }
-.score-symbol-categories > button { min-height: var(--spacing-control-compact); padding: var(--spacing-1); border-color: transparent; background: transparent; text-align: start; font-size: var(--text-label); overflow-wrap: break-word; }
+.score-symbol-categories > button { flex: none; height: auto; min-height: var(--spacing-control-compact); padding: var(--spacing-1); border-color: transparent; background: transparent; text-align: start; font-size: var(--text-label); overflow-wrap: anywhere; }
 .score-symbol-categories > button[aria-pressed='true'] { background: var(--color-surface-hover-soft); color: var(--color-text); }
-.score-symbol-results { grid-row: 2; grid-column: 2; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: start; gap: var(--spacing-1); min-height: 0; overflow: auto; }
-.score-symbol-choice { display: flex; flex-direction: column; align-items: stretch; gap: var(--spacing-1); min-width: 0; min-height: 76px; padding: var(--spacing-1); background: transparent; border: 1px solid transparent; border-radius: var(--radius-control); color: var(--color-text); }
+.score-symbol-results { grid-row: 2; grid-column: 2; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(5rem, 100%), 1fr)); grid-auto-rows: max-content; align-content: start; gap: var(--spacing-1); min-height: 0; overflow: auto; }
+.score-symbol-choice { display: grid; grid-template-rows: 44px auto; align-content: start; gap: var(--spacing-1); min-width: 0; padding: var(--spacing-1); background: transparent; border: 1px solid transparent; border-radius: var(--radius-control); color: var(--color-text); }
 .score-symbol-choice:hover:not(:disabled) { background: var(--color-surface-hover-soft); }
 .score-symbol-choice[aria-pressed='true'] { color: var(--color-accent); border-color: var(--color-accent); }
-.score-symbol-choice .score-symbol-preview { height: 44px; width: 100%; }
-.score-symbol-label { font-size: var(--text-caption); overflow-wrap: break-word; text-wrap: balance; text-align: center; }
+.score-symbol-label { font-size: var(--text-label); overflow-wrap: anywhere; text-wrap: balance; text-align: center; }
 .score-symbol-empty { grid-row: 2; grid-column: 2; margin: 0; color: var(--color-muted); font-size: var(--text-label); }
 .score-project-panel { padding: var(--spacing-2); overflow: auto; min-height: 0; }
 .score-project-panel label { display: grid; gap: var(--spacing-1); font-size: var(--text-label); color: var(--color-muted); margin-bottom: var(--spacing-3); }
@@ -350,6 +349,7 @@
   min-height: 0;
   overflow: auto;
   padding: var(--spacing-4);
+  scroll-padding: var(--spacing-4);
   overscroll-behavior: contain;
 }
 
@@ -459,6 +459,7 @@
 .score-find-actions output { color: var(--color-muted); font-size: var(--text-label); }
 .score-selection-count { align-self: center; color: var(--color-muted); font-size: var(--text-label); }
 .score-position { flex-basis: 100%; min-width: 0; color: var(--color-muted); font-size: var(--text-label); }
+form.score-note-properties > .score-position:not([open]) { flex-basis: auto; }
 .score-position > summary { cursor: pointer; width: fit-content; min-height: var(--spacing-control); align-content: center; }
 .score-position > summary:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 1px; }
 .score-position-fields { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--spacing-2); padding-block: var(--spacing-2); min-width: 0; }
@@ -469,11 +470,15 @@
 .tool-score-editor .score-workspace-body { min-height: 22rem; max-height: 70dvh; }
 .tool-score-editor .score-properties-dock { --score-dock-max-height: min(18rem, 40dvh); }
 .tool-score-editor .score-workspace-body .score-canvas-scroll { max-height: 36rem; }
-@media (max-width: 600px) {
-  .score-document-bar h1 { flex-basis: 100%; }
-  .score-document-bar .score-file-controls { margin-inline-start: 0; }
+@media (max-width: 56rem) {
+  .score-document-bar, .score-edit-bar { padding: var(--spacing-1) var(--spacing-2); gap: var(--spacing-1); }
+  .score-document-bar .score-menu-trigger { height: var(--spacing-control-compact); padding-inline: 6px; }
+  .score-document-bar h1 { flex-basis: 6rem; }
+  .score-edit-bar > button[data-label="Note input"] { margin-inline: 0; }
+  .score-edit-bar > .secondary { padding-inline: var(--spacing-2); }
+  .score-input-tools { gap: var(--spacing-1); }
+  .score-input-group + .score-input-group { padding-inline-start: var(--spacing-1); }
   .score-note-properties { padding: var(--spacing-2) var(--spacing-3); }
-  .score-note-properties { align-items: flex-start; }
   .score-property-group + .score-property-group { margin-inline-start: 0; }
 }
 
@@ -662,10 +667,35 @@
 .score-preset-drum { padding-block: var(--spacing-2); border-block-end: 1px solid var(--color-border); }
 .score-preset-browser [hidden] { display: none; }
 
-.score-screen-input {
-  padding: var(--spacing-2) var(--spacing-4);
-  border-bottom: 1px solid var(--color-divider);
+.score-properties-dock:has(> .score-screen-input:not([hidden])) {
+  display: flex;
+  flex-wrap: wrap;
+  container-type: inline-size;
+  justify-content: center;
   background: var(--color-chrome);
+}
+.score-properties-dock:has(> .score-screen-input:not([hidden])) > :not(.score-screen-input, form.score-note-properties) {
+  flex-basis: 100%;
+}
+.score-screen-input {
+  flex: 1 1 20rem;
+  max-width: 34rem;
+  min-width: 0;
+  padding: var(--spacing-2) var(--spacing-3);
+}
+.score-screen-input:not([hidden]) + .score-note-properties {
+  flex: 1 1 15rem;
+  max-width: 24rem;
+  align-content: start;
+  min-width: 0;
+  padding: var(--spacing-2) var(--spacing-3);
+}
+.score-screen-input:not([hidden]) + .score-note-properties > .score-property-group {
+  flex-basis: 100%;
+}
+.score-screen-input:not([hidden]) + .score-note-properties > .score-selection-count {
+  order: 1;
+  margin-inline-start: auto;
 }
 .score-screen-input-header {
   display: flex;
@@ -681,16 +711,14 @@
 .score-screen-input-range { min-width: 5ch; color: var(--color-muted); text-align: center; font-variant-numeric: tabular-nums; }
 .score-screen-input [role='status'] { margin: var(--spacing-1) 0; color: var(--color-muted); font-size: var(--text-label); }
 .score-screen-input-board {
-  overflow: auto;
-  max-height: min(10rem, 27dvh);
+  overflow-x: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--color-scrollbar-thumb) transparent;
 }
 .score-screen-piano {
   display: grid;
   grid-template-columns: repeat(var(--white-keys), minmax(2rem, 1fr));
-  grid-template-rows: 3.5rem;
-  width: clamp(14rem, 100%, 28rem);
+  grid-template-rows: 4.5rem;
   direction: ltr;
 }
 .score-screen-piano button {
@@ -726,9 +754,6 @@
   display: grid;
   grid-template-columns: max-content repeat(var(--fret-columns), minmax(2rem, 1fr));
   align-items: stretch;
-  max-width: 28rem;
-  width: max-content;
-  min-width: min(100%, 28rem);
   background: var(--color-field);
   font-variant-numeric: tabular-nums;
   font-size: var(--text-label);
@@ -742,7 +767,10 @@
   min-height: var(--spacing-control-compact);
 }
 button.score-fret-cell:hover:not(:disabled,[aria-disabled='true']) { background: var(--color-accent-soft); color: var(--color-text); }
-@media (max-width: 600px) { .score-screen-input { padding-inline: var(--spacing-3); } }
+@container (min-width: 35rem) {
+  .score-screen-input { position: sticky; top: 0; align-self: start; }
+  .score-screen-input:not([hidden]) + .score-note-properties { border-inline-start: 1px solid var(--color-divider); }
+}
 
 .score-voice-exchange { display: flex; flex-wrap: wrap; align-items: end; gap: var(--spacing-2); }
 .score-voice-exchange output { flex: 1 1 100%; max-height: min(10em, 18dvh); overflow: auto; white-space: pre-line; }

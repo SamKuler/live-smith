@@ -417,6 +417,7 @@ export function createScoreInteractionGeometry(renderer: OpenSheetMusicDisplay, 
   }
   let activeSnap = '1', activeAnchor = '';
   return {
+    get entryCursor() { return caret; },
     reviewPoint,reviewLocation, reviewSpans, clear, clearCursor, paintEntryCursor, paintTransformPreview, entryTargetAt, paintEntryPreview, initialClefBindings,
     transformTargetAt(ticket: ScoreTransformTicket, binding: ScoreHeadBinding, clientX: number, clientY: number, vertical: boolean): ScoreTransformDrop | undefined {
       activeSnap = ticket.snap; activeAnchor = ticket.anchorNoteId;
