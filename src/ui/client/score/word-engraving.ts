@@ -1,7 +1,8 @@
 import type { IXmlElement, MusicSheet } from 'opensheetmusicdisplay';
 import { XML_NAMESPACE } from '../../../score/xml.js';
 
-export type EngravedWordOwners = WeakMap<object,readonly string[]>;
+// A part layout can hide the leading run without moving the remaining words.
+export type EngravedWordOwners = WeakMap<object, { anchor: string; ids: string[] }>;
 
 /** OSMD reads words in one direction-type as a run and carries the first word's
  * xml:lang onto the native expression, including words classified as tempo.
@@ -25,7 +26,7 @@ export function identifyEngravedWords(document: Document, owners: EngravedWordOw
     function restore(expression:{language?:string}) {
       const run = expression.language && runs.get(expression.language);
       if (!run) return;
-      owners.set(expression,run.ids);
+      owners.set(expression, { anchor: run.first.getAttribute('id')!, ids: run.ids });
       if (run.language === null) delete expression.language;
       else expression.language = run.language;
     }

@@ -3,6 +3,7 @@ import { engraveStaffSizes, prepareStaffSizes, installStaffSpacing, scaleStaffLa
 import { applyWrittenBeamLevels, beamMarkAddress, installSharedBeams, prepareSharedBeams, type WrittenBeamStems } from './beam-engraving.js';
 import { applyClefVisibility, clefEngraver } from '../notation/clef-engraving.js';
 import { installHarmonySymbols, installSymbolSpacing, installHarmonyDividers, minimumSymbolWidth, withHarmonyLabels } from './harmony-engraving.js';
+import { placePointLabels, type DrawnTempo } from './point-engraving.js';
 import { identifyEngravedWords, type EngravedWordOwners } from './word-engraving.js';
 import { installFiguredBass } from './figured-bass-engraving.js';
 import { installLyricExtends } from './lyric-engraving.js';
@@ -123,7 +124,7 @@ export interface EngravingGlyph {
   noteSpan?: NoteSpanKind;
 }
 
-export type DrawnExpression = { element: Element } & ({ expression: InstantaneousTempoExpression } | { ids: readonly string[] } | { tremolo: TremoloBetweenNotes });
+export type DrawnExpression = { element: Element } & ({ ids: readonly string[] } | { tremolo: TremoloBetweenNotes });
 export interface DrawnDeclaration {
   element: Element;
   kind: 'clef' | 'key-signature' | 'time-signature';
@@ -212,10 +213,10 @@ function applyMeasureWidths(engine: OpenSheetMusicDisplay, source: ScoreEngravin
 
 /** Capture ownership while VexFlow draws: its modifier containers and tie IDs are shared by chord heads. */
 export function selectionEngraver(library: typeof import('opensheetmusicdisplay'), {
-  glyphs = [], expressions = [], declarations = [], getSource, captureGlyphs = true, wordOwners,
+  glyphs = [], expressions = [], declarations = [], getSource, captureGlyphs = true,
 }: {
   glyphs?: EngravingGlyph[]; expressions?: DrawnExpression[]; declarations?: DrawnDeclaration[];
-  getSource?: () => ScoreEngravingSource | undefined; captureGlyphs?: boolean; wordOwners?: EngravedWordOwners | undefined;
+  getSource?: () => ScoreEngravingSource | undefined; captureGlyphs?: boolean;
 }): typeof OpenSheetMusicDisplay {
   const tabTieKinds = new Map<string, NoteSpanKind>([
     [library.TieTypes.SIMPLE, 'tie'], [library.TieTypes.HAMMERON, 'hammer-on'],
@@ -225,13 +226,14 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
   return class extends clefEngraver(library, endClefVisibility) {
     private symbolWidth = 0;
     protected override getContainerContentWidth() { return Math.max(super.getContainerContentWidth(), this.symbolWidth); }
+    private wordOwners: EngravedWordOwners = new WeakMap();
     private bindWords: ReturnType<typeof identifyEngravedWords>;
     private writtenBeamLevels: WrittenBeamStems = new WeakMap();
     private manualBeamStems = new WeakSet<GraphicalVoiceEntry>();
     override async load(...args: Parameters<OpenSheetMusicDisplay['load']>) {
-      if (wordOwners && typeof args[0] === 'string') {
+      if (typeof args[0] === 'string' && getSource?.()?.renderIndex.annotations.some(mark => mark.kind === 'words')) {
         const native = new DOMParser().parseFromString(this.OnXMLRead(args[0]), 'application/xml');
-        this.bindWords = identifyEngravedWords(native,wordOwners,library.IXmlElement);
+        this.bindWords = identifyEngravedWords(native,this.wordOwners,library.IXmlElement);
         args[0] = native;
       }
       const auto = this.EngravingRules.AutoBeamNotes;
@@ -286,7 +288,8 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
       if (figures) restore.push(figures.restore);
       if (figures || source?.renderIndex.annotations.some(mark => mark.kind === 'harmony')) restore.push(installSymbolSpacing(this, library.unitInPixels, figures?.widths));
       if (source?.staffBarlines.size) restore.unshift(installStaffBarlines(this.GraphicSheet, source.staffBarlines, library.unitInPixels));
-      if (source?.lyricStops.size) restore.push(installLyricExtends(this,source,library.unitInPixels));
+      if (source && (source.lyricStops.size || source.renderIndex.annotations.some(mark =>
+        mark.kind === 'lyric' && (mark.relativeX || mark.relativeY)))) restore.push(installLyricExtends(this,source,library.unitInPixels));
       if (source?.beamMarks.size) for (const row of this.GraphicSheet.MeasureList) for (const measure of row) {
         if (!measure) continue;
         const part = measure.ParentStaff.ParentInstrument.IdString, column = measure.parentSourceMeasure.measureListIndex;
@@ -378,7 +381,9 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
         };
         restore.push(() => { calculator.calculateMeasureNumberPlacement = placement; calculator.calculateMeasureNumberSkyline = skyline; });
       }
-      if (captureGlyphs) {
+      const tempos: DrawnTempo[] = [];
+      const placeLabels = source && (captureGlyphs || source.pointLabels.shifted);
+      if (placeLabels) {
         // OSMD installs the modifier in the measure containing the printed beat.
         // Its tempo expression still belongs to the source direction.
         const prepare = calculator.prepareMetronomePlacement;
@@ -387,7 +392,11 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
           const draw = modifier.draw;
           modifier.draw = function(stave, ...args) {
             const context = stave.getContext(), group = context.openGroup('score-tempo');
-            try { const result = draw.call(this, stave, ...args); if (group instanceof Element) expressions.push({ element: group, expression }); return result; }
+            try {
+              const result = draw.call(this, stave, ...args);
+              if (group instanceof Element) tempos.push({ element: group, expression, scaleY: staffFrame(measure, source.staffScales).scale });
+              return result;
+            }
             finally { context.closeGroup(); }
           };
           restore.push(() => { modifier.draw = draw; });
@@ -414,8 +423,11 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
         // Endless editing keeps a dense measure at its measured width and lets the canvas scroll.
         if (source && this.EngravingRules.PageFormat.IsUndefined) {
           const minimum = minimumSymbolWidth(this, library.unitInPixels, figures?.widths);
-          if (minimum > super.getContainerContentWidth()) { this.symbolWidth = minimum; expressions.length = 0; super.render(); }
+          if (minimum > super.getContainerContentWidth()) { this.symbolWidth = minimum; expressions.length = tempos.length = 0; super.render(); }
         }
+        if (placeLabels) placePointLabels(this, source, library, this.wordOwners, tempos, (element, ids) => {
+          if (captureGlyphs) expressions.push({ element, ids });
+        });
         if (figures) {
           const glyphs = figures.draw(captureGlyphs);
           if (captureGlyphs) expressions.push(...glyphs);

@@ -1,14 +1,10 @@
-import type { MultiExpression } from 'opensheetmusicdisplay/build/dist/src/MusicalScore/VoiceData/Expressions/MultiExpression.js';
-import type { MultiTempoExpression } from 'opensheetmusicdisplay/build/dist/src/MusicalScore/VoiceData/Expressions/MultiTempoExpression.js';
-import type { InstantaneousTempoExpression } from 'opensheetmusicdisplay/build/dist/src/MusicalScore/VoiceData/Expressions/InstantaneousTempoExpression.js';
 import Fraction from 'fraction.js';
 import type { Fraction as OsmdFraction, OpenSheetMusicDisplay, Note } from 'opensheetmusicdisplay';
-import type { EngravedWordOwners } from './word-engraving.js';
 import { hasAnnotationContent, type ScoreAnnotation } from '../../../score/annotation-types.js';
 import { NOTE_SPANS, type NoteMark } from '../../../score/symbol-types.js';
+import { engravedLyric } from './lyric-engraving.js';
 import type { ScoreEngravingSource, ScoreHeadBinding } from './binding.js';
 import type { DrawnExpression, EngravingGlyph } from './engraving-ownership.js';
-import { engravedHarmonyOwner } from './harmony-engraving.js';
 
 export interface AnnotationGlyph { element: SVGElement; ids: string[] }
 export interface AnnotationBindings { glyphs: AnnotationGlyph[]; unrendered: string[]; unresolved: string[] }
@@ -37,34 +33,12 @@ function matchesNoteMark(mark: NoteMark, glyph: EngravingGlyph, category: string
 }
 
 /** OSMD source objects establish location; ambiguous source merges retain every canonical candidate. */
-export function bindScoreAnnotations(engine: OpenSheetMusicDisplay, source: ScoreEngravingSource, heads: readonly ScoreHeadBinding[], expressions: readonly DrawnExpression[], container: HTMLElement, library: typeof import('opensheetmusicdisplay'), wordOwners: EngravedWordOwners, drawn: readonly EngravingGlyph[] = []): AnnotationBindings {
+export function bindScoreAnnotations(engine: OpenSheetMusicDisplay, source: ScoreEngravingSource, heads: readonly ScoreHeadBinding[], expressions: readonly DrawnExpression[], container: HTMLElement, library: typeof import('opensheetmusicdisplay'), drawn: readonly EngravingGlyph[] = []): AnnotationBindings {
   const annotations = source.index.annotations.filter(hasAnnotationContent), glyphs = new Map<Element, Set<string>>();
-  const hiddenTempos = new Set<ScoreAnnotation>();
-  for (const { view, element } of source.canonical.annotations.annotations) {
-    if (view.kind === 'tempo' && element.getAttribute('print-object') === 'no') hiddenTempos.add(view);
-  }
   const noteIds = new Map<Note, string>(heads.map(head => [head.sourceNote, head.note.id]));
   function add(element: Node | undefined, candidates: readonly ScoreAnnotation[]) {
     if (!(element instanceof Element) || !container.contains(element) || !candidates.length) return;
     const ids = glyphs.get(element) ?? new Set<string>(); for (const candidate of candidates) ids.add(candidate.id); glyphs.set(element, ids);
-  }
-  function at(part: string | undefined, measure: number, offset: string, staff: number | undefined) {
-    const interval = source.intervals[measure]; if (!interval) return [];
-    const shared = interval.start.add(offset);
-    return annotations.filter(value => {
-      if (part && value.position.partId !== part || value.position.staff !== null && staff !== undefined && value.position.staff !== staff) return false;
-      const owner = source.timeline.measureMap.get(JSON.stringify([value.position.partId, value.position.measureIndex]));
-      const bounds = source.measureColumns.get(JSON.stringify([value.position.partId, value.position.measureIndex]));
-      return !!owner && !!bounds && measure >= bounds.left && measure <= bounds.right && source.timeline.start(owner).add(value.position.offset).equals(shared);
-    });
-  }
-  function expressionAt(multi: MultiExpression | MultiTempoExpression, part?: string, staff?: number) {
-    return at(part, multi.SourceMeasureParent.measureListIndex, beats(multi.Timestamp), staff);
-  }
-  function tempoCandidates(expression: InstantaneousTempoExpression, part?: string) {
-    const candidates = expressionAt(expression.ParentMultiTempoExpression, part, expression.StaffNumber);
-    return candidates.filter(value => value.kind === 'tempo' && !hiddenTempos.has(value) &&
-      (!value.value || value.value.beat.value === expression.beatUnit && value.value.beat.dots === expression.dotCount && Number(value.value.perMinute) === expression.TempoInBpm));
   }
   const byId = new Map(annotations.map(value => [value.id, value]));
   for (const glyph of expressions) {
@@ -74,8 +48,7 @@ export function bindScoreAnnotations(engine: OpenSheetMusicDisplay, source: Scor
         && 'noteId' in value.start && 'noteId' in value.end && value.start.noteId === start && value.end.noteId === end));
       continue;
     }
-    const candidates = 'expression' in glyph ? tempoCandidates(glyph.expression) : glyph.ids.flatMap(id => byId.get(id) ?? []);
-    add(glyph.element, candidates);
+    add(glyph.element, glyph.ids.flatMap(id => byId.get(id) ?? []));
   }
   for (const glyph of drawn) {
     if (glyph.kind === 'tuplet') continue;
@@ -94,23 +67,11 @@ export function bindScoreAnnotations(engine: OpenSheetMusicDisplay, source: Scor
     }));
   }
   for (const page of engine.GraphicSheet.MusicPages) for (const system of page.MusicSystems) for (const line of system.StaffLines) {
-    const staff = line.ParentStaff.Id, part = line.ParentStaff.ParentInstrument.IdString;
+    const part = line.ParentStaff.ParentInstrument.IdString;
     for (const measure of line.Measures) for (const entry of measure.staffEntries) {
       for (const lyric of entry.LyricsEntries) {
-        const ids = new Set(lyric.LyricsEntry.Parent.Notes.flatMap(note => noteIds.has(note) ? [noteIds.get(note)!] : []));
-        add(lyric.GraphicalLabel.SVGNode, annotations.filter(value => value.kind === 'lyric' && ids.has(value.noteId) && value.verse === lyric.LyricsEntry.VerseNumber));
-      }
-      for (const harmony of entry.graphicalChordContainers) {
-        const chord = harmony.GetChordSymbolContainer;
-        const owner = engravedHarmonyOwner(chord);
-        if (owner) { const mark = byId.get(owner); if (mark) add(harmony.GraphicalLabel.SVGNode, [mark]); continue; }
-        const candidates = at(part, measure.parentSourceMeasure.measureListIndex, beats(entry.relInMeasureTimestamp), staff).filter(value => value.kind === 'harmony');
-        const matched = candidates.filter(value => value.kind === 'harmony' && value.chords.some(value => value.root && chord.RootPitch
-          && value.root.step === library.Pitch.getNoteEnumString(chord.RootPitch.FundamentalNote) && value.root.alter === chord.RootPitch.AccidentalHalfTones
-          && value.kind.replaceAll('-', '') === library.ChordSymbolEnum[chord.ChordKind]
-          && (value.bass ? chord.BassPitch && value.bass.step === library.Pitch.getNoteEnumString(chord.BassPitch.FundamentalNote) && value.bass.alter === chord.BassPitch.AccidentalHalfTones : !chord.BassPitch)
-          && JSON.stringify(value.degrees) === JSON.stringify(chord.ChordDegrees.map(degree => ({ value: degree.value, alter: library.Pitch.HalfTonesFromAccidental(degree.alteration), type: library.ChordDegreeText[degree.text] })))));
-        add(harmony.GraphicalLabel.SVGNode, matched.length ? matched : candidates);
+        const owner = engravedLyric(source, lyric);
+        if (owner) add(lyric.GraphicalLabel.SVGNode, [owner]);
       }
     }
     for (const slur of line.GraphicalSlurs) {
@@ -126,26 +87,6 @@ export function bindScoreAnnotations(engine: OpenSheetMusicDisplay, source: Scor
         const candidates = annotations.filter(value => value.kind === 'wedge' && value.position.partId === part && value.number === dynamic.NumberXml && (() => { const owner = source.timeline.measureMap.get(JSON.stringify([value.position.partId, value.position.measureIndex])); return owner && source.timeline.start(owner).add(value.position.offset).equals(start); })() && (value.position.staff === null || value.position.staff === dynamic.StaffNumber));
         // OSMD may anchor a stop after a long note to that note's onset. The source start still owns all its system segments.
         for (const line of graphical.Lines) add(line.SVGElement, candidates);
-        continue;
-      }
-      const expression = graphical.SourceExpression;
-      const unknown = 'sourceMultiExpression' in graphical ? graphical.sourceMultiExpression as MultiExpression : undefined;
-      const drawnWords = unknown && new Set<object>([...unknown.UnknownList, ...unknown.MoodList]);
-      const wordIds = unknown && drawnWords ? unknown.EntriesList.flatMap(entry => drawnWords.has(entry.expression) ? wordOwners.get(entry.expression) ?? [] : [])
-        : expression && wordOwners.get(expression);
-      if (wordIds) {
-        add(graphical.Label?.SVGNode,wordIds.flatMap(id => {
-          const mark = byId.get(id); return mark?.kind === 'words' ? [mark] : [];
-        }));
-        continue;
-      }
-      if (graphical instanceof library.GraphicalInstantaneousDynamicExpression) {
-        const dynamic = graphical.InstantaneousDynamic, text = graphical.Label?.Label.text;
-        const candidates = expressionAt(dynamic.ParentMultiExpression,part,staff).filter(value => value.kind === 'dynamics');
-        const matched = candidates.filter(value => value.marks.map(mark => 'symbol' in mark ? mark.symbol : mark.text).join('') === text);
-        add(graphical.Label?.SVGNode, matched.length ? matched : candidates);
-      } else if (expression && 'isMetronomeMark' in expression && expression.isMetronomeMark) {
-        add(graphical.Label?.SVGNode, tempoCandidates(expression as InstantaneousTempoExpression,part));
       }
     }
   }

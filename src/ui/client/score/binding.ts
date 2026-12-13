@@ -1,9 +1,10 @@
+import type { PositionableAnnotation } from '../../../score/annotation-types.js';
 import { splitStaffSustains, staffBarlineAnchors, staffBarlineColumns } from './staff-barline-engraving.js';
 import { staffScales, staffSizeChanges } from './staff-engraving.js';
 import { separatePassageBeamGaps } from './passage-beam-gaps.js';
 import { addOpeningKeyDefaults, clefSpacingAnchors, omitUnchangedInstrumentClefs } from './clef-anchors.js';
 import { lyricExtensions, lyricVerse } from '../../../score/lyric-relations.js';
-import { lyricAddressKey, type LyricAddress } from './lyric-engraving.js';
+import { prepareLyricRows, type LyricAddress } from './lyric-engraving.js';
 import { readScoreDocumentInfo } from '../../../score/document-info.js';
 import { beamMarkAddress, splitBeamMarks, takeSharedBeams } from './beam-engraving.js';
 import { beamLevel } from '../../../score/rhythm-beams.js';
@@ -38,6 +39,8 @@ export interface EngravingTimeSignature {
 export interface ScoreEngravingSource {
   documentInfo: ReturnType<typeof readScoreDocumentInfo>;
   figuredBass: ReturnType<typeof prepareFiguredBass>;
+  pointLabels: ReturnType<typeof preparePointLabels>;
+  lyrics: ReturnType<typeof prepareLyricRows>['lyrics'];
   lyricStops: Map<string, { start: LyricAddress; stop: LyricAddress; verse: string }>;
   restRanges: {start:number;end:number}[];
   canonical: ReturnType<typeof indexMusicXml>;
@@ -79,6 +82,65 @@ export function measureWidthFactors(columns: ScoreEngravingSource['measureColumn
     for (let i = range.left; i <= range.right; i++) factors.set(i, Math.max(factors.get(i) ?? 0, percent / 100));
   }
   return factors;
+}
+
+type Tempo = Extract<PositionableAnnotation, { kind: 'tempo' }>;
+export const tempoAddress = (column: number, offset: string, playback: string) => [column, offset, playback].join(':');
+
+/** OSMD keeps a single dynamic per expression number, and reads one from
+ * a note's notations. Give independent marks distinct native expressions
+ * in the disposable rendering document, retaining their original owners. */
+function preparePointLabels(rendered: ScoreEngravingSource['canonical']) {
+  const dynamics = new Map<number, { owner: PositionableAnnotation; ids: string[] }>(), tempos = new Map<string, Tempo[]>();
+  const byId = new Map<string, PositionableAnnotation>();
+  let shifted = false;
+  const directions = new Map(rendered.annotations.directions.map(item => [item.element, item]));
+  for (const { view, element, note, direction } of rendered.annotations.annotations) {
+    if (view.kind !== 'dynamics' && view.kind !== 'tempo' && view.kind !== 'words' && view.kind !== 'harmony') continue;
+    if (view.kind === 'dynamics' && note && (note.element.getAttribute('print-object') === 'no' ||
+        (element.parentNode as XmlElement).getAttribute('print-object') === 'no')) {
+      element.parentNode!.removeChild(element);
+      continue;
+    }
+    if (view.kind === 'tempo' && element.getAttribute('print-object') === 'no') continue;
+    if (view.relativeX || view.relativeY) shifted = true;
+    if (view.kind === 'dynamics') {
+      if (direction) {
+        // Within one direction-type the first dynamics owns all its runs.
+        const head = child(element.parentNode!, 'dynamics')!;
+        if (head !== element) {
+          const group = dynamics.get(Number(head.getAttribute('number')))!;
+          group.ids.push(view.id);
+          appendElement(head, 'other-dynamics', ' ');
+          for (const mark of childElements(element)) head.appendChild(mark);
+          element.parentNode!.removeChild(element);
+          continue;
+        }
+      }
+      const number = -2 - dynamics.size; // OSMD reserves -1 for words and positive numbers for spans.
+      element.setAttribute('number', String(number));
+      dynamics.set(number, { owner: view, ids: [view.id] });
+      if (!note) continue;
+      const first = child(note.element, 'notations');
+      if (first && child(first, 'dynamics') === element) continue;
+      const onset = rendered.notes.get(note.chordLeaderId)!.element;
+      const printed = element.ownerDocument!.createElement('direction');
+      if (view.placement) printed.setAttribute('placement', view.placement);
+      appendElement(printed, 'direction-type').appendChild(element);
+      appendElement(printed, 'voice', childText(note.element, 'voice')!);
+      appendElement(printed, 'staff', String(note.view.staff));
+      onset.parentNode!.insertBefore(printed, onset);
+    } else if (view.kind === 'tempo') {
+      // OSMD sorts by playback time, including at a shared printed beat.
+      // A fixed-x numeric mark uses the XML cursor for its printed position.
+      const owner = directions.get(direction!)!, sound = owner.view.sound;
+      const offset = element.hasAttribute('default-x') && child(element, 'per-minute') ? owner.before.toFraction() : view.position.offset;
+      const playback = sound?.tempo ? new Fraction(sound.at).sub(owner.measure.start).toFraction() : offset;
+      const key = tempoAddress(view.position.measureIndex, offset, playback), at = tempos.get(key) ?? [];
+      at.push(view); tempos.set(key, at);
+    } else byId.set(view.id, view);
+  }
+  return { dynamics, tempos, byId, shifted };
 }
 
 /** Normalize MusicXML's string voices only in the engraver's disposable XML copy. */
@@ -270,11 +332,15 @@ export function prepareScoreEngraving(xml: string, expandRests=false, preserveGa
   const sharedBeams = takeSharedBeams(canonical, rendered, owners, measureColumns, sliced, brackets.values());
   const rehearsalMarks: ScoreEngravingSource['rehearsalMarks'] = new Map();
   const rehearsalTypes = new Set<XmlElement>();
+  const { lyrics, extraRows } = prepareLyricRows(rendered);
   for (const { element, view } of rendered.annotations.annotations) {
     // OSMD reads simple words only when the leaf contains a single text node.
     const first = element.firstChild;
     if (element.localName === 'words' && first && (first.nodeType !== 3 || first.nextSibling) && !childElements(element).length)
       element.textContent = directText(element);
+    // OSMD compares the XML y positions when pairing words and dynamics. Keep
+    // that layout independent of the final displacement of either label.
+    if (view.kind === 'words' || view.kind === 'dynamics') element.removeAttribute('relative-y');
     if (view.kind !== 'rehearsal') continue;
     const type = element.parentNode as XmlElement;
     if (rehearsalTypes.has(type)) continue;
@@ -329,16 +395,15 @@ export function prepareScoreEngraving(xml: string, expandRests=false, preserveGa
       addresses.push({part:note.partId, staff:note.staff, voice:note.voice, column:note.measureIndex, offset});
       fragmentAddresses.set(fragment.note.id,addresses);
     }
-    const repeated = new Set<string>();
     for (const span of lyricSpans) {
       const first = span[0]!, end = span.at(-1)!;
       if (span.some(e => e.note.view.staff !== first.note.view.staff)) continue;
       const origin = fragmentAddresses.get(first.note.view.id)?.[0], stop = fragmentAddresses.get(end.note.view.id)?.at(-1);
       if (!origin || !stop) continue;
-      const verse = lyricVerse(first.element.parentNode as XmlElement), key = lyricAddressKey(origin,verse);
-      if (lyricStops.has(key)) repeated.add(key); else lyricStops.set(key,{start:origin,stop,verse});
+      const lyric = first.element.parentNode as XmlElement, id = lyric.getAttribute('id')!;
+      if (canonical.annotations.ambiguousIds.has(id)) continue;
+      lyricStops.set(id, { start: origin, stop, verse: extraRows.get(id) ?? lyricVerse(lyric) });
     }
-    for (const key of repeated) lyricStops.delete(key);
   }
   const groups = new Map<string, string>();
   for (const group of Array.from(document.getElementsByTagName('part-group'))) {
@@ -406,7 +471,8 @@ export function prepareScoreEngraving(xml: string, expandRests=false, preserveGa
   addScoreSpacingAnchors(document, spacingIndex, anchors);
   if(preserveGaps) separatePassageBeamGaps(anchors.length ? indexMusicXml(document) : spacingIndex, voices);
   const documentInfo = readScoreDocumentInfo(nativeDocument.documentElement!);
-  return { canonical, documentInfo, widthFactors: measureWidthFactors(measureColumns, measureSpacing), staffScales: staffScales(spacingIndex.measures), figuredBass, lyricStops, restRanges, index, beamMarks, sharedBeams, ordinaryCueSizeVoices, entryGrid, tuplets:[...brackets.values()].map(group=>group.view), xml: serializeMusicXml(document), voices, renderIndex, rehearsalMarks, fragments, intervals, barlines, staffBarlines, leftRepeats, repeatColumns, measureNumbers, measureColumns, timeSignatures, clefVisibility, sliced, separateNumbers, timeline };
+  const pointLabels = preparePointLabels(rendered);
+  return { canonical, documentInfo, pointLabels, widthFactors: measureWidthFactors(measureColumns, measureSpacing), staffScales: staffScales(spacingIndex.measures), figuredBass, lyricStops, lyrics, restRanges, index, beamMarks, sharedBeams, ordinaryCueSizeVoices, entryGrid, tuplets:[...brackets.values()].map(group=>group.view), xml: serializeMusicXml(document), voices, renderIndex, rehearsalMarks, fragments, intervals, barlines, staffBarlines, leftRepeats, repeatColumns, measureNumbers, measureColumns, timeSignatures, clefVisibility, sliced, separateNumbers, timeline };
 }
 
 export function writtenCueClass(source: ScoreEngravingSource, note: Note): boolean {

@@ -6,7 +6,7 @@ import type { ScoreSection } from '../../../score/section-mark.js';
 import { staffSpacesFromTenths, scoreBarChoiceLabels, scorePositionLabel, scorePartLabel, harmonyKindLabel, noteValueLabel, notePitchLabel, writtenPitchLabel } from './labels.js';
 import Fraction from 'fraction.js';
 import { Decimal } from 'decimal.js';
-import { DYNAMIC_SYMBOLS, HARMONY_KINDS, NUMERAL_MODES, type HarmonyNumeral, type HarmonyChordView, type AnnotationEndpoint, type DirectionPosition, type DynamicMark, type HarmonyDegree, type Placement, type ScoreAnnotation, type ScoreDirection, type Syllabic } from '../../../score/annotation-types.js';
+import { ANNOTATION_OFFSETS, DYNAMIC_SYMBOLS, HARMONY_KINDS, NUMERAL_MODES, isPositionableAnnotation, type AnnotationOffsets, type AnnotationOffsetPatch, type HarmonyNumeral, type HarmonyChordView, type AnnotationEndpoint, type DirectionPosition, type DynamicMark, type HarmonyDegree, type Placement, type ScoreAnnotation, type ScoreDirection, type Syllabic } from '../../../score/annotation-types.js';
 import { NOTE_VALUES, SCORE_ARTICULATIONS, type ScoreEdit, type ScoreOwnerEdit, type ScoreNote, type ScorePosition, type WrittenDuration, type WrittenPitch } from '../../../score/types.js';
 import { isImeKeyboardEvent } from '../ime-keyboard.js';
 import { isNotationSymbolKind, noteMarkLabel, NOTATION_SYMBOL_LABELS, SYMBOL_VALUE_LABELS } from './notation-symbol-labels.js';
@@ -114,6 +114,11 @@ export function createAnnotationProperties(options: {
   function input(name: string, value: string, title: string, type = 'text', parent: HTMLElement = group) {
     const node = document.createElement('input'); node.type = type; node.name = `annotation-${name}`; node.value = value; controls.push(node); label(title, node, parent); return node;
   }
+  // Single-line inputs strip line breaks and number inputs normalize imported values.
+  function nativeInput(name: string, value: string, title: string, type = 'text', parent: HTMLElement = group) {
+    const node = input(name, type === 'number' ? value.trim() : value, title, type, parent), initial = node.value;
+    return { node, read: () => node.value === initial ? value : node.value };
+  }
   function select(name: string, values: readonly (readonly [string, string])[], value: string, title: string, parent: HTMLElement = group, localizeOptions = true) {
     const node = document.createElement('select'); node.name = `annotation-${name}`;
     for (const [id, text] of values) { const option = document.createElement('option'); option.value = id; if (localizeOptions) option.dataset.label = text; option.textContent = localizeOptions ? t(text) : text; node.append(option); }
@@ -167,59 +172,41 @@ export function createAnnotationProperties(options: {
       return options.section ? [{type:'update-section',sectionId:options.section.id,at:at.value,text:text.value}] : [{type:'add-section',at:at.value,text:text.value}];
     };
   } else if (kind === 'words' || kind === 'rehearsal') {
-    const text = input('text', target && 'text' in target ? target.text : options.preset?.kind === kind ? options.preset.text : '', 'Text'); text.className = 'score-annotation-text'; permit(text, 'text');
-    if (kind === 'words') {
-      read = () => target ? patch({ kind, text: text.value }) : [{ type: 'insert-annotation', annotation: { kind, position: position!.value(), placement: placement!.value as Placement, text: text.value } }];
-    } else {
-      const mark = target && 'kind' in target && target.kind === 'rehearsal' ? target : undefined;
-      const initialText = text.value;
-      const offsets = document.createElement('div'); offsets.className = 'score-property-group';
-      function offset(key: 'relativeX' | 'relativeY', name: string, title: string) {
-        if (fields && !fields.has(key)) return;
-        const original = mark?.[key] ?? null;
-        const node = input(name, original === null ? '' : staffSpacesFromTenths(original), title, 'number', offsets);
-        const initial = node.value;
-        node.step = 'any';
-        // Infinity serializes as null, which removes the native offset.
-        node.max = String(Number.MAX_VALUE / 10); node.min = '-' + node.max;
-        const translate = () => { node.placeholder = t('Automatic'); };
-        translate(); translations.push(translate);
-        return () => node.value === initial ? original : node.value ? new Decimal(node.valueAsNumber).mul(10).toNumber() : null;
-      }
-      const x = offset('relativeX', 'relative-x', 'Right (staff spaces)');
-      const y = offset('relativeY', 'relative-y', 'Up (staff spaces)');
-      if (x || y) group.append(offsets);
-      read = () => {
-        const relativeX = x?.(), relativeY = y?.();
-        if (mark) return patch({ kind, ...(text.value !== initialText && { text: text.value }),
-          ...(relativeX !== undefined && { relativeX }), ...(relativeY !== undefined && { relativeY }) });
-        return [{ type: 'insert-annotation', annotation: { kind, position: position!.value(), placement: placement!.value as Placement,
-          text: text.value, ...(relativeX != null && { relativeX }), ...(relativeY != null && { relativeY }) } }];
-      };
-    }
+    const text = nativeInput('text', target && 'text' in target ? target.text : options.preset?.kind === kind ? options.preset.text : '', 'Text');
+    text.node.className = 'score-annotation-text'; permit(text.node, 'text');
+    read = () => target ? patch({ kind, text: text.read(), ...changedOffsets() }) : [{ type: 'insert-annotation',
+      annotation: { kind, position: position!.value(), placement: placement!.value as Placement, text: text.read(), ...newOffsets() } }];
   } else if (kind === 'dynamics') {
     const body = document.createElement('div'); body.className = 'score-property-group'; group.append(body);
-    const rows: { node: HTMLElement; symbol: HTMLSelectElement; text: HTMLInputElement }[] = [];
+    const rows: { symbol: HTMLSelectElement; text: ReturnType<typeof nativeInput> }[] = [];
     const add = (mark: DynamicMark) => {
       const node = document.createElement('div'); node.className = 'score-property-group'; body.append(node);
       const symbol = select(`dynamic-${rows.length}`, [...DYNAMIC_SYMBOLS.map(value => [value, value] as const), ['other', 'Other']], 'symbol' in mark ? mark.symbol : 'other', 'Dynamics', node);
-      const text = input(`dynamic-text-${rows.length}`, 'text' in mark ? mark.text : '', 'Text', 'text', node);
-      const sync = () => { text.closest('label')!.hidden = symbol.value !== 'other'; }; symbol.addEventListener('change', sync); sync();
-      const row = { node, symbol, text }; rows.push(row);
+      const text = nativeInput(`dynamic-text-${rows.length}`, 'text' in mark ? mark.text : '', 'Text', 'text', node);
+      const sync = () => { text.node.closest('label')!.hidden = symbol.value !== 'other'; }; symbol.addEventListener('change', sync); sync();
+      const row = { symbol, text }; rows.push(row);
       button('Remove mark', () => { rows.splice(rows.indexOf(row), 1); node.remove(); }, node);
     };
     const marks = target && 'marks' in target ? target.marks : options.preset?.kind === 'dynamics' ? options.preset.marks : [{ symbol: 'mf' } as const]; for (const mark of marks) add(mark);
     button('Add mark', () => add({ symbol: 'p' }), body); permit(body, 'marks');
-    read = () => { const marks = rows.map(({ symbol, text }): DynamicMark => symbol.value === 'other' ? { text: text.value } : { symbol: symbol.value as typeof DYNAMIC_SYMBOLS[number] }); return target ? patch({ kind: 'dynamics', marks }) : [{ type: 'insert-annotation', annotation: { kind: 'dynamics', position: position!.value(), placement: placement!.value as Placement, marks } }]; };
+    read = () => {
+      const marks = rows.map(({ symbol, text }): DynamicMark => symbol.value === 'other' ? { text: text.read() } : { symbol: symbol.value as typeof DYNAMIC_SYMBOLS[number] });
+      return target ? patch({ kind, marks, ...changedOffsets() }) : [{ type: 'insert-annotation',
+        annotation: { kind, position: position!.value(), placement: placement!.value as Placement, marks, ...newOffsets() } }];
+    };
   } else if (kind === 'tempo') {
     const value = target && 'value' in target ? target.value : options.preset?.kind === 'tempo' ? options.preset : { beat: { value: 'quarter', dots: 0 } as WrittenDuration, perMinute: '120' };
     if (target && 'directionId' in target && options.index.view.directions.find(direction => direction.id === target.directionId)?.sound?.tempo) { const hint = document.createElement('output'); hint.dataset.label = 'This marking group also has an independent playback tempo.'; hint.textContent = t(hint.dataset.label); element.append(hint); }
     if (value) {
       const beat = select('beat-unit', NOTE_VALUES.map(value => [value, noteValueLabel(value)]), value.beat.value, 'Beat unit');
       const dots = select('dots', [0, 1, 2, 3].map(value => [String(value), String(value)]), String(value.beat.dots), 'Dots');
-      const bpm = input('per-minute', value.perMinute, 'Per minute', 'number'); bpm.min = '0.000001'; bpm.step = 'any'; permit(beat, 'beat'); permit(dots, 'beat'); permit(bpm, 'perMinute');
-      read = () => { const beatValue = { value: beat.value as WrittenDuration['value'], dots: Number(dots.value) }; return target ? patch({ kind: 'tempo', beat: beatValue, perMinute: bpm.value }) : [{ type: 'insert-annotation', annotation: { kind: 'tempo', position: position!.value(), placement: placement!.value as Placement, beat: beatValue, perMinute: bpm.value } }]; };
-    }
+      const bpm = nativeInput('per-minute', value.perMinute, 'Per minute', 'number'); bpm.node.min = '0.000001'; bpm.node.step = 'any'; permit(beat, 'beat'); permit(dots, 'beat'); permit(bpm.node, 'perMinute');
+      read = () => {
+        const tempo = { beat: { value: beat.value as WrittenDuration['value'], dots: Number(dots.value) }, perMinute: bpm.read() };
+        return target ? patch({ kind, ...tempo, ...changedOffsets() }) : [{ type: 'insert-annotation',
+          annotation: { kind, position: position!.value(), placement: placement!.value as Placement, ...tempo, ...newOffsets() } }];
+      };
+    } else read = () => patch({ kind, ...changedOffsets() });
   } else if (kind === 'harmony') {
     const harmony = target && 'chords' in target ? target : undefined;
     const chord = select('chord', harmony?.chords.map(value => [String(value.index), `${value.index + 1} · ${value.symbol} ${t(harmonyKindLabel(value.kind))}`]) ?? [['0', '1']], '0', 'Chord group', group, false);
@@ -408,11 +395,11 @@ export function createAnnotationProperties(options: {
       const changes: ScoreEdit[] = [];
       if (invalidSymbol) throw new Error(HARMONY_SYMBOL_ERROR);
       if (structuralError) throw new Error(structuralError);
-      if (!target) { const { voice: _, ...where } = position!.value(); return [{ type: 'insert-annotation', annotation: { kind: 'harmony', position: where, placement: placement!.value as Placement, ...draftValue(), ...diagram.changes() } }]; }
+      if (!target) { const { voice: _, ...where } = position!.value(); return [{ type: 'insert-annotation', annotation: { kind: 'harmony', position: where, placement: placement!.value as Placement, ...draftValue(), ...diagram.changes(), ...newOffsets() } }]; }
       if (position!.changed()) { const { voice: _, ...where } = position!.value(); changes.push({ type: 'move-harmony', harmonyId: target.id, position: where }); }
       changes.push(...chordEdits());
-      const frame = diagram.changes();
-      if (Object.keys(frame).length) changes.push(...patch({ kind: 'harmony', chordIndex: Number(chord.value), ...frame }));
+      const appearance = { ...diagram.changes(), ...changedOffsets() };
+      if (Object.keys(appearance).length) changes.push(...patch({ kind: 'harmony', chordIndex: Number(chord.value), ...appearance }));
       return changes;
     };
   } else if (kind === 'figured-bass') {
@@ -464,8 +451,8 @@ export function createAnnotationProperties(options: {
       const beats = duration();
       if (beats && beats.compare(0) <= 0) throw new Error('Keep the figures within the duration of this note.');
       const value = { figures, placement: side.value as Placement, parentheses: parentheses.checked, visible: visible.checked };
-      if (column) return patch({ kind, ...value, duration: beats?.toFraction() ?? null });
-      return [{ type: 'insert-annotation', annotation: { kind, noteId: note.id, ...value, ...(beats && { duration: beats.toFraction() }) } }];
+      if (column) return patch({ kind, ...value, duration: beats?.toFraction() ?? null, ...changedOffsets() });
+      return [{ type: 'insert-annotation', annotation: { kind, noteId: note.id, ...value, ...(beats && { duration: beats.toFraction() }), ...newOffsets() } }];
     };
   } else if (kind === 'lyric') {
     const lyric = target && 'runs' in target ? target : undefined;
@@ -473,12 +460,12 @@ export function createAnnotationProperties(options: {
     let newVerse = 1; while (existingLyrics.some(value => value.verse === String(newVerse))) newVerse++;
     const verse = input('verse', lyric?.verse ?? options.initialVerse ?? String(newVerse), 'Verse'); permit(verse, 'verse');
     if (lyric) {
-      const runs = lyric.runs.map(run => ({ index: run.index, input: input(`run-${run.index}`, run.text, 'Text run') })); for (const run of runs) permit(run.input, 'runs');
+      const runs = lyric.runs.map(run => ({ index: run.index, ...nativeInput(`run-${run.index}`, run.text, 'Text run') })); for (const run of runs) permit(run.node, 'runs');
       const body = detail('Lyric details');
       const syllables = lyric.syllabics.map(syllable => ({ index: syllable.syllableIndex, input: select(`syllable-${syllable.syllableIndex}`, [['', 'Automatic'], ['single', 'Single syllable'], ['begin', 'First syllable'], ['middle', 'Middle syllable'], ['end', 'Final syllable']], syllable.value ?? '', 'Syllabic', body) })); for (const syllable of syllables) permit(syllable.input, 'syllabics');
       const extend = select('extend', [['', 'None'], ['untyped', 'Unspecified'], ['start', 'Start extension'], ['continue', 'Continue extension'], ['stop', 'End extension']], lyric.extend ?? '', 'Extend', body); permit(extend, 'extend');
       if (lyric.elisions.length || lyric.name || lyric.contentKind !== 'text') { const info = document.createElement('output'); info.textContent = [lyric.name, lyric.contentKind === 'text' ? '' : t(lyric.contentKind === 'humming' ? 'Humming' : lyric.contentKind === 'laughing' ? 'Laughing' : 'Melisma'), ...lyric.elisions.map(value => value.text)].filter(Boolean).join(' · '); body.append(info); }
-      read = () => patch({ kind: 'lyric', verse: verse.value, ...(fields?.has('runs') ? { runs: runs.map(run => ({ index: run.index, text: run.input.value })) } : {}), ...(fields?.has('syllabics') ? { syllabics: syllables.map(value => ({ syllableIndex: value.index, value: (value.input.value || null) as Syllabic | null })) } : {}), ...(fields?.has('extend') ? { extend: (extend.value || null) as typeof lyric.extend } : {}) });
+      read = () => patch({ kind: 'lyric', verse: verse.value, ...changedOffsets(), ...(fields?.has('runs') ? { runs: runs.map(run => ({ index: run.index, text: run.read() })) } : {}), ...(fields?.has('syllabics') ? { syllabics: syllables.map(value => ({ syllableIndex: value.index, value: (value.input.value || null) as Syllabic | null })) } : {}), ...(fields?.has('extend') ? { extend: (extend.value || null) as typeof lyric.extend } : {}) });
     } else {
       const text = input('text', '', 'Text');
       const existing = button('Edit existing lyric…', () => { const matches = existingLyrics.filter(value => value.verse === verse.value); if (matches.length === 1) options.onTarget(matches[0]!.id); }); existing.hidden = true;
@@ -570,6 +557,39 @@ export function createAnnotationProperties(options: {
       ? [{ type: 'resolve-annotation-span', kind: endpoint.spanKind, startEndpointId: start.value, endEndpointId: end.value, continueEndpointIds: continues.filter(value => value.control.checked).map(value => value.id) }]
       : [];
   }
+  const mark = annotation && 'kind' in annotation && isPositionableAnnotation(annotation) ? annotation : undefined;
+  const insertingMark = !target && kind !== 'lyric' && isPositionableAnnotation({ kind });
+  const offsetKeys = insertingMark ? ANNOTATION_OFFSETS : ANNOTATION_OFFSETS.filter(([key]) => mark && fields?.has(key));
+  const offsetParent = !offsetKeys.length || kind === 'rehearsal' ? group : position?.element ?? detail('Visual offset');
+  const axes = offsetKeys.map(([key, name]) => {
+    const original = mark?.[key] ?? null;
+    const title = key === 'relativeX' ? 'Right (staff spaces)' : 'Up (staff spaces)';
+    const node = input(name, original === null ? '' : staffSpacesFromTenths(original), title, 'number', offsetParent);
+    node.step = 'any';
+    // Infinity serializes as null, which removes the native offset.
+    node.max = String(Number.MAX_VALUE / 10); node.min = '-' + node.max;
+    const translate = () => { node.placeholder = t('Automatic'); };
+    translate(); translations.push(translate);
+    return { key, node, initial: node.value, original };
+  });
+  if (!position && axes.some(({ original }) => original !== null)) offsetParent.closest('details')?.setAttribute('open', '');
+  const resetOffsets = axes.length ? button('Reset offsets', () => {
+    for (const { node } of axes) { node.value = ''; fieldValues.delete(node); }
+    generation++; axes[0]!.node.focus();
+  }, offsetParent) : undefined;
+  function changedOffsets(): AnnotationOffsetPatch {
+    const changes: AnnotationOffsetPatch = {};
+    for (const { key, node, initial, original } of axes) {
+      if (node.value === initial) continue;
+      const value = node.value ? new Decimal(node.valueAsNumber).mul(10).toNumber() : null;
+      if (value !== original) changes[key] = value;
+    }
+    return changes;
+  }
+  function newOffsets(): AnnotationOffsets {
+    const { relativeX, relativeY } = changedOffsets();
+    return { ...(relativeX != null && { relativeX }), ...(relativeY != null && { relativeY }) };
+  }
   const directionId = target && 'kind' in target ? 'directionId' in target ? target.directionId : target.kind === 'dynamics' && target.owner.kind === 'direction' ? target.owner.directionId : undefined : undefined;
   if (directionId && !options.section) button('Entire marking group…', () => options.onTarget(directionId), detail('Marking group'));
   if (target?.diagnostics.length) { const diagnostics = document.createElement('div'); diagnostics.className = 'score-annotation-diagnostics'; for (const diagnostic of target.diagnostics) { const line = document.createElement('p'); line.dataset.label = diagnostic.message.source; line.textContent = t(diagnostic.message.source); diagnostics.append(line); } element.append(diagnostics); }
@@ -584,6 +604,7 @@ export function createAnnotationProperties(options: {
     const disabled = blocked || invalidated || duplicate || Boolean(annotation && 'generated' in annotation && annotation.generated);
     if (frameFields) frameFields.disabled = disabled;
     for (const control of controls) control.disabled = disabled || locked.has(control);
+    if (resetOffsets) resetOffsets.disabled ||= axes.every(({ node }) => !node.value && !node.validity.badInput);
     cancel.disabled = false; reload.disabled = blocked;
     apply.disabled ||= fields?.size === 0 && kind !== 'endpoint';
     if (!apply.disabled) { try { apply.disabled = changedEdits(read()).length === 0; } catch { /* Invalid field drafts remain available for explicit validation. */ } }
@@ -593,7 +614,7 @@ export function createAnnotationProperties(options: {
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); options.onCancel(); }
     else if (event.key === 'Enter' && event.target instanceof HTMLInputElement && !event.ctrlKey && !event.metaKey && !event.altKey) {
       event.preventDefault(); event.stopPropagation();
-      if (figuresInput && options.onNextFigures) options.onNextFigures();
+      if (figuresInput && options.onNextFigures && group.contains(event.target)) options.onNextFigures();
       else options.onSubmit();
     }
   });
@@ -621,8 +642,7 @@ export function createAnnotationProperties(options: {
       if (edit.type !== 'update-annotation' || !('kind' in target)) return [edit];
       if (target.kind === 'harmony') return [edit];
       let original: Record<string, unknown> = {};
-      if (target.kind === 'words') original = { text: target.text };
-      else if (target.kind === 'rehearsal') original = { text: target.text, relativeX: target.relativeX ?? null, relativeY: target.relativeY ?? null };
+      if (target.kind === 'words' || target.kind === 'rehearsal') original = { text: target.text };
       else if (target.kind === 'dynamics') original = { marks: target.marks };
       else if (target.kind === 'tempo') original = { ...target.value };
       else if (target.kind === 'figured-bass') original = { figures: target.figures, duration: target.duration ?? null, placement: target.placement ?? 'below', parentheses: target.parentheses ?? false, visible: target.visible ?? true };

@@ -172,7 +172,11 @@ function placeStacks(line: StaffLine, stacks: Map<GraphicalMeasure, Stack[]>, un
 function drawStack(stack: Placed, color: string, unit: number, interactive: boolean) {
   const { measure, segment, scale, left, right, leading, rows, height, parentheses } = stack;
   const origin = measure.ParentStaffLine.PositionAndShape.AbsolutePosition;
-  const x = (origin.x + stack.x) * unit, y = (origin.y + stack.y) * unit, to = (origin.x + stack.to) * unit;
+  // A carried extension stays anchored to its barline. Only its opening
+  // segment starts at the shifted figure, and all segments share the baseline.
+  const dx = segment.continuation ? 0 : (segment.mark.relativeX ?? 0) / 10;
+  const x = (origin.x + stack.x + dx) * unit, y = (origin.y + stack.y - (segment.mark.relativeY ?? 0) / 10) * unit;
+  const to = (origin.x + Math.max(stack.x + dx + right, ...stack.stops.filter((_, i) => rows[i]!.extend))) * unit;
   const group = document.createElementNS(ns, 'g');
   group.classList.add('score-figured-bass');
   function add(name: 'text' | 'path' | 'line' | 'rect', attrs: Record<string, string | number>) {
@@ -199,7 +203,8 @@ function drawStack(stack: Placed, color: string, unit: number, interactive: bool
     }
     if (row.extend) {
       const start = parentheses ? right : Math.max(row.right, row.dx);
-      add('line', { ...stroke, x1: x + (start ? start + .16 * scale : 0) * unit, x2: (origin.x + stack.stops[index]!) * unit, y1: mid, y2: mid });
+      const x1 = x + (start ? start + .16 * scale : 0) * unit, x2 = (origin.x + stack.stops[index]!) * unit;
+      if (x2 > x1) add('line', { ...stroke, x1, x2, y1: mid, y2: mid });
     }
   }
   measure.getSVGGElement().parentNode!.appendChild(group);

@@ -1,5 +1,7 @@
 export const scoreMessages: Readonly<Record<string, string>> = {
   "Choose the first dynamics marking in this group to adjust its position.": "请选择这组力度记号中的第一项来调整位置。",
+  "Visual offset": "谱面偏移",
+  "Reset offsets": "重置偏移",
   "Some page settings could not fit the imported staff size. Those pages use the layout defaults.": "部分页面放不下导入的谱表，已改用布局默认设置。",
   "The music does not fit on page {page}. Choose larger paper, smaller margins or a smaller staff size.": "第 {page} 页放不下当前谱表，请增大纸张、缩小边距或减小谱表尺寸。",
   "Local bar offset {beats} beats": "局部小节偏移 {beats} 拍",
