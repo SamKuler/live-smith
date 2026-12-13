@@ -240,7 +240,7 @@
 :is(.score-live-publish, .score-excerpt-form) fieldset { display: grid; gap: var(--spacing-2); min-width: 0; padding: 0; border: 0; margin: 0; }
 :is(.score-live-publish, .score-excerpt-form) legend { padding: 0; margin-bottom: var(--spacing-2); color: var(--color-muted); font-size: var(--text-label); }
 :is(.score-live-publish, .score-excerpt-form) label:has(input[type="checkbox"]) { display: flex; flex-direction: row; align-items: center; gap: var(--spacing-2); overflow-wrap: anywhere; }
-:is(.score-live-publish, .score-excerpt-form, .score-annotation-properties) input[type="checkbox"] { order: -1; flex: none; width: 14px; height: 14px; min-height: 0; margin: 0; padding: 0; accent-color: var(--color-accent); }
+:is(.score-live-publish, .score-excerpt-form, .score-annotation-properties, .score-arrangement) input[type="checkbox"] { order: -1; flex: none; width: 14px; height: 14px; min-height: 0; margin: 0; padding: 0; accent-color: var(--color-accent); }
 
 .score-note-properties label {
   display: inline-flex;
@@ -281,28 +281,51 @@
   max-width: min(26em, 100%);
 }
 
-.score-arrangement label { max-width: 100%; min-width: 0; }
-.score-arrangement select[name='score-occurrence'] {
-  width: auto;
-  min-width: 0;
-  max-width: min(30em, 72vw);
-  text-overflow: ellipsis;
+.score-arrangement {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--spacing-3);
+  font-size: var(--text-label);
+  font-variant-numeric: tabular-nums;
 }
+.score-arrangement-placement, .score-arrangement-picker, .score-arrangement-project, .score-arrangement form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-2);
+  align-items: end;
+  min-width: 0;
+  max-width: 100%;
+}
+.score-arrangement-placement, .score-arrangement-project { column-gap: var(--spacing-4); }
+.score-arrangement label { max-width: 100%; min-width: 0; }
+.score-arrangement :is(button, select, input:not([type="checkbox"])) { height: var(--spacing-control-compact); }
+.score-arrangement .secondary { padding-inline: var(--spacing-2); }
+.score-arrangement > .icon-button { grid-area: 1 / 2; }
+.score-arrangement .icon-button { background: transparent; border-color: transparent; }
+.score-arrangement .icon-button:not(:disabled):hover { background: var(--color-surface-hover); }
+.score-arrangement-picker { flex: 1 1 15rem; max-width: min(30rem, 100%); flex-wrap: nowrap; gap: var(--spacing-1); }
+.score-arrangement-picker label { flex: 1; }
+.score-arrangement select[name='score-occurrence'] { width: 100%; text-overflow: ellipsis; }
+.score-arrangement input:not([type='checkbox']) { width: 6.5em; }
+.score-arrangement label:has(> input[type='checkbox']) { min-height: var(--spacing-control-compact); gap: var(--spacing-2); }
+.score-arrangement-window { min-width: 0; color: var(--color-muted); }
 .score-arrangement-window[open] { flex-basis: 100%; }
 .score-arrangement-window > summary {
   width: fit-content;
   cursor: pointer;
-  color: var(--color-muted);
-  font-size: var(--text-label);
+  line-height: var(--spacing-control-compact);
+  overflow-wrap: anywhere;
 }
-.score-arrangement-window > form { margin-block-start: var(--spacing-2); }
-.score-arrangement-repeat { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--spacing-2); }
-.score-arrangement input[type='checkbox'] {
-  width: 14px;
-  height: 14px;
-  margin: 0;
-  padding: 0;
-  accent-color: var(--color-accent);
+.score-arrangement-window > summary:hover { color: var(--color-text); }
+.score-arrangement-window output, .score-arrangement-project form > span {
+  line-height: var(--spacing-control-compact);
+  color: var(--color-muted);
+}
+.score-arrangement-project { grid-column: 1 / -1; }
+@container (min-width: 54rem) {
+  .score-arrangement-project form:not([hidden]) + form { border-inline-start: 1px solid var(--color-divider); padding-inline-start: var(--spacing-4); }
 }
 
 .score-note-properties input[name='cursor-beat'] {
@@ -360,8 +383,8 @@
 .score-file-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-2); }
 
 .score-fingering-reference { display: inline-flex; align-items: center; gap: var(--spacing-1); max-width: 100%; font-size: var(--text-label); }
-.score-workspace-toolbar .icon-button, .score-find-actions .icon-button, .score-fingering-reference .icon-button, .score-tuning-field .icon-button, :is(.score-staff-role-properties, .score-instrument-change-properties, .score-layout-breaks) .icon-button, .score-shortcut-header .icon-button { flex: 0 0 auto; }
-.score-workspace-toolbar .icon-button svg, .score-find-actions .icon-button svg, .score-fingering-reference .icon-button svg, .score-tuning-field .icon-button svg, :is(.score-staff-role-properties, .score-instrument-change-properties, .score-layout-breaks) .icon-button svg, .score-shortcut-dialog .icon-button svg, .score-midi-dialog .icon-button svg, .score-lyric-rows .icon-button svg, .score-review-comments .icon-button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.score-workspace-toolbar .icon-button, .score-find-actions .icon-button, .score-fingering-reference .icon-button, .score-tuning-field .icon-button, :is(.score-staff-role-properties, .score-instrument-change-properties, .score-layout-breaks, .score-arrangement) .icon-button, .score-shortcut-header .icon-button { flex: 0 0 auto; }
+.score-workspace-toolbar .icon-button svg, .score-find-actions .icon-button svg, .score-fingering-reference .icon-button svg, .score-tuning-field .icon-button svg, :is(.score-staff-role-properties, .score-instrument-change-properties, .score-layout-breaks, .score-arrangement) .icon-button svg, .score-shortcut-dialog .icon-button svg, .score-midi-dialog .icon-button svg, .score-lyric-rows .icon-button svg, .score-review-comments .icon-button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .score-note-properties.score-review-comments {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

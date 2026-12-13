@@ -1,3 +1,4 @@
+import { createArrangementProperties } from './arrangement-properties.js';
 import { createPassagePreview } from './passage-preview.js';
 import type { PassagePreviewMode, PassagePreviewContent } from '../../../score/passage-preview.js';
 import { createMidiControlDialog } from './midi-control-dialog.js';
@@ -489,26 +490,19 @@ export function createScoreWorkspace(options: {
   });
   scoreBody.append(sidebar.element, canvas.element);
   element.append(toolbar, scoreBody, propertyRow, footer, shortcutDialog);
-  const arrangement = document.createElement('div'); arrangement.className = 'score-note-properties score-arrangement'; arrangement.hidden = true;
-  const occurrence = document.createElement('select'); occurrence.name = 'score-occurrence';
-  const startBeat = document.createElement('input'); startBeat.name = 'occurrence-start';
-  const sourceStart = document.createElement('input'); sourceStart.name = 'occurrence-source-start';
-  const sourceEnd = document.createElement('input'); sourceEnd.name = 'occurrence-source-end';
-  const playSummary = document.createElement('output'); playSummary.hidden = true;
-  const applyWindow = button('Apply source window'), clearWindow = button('Use full source');
-  const windowRange = document.createElement('details'); windowRange.className = 'score-arrangement-window';
-  const windowSummary = document.createElement('summary');
-  const windowControls = document.createElement('form'); windowControls.className = 'score-arrangement-repeat';
-  applyWindow.type = 'submit';
-  windowControls.append(playSummary,field('Source start beat',sourceStart),field('Source end beat',sourceEnd),applyWindow,clearWindow);
-  windowRange.append(windowSummary,windowControls);
-  const moveOccurrence = button('Move occurrence'), placeOccurrence = button('Place another occurrence'), removeOccurrence = button('Remove occurrence'), closeArrangement = button('Close');
-  const separate = document.createElement('input'); separate.type = 'checkbox'; separate.name = 'separate-occurrence-staff';
-  const separateField = field('Place on a separate staff', separate);
-  separateField.prepend(separate);
-  const repeatControls = document.createElement('div'); repeatControls.className = 'score-arrangement-repeat';
-  repeatControls.append(placeOccurrence, separateField);
-  arrangement.append(field('Occurrence', occurrence), field('Project start beat', startBeat), moveOccurrence, repeatControls, removeOccurrence, windowRange, closeArrangement);
+  const arrangementForm = createArrangementProperties({
+    t, button, iconButton, field, project: () => owner,
+    submit(command) {
+      const focused = workspaceFocus(), intent = contextIntent;
+      void run(() => submitEdits([command], state.document.revision)).then(() => {
+        if (!(focused instanceof HTMLElement) || !arrangement.contains(focused) || intent !== contextIntent || disposed || readOnly
+          || !document.hasFocus() || (document.activeElement !== document.body && document.activeElement !== focused)) return;
+        (arrangement.hidden ? scoreMenu.button : focused).focus({ preventScroll: true });
+      });
+    },
+    close() { arrangement.hidden = true; refreshControls(); scoreMenu.button.focus(); },
+  });
+  const arrangement = arrangementForm.element;
   propertyRow.append(arrangement);
   type FoundAnnotations = { kind: 'annotations'; ids: readonly string[]; anchor: string };
   type ViewSelection = FoundAnnotations | { kind: 'notes'; ids: Set<string>; writtenIds?: string[] | undefined; anchor?: string | undefined } | { kind: 'symbol' | 'tuplet'; id: string };
@@ -1125,8 +1119,6 @@ export function createScoreWorkspace(options: {
     const currentDiagnostics = state.document.diagnostics ?? [];
     diagnostic.textContent = currentDiagnostics.map(message => window.LiveSmithI18n?.format(message) ?? formatUiMessage(message)).join('\n');
     diagnostic.hidden = !currentDiagnostics.length;
-    updateWindowSummary();
-    for (const control of [occurrence, startBeat, sourceStart, sourceEnd, separate, moveOccurrence, placeOccurrence, applyWindow, clearWindow]) control.disabled = busy || readOnly;
     heading.textContent = index.title || t('Untitled score');
     sourcePicker.disabled = viewNavigationBusy();
     undo.disabled = !!pendingView || (busy && !inserting) || hostReadOnly || !!historyPending || (!state.canUndo && !inserting); redo.disabled = !!pendingView || busy || hostReadOnly || !!historyPending || !state.canRedo;
@@ -1239,6 +1231,7 @@ export function createScoreWorkspace(options: {
     arrange.disabled = busy || readOnly || !!historyPending;
     for (const control of [projectMeter, projectTempo]) { control.hidden = !!selectedSource; control.disabled = busy || readOnly || !!historyPending || !inputPosition(); }
     if (arrange.hidden) arrangement.hidden = true;
+    else if (!arrangement.hidden) arrangementForm.setBusy(arrange.disabled || filtered);
     cutClipboard.disabled = copyClipboard.disabled = !options.actions.clipboard || busy || readOnly || !!historyPending || !notes.length || !selectedAnchor();
     savePassage.hidden = insertPassage.hidden = !options.actions.passages;
     savePassage.disabled = busy || readOnly || !!historyPending || !notes.length || !selectedAnchor();
@@ -3754,70 +3747,11 @@ export function createScoreWorkspace(options: {
   }
   createTuplet.addEventListener('click', () => openTuplet());
   editTuplet.addEventListener('click', () => { const groups=selectedTuplets(); if (groups.length) openTuplet(groups[0],groups); });
-  function selectedOccurrence() { return owner.occurrences?.find(item => item.id === occurrence.value); }
-  function updateWindowSummary() {
-    const item = selectedOccurrence();
-    windowSummary.textContent = item?.sourceStart !== undefined && item.sourceEnd !== undefined
-      ? t('Source range · {start}–{end}', { start:item.sourceStart, end:item.sourceEnd }) : t('Source range');
-  }
-  function chooseOccurrence() {
-    const item = selectedOccurrence();
-    startBeat.value = item?.at ?? '0';
-    sourceStart.value = item?.sourceStart ?? ''; sourceEnd.value = item?.sourceEnd ?? '';
-    windowRange.open = false; updateWindowSummary();
-    playSummary.hidden = !item?.playLength;
-    playSummary.textContent = item?.playLength ? item.repeatFrom
-      ? t('Loop from {start} · {length} project beats', { start:item.repeatFrom, length:item.playLength })
-      : t('Duration · {length} project beats', { length:item.playLength }) : '';
-    applyWindow.hidden = !item; clearWindow.hidden = item?.sourceStart === undefined;
-    separate.checked = false; separateField.hidden = !item;
-    moveOccurrence.hidden = removeOccurrence.hidden = !item;
-    removeOccurrence.disabled = (owner.occurrences?.length ?? 0) < 2;
-  }
   arrange.addEventListener('click', () => {
-    closeContextDrafts(); stopEntry(); occurrence.replaceChildren();
-    for (const [i, source] of (owner.sources ?? []).entries()) {
-      const items = owner.occurrences?.filter(item => item.sourceId === source.id) ?? [];
-      const title = source.title || t('Untitled score');
-      for (const [copy, item] of items.entries()) {
-        const option = document.createElement('option'); option.value = item.id;
-        const number = items.length > 1 ? (i + 1) + '.' + (copy + 1) : String(i + 1);
-        option.textContent = t('Beat {beat} · {source}', { source: number + ' · ' + title, beat: item.at }); occurrence.append(option);
-      }
-      if (!items.length) {
-        const option = document.createElement('option'); option.value = 'source:' + source.id; option.textContent = title; occurrence.append(option);
-      }
-    }
-    chooseOccurrence(); arrangement.hidden = false; refreshControls(); occurrence.focus();
+    closeContextDrafts(); stopEntry();
+    arrangementForm.open(layoutId === FULL_SCORE_LAYOUT_ID);
+    refreshControls(); arrangementForm.focus();
   });
-  occurrence.addEventListener('change', chooseOccurrence);
-  function dismissArrangement() {
-    arrangement.hidden = true; refreshControls(); scoreMenu.button.focus();
-  }
-  closeArrangement.addEventListener('click', dismissArrangement);
-  arrangement.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !isImeKeyboardEvent(event)) { event.preventDefault(); event.stopPropagation(); dismissArrangement(); }
-  });
-  moveOccurrence.addEventListener('click', () => { const item = selectedOccurrence(); if (item) edit([{ type: 'move-occurrence', occurrenceId: item.id, at: startBeat.value.trim() }]); });
-  windowControls.addEventListener('submit', event => {
-    event.preventDefault();
-    const item = selectedOccurrence(), start = sourceStart.value.trim(), end = sourceEnd.value.trim();
-    if (item) edit([{ type:'set-occurrence-window', occurrenceId:item.id, sourceStart:start || null, sourceEnd:end || null }]);
-  });
-  clearWindow.addEventListener('click', () => {
-    const item = selectedOccurrence();
-    if (item) edit([{ type:'set-occurrence-window', occurrenceId:item.id, sourceStart:null, sourceEnd:null }]);
-  });
-  placeOccurrence.addEventListener('click', () => {
-    const item = selectedOccurrence();
-    const start = sourceStart.value.trim(), end = sourceEnd.value.trim();
-    const sameWindow = item && start === item.sourceStart && end === item.sourceEnd;
-    edit([{ type: 'place-occurrence', sourceId: item?.sourceId ?? occurrence.value.slice(7), at: startBeat.value.trim(),
-      ...(start ? { sourceStart:start } : {}), ...(end ? { sourceEnd:end } : {}),
-      ...(sameWindow && item.playLength ? { playLength: item.playLength } : {}), ...(sameWindow && item.repeatFrom ? { repeatFrom: item.repeatFrom } : {}),
-      ...(item && !separate.checked ? { laneId: item.laneId ?? item.id } : {}) }]);
-  });
-  removeOccurrence.addEventListener('click', () => { const item = selectedOccurrence(); if (item) edit([{ type: 'remove-occurrence', occurrenceId: item.id }]); });
   partsButton.addEventListener('click', () => openParts());
   addPartButton.addEventListener('click', openAddPart);
   deletePartButton.addEventListener('click', openDeletePart);
@@ -4096,7 +4030,7 @@ export function createScoreWorkspace(options: {
       sidebar.translate();
       noteFind?.translate(); symbolFind?.translate();
       shortcutSettings.translate(); midiControls?.translate();
-      documentInfoForm?.translate(); layoutForm?.translate();
+      documentInfoForm?.translate(); layoutForm?.translate(); arrangementForm.translate();
       clefDraft?.translate(); transformDraft?.form.translate(); symbolForm?.translate(); partForm?.translate(); addPartForm?.translate(); deletePartForm?.translate(); staffStructureDraft?.form.translate(); insertForm?.translate(); staffProperties?.form.translate(); translatePicker?.(); translateClipboard?.();
       for (const node of element.querySelectorAll<HTMLElement>('[data-icon-label]')) { node.setAttribute('aria-label', t(node.dataset.iconLabel!)); node.dataset.tooltip = t(node.dataset.iconLabel!); }
       for (const node of element.querySelectorAll<HTMLElement>('[data-title]')) node.title = t(node.dataset.title!);
