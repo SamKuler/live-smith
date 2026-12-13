@@ -319,6 +319,8 @@ test("ChatGPT OAuth loads the signed-in Codex model catalog", async () => {
               { effort: "medium", description: "Balanced" },
               { effort: "high", description: "Deep" },
               { effort: "ultra", description: "Deepest" },
+              { effort: "future-level" },
+              { effort: "persistent" },
             ],
             context_window: 272_000,
             input_modalities: ["text", "image", "audio", "pdf"],
@@ -350,7 +352,7 @@ test("ChatGPT OAuth loads the signed-in Codex model catalog", async () => {
 
   assert.equal(
     capturedUrl,
-    "https://chatgpt.com/backend-api/codex/models?client_version=0.162.1",
+    "https://chatgpt.com/backend-api/codex/models?client_version=0.177.4",
   );
   assert.equal(capturedHeaders?.get("authorization"), "Bearer openai-access");
   assert.equal(capturedHeaders?.get("chatgpt-account-id"), "account-1");
@@ -367,7 +369,7 @@ test("ChatGPT OAuth loads the signed-in Codex model catalog", async () => {
         reasoning: {
           supported: true,
           canDisable: false,
-          efforts: ["low", "medium", "high", "ultra"],
+          efforts: ["low", "medium", "high", "ultra", "persistent"],
           budgetTokens: false,
           strategy: "effort",
         },
@@ -1439,7 +1441,8 @@ test("ChatGPT OAuth requests reasoning summaries and keeps encrypted state priva
   assert.deepEqual(turn.reasoning, { content: "Reading the Live context." });
   assert.equal(JSON.stringify(turn.reasoning).includes("private-codex-state"), false);
 
-  req.runtimeProfile.model.parameters.reasoning = { mode: "enabled", effort: "high" };
+  req.runtimeProfile.capabilities.reasoning.efforts.push("persistent");
+  req.runtimeProfile.model.parameters.reasoning = { mode: "enabled", effort: "persistent" };
   req.agentMessages = [{
     role: "assistant",
     content: turn.content,
@@ -1447,7 +1450,7 @@ test("ChatGPT OAuth requests reasoning summaries and keeps encrypted state priva
     providerState: turn.providerState,
   }];
   await protocol.createToolTurn(req, credential);
-  assert.deepEqual(bodies[1]?.reasoning, { effort: "high", summary: "auto" });
+  assert.deepEqual(bodies[1]?.reasoning, { effort: "persistent", summary: "auto" });
   assert.ok(JSON.stringify(bodies[1]?.input).includes("private-codex-state"));
 
   req.runtimeProfile.model.parameters.reasoning = { mode: "disabled" };

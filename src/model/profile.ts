@@ -1,3 +1,5 @@
+import { isReasoningEffort, type ReasoningEffort } from "./reasoning.js";
+export { isReasoningEffort, type ReasoningEffort } from "./reasoning.js";
 import { type InterfaceMode } from "./interface-mode.js";
 export { isInterfaceMode, type InterfaceMode } from "./interface-mode.js";
 import { validateHeaderValue } from "node:http";
@@ -12,18 +14,6 @@ export { isUiLanguage, type UiLanguage } from "../i18n/languages.js";
 
 export type ApiFamily = "openai" | "anthropic";
 export type ApiMode = "responses" | "chat-completions" | "messages";
-
-const reasoningEfforts = [
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
-  "ultra",
-] as const;
-
-export type ReasoningEffort = (typeof reasoningEfforts)[number];
 
 const reasoningStrategies = [
   "effort",
@@ -1361,10 +1351,6 @@ function apiModeValue(value: unknown, field = "apiMode"): ApiMode {
     return value;
   }
   throw new ProfileValidationError(field, "API mode is unsupported.");
-}
-
-export function isReasoningEffort(value: unknown): value is ReasoningEffort {
-  return (reasoningEfforts as readonly unknown[]).includes(value);
 }
 
 export function isReasoningStrategy(value: unknown): value is ReasoningStrategy {

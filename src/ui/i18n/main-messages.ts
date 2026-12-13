@@ -743,6 +743,7 @@ export const mainMessages: Record<string, string> = {
   "XHigh": "极高",
   "Max": "最大",
   "Ultra": "超高",
+  "Persistent": "持续推理",
   "Load models…": "加载模型…",
   "Set up Profile": "设置配置档案",
   "Load capabilities…": "加载能力…",

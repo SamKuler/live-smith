@@ -3,6 +3,23 @@ import type {
   ModelReasoningStreamUpdate,
 } from "./contracts.js";
 
+const reasoningEfforts = [
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+  "ultra",
+  "persistent",
+] as const;
+
+export type ReasoningEffort = (typeof reasoningEfforts)[number];
+
+export function isReasoningEffort(value: unknown): value is ReasoningEffort {
+  return (reasoningEfforts as readonly unknown[]).includes(value);
+}
+
 export function requireModelReasoning(
   value: ModelReasoning | undefined,
 ): ModelReasoning | undefined {

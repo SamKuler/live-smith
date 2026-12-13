@@ -66,7 +66,7 @@ import { normalizeCodexSearchOutput } from "./codex-search-output.js";
 
 const codexBaseUrl = "https://chatgpt.com/backend-api/codex";
 // The catalog is filtered by Codex protocol compatibility, not product version.
-const codexCatalogCompatibilityVersion = "0.162.1";
+const codexCatalogCompatibilityVersion = "0.177.4";
 const maximumTurnStateLength = 16_384;
 const codexTurnStateByReconnectState = new WeakMap<object, string>();
 
@@ -579,13 +579,12 @@ function decodeCodexModel(
     > = [];
     let canDisable = false;
     for (const level of value.supported_reasoning_levels) {
-      if (!isRecord(level) || typeof level.effort !== "string") return undefined;
+      if (!isRecord(level) || typeof level.effort !== "string" || !level.effort.trim()) return undefined;
+      // A newer catalog may advertise levels the request encoder cannot send yet.
       if (level.effort === "none") {
         canDisable = true;
       } else if (isReasoningEffort(level.effort) && !efforts.includes(level.effort)) {
         efforts.push(level.effort);
-      } else if (!isReasoningEffort(level.effort)) {
-        return undefined;
       }
     }
     capabilities.reasoning = efforts.length || canDisable

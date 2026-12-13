@@ -194,6 +194,7 @@ export const profileMessages: Record<string, string> = {
   "Xhigh": "极高",
   "Max": "最大",
   "Ultra": "超高",
+  "Persistent": "持续推理",
   "Disable Skill {skillId} in {count} Session?": "在 {count} 个会话中禁用技能 {skillId}？",
   "Disable Skill {skillId} in {count} Sessions?": "在 {count} 个会话中禁用技能 {skillId}？",
   "Image input support for the active model is unverified. Remove the attached images, load models in Inspector → Agent, or select a model with verified image input support.": "当前模型的图像输入支持未经验证。请移除图像附件，在检查器 → 智能体中加载模型，或选择已验证支持图像输入的模型。",

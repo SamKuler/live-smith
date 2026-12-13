@@ -230,7 +230,7 @@ Subscription client identifiers are pinned protocol metadata:
 
 | Provider | Request identifier | Pinned version |
 | --- | --- | --- |
-| ChatGPT | Codex catalog `client_version` | [0.162.1](https://github.com/openai/codex/releases/tag/rust-v0.162.1) |
+| ChatGPT | Codex catalog `client_version` | [0.177.4](https://github.com/openai/codex/releases/tag/rust-v0.177.4) |
 | Claude | `claude-cli` User-Agent | [2.1.296](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md) |
 | Google | Antigravity CLI consumer User-Agent | [1.3.1](https://www.antigravity.google/docs/changelog?tab=cli#rel-cli-1.3.1) |
 
@@ -260,7 +260,10 @@ The same account identity loads the bounded `/codex/models` catalog and exposes
 only account picker-visible entries; `supported_in_api` does not exclude a
 ChatGPT-only subscription model. Its `client_version` is a separately pinned
 Codex catalog compatibility version, updated after validating the decoder
-against the target catalog. Codex turn-state returned in HTTP headers or
+against the target catalog. The reasoning picker offers supported levels
+reported for that model, including `persistent` when available. Unrecognized
+level names are omitted without discarding the model or its other levels.
+Codex turn-state returned in HTTP headers or
 `response.metadata` remains scoped to one
 local agent turn. The first non-empty value is captured as soon as its response
 arrives and is replayed on both connection retries and subsequent tool-loop

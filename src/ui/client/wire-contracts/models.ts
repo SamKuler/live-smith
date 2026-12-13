@@ -1,3 +1,4 @@
+import { isReasoningEffort } from "../../../model/reasoning.js";
 import { isWireMcpServerSettings } from "./mcp-server.js";
 import { isInterfaceMode } from "../../../model/interface-mode.js";
 import { isSessionTabs } from "../../../model/session-tabs.js";
@@ -10,7 +11,6 @@ import type {
   ModelCapabilityOverrides,
   ModelConnection,
   NetworkProxySettings,
-  ReasoningEffort,
   ReasoningSettings,
   SavedModelConfig,
   SavedProfile,
@@ -90,19 +90,7 @@ export function isWireSessionModelSelection(value: unknown): value is NonNullabl
       maximumDiscoveredModelIdCodePoints,
     ) &&
     (value.reasoningEffort === undefined ||
-      isWireReasoningEffort(value.reasoningEffort));
-}
-
-export function isWireReasoningEffort(value: unknown): value is ReasoningEffort {
-  return includes([
-    "minimal",
-    "low",
-    "medium",
-    "high",
-    "xhigh",
-    "max",
-    "ultra",
-  ], value);
+      isReasoningEffort(value.reasoningEffort));
 }
 
 export function isWireReasoningCapabilities(value: unknown): value is ReasoningCapabilities {
@@ -117,7 +105,7 @@ export function isWireReasoningCapabilities(value: unknown): value is ReasoningC
     typeof value.supported === "boolean" &&
     typeof value.canDisable === "boolean" &&
     isWireArray(value.efforts) &&
-    value.efforts.every(isWireReasoningEffort) &&
+    value.efforts.every(isReasoningEffort) &&
     new Set(value.efforts).size === value.efforts.length &&
     typeof value.budgetTokens === "boolean" &&
     includes([
@@ -260,7 +248,7 @@ export function isWireCapabilityOverrides(value: unknown): value is ModelCapabil
         typeof reasoning.canDisable !== "boolean") ||
       (reasoning.efforts !== undefined && (
         !isWireArray(reasoning.efforts) ||
-        !reasoning.efforts.every(isWireReasoningEffort) ||
+        !reasoning.efforts.every(isReasoningEffort) ||
         new Set(reasoning.efforts).size !== reasoning.efforts.length
       )) ||
       (reasoning.budgetTokens !== undefined &&
@@ -291,7 +279,7 @@ export function isWireProfileReasoning(value: unknown): value is ReasoningSettin
   return isWireRecord(value) &&
     hasOnlyWireKeys<NonNullable<ReasoningSettings>>(value, ["mode", "effort", "budgetTokens"]) &&
     includes(["default", "disabled", "enabled"], value.mode) &&
-    (value.effort === undefined || isWireReasoningEffort(value.effort)) &&
+    (value.effort === undefined || isReasoningEffort(value.effort)) &&
     (value.budgetTokens === undefined ||
       isInteger(value.budgetTokens) &&
         value.budgetTokens > 0 &&

@@ -16,6 +16,7 @@ import {
   incrementNetworkProxyRevision,
   type ModelAdvancedSettings,
   type GenerationParameters,
+  type ReasoningEffort,
   type NetworkProxySettings,
   type SavedProfile,
 } from "../../../src/model/profile.js";
@@ -1573,8 +1574,7 @@ async function createDialogHarness(
                 authorizationCode?: string;
                 model?: string;
                 instructions?: string;
-                reasoningEffort?: "minimal" | "low" | "medium" | "high" |
-                  "xhigh" | "max" | "ultra" | null;
+                reasoningEffort?: ReasoningEffort | null;
                 sessionId?: string;
                 skillIds?: string[];
                 skillId?: string;

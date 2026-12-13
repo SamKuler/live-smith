@@ -711,7 +711,7 @@ test("subscription Profiles load catalog models and hide manual IDs", async () =
       reasoning: {
         supported: true,
         canDisable: false,
-        efforts: ["low", "high"],
+        efforts: ["low", "high", "persistent"],
         budgetTokens: false,
         strategy: "effort",
       },
@@ -733,7 +733,7 @@ test("subscription Profiles load catalog models and hide manual IDs", async () =
       true,
     );
     harness.select("#modelConfigSelector", "1");
-    harness.select("#reasoningEffort", "low");
+    harness.select("#reasoningEffort", "persistent");
     harness.holdNextCommand();
     harness.click("#discoverModelsButton");
     await harness.settle();
@@ -748,7 +748,7 @@ test("subscription Profiles load catalog models and hide manual IDs", async () =
         reasoning: {
           supported: true,
           canDisable: false,
-          efforts: ["low", "high"],
+          efforts: ["low", "high", "persistent"],
           budgetTokens: false,
           strategy: "effort",
         },
@@ -778,7 +778,7 @@ test("subscription Profiles load catalog models and hide manual IDs", async () =
     );
     assert.equal(
       harness.document.querySelector<HTMLSelectElement>("#reasoningEffort")?.value,
-      "low",
+      "persistent",
     );
     harness.releaseHeldCommand();
     commandReleased = true;
