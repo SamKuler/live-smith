@@ -65,7 +65,8 @@ export function createScoreCommandSearch(anchor: HTMLButtonElement, menus: reado
         const text = item.querySelector<HTMLElement>(':scope > [data-label]') ?? item;
         const caption = text.textContent ?? '';
         const source = item.dataset.commandLabel ?? text.dataset.label ?? text.dataset.text;
-        const searchable = fold([caption, source, shortcut?.label, group, menu.label, shortcut?.shortcut, shortcut?.spokenShortcut].join(' '));
+        const path = action.group ? `${group} › ${t(action.group)}` : group;
+        const searchable = fold([caption, source, shortcut?.label, path, menu.label, action.group, shortcut?.shortcut, shortcut?.spokenShortcut].join(' '));
         if (!terms.every(term => searchable.includes(term))) continue;
 
         const option = document.createElement('div');
@@ -79,7 +80,7 @@ export function createScoreCommandSearch(anchor: HTMLButtonElement, menus: reado
         name.textContent = caption;
         const context = document.createElement('span');
         context.className = 'score-command-result-context';
-        context.textContent = group;
+        context.textContent = path;
         option.append(name, context);
         if (shortcut?.shortcut) {
           const keys = document.createElement('kbd');

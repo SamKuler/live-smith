@@ -332,9 +332,12 @@ export function createScoreWorkspace(options: {
     { button: copyClipboard, onActivate: event => { if (event.isTrusted) void copyOrCut(false); } },
     { button: pasteClipboard, onActivate: event => { if (event.isTrusted && options.actions.clipboard) acceptPaste(options.actions.clipboard.read()); } },
     { button: pasteCue, onActivate: event => { if (event.isTrusted && options.actions.clipboard) acceptPaste(options.actions.clipboard.read(), undefined, {}); } },
-    savePassage, insertPassage, 'separator', selectAll, remove, menuFind, menuFindSymbols, 'separator',
-    ...transposeItems, 'separator', cueNote, beaming, midiButton, move, copy, swapVoices, splitVoices, mergeVoices,
-    splitStaves, mergeStaves, scaleRhythm, retrograde, split]);
+    'separator', selectAll, remove, menuFind, menuFindSymbols, 'separator',
+    { label: 'Transpose', items: transposeItems },
+    { label: 'Notes', items: [cueNote, beaming, split] },
+    { label: 'Passages', items: [move, copy, scaleRhythm, retrograde, 'separator', savePassage, insertPassage] },
+    { label: 'Voices and staves', items: [swapVoices, splitVoices, mergeVoices, 'separator', splitStaves, mergeStaves] },
+    midiButton]);
   const documentInfoButton = button('Score information…');
   documentInfoButton.addEventListener('click', openDocumentInfo);
   const newLayout = button('New part layout…'), layoutSettings = button('Layout settings…'), pageViewButton = button('Page view');
@@ -377,7 +380,20 @@ export function createScoreWorkspace(options: {
     reviewPanel.open();render();
   });
   showReview.addEventListener('click',()=>{showComments=!showComments;render();});
-  const scoreMenu = createScoreActionMenu('Score', [documentInfoButton,addReview,listReview,showReview, 'separator', newLayout, layoutSettings, pageViewButton, expandRests, rangeWarnings, 'separator', ...pitchItems, 'separator', partsButton, addPartButton, deletePartButton, addStaffButton, deleteStaffButton, insertMeasuresButton, instrumentChange, tuningButton, staffRoleButton, 'separator', createTuplet, editTuplet, addAnnotation, chooseAnnotation, 'separator', projectMeter, projectTempo, arrange]);
+  const scoreMenu = createScoreActionMenu('Score', [
+    documentInfoButton,
+    { label: 'Review comments', items: [addReview, listReview, showReview] },
+    'separator',
+    { label: 'Layout and display', items: [newLayout, layoutSettings, 'separator', pageViewButton, expandRests, rangeWarnings] },
+    ...pitchItems, 'separator',
+    { label: 'Parts and staves', items: [partsButton, addPartButton, deletePartButton, 'separator', addStaffButton, deleteStaffButton] },
+    { label: 'Instrument', items: [instrumentChange, tuningButton, staffRoleButton] },
+    insertMeasuresButton, 'separator',
+    { label: 'Tuplet', items: [createTuplet, editTuplet] },
+    addAnnotation, chooseAnnotation, 'separator',
+    { label: 'Project timing', items: [projectMeter, projectTempo] },
+    arrange,
+  ]);
   const menuInput = commandButton('noteInput', () => toggleEntry()), endInput = commandButton('endInput', () => toggleEntry(false));
   const menuEnter = commandButton('enterNote', () => submitInput()), menuRest = button('Rest input');
   addChord.setAttribute('role', 'menuitemcheckbox');
@@ -3869,7 +3885,8 @@ export function createScoreWorkspace(options: {
   undo.addEventListener('click', () => history('undo'));
   redo.addEventListener('click', () => history('redo'));
   element.addEventListener('keydown', event => {
-    if (shortcutDialog.open || midiControls?.element.open || event.target instanceof Node && commandSearch.element.contains(event.target)) return;
+    if (shortcutDialog.open || midiControls?.element.open || event.target instanceof Element
+      && (commandSearch.element.contains(event.target) || event.target.closest('[role=menu]'))) return;
     if (!symbolPicker.hidden && event.key === 'Escape' && !event.defaultPrevented && !isImeKeyboardEvent(event) && event.target instanceof Node && symbolPicker.contains(event.target)) {
       event.preventDefault(); event.stopPropagation(); dismissSymbol(); return;
     }

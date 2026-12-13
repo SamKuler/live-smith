@@ -1053,7 +1053,12 @@ test('the mounted SDK score menu copies into a new measure and keeps its sibling
   scoreDoc(second.element).querySelector(`[data-note-id="${siblingId}"]`)!.dispatchEvent(new ui.window.MouseEvent('click', { bubbles: true }));
   const initial = inspectScoreDocument(first.getState().workspace.document), part = initial.parts.find(part => part.id === initial.notes.find(note => note.id === originalId)!.partId)!;
   const menu = [...scoreDoc(first.element).querySelectorAll<HTMLButtonElement>('button[aria-haspopup=menu]')].find(button => button.textContent?.startsWith('Edit'))!; menu.click();
-  const copy = scoreDoc(first.element).querySelector<HTMLButtonElement>('[data-label="Copy to…"]')!; assert.equal(copy.closest<HTMLElement>('[role=menu]')!.hidden, false); copy.click();
+  const passages = [...scoreDoc(first.element).querySelectorAll<HTMLButtonElement>('[role=menuitem][aria-haspopup=menu]')]
+    .find(button => button.textContent === 'Passages')!;
+  passages.click();
+  const copy = scoreDoc(first.element).querySelector<HTMLButtonElement>('[data-label="Copy to…"]')!;
+  assert.equal(copy.closest('[hidden]'), null);
+  copy.click();
   scoreDoc(first.element).querySelector<HTMLInputElement>('[name=transform-measure]')!.value = String(part.measures.length + 1);
   scoreDoc(first.element).querySelector<HTMLInputElement>('[name=transform-beat]')!.value = '1';
   scoreDoc(first.element).querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Apply]')!.click();

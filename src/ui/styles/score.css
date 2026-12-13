@@ -504,7 +504,8 @@
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-.score-export-menu > button > kbd { margin-inline-start: auto; }
+.score-export-menu > button > kbd, .score-export-menu > .score-submenu-trigger > svg { margin-inline-start: auto; }
+.score-export-menu > .score-submenu-trigger[aria-expanded='true'] { background: var(--color-surface-hover); }
 .score-command-search {
   position: fixed;
   right: auto;

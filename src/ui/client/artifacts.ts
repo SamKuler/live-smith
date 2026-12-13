@@ -490,7 +490,7 @@ function createArtifactLibraryView(deps: Dependencies) {
       } });
       body.append(materialPassagePreview.element);
       body.append(element("p", "field-hint", () => t("{events} events · {lanes} voices", { events: String(entry.passage.eventCount), lanes: String(entry.passage.laneCount) })),
-        element("p", "field-hint", () => t("In a score, choose Edit → Insert passage from Library…")));
+        element("p", "field-hint", () => t("In a score, choose Edit → Passages → Insert passage from Library…")));
     } else if (entry.kind === "audio") {
       body.append(element("h3", "artifact-preview-heading", () => t("Audio preview")), element("p", "field-hint",
         `${entry.audio.durationSeconds.toFixed(1)} s · ${entry.audio.mediaType === "audio/wav" ? "WAV" : "MP3"}`));

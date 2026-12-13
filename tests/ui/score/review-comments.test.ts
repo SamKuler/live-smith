@@ -17,8 +17,9 @@ test('closing the review list through the Score menu retires a pending source re
     async edit(){throw Error('Unexpected edit');},async history(){throw Error('Unexpected history');}
   }});
   await h.view.whenIdle();
-  const item=h.control('Review comments…'),menu=item.closest('[role=menu]')!,trigger=menu.parentElement!.querySelector<HTMLButtonElement>('[aria-haspopup]')!;
-  const toggle=()=>{trigger.click();item.click();};
+  const item=h.control('Review comments…'),menu=item.closest('[role=menu]')!;
+  const trigger=h.view.element.querySelector('[role=menu][aria-label=Score]')!.previousElementSibling as HTMLButtonElement;
+  const toggle=()=>{trigger.click();(menu.previousElementSibling as HTMLButtonElement).click();item.click();};
   toggle();const panel=h.view.element.querySelector<HTMLElement>('.score-review-comments')!;
   const locate=[...panel.querySelectorAll('button')].find(b=>b.textContent==='Show location')!;
   locate.focus();locate.click();await started.promise;

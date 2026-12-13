@@ -1503,7 +1503,12 @@ test('an explicit reload cancels annotation endpoints even when the saved revisi
 test('the trusted score menu copies through one RPC, waits for its receipt and undoes its exact new selection', async t => {
   const h = await harness(t); await h.clickNote('bass');
   const editMenu = [...h.dom.window.document.querySelectorAll<HTMLButtonElement>('button[aria-haspopup=menu]')].find(button => button.textContent?.startsWith('Edit'))!;
-  editMenu.click(); const copy = h.button('Copy to…'); assert.equal(copy.closest<HTMLElement>('[role=menu]')!.hidden, false); copy.click();
+  editMenu.click();
+  const passages = h.dom.window.document.querySelector<HTMLElement>('[role=menu][aria-label=Passages]')!;
+  (passages.previousElementSibling as HTMLButtonElement).click();
+  const copy = h.button('Copy to…');
+  assert.equal(copy.closest('[hidden]'), null);
+  copy.click();
   h.field<HTMLInputElement>('transform-measure').value = '2'; h.field<HTMLInputElement>('transform-beat').value = '1';
   const apply = h.dom.window.document.querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Apply]')!; apply.click();
   const request = await h.next('edit'), edits = request.params.edits as Parameters<typeof h.editor.apply>[0];

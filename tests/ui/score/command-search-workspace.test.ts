@@ -55,13 +55,37 @@ test('command search opens the symbol query in the selected language', async t =
 test('Chinese command search opens the rhythm factors for the currently selected passage',async t=>{
   const h=await scoreWorkspaceHarness(t,undefined,undefined,{locale:'zh-CN'});
   await h.view.whenIdle();await h.clickNote('bass');
-  const c=search(h,'zh-CN');c.open();c.type('节奏增减值');c.key(c.query,'Enter');
+  const c=search(h,'zh-CN');c.open();c.type('编辑 乐段 节奏增减值');c.key(c.query,'Enter');
   const factor=h.view.element.querySelector<HTMLSelectElement>('[name=scale-rhythm-factor]')!;
   assert.equal(c.document.activeElement,factor);
   factor.value='half';factor.dispatchEvent(new h.dom.window.Event('change',{bubbles:true}));
   factor.closest('div')!.querySelector<HTMLButtonElement>('button[data-label=Apply]')!.click();
   await h.view.whenIdle();
   assert.deepEqual(JSON.parse(JSON.stringify(h.calls)),[{revision:0,edits:[{type:'scale-rhythm',factor:'half',noteIds:['bass']}]}]);
+});
+
+test('Escape backs out of a score submenu without discarding the open passage draft', async t => {
+  const h = await scoreWorkspaceHarness(t);
+  await h.view.whenIdle(); await h.clickNote('next');
+  const c = search(h);
+  c.open(); c.type('Passages Copy to'); c.key(c.query, 'Enter');
+  const beat = h.view.element.querySelector<HTMLInputElement>('[name=transform-beat]')!;
+  beat.value = '2';
+  beat.dispatchEvent(new h.dom.window.Event('input', { bubbles: true }));
+  const score = h.view.element.querySelector<HTMLElement>('[role=menu][aria-label=Score]')!;
+  const layout = score.querySelector<HTMLElement>('[role=menu][aria-label="Layout and display"]')!;
+  const trigger = score.previousElementSibling as HTMLButtonElement;
+  const group = layout.previousElementSibling as HTMLButtonElement;
+  trigger.click();
+  group.focus(); c.key(group, 'ArrowRight');
+  assert.ok(layout.contains(c.document.activeElement));
+  c.key(c.document.activeElement as HTMLElement, 'Escape');
+  assert.equal(c.document.activeElement, group);
+  c.key(group, 'Escape');
+  assert.equal(c.document.activeElement, trigger);
+  assert.equal(beat.isConnected, true);
+  assert.equal(beat.value, '2');
+  assert.equal(h.calls.length, 0);
 });
 
 test('the Help menu opens search, arrow navigation runs the same command and yields focus to its form', async t => {
@@ -110,6 +134,9 @@ test('search matches localized and canonical names and clicks the same score act
 
   const edit = h.view.element.querySelector<HTMLElement>('[role=menu][aria-label=编辑]')!;
   (edit.previousElementSibling as HTMLButtonElement).click();
+  const notes = edit.querySelector<HTMLElement>('[role=menu][aria-label=音符]')!;
+  (notes.previousElementSibling as HTMLButtonElement).click();
+  assert.equal(c.document.activeElement, h.control('Cue note'));
   h.control('Cue note').click();
   await h.view.whenIdle();
   assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.id === 'next')?.cue, false);

@@ -124,3 +124,68 @@ test('activating a grouped action closes before its callback and replacing open 
   assert.equal(menu.menu.hidden, true);
   assert.equal(calls, 1);
 });
+
+test('submenu navigation stays in its level, skips unavailable actions and returns focus one level at a time', t => {
+  const { document, createMenu, item, key } = harness(t);
+  const undo = item('Undo'), split = item('Split'), merge = item('Merge'), swap = item('Swap'), cut = item('Cut');
+  split.disabled = true;
+  cut.hidden = true;
+  const menu = createMenu('Edit', [
+    undo, { label: 'Voices', items: [split, merge, swap] }, { label: 'Clipboard', items: [cut] },
+  ]);
+  document.body.append(menu.element);
+  key(menu.button, 'ArrowUp');
+  const trigger = document.activeElement as HTMLButtonElement;
+  const panel = document.getElementById(trigger.getAttribute('aria-controls')!)!;
+  assert.ok(panel.contains(merge));
+  assert.equal(key(trigger, 'ArrowRight'), false);
+  assert.equal(trigger.getAttribute('aria-expanded'), 'true');
+  assert.equal(document.activeElement, merge);
+  key(merge, 'ArrowUp');
+  assert.equal(document.activeElement, swap);
+  key(swap, 'ArrowLeft');
+  assert.equal(document.activeElement, trigger);
+  assert.equal(panel.hidden, true);
+  trigger.click();
+  key(merge, 'Escape');
+  assert.equal(document.activeElement, trigger);
+  assert.equal(menu.menu.hidden, false);
+  key(trigger, 'Escape');
+  assert.equal(document.activeElement, menu.button);
+  assert.equal(menu.menu.hidden, true);
+
+  merge.disabled = swap.disabled = true;
+  cut.hidden = false;
+  menu.open();
+  key(undo, 'ArrowDown');
+  key(document.activeElement!, 'ArrowRight');
+  assert.equal(document.activeElement, cut);
+  key(cut, 'Tab');
+  assert.equal(menu.menu.hidden, true);
+  assert.equal(document.activeElement, menu.button);
+});
+
+test('submenu actions dismiss both levels before activation and remain available to command search when folded', t => {
+  const { document, createMenu, item } = harness(t);
+  const copy = item('Copy');
+  const events: Event[] = [];
+  const menu = createMenu('Edit', [{ label: 'Clipboard', items: [{ button: copy, onActivate: event => {
+    assert.equal(menu.menu.hidden, true);
+    assert.equal(document.activeElement, menu.button);
+    events.push(event);
+  } }] }]);
+  document.body.append(menu.element);
+  menu.button.click();
+  (document.activeElement as HTMLButtonElement).click();
+  assert.equal(document.activeElement, copy);
+  copy.click();
+  assert.equal(events.length, 1);
+  const [action] = menu.actions;
+  assert.equal(action?.button, copy);
+  const key = new document.defaultView!.KeyboardEvent('keydown', { key: 'Enter' });
+  menu.activate(action!, key);
+  assert.equal(events[1], key);
+  menu.setItems([item('Undo')]);
+  menu.activate(action!, key);
+  assert.equal(events.length, 2);
+});
