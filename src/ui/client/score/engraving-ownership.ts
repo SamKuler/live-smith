@@ -16,7 +16,7 @@ import type { VexFlowPedal } from 'opensheetmusicdisplay/build/dist/src/MusicalS
 import type { GraphicalMusicSheet, Tuplet, VexFlowVoiceEntry, GraphicalLabel, GraphicalVoiceEntry, MusicSystem, SourceMeasure, OpenSheetMusicDisplay, StaffLine, VexFlowGraphicalNote, VexFlowMeasure } from 'opensheetmusicdisplay';
 import type { TremoloBetweenNotes } from 'opensheetmusicdisplay/build/dist/src/MusicalScore/VoiceData/Note.js';
 import type { NoteSpanKind } from '../../../score/symbol-types.js';
-import { writtenCueClass, type ScoreEngravingSource } from './binding.js';
+import { sectionEndOffset, writtenCueClass, type ScoreEngravingSource } from './binding.js';
 
 type VexNote = VexFlowGraphicalNote['vfnote'][0];
 interface Drawable {
@@ -504,7 +504,10 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
                 for (const modifier of stave.getModifiers(position)) {
                   const kind = declarationKinds[modifier.getCategory()]; if (!kind || kind === 'clef' && endClefVisibility.get(modifier) === false) continue;
                   const begin = position === library.StavePositionEnum.BEGIN;
-                  captureDeclaration(modifier as unknown as StaveModifier, { partId: part, staff, column: parent.measureListIndex, kind, offset: begin ? '0' : 'end', inherited: begin && !measure.IsExtraGraphicalMeasure }, () => stave.getContext() as ReturnType<Drawable['getContext']>);
+                  const source = getSource?.(), column = parent.measureListIndex;
+                  // A written end clef belongs to this column even when the next opening shares its beat.
+                  const offset = begin ? '0' : source && kind === 'clef' ? sectionEndOffset(source, sheet.ParentMusicSheet, column) ?? 'end' : 'end';
+                  captureDeclaration(modifier as unknown as StaveModifier, { partId: part, staff, column, kind, offset, inherited: begin && !measure.IsExtraGraphicalMeasure }, () => stave.getContext() as ReturnType<Drawable['getContext']>);
                 }
               }
             }

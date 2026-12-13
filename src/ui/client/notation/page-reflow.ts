@@ -1,4 +1,6 @@
-import type { GraphicalLabel, GraphicalMusicPage, MusicSystem, OpenSheetMusicDisplay, VexFlowMeasure } from 'opensheetmusicdisplay';
+import type { GraphicalLabel, GraphicalMusicPage, MusicSystem, OpenSheetMusicDisplay, SourceMeasure, SourceStaffEntry, VexFlowMeasure } from 'opensheetmusicdisplay';
+import { sectionEndOffset, type ScoreEngravingSource } from '../score/binding.js';
+import { SCORE_CLEF_NOTATION } from '../../../score/clefs.js';
 import { minimumInkWidth } from '../score/engraving-ownership.js';
 import { uiMessage } from '../../../i18n/ui-message.js';
 import { ScoreError } from '../../../score/types.js';
@@ -58,11 +60,39 @@ function pageCredits(engine: OpenSheetMusicDisplay, library: typeof import('open
   };
 }
 
+export function sectionBreaks(engine: OpenSheetMusicDisplay, source: ScoreEngravingSource, library: typeof import('opensheetmusicdisplay')) {
+  const starts = new Set<SourceMeasure>(), endClefs = new Map<SourceStaffEntry, SourceStaffEntry | null>();
+  const { SourceMeasures, Staves } = engine.Sheet;
+  for (const [column, measure] of SourceMeasures.entries()) {
+    const end = sectionEndOffset(source, engine.Sheet, column);
+    if (end === undefined) continue;
+    starts.add(SourceMeasures[column + 1]!);
+    measure.LastInstructionsStaffEntries.forEach((entry, index) => {
+      const staff = Staves[index]!, part = staff.ParentInstrument.IdString;
+      if (!source.clefVisibility.has(JSON.stringify([part, staff.Id, column + 1, '0']))) return;
+      // The reader overwrites the end slot with the next opening clef. Give
+      // the drawing pass its own entry while the original updates pitch context.
+      endClefs.set(entry, null);
+      if (!source.clefVisibility.get(JSON.stringify([part, staff.Id, column, end]))) return;
+      const written = source.renderIndex.declarations.findLast(d => d.kind === 'clef' && !d.additional &&
+        d.partId === part && d.staff === staff.Id && d.measureIndex === column && d.offset === end);
+      if (written?.kind !== 'clef' || !written.value) return;
+      const { sign, line } = SCORE_CLEF_NOTATION[written.value.clef];
+      const own = new library.SourceStaffEntry(entry.VerticalContainerParent, staff);
+      const clef = new library.ClefInstruction(library.ClefEnum[sign], written.value.octaveChange, line);
+      clef.Parent = own;
+      own.Instructions.push(clef);
+      endClefs.set(entry, own);
+    });
+  }
+  return { starts, endClefs };
+}
+
 /** OSMD packs measures into systems before it paginates the measured skylines. A width
  * change at an automatic page turn therefore becomes known after that first layout.
  * Keep the first such turn, reflow from there, and draw once, with the final bindings. */
-export function renderVariablePages(engine: OpenSheetMusicDisplay, library: typeof import('opensheetmusicdisplay'),
-  geometry: (musicPage: number, firstColumn: number) => ScorePageGeometry, localFirstPage: boolean) {
+export function renderReflowedPages(engine: OpenSheetMusicDisplay, library: typeof import('opensheetmusicdisplay'),
+  geometry: (musicPage: number, firstColumn: number) => ScorePageGeometry, localFirstPage: boolean, sections: ReturnType<typeof sectionBreaks>) {
   const sheet = engine.GraphicSheet, builder = library.MusicSystemBuilder.prototype;
   const build = builder.buildMusicSystems, calculate = sheet.reCalculate;
   const first = geometry(1, 0), turns = new Map<number, { number: number; column: number }>();
@@ -71,6 +101,22 @@ export function renderVariablePages(engine: OpenSheetMusicDisplay, library: type
 
   builder.buildMusicSystems = function() {
     if (this['graphicalMusicSheet'] !== sheet) return build.call(this);
+    if (sections.starts.size) {
+      // Skip the lookahead width and the courtesy measure together. The
+      // regular system start still installs every written instruction.
+      const begin = this['addBeginInstructions'], extra = this['checkAndCreateExtraInstructionMeasure'], end = this['addInstructionsAtMeasureEnd'];
+      this['addBeginInstructions'] = function(measures, first, initial) {
+        if (!first && sections.starts.has(measures[0]!.parentSourceMeasure)) return 0;
+        return begin.call(this, measures, first, initial);
+      };
+      this['checkAndCreateExtraInstructionMeasure'] = function(measures) {
+        if (!sections.starts.has(measures[0]!.parentSourceMeasure)) extra.call(this, measures);
+      };
+      this['addInstructionsAtMeasureEnd'] = function(entry, measure, measures) {
+        const written = sections.endClefs.get(entry);
+        return written === null ? 0 : end.call(this, written ?? entry, measure, measures);
+      };
+    }
     if (localFirstPage) credits = pageCredits(engine, library);
     const start = this['initMusicSystem'], create = this['createMusicPage'], layout = this.calculateSystemYLayout;
     const width = () => this['getFullPageSystemWidth'](), initial = width();

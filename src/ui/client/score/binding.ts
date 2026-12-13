@@ -13,7 +13,7 @@ import { materializeSilentBars, planRestRanges, writeRestRanges } from '../../..
 import { tupletEntryGrid, markedTuplets, type ScoreTupletGroup } from '../../../score/rhythm-tuplets.js';
 import Fraction from 'fraction.js';
 import type { Element as XmlElement } from '@xmldom/xmldom';
-import type { Fraction as OsmdFraction, Note, OpenSheetMusicDisplay, Pitch, VexFlowGraphicalNote } from 'opensheetmusicdisplay';
+import type { Fraction as OsmdFraction, MusicSheet, Note, OpenSheetMusicDisplay, Pitch, VexFlowGraphicalNote } from 'opensheetmusicdisplay';
 import { readRehearsalMark, rehearsalPosition, type RehearsalMark } from './rehearsal-engraving.js';
 import { indexMusicXml } from '../../../score/index.js';
 import { measureTimeline, measureKey } from '../../../score/measure-timeline.js';
@@ -71,6 +71,19 @@ export interface ScoreEngravingSource {
   timeline: ReturnType<typeof measureTimeline>;
 }
 export interface ScoreHeadBinding { sourceNote: Note; note: ScoreNote; fragmentOffset: string; sharedAt: string; graphical: VexFlowGraphicalNote; element: SVGElement }
+
+/** OSMD also marks left and middle final barlines as HasEndLine. Only a
+ * written right boundary followed by a printed break closes the section. */
+export function sectionEndOffset(source: ScoreEngravingSource, sheet: MusicSheet, column: number) {
+  const opening = sheet.SourceMeasures[column + 1];
+  if (!sheet.SourceMeasures[column]!.HasEndLine || !(opening?.printNewSystemXml || opening?.printNewPageXml) || sheet.Rules.PageFormat.IsUndefined) return;
+  if (!source.index.parts.some(part => {
+    const bar = source.barlines.get(JSON.stringify([part.id, column]));
+    return bar?.style === 'light-heavy' && !bar.repeat;
+  })) return;
+  const interval = source.intervals[column]!;
+  return interval.end.sub(interval.start).toFraction();
+}
 
 /** One rendered column can cover a different written bar in each part.
  * Only explicit settings compete, so a single reduced width can take effect. */

@@ -1538,6 +1538,69 @@ test('grand-staff meter changes and their courtesy signs select the written staf
   ]);
 });
 
+for (const boundary of ['new-system', 'new-page']) test(`a final barline before ${boundary} leaves the opening declarations on the next system`, async t => {
+  const h = harness(t), library = h.globals.ScoreCanvas.TestLib;
+  Object.defineProperty(h.canvas.element.querySelector('.score-canvas')!, 'offsetWidth', { value: 794 });
+  const first = '<attributes><divisions>4</divisions><key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>';
+  const next = '<attributes><key id="new-key"><fifths>2</fifths></key><time id="new-meter"><beats>3</beats><beat-type>4</beat-type></time>'
+    + '<clef id="new-clef"><sign>F</sign><line>4</line></clef></attributes>';
+  const doc = score(note('before', 'C', { duration: 16, type: 'whole' }) + '<barline><bar-style>light-heavy</bar-style></barline>'
+    + `</measure><measure number="1"><print ${boundary}="yes"/>` + next + note('after', 'C', { duration: 12, type: 'half', extra: '<dot/>' })
+    + '</measure><measure number="2"><print new-system="yes"/>' + first + note('ordinary', 'C', { duration: 16, type: 'whole' }), '', first);
+  await h.canvas.update(doc, [], { pageView: true });
+  const sheet = h.globals.scoreEngines.at(-1)!.GraphicSheet;
+  assert.deepEqual(Array.from(sheet.MusicPages, page => page.MusicSystems.length), boundary === 'new-page' ? [1, 2] : [3]);
+  const lines = sheet.MusicPages.flatMap(page => page.MusicSystems.map(system => system.StaffLines[0]!));
+  assert.deepEqual(Array.from(lines, line => line.Measures.some(measure => measure.IsExtraGraphicalMeasure)), [false, true, false]);
+  const opening = lines[1]!.Measures[0]!;
+  assert.equal(opening.InitiallyActiveClef.ClefType, library.ClefEnum.F);
+  for (const id of ['new-clef', 'new-key', 'new-meter']) {
+    const glyphs = h.canvas.declarationBindings().glyphs.filter(glyph => glyph.ids.includes(id));
+    assert.equal(glyphs.length, 1, id);
+    assert.ok(opening.getSVGGElement().contains(glyphs[0]!.element));
+    glyphs[0]!.element.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true }));
+    assert.deepEqual(h.selections.at(-1), { declarationIds: [id] });
+  }
+});
+
+test('a written end clef and the next section clef keep their own shapes and selection targets on the same beat', async t => {
+  const h = harness(t), lib = h.globals.ScoreCanvas.TestLib;
+  Object.defineProperty(h.canvas.element.querySelector('.score-canvas')!, 'offsetWidth', { value: 794 });
+  const doc = score(note('before', 'C', { duration: 16, type: 'whole' })
+    + '<attributes><clef id="own"><sign>C</sign><line>3</line></clef></attributes><barline><bar-style>light-heavy</bar-style></barline>'
+    + '</measure><measure number="1"><print new-system="yes"/><attributes><clef id="incoming"><sign>F</sign><line>4</line></clef></attributes>'
+    + note('after', 'C', { duration: 16, type: 'whole' }), '',
+    '<attributes><divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>');
+  await h.canvas.update(doc, [], { pageView: true });
+  const bars = h.globals.scoreEngines.at(-1)!.GraphicSheet.MeasureList;
+  for (const [column, position, type, id] of [[0, lib.StavePositionEnum.END, 'alto', 'own'], [1, lib.StavePositionEnum.BEGIN, 'bass', 'incoming']] as const) {
+    const bar = bars[column]![0] as VexFlowMeasure;
+    const clef = bar.getVFStave().getModifiers(position, 'clefs')[0] as unknown as { type: string };
+    assert.equal(clef.type, type);
+    const glyph = h.canvas.declarationBindings().glyphs.find(glyph => glyph.ids.includes(id));
+    assert.ok(glyph && bar.getSVGGElement().contains(glyph.element));
+    glyph.element.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true }));
+    assert.deepEqual(h.selections.at(-1), { declarationIds: [id] });
+  }
+});
+
+for (const location of ['left', 'middle']) test(`a ${location} barline leaves a courtesy signature at the normal right boundary`, async t => {
+  const h = harness(t);
+  Object.defineProperty(h.canvas.element.querySelector('.score-canvas')!, 'offsetWidth', { value: 794 });
+  const bar = `<barline location="${location}"><bar-style>light-heavy</bar-style></barline>`;
+  const half = (id: string) => note(id, 'C', { duration: 8, type: 'half' });
+  const doc = score((location === 'left' ? bar + half('first') : half('first') + bar) + half('last')
+    + '</measure><measure number="2"><print new-system="yes"/><attributes><key id="key"><fifths>2</fifths></key></attributes>'
+    + note('after', 'C', { duration: 16, type: 'whole' }), '',
+    '<attributes><divisions>4</divisions><key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time></attributes>');
+  await h.canvas.update(doc, [], { pageView: true });
+  const systems = h.globals.scoreEngines.at(-1)!.GraphicSheet.MusicPages[0]!.MusicSystems;
+  const courtesy = systems[0]!.StaffLines[0]!.Measures.at(-1)!;
+  assert.ok(courtesy.IsExtraGraphicalMeasure);
+  const glyph = h.canvas.declarationBindings().glyphs.find(g => courtesy.getSVGGElement().contains(g.element));
+  assert.deepEqual(Array.from(glyph!.ids), ['key']);
+});
+
 function meterNumerals(measure: VexFlowMeasure) {
   const signature = measure.getVFStave().getModifiers(undefined, 'timesignatures')[0] as import('vexflow').Flow.TimeSignature;
   const { topGlyphs, botGlyphs } = signature.getTimeSig().glyph as unknown as { topGlyphs: { code: string }[]; botGlyphs: { code: string }[] };

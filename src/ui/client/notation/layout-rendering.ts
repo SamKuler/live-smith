@@ -4,7 +4,7 @@ import type { OpenSheetMusicDisplay, SvgVexFlowBackend } from 'opensheetmusicdis
 import { DEFAULT_SCORE_PAGE, scoreMillimetersPerTenth, scorePageDimensions, scorePageTenths, validateScorePageGeometry, type ScorePageGeometry } from '../../../score/layouts.js';
 import { firstPrintPageFields, partsInScoreOrder } from '../../../score/layout-xml.js';
 import { measureKey } from '../../../score/measure-timeline.js';
-import { applyPageGeometry, checkPageFit, firstColumn, renderVariablePages } from './page-reflow.js';
+import { applyPageGeometry, checkPageFit, firstColumn, renderReflowedPages, sectionBreaks } from './page-reflow.js';
 import { ScoreError, type ScoreDocumentInfo, type ScoreDocumentView, type ScoreFrontMatter, type ScorePageOverride } from '../../../score/types.js';
 import { child, childElements, childText, parseMusicXml } from '../../../score/xml.js';
 
@@ -140,8 +140,9 @@ export function renderScorePages(engine: OpenSheetMusicDisplay, host: HTMLElemen
   const first = geometry(1, 0);
   configureScorePage(engine, host, first, source.documentInfo, frontMatter);
   let music: ScorePageGeometry[];
-  if (plan.variable) {
-    music = renderVariablePages(engine, library, geometry, plan.localPaper(offset + 1, 0));
+  const sections = sectionBreaks(engine, source, library);
+  if (plan.variable || sections.starts.size) {
+    music = renderReflowedPages(engine, library, geometry, plan.localPaper(offset + 1, 0), sections);
     for (const [index, page] of engine.GraphicSheet.MusicPages.entries()) {
       const number = offset + page.PageNumber;
       if (plan.localPaper(number, firstColumn(page.MusicSystems[0]!))) checkPageFit(page, music[index]!, number, library.unitInPixels);
