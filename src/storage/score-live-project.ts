@@ -1,6 +1,7 @@
 import type { AgentAction } from '../agent/action-schema.js';
 import { parseAgentAction } from '../agent/action-schema.js';
 import { validateAgentPlan } from '../agent/actions.js';
+import { isLiveObjectId } from '../live/object-id.js';
 import { publishedClipNotes, sourcesFromScoreClipReadback } from '../live/score-edit.js';
 import { uiMessage, UiMessageError } from '../i18n/ui-message.js';
 import { createHash } from 'node:crypto';
@@ -96,9 +97,10 @@ interface ScorePublicationOutput {
   createdSnapshot?: ScoreClipSnapshot;
 }
 export type ScorePublicationPart = ScorePublicationOutput & (
-  | { existingArrangement?: never; sessionSlot?: never; startBeat: number; laneIndex: number; trackStarted?: true; trackId?: string }
-  | { existingArrangement?: never; sessionSlot: ScorePublicationSessionSlot; startBeat?: never; laneIndex?: never; trackStarted?: never; trackId?: never }
-  | { existingArrangement: ScoreArrangementDestination; sessionSlot?: never; startBeat: number; laneIndex?: never; trackStarted?: never; trackId?: never }
+  | { sceneTrackId?: never; existingArrangement?: never; sessionSlot?: never; startBeat: number; laneIndex: number; trackStarted?: true; trackId?: string }
+  | { sceneTrackId?: never; existingArrangement?: never; sessionSlot: ScorePublicationSessionSlot; startBeat?: never; laneIndex?: never; trackStarted?: never; trackId?: never }
+  | { sceneTrackId?: never; existingArrangement: ScoreArrangementDestination; sessionSlot?: never; startBeat: number; laneIndex?: never; trackStarted?: never; trackId?: never }
+  | { sceneTrackId: string; existingArrangement?: never; sessionSlot?: ScorePublicationSessionSlot; startBeat?: never; laneIndex?: never; trackStarted?: never; trackId?: never }
 );
 export interface ScorePublicationIntent {
   /** New-track and Session destinations keep their activation on the operation. */
@@ -106,15 +108,19 @@ export interface ScorePublicationIntent {
   id: string; digest: string; revision: number; songId: string; sourceId?: string;
   projectBeat: number;
   parts: ScorePublicationPart[];
+  scene?: { index: number; name: string; started?: true; sceneId?: string };
   tempo?: {before: number; value: number; attempted?: true};
 }
 export interface ScorePublicationReceipt {
   id: string; digest: string; revision: number; status: 'applied'|'partial'|'cancelled'; eventRecorded: boolean;
   targetIds: string[];
+  scene?: { index: number; name: string; partCount: number };
 }
 export function scorePublicationDigest(operation: Omit<ScorePublicationIntent, 'digest'>): string {
   const parts = operation.parts.map(part => {
     const { targetId, partId, name, durationBeats, sources, sessionSlot } = part;
+    // Slots in a new Scene are observed after creation. The reservation pins the track and Scene row.
+    if (part.sceneTrackId !== undefined) return [targetId, partId, name, part.sceneTrackId, durationBeats, sources];
     if (sessionSlot) {
       const { trackId, slotId, slotIndex } = sessionSlot;
       return ['session', targetId, partId, name, trackId, slotId, slotIndex, durationBeats, sources];
@@ -127,8 +133,9 @@ export function scorePublicationDigest(operation: Omit<ScorePublicationIntent, '
     }
     return [targetId, partId, name, part.startBeat, durationBeats, sources, part.laneIndex];
   });
+  const destination = operation.scene ? ['scene', operation.scene.index, operation.scene.name, parts] : parts;
   return digest([operation.id, operation.revision, operation.songId, operation.sourceId ?? null, operation.projectBeat,
-    parts, operation.tempo ? [operation.tempo.before, operation.tempo.value] : null, operation.projectKey ?? null]);
+    destination, operation.tempo ? [operation.tempo.before, operation.tempo.value] : null, operation.projectKey ?? null]);
 }
 export interface ProjectClipLedger {
   partTrackBindings?: { projectKey: string; parts: ScorePartTrackBinding[] };
@@ -160,6 +167,25 @@ export function activeProjectClipTargets(owner:ScoreOwnerDocument,ledger:Pick<Pr
 function key(sessionId: string, draftId: string) {
   return SCORE_DRAFT_ROOT + '/' + requireSafeStorageId(sessionId, 'Session ID') + '/live-project/' + requireSafeStorageId(draftId, 'Draft ID') + '.json';
 }
+
+function validateScenePublication(scene: NonNullable<ScorePublicationIntent['scene']>, parts: ScorePublicationPart[]) {
+  if (!scene || typeof scene.name !== 'string' || scene.started !== undefined && scene.started !== true ||
+      scene.sceneId !== undefined && (!scene.started || !isLiveObjectId(scene.sceneId))) throw new ScoreDraftRevisionError();
+  validateAgentPlan({ message: 'Publish score', actions: [{ type: 'create_scene', index: -1, name: scene.name }] });
+  const tracks = new Set<string>(), slots = new Set<string>();
+  for (const part of parts) {
+    const { sceneTrackId, sessionSlot } = part;
+    if (!isLiveObjectId(sceneTrackId) || part.existingArrangement !== undefined) throw new ScoreDraftRevisionError();
+    tracks.add(sceneTrackId);
+    if (sessionSlot === undefined) {
+      if (part.clipStarted !== undefined) throw new ScoreDraftRevisionError();
+      continue;
+    }
+    if (!scene.sceneId || !sessionSlot || sessionSlot.trackId !== sceneTrackId || sessionSlot.slotIndex !== scene.index) throw new ScoreDraftRevisionError();
+    slots.add(sessionSlot.slotId);
+  }
+  if (tracks.size !== parts.length || slots.size !== 0 && slots.size !== parts.length) throw new ScoreDraftRevisionError();
+}
 function validate(ledger: ProjectClipLedger) {
   if (ledger.version !== 1 || !Array.isArray(ledger.targets) || !Array.isArray(ledger.operations) ||
       new Set(ledger.targets.map(target => target.targetId)).size !== ledger.targets.length) throw new ScoreDraftRevisionError();
@@ -169,13 +195,13 @@ function validate(ledger: ProjectClipLedger) {
     if (!bindings || typeof bindings.projectKey !== 'string' || !bindings.projectKey || !Array.isArray(bindings.parts) ||
         bindings.parts.some(p => !p || typeof p.nativePartId !== 'string' || !p.nativePartId ||
           p.sourceId !== undefined && !isSafeStorageId(p.sourceId) || typeof p.trackLabel !== 'string' ||
-          p.trackId !== undefined && (typeof p.trackId !== 'string' || !/^\d+$/.test(p.trackId))) ||
+          p.trackId !== undefined && !isLiveObjectId(p.trackId)) ||
         new Set(bindings.parts.map(p => JSON.stringify([p.sourceId, p.nativePartId]))).size !== bindings.parts.length) throw new ScoreDraftRevisionError();
   }
   if (ledger.set) {
     const {songId,cues,operation} = ledger.set;
-    if (!/^\d+$/.test(songId) || !Array.isArray(cues) || new Set(cues.map(c=>c.cueId)).size!==cues.length ||
-        new Set(cues.map(c=>c.sectionId)).size!==cues.length || cues.some(c=>!isSafeStorageId(c.sectionId) || !/^\d+$/.test(c.cueId) || !Number.isFinite(c.time) || typeof c.name!=='string')) throw new ScoreDraftRevisionError();
+    if (!isLiveObjectId(songId) || !Array.isArray(cues) || new Set(cues.map(c=>c.cueId)).size!==cues.length ||
+        new Set(cues.map(c=>c.sectionId)).size!==cues.length || cues.some(c=>!isSafeStorageId(c.sectionId) || !isLiveObjectId(c.cueId) || !Number.isFinite(c.time) || typeof c.name!=='string')) throw new ScoreDraftRevisionError();
     if (operation) {
       if (!isSafeStorageId(operation.id) || !Number.isSafeInteger(operation.revision) || !Number.isSafeInteger(operation.applied) ||
           !Array.isArray(operation.observations) || operation.observations.length!==operation.applied || operation.observations.some(o=>typeof o!=='string') || !Number.isSafeInteger(operation.total) || operation.total<1 || operation.applied<0 || operation.applied>operation.total) throw new ScoreDraftRevisionError();
@@ -183,7 +209,7 @@ function validate(ledger: ProjectClipLedger) {
         const {action,sectionId,cueId,beforeTempo} = operation.step;
         parseAgentAction(action);
         if (action.type==='set_tempo' ? !Number.isFinite(beforeTempo) :
-          !['create_cue_point','rename_cue_point','delete_cue_point'].includes(action.type) || !isSafeStorageId(sectionId) || (action.type!=='create_cue_point' || cueId!==undefined) && !/^\d+$/.test(cueId ?? '')) throw new ScoreDraftRevisionError();
+          !['create_cue_point','rename_cue_point','delete_cue_point'].includes(action.type) || !isSafeStorageId(sectionId) || (action.type!=='create_cue_point' || cueId!==undefined) && !isLiveObjectId(cueId)) throw new ScoreDraftRevisionError();
       }
     }
   }
@@ -215,49 +241,63 @@ function validate(ledger: ProjectClipLedger) {
   if(publication) {
     if ((publication.parts?.[0]?.existingArrangement === undefined
       ? typeof publication.projectKey !== 'string' || !publication.projectKey : publication.projectKey !== undefined) ||
-      !isSafeStorageId(publication.id) || !Number.isSafeInteger(publication.revision) || !Number.isFinite(publication.projectBeat) || !/^\d+$/.test(publication.songId) ||
+      !isSafeStorageId(publication.id) || !Number.isSafeInteger(publication.revision) || !Number.isFinite(publication.projectBeat) || !isLiveObjectId(publication.songId) ||
       publication.sourceId!==undefined && !isSafeStorageId(publication.sourceId) || !Array.isArray(publication.parts) || !publication.parts.length ||
       new Set(publication.parts.map(p=>p.targetId)).size!==publication.parts.length ||
       new Set(publication.parts.map(p=>JSON.stringify([p.partId,p.laneIndex??0]))).size!==publication.parts.length || publication.digest!==scorePublicationDigest(publication)) throw new ScoreDraftRevisionError();
     if(publication.tempo && (!Number.isFinite(publication.tempo.before) || !Number.isFinite(publication.tempo.value))) throw new ScoreDraftRevisionError();
+    const { scene } = publication;
+    if (scene !== undefined) validateScenePublication(scene, publication.parts);
     for (const part of publication.parts) {
-      if (!isSafeStorageId(part.targetId) || !part.partId || typeof part.name !== 'string' ||
+      if (!isSafeStorageId(part.targetId) || typeof part.partId !== 'string' || !part.partId || typeof part.name !== 'string' ||
           !(part.durationBeats > 0) || !Number.isFinite(part.durationBeats) || !Array.isArray(part.sources)) throw new ScoreDraftRevisionError();
       validateLiveScoreSources(part.sources);
       if (part.sources.some(row => row.originHash === undefined)) throw new ScoreDraftRevisionError();
       const notes = publishedClipNotes(part.sources);
       const { sessionSlot } = part;
       const existing = part.existingArrangement;
-      if (sessionSlot !== undefined || existing !== undefined) {
-        if (publication.parts.length !== 1 || publication.tempo !== undefined ||
+      if (part.sceneTrackId !== undefined || sessionSlot !== undefined || existing !== undefined) {
+        if (!scene && (part.sceneTrackId !== undefined || publication.parts.length !== 1) || publication.tempo !== undefined ||
             part.laneIndex !== undefined || part.trackStarted !== undefined || part.trackId !== undefined ||
             part.clipStarted !== undefined && part.clipStarted !== true ||
-            part.clipId !== undefined && (typeof part.clipId !== 'string' || !/^\d+$/.test(part.clipId) || part.clipStarted !== true) ||
+            part.clipId !== undefined && (!isLiveObjectId(part.clipId) || part.clipStarted !== true) ||
             part.createdSnapshot !== undefined && part.clipId === undefined) throw new ScoreDraftRevisionError();
         if (existing !== undefined) {
           if (!existing || sessionSlot !== undefined || typeof existing.projectKey !== 'string' || !existing.projectKey ||
-              typeof existing.trackId !== 'string' || !/^\d+$/.test(existing.trackId)) throw new ScoreDraftRevisionError();
+              !isLiveObjectId(existing.trackId)) throw new ScoreDraftRevisionError();
           const lane = existing.takeLane;
-          if (lane !== undefined && (!lane || typeof lane.laneId !== 'string' || !/^\d+$/.test(lane.laneId) ||
+          if (lane !== undefined && (!lane || !isLiveObjectId(lane.laneId) ||
               !Number.isSafeInteger(lane.takeLaneIndex) || lane.takeLaneIndex < 0 || typeof lane.laneName !== 'string')) throw new ScoreDraftRevisionError();
           validateAgentPlan({ message: 'Publish score part', actions: [{ type: 'create_midi_clip', startBeat: part.startBeat,
             ...(lane ? {laneIndex: lane.takeLaneIndex} : {}),
             requireEmpty: true, name: part.name, durationBeats: part.durationBeats, notes }] });
         } else {
-          if (!sessionSlot || part.startBeat !== undefined || [sessionSlot.trackId, sessionSlot.slotId].some(id => typeof id !== 'string' || !/^\d+$/.test(id))) throw new ScoreDraftRevisionError();
-          validateAgentPlan({ message: 'Publish score part', actions: [{ type: 'create_session_midi_clip', slotIndex: sessionSlot.slotIndex,
+          const slotIndex = scene ? scene.index : sessionSlot?.slotIndex;
+          const location = part.createdSnapshot?.location;
+          if (part.startBeat !== undefined || sessionSlot !== undefined &&
+              (!sessionSlot || !isLiveObjectId(sessionSlot.trackId) || !isLiveObjectId(sessionSlot.slotId)) ||
+              part.createdSnapshot !== undefined && (location?.kind !== 'session' || location.slotIndex !== slotIndex)) throw new ScoreDraftRevisionError();
+          validateAgentPlan({ message: 'Publish score part', actions: [{ type: 'create_session_midi_clip', slotIndex,
             requireEmpty: true, name: part.name, durationBeats: part.durationBeats, notes }] });
         }
       } else {
         if (!Number.isSafeInteger(part.laneIndex) || part.laneIndex! < 0 ||
-            !Number.isFinite(part.startBeat) || part.startBeat < 0 || [part.trackId, part.clipId].some(id => id !== undefined && !/^\d+$/.test(id)) ||
+            !Number.isFinite(part.startBeat) || part.startBeat < 0 || [part.trackId, part.clipId].some(id => id !== undefined && !isLiveObjectId(id)) ||
             part.clipId && (!part.trackId || !part.createdSnapshot)) throw new ScoreDraftRevisionError();
         parseAgentAction({ type: 'create_midi_clip', startBeat: part.startBeat, durationBeats: part.durationBeats, notes });
       }
     }
   }
-  for(const receipt of ledger.publicationReceipts??[]) if(!isSafeStorageId(receipt.id) || !Number.isSafeInteger(receipt.revision) ||
-    !/^[a-f0-9]{64}$/.test(receipt.digest) || !['applied','partial','cancelled'].includes(receipt.status) || typeof receipt.eventRecorded!=='boolean' || !Array.isArray(receipt.targetIds) || receipt.targetIds.some(id=>!isSafeStorageId(id))) throw new ScoreDraftRevisionError();
+  for (const receipt of ledger.publicationReceipts ?? []) {
+    const { scene, targetIds } = receipt;
+    if (!isSafeStorageId(receipt.id) || !Number.isSafeInteger(receipt.revision) ||
+        !/^[a-f0-9]{64}$/.test(receipt.digest) || !['applied','partial','cancelled'].includes(receipt.status) ||
+        typeof receipt.eventRecorded !== 'boolean' || !Array.isArray(targetIds) || targetIds.some(id => !isSafeStorageId(id))) throw new ScoreDraftRevisionError();
+    if (scene !== undefined && (!scene || !Number.isSafeInteger(scene.index) || scene.index < 0 || scene.index > 4095 ||
+        typeof scene.name !== 'string' || !Number.isSafeInteger(scene.partCount) || scene.partCount < 1 || scene.partCount < targetIds.length ||
+        receipt.status === 'cancelled' || receipt.status === 'applied' && scene.partCount !== targetIds.length ||
+        new Set(targetIds).size !== targetIds.length)) throw new ScoreDraftRevisionError();
+  }
   return ledger;
 }
 async function read(directory: string, sessionId: string, draftId: string): Promise<ProjectClipLedger | undefined> {

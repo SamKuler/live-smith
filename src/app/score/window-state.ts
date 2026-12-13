@@ -1,6 +1,6 @@
 import { readScoreShortcutPreferences, saveScoreShortcutPreferences, subscribeScoreShortcutPreferences } from '../../storage/score-shortcuts.js';
 import { DEFAULT_SCORE_SHORTCUTS, type ScoreShortcutPreferences } from '../../score/shortcuts.js';
-import { child, childElements, parseMusicXml } from '../../score/xml.js';
+import { child, childElements, childText, parseMusicXml } from '../../score/xml.js';
 import { FULL_SCORE_LAYOUT_ID, namedScoreLayout } from '../../score/layouts.js';
 import { projectNotation } from '../../score/project-notation.js';
 import { activeProjectClipTargets, sourcePartAddress, checkScorePartCreation, preparePartTrackCleanup, readProjectClipLedgerInTransaction } from '../../storage/score-live-project.js';
@@ -54,7 +54,7 @@ import { MAX_SEARCH_QUERY_LENGTH } from '../session/search-contracts.js';
 import { MaterialLibraryError, readLibraryPassage, saveLibraryPassage, saveLibraryMaterial } from '../../storage/material-library.js';
 import { listSessions } from '../../storage/sessions.js';
 import { invalidateSessionState } from '../session/session-state-events.js';
-import type { NewScoreOptions, ScoreMidiControlsReply, ScoreMovementRequest, ScoreMovementSourcesReply, ScoreOperationReply, ScorePassagePreviewReply, ScorePublicationInput, ScorePublicationTrackForm, ScorePublicationView, ScoreTrackFormMethod, ScoreTrackFormReply, ScoreLaneFormReply, ScoreWindowCommandResult, ScoreWindowDraft, ScoreWindowSnapshot } from '../../ui/score-state.js';
+import type { NewScoreOptions, ScoreMidiControlsReply, ScoreMovementRequest, ScoreMovementSourcesReply, ScoreOperationReply, ScorePassagePreviewReply, ScorePublicationInput, ScorePublicationTrackForm, ScorePublicationView, ScoreTrackFormMethod, ScoreTrackFormReply, ScoreLaneFormReply, ScoreSceneTrackReply, ScoreWindowCommandResult, ScoreWindowDraft, ScoreWindowSnapshot } from '../../ui/score-state.js';
 import { operateInstrumentLibrary, resolveEditInstruments } from './instrument-library.js';
 import { captureScoreEnsemble } from '../../score/ensemble-template.js';
 import { changeScoreTemplateInTransaction } from '../../storage/score-templates.js';
@@ -71,16 +71,28 @@ function record(value: unknown, keys: string[], optional: string[] = []): Record
   if (Object.keys(value).length !== allowed.length || allowed.some(key => !Object.hasOwn(value, key))) throw invalid();
   return value as Record<string, unknown>;
 }
+function publicationPartIds(partIds: unknown): string[] {
+  if (!Array.isArray(partIds) || !partIds.length || new Set(partIds).size !== partIds.length ||
+      partIds.some(id => typeof id !== 'string' || !id.trim())) throw invalid();
+  return partIds;
+}
 function publicationInput(value: unknown): ScorePublicationInput {
   const hasDestination = value !== null && typeof value === 'object' && 'destination' in value;
-  const destination = hasDestination ? record(value.destination, ['kind', 'token']) : undefined;
+  const scene = hasDestination && value.destination !== null && typeof value.destination === 'object' &&
+    'kind' in value.destination && value.destination.kind === 'new-scene';
+  const destination = hasDestination ? record(value.destination, scene ? ['kind', 'name', 'trackTokens'] : ['kind', 'token']) : undefined;
   const arrangement = destination?.kind === 'arrangement-track' || destination?.kind === 'take-lane';
   const input = record(value, ['draftId', 'expectedRevision', 'partIds', ...(destination ? ['destination', ...(arrangement ? ['startBeat'] : [])] : ['startBeat', 'syncTempo'])], ['sourceId', 'layoutId']);
   publicationView(input);
-  const { partIds } = input;
-  if (!Array.isArray(partIds) || !partIds.length || new Set(partIds).size !== partIds.length ||
-      partIds.some(id => typeof id !== 'string' || !id.trim())) throw invalid();
-  if (destination && (partIds.length !== 1 || typeof destination.token !== 'string' || (!arrangement && destination.kind !== 'session'))) throw invalid();
+  const partIds = publicationPartIds(input.partIds);
+  if (destination?.kind === 'new-scene') {
+    const name = typeof destination.name === 'string' ? destination.name.trim() : '';
+    if (!name || name.length > 120) throw new UiMessageError(uiMessage('Enter a Scene name of up to 120 characters.'));
+    const { trackTokens } = destination;
+    if (!Array.isArray(trackTokens) || trackTokens.length !== partIds.length || trackTokens.some(token => typeof token !== 'string' || !token)) throw invalid();
+    if (new Set(trackTokens).size !== trackTokens.length) throw new UiMessageError(uiMessage('Choose a different MIDI track for each part.'));
+    destination.name = name;
+  } else if (destination && (partIds.length !== 1 || typeof destination.token !== 'string' || (!arrangement && destination.kind !== 'session'))) throw invalid();
   if ((!destination || arrangement) && (typeof input.startBeat !== 'number' || !Number.isFinite(input.startBeat) || input.startBeat < 0) ||
       (!destination && typeof input.syncTempo !== 'boolean')) throw invalid();
   return input as ScorePublicationInput;
@@ -100,15 +112,22 @@ function publicationAddresses(owner: ScoreOwnerDocument, view: ScorePublicationV
       throw new UiMessageError(uiMessage('Switch to the full score to send this part to Live.'));
   }
   const project = layout && owner.version === 3 ? projectNotation(owner, 'native-pitch') : undefined;
+  const nativeParts = new Map<string | undefined, Map<string, string>>();
   return partIds.map(partId => {
     const origin = project?.sourceNode(partId);
     if (project && !origin) throw unavailable();
     const sourceId = origin?.sourceId ?? view.sourceId, nativePartId = origin?.localId ?? partId;
-    const leaf = owner.version === 3 ? owner.sources.find(source => source.id === sourceId)?.document : !sourceId ? owner : undefined;
-    if (!leaf) throw unavailable();
-    const parts = child(parseMusicXml(leaf.xml, true).documentElement!, 'part-list')!;
-    if (!childElements(parts, 'score-part').some(part => part.getAttribute('id') === nativePartId)) throw unavailable();
-    return sourcePartAddress(owner, sourceId, nativePartId);
+    let names = nativeParts.get(sourceId);
+    if (!names) {
+      const leaf = owner.version === 3 ? owner.sources.find(source => source.id === sourceId)?.document : !sourceId ? owner : undefined;
+      if (!leaf) throw unavailable();
+      const parts = child(parseMusicXml(leaf.xml, true).documentElement!, 'part-list')!;
+      names = new Map(childElements(parts, 'score-part').map(part => [part.getAttribute('id')!, childText(part, 'part-name')?.trim() ?? '']));
+      nativeParts.set(sourceId, names);
+    }
+    const name = names.get(nativePartId);
+    if (name === undefined) throw unavailable();
+    return { address: sourcePartAddress(owner, sourceId, nativePartId), name: name || partId };
   });
 }
 
@@ -752,8 +771,9 @@ export async function createScoreWindowState(options: {
   function trustedOperate(method: 'passage_preview', value: unknown, assertConnection?: () => void): Promise<ScorePassagePreviewReply>;
   function trustedOperate(method: ScoreTrackFormMethod, value: unknown, assertConnection?: () => void): Promise<ScoreTrackFormReply>;
   function trustedOperate(method: 'live_publish_lanes', value: unknown, assertConnection?: () => void): Promise<ScoreLaneFormReply>;
+  function trustedOperate(method: 'live_publish_scene_tracks', value: unknown, assertConnection?: () => void): Promise<ScoreSceneTrackReply>;
   function trustedOperate(method: string, value: unknown, assertConnection?: () => void): Promise<ScoreWindowCommandResult>;
-  function trustedOperate(method: string, value: unknown, assertConnection?: () => void): Promise<ScoreWindowCommandResult | ScoreTrackFormReply | ScoreLaneFormReply | ScorePassagePreviewReply | ScoreMidiControlsReply | ScoreMovementSourcesReply> {
+  function trustedOperate(method: string, value: unknown, assertConnection?: () => void): Promise<ScoreWindowCommandResult | ScoreTrackFormReply | ScoreLaneFormReply | ScoreSceneTrackReply | ScorePassagePreviewReply | ScoreMidiControlsReply | ScoreMovementSourcesReply> {
       const authority = trustedAuthority(assertConnection);
       try { value = cloneJsonValue(value); } catch { return Promise.reject(invalid()); }
       if (method === 'movement_sources') return enqueue(async () => {
@@ -795,6 +815,17 @@ export async function createScoreWindowState(options: {
         if (method === 'live_off') { const input = record(value, ['draftId']); selected(input, false); authority(); liveGeneration++; live.stop(); return Promise.resolve(snapshot()); }
         if (method === 'live_recheck') { const input = record(value, ['draftId']); selected(input, false); return live.recheck(authority).then(() => run(async () => { authority(); if (summary.id === input.draftId && live!.view().sources) await attachDraft(); })); }
       } catch (error) { return Promise.reject(error); }
+      if (method === 'live_publish_scene_tracks') return enqueue(async () => {
+        await ensureOwner(); authority();
+        const input = record(value, ['draftId', 'expectedRevision', 'partIds'], ['sourceId', 'layoutId']);
+        const view = publicationView(input), partIds = publicationPartIds(input.partIds);
+        selected(input);
+        const parts = publicationAddresses(editor.snapshot(), view, partIds);
+        await save(input); authority();
+        const form = { ...view, draftId: summary.id, expectedRevision: editor.revision, partIds };
+        const sceneTracks = await live!.publicationSceneTracks(form, parts, authority);
+        return { draftId: form.draftId, expectedRevision: form.expectedRevision, sceneTracks };
+      }, false);
       if (method === 'live_publish_tracks' || method === 'live_publish_binding' || method === 'live_publish_lanes') return enqueue(async () => {
         await ensureOwner(); authority();
         const saving = method === 'live_publish_binding';
@@ -803,7 +834,7 @@ export async function createScoreWindowState(options: {
         const view = publicationView(input);
         if (typeof input.partId !== 'string' || needsToken && typeof input.token !== 'string') throw invalid();
         selected(input);
-        const [address] = publicationAddresses(editor.snapshot(), view, [input.partId]);
+        const [part] = publicationAddresses(editor.snapshot(), view, [input.partId]);
         await save(input); authority();
         const form: ScorePublicationTrackForm = { ...view, draftId: summary.id, expectedRevision: Number(input.expectedRevision), partId: input.partId };
         if (method === 'live_publish_lanes') return withStorageTransaction(storageDirectory, async tx => {
@@ -814,7 +845,7 @@ export async function createScoreWindowState(options: {
           return {draftId: form.draftId, expectedRevision: form.expectedRevision,
             publicationLanes: live!.publicationLanes(form, input.token as string, authority)};
         });
-        const publicationTracks = await live!.publicationTracks(form, address!, authority, input.token as string | undefined);
+        const publicationTracks = await live!.publicationTracks(form, part!.address, authority, input.token as string | undefined);
         return {draftId: form.draftId, expectedRevision: form.expectedRevision, publicationTracks};
       }, false);
       let liveClips: ScoreWindowCommandResult['liveClips'];

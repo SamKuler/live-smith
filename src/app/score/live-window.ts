@@ -1,4 +1,5 @@
 import { publicationTrack, publicationTakeLane, emptyPublicationSlot, prepareScorePublication, recheckScorePublication, publicationPending, type ScorePublicationRequest } from './publication-operation.js';
+import type { SceneAppendDestination } from './publication-scene.js';
 import { ArrangementRangeOccupiedError } from '../../live/resolve.js';
 import { ScoreTrackRetryError } from '../../ui/score-state.js';
 import { liveTargetAvailable } from './live-target.js';
@@ -18,6 +19,7 @@ import { deriveScoreClipEditAction, scoreClipSnapshotMatches, ScoreClipEditError
 import { AgentPlanExecutionError, executeAgentPlanWithProgress } from '../../live/executor.js';
 import type { LiveInteractionContext } from '../../live/context.js';
 import { clipNumberFraction, clipFractionNumber } from '../../score/clip-time.js';
+import { disambiguateScoreLabels } from '../../score/position-label.js';
 import { importClipScore } from '../../score/clip-source.js';
 import { captureLiveActionPreflightObservation } from '../../live/preflight.js';
 import { prepareProjectClipPlan, applyProjectClipGesture, recheckProjectClipOperation } from './project-live-operation.js';
@@ -28,11 +30,12 @@ import type { ScoreDocument } from '../../score/types.js';
 import { projectLinkedClip, linkedClipTargetAvailable } from '../../score/linked-clip-projection.js';
 import { createHostAbortController, throwIfAborted } from '../../runtime/host.js';
 import { createStorageId } from '../../storage/id.js';
+import { ScoreDraftRevisionError } from '../../storage/score-drafts.js';
 import { appendSessionEvent, loadLatestApplyResultOperationId, loadSessionRecoveryEvents } from '../../storage/events.js';
 import { listSessions } from '../../storage/sessions.js';
 import { matchesCapturedScoreClip, readScoreLiveRecord, withScoreLiveRecord, beginScoreLiveIntent, withPendingScoreLiveIntent, finishScoreLiveIntent, recordScoreLiveEvent, observeScoreLiveIntent, intentDigest,
   type ScoreLiveBaseline, type ScoreLiveRecord, type ScoreLiveIntent } from '../../storage/score-live.js';
-import type { ScoreLiveView, ScoreLiveClipChoice, ScorePublicationInput, ScorePublicationTrackForm, ScorePublishTracks, ScorePublishSlotChoice, ScorePublishLaneChoice } from '../../ui/score-state.js';
+import type { ScoreLiveView, ScoreLiveClipChoice, ScorePublicationInput, ScorePublicationTrackForm, ScorePublishTracks, ScorePublishSlotChoice, ScorePublishLaneChoice, ScoreSceneTrackForm, ScorePublishSceneTracks } from '../../ui/score-state.js';
 import { activeRecoveryLedgerFromEvents } from '../context/session-context.js';
 import { invalidateSessionState } from '../session/session-state-events.js';
 import { sessionMutationFence } from '../session/session-fences.js';
@@ -97,8 +100,11 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
   let active: { controller: AbortController; started: boolean; work: Promise<void> } | undefined;
   type TrackForm = { input: ScorePublicationTrackForm; address: ScorePartAddress; before: ReturnType<typeof readPartTrackBinding> };
   type TrackChoice = { kind: 'track'; form: TrackForm; trackId: string } | { kind: 'clear'; form: TrackForm };
+  type ObservedTrack = SceneAppendDestination['tracks'][number];
+  type SceneTrackScope = Omit<ScoreSceneTrackForm, 'partIds'> & { labels: ReadonlyMap<string, string | undefined> };
+  type SceneTrackChoice = { kind: 'scene-track'; form: SceneTrackScope; track: ObservedTrack };
   type LaneChoice = {kind: 'take-lane'; input: ScorePublicationTrackForm; trackId: string; lane: ScorePublicationTakeLane};
-  const choices = new Map<string, TrackChoice | LaneChoice | { kind: 'slot'; draftId: string; revision: number; slot: ScorePublicationSessionSlot } | { kind: 'clip'; clip: MidiClip<'1.0.0'>; trackId: bigint; parentId: bigint; draftId: string; location: ScoreClipSnapshot['location'] }>();
+  const choices = new Map<string, TrackChoice | LaneChoice | SceneTrackChoice | { kind: 'slot'; draftId: string; revision: number; slot: ScorePublicationSessionSlot } | { kind: 'clip'; clip: MidiClip<'1.0.0'>; trackId: bigint; parentId: bigint; draftId: string; location: ScoreClipSnapshot['location'] }>();
   const capturedDrafts = new Map<string, ScoreClipBinding>();
   let targetAvailability: { draftId: string; revision: number; groupId: string; partId: string; available: boolean } | undefined;
   function targetAvailable(current: { draftId: string; revision: number; document(): ScoreDocument }): boolean {
@@ -220,6 +226,11 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
   async function restoreLedgerResult(ledger: ProjectClipLedger | undefined) {
     if (!ledger) return;
     const pending = unresolvedProjectOperation(ledger);
+    if (!pending && ledger.publication?.scene) {
+      const { revision, scene, parts } = ledger.publication;
+      lastResult = { revision, status: 'pending', targets: [], scene: { index: scene.index, name: scene.name, partCount: parts.length } };
+      return;
+    }
     const operation = pending ?? ledger.operations.at(-1);
     const publication = ledger.publicationReceipts?.at(-1);
     if (pending || !publication) { rememberResult(operation); return; }
@@ -229,6 +240,7 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
       if (latest === operation.id || !latest && operation.revision > publication.revision) { rememberResult(operation); return; }
     }
     lastResult = { revision: publication.revision, status: publication.status,
+      ...(publication.scene ? { scene: { ...publication.scene } } : {}),
       targets: publication.targetIds.map(targetId => ({ targetId, outcome: 'candidate' })) };
   }
   function assertSet() {
@@ -308,21 +320,51 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
       });
     });
   }
-  function publishTrackChoices(form: TrackForm, trackTokens: Map<string, string> = new Map()): ScorePublishTracks {
+  function observePublicationTracks(register: (track: ObservedTrack, token: string) => void, trackTokens?: ReadonlyMap<string, string>) {
     choices.clear();
+    return context.application.song.tracks.flatMap((track, trackIndex) => {
+      if (!(track instanceof MidiTrack)) return [];
+      const trackId = String(track.handle.id), token = trackTokens?.get(trackId) ?? createStorageId('track-choice');
+      const trackName = track.name;
+      register({ trackId, trackIndex, trackName }, token);
+      return [{ token, trackIndex, trackName }];
+    });
+  }
+  function publishTrackChoices(form: TrackForm, trackTokens?: ReadonlyMap<string, string>): ScorePublishTracks {
     const saved = form.before.row;
     let choiceToken: string | undefined;
-    const tracks = context.application.song.tracks.flatMap((track, trackIndex) => {
-      if (!(track instanceof MidiTrack)) return [];
-      const trackId = String(track.handle.id), token = trackTokens.get(trackId) ?? createStorageId('track-choice');
+    const tracks = observePublicationTracks(({ trackId }, token) => {
       choices.set(token, { kind: 'track', form, trackId });
       if (saved?.trackId === trackId && form.before.projectKey === projectKey) choiceToken = token;
-      return [{ token, trackIndex, trackName: track.name }];
-    });
+    }, trackTokens);
     if (!saved) return { choices: tracks };
     const clearToken = createStorageId('clear-track');
     choices.set(clearToken, { kind: 'clear', form });
     return { choices: tracks, saved: { trackLabel: saved.trackLabel, ...(choiceToken ? { choiceToken } : {}), clearToken } };
+  }
+  async function publicationSceneTracks(form: ScoreSceneTrackForm, parts: { address: ScorePartAddress; name: string }[], authority: () => void): Promise<ScorePublishSceneTracks> {
+    const check = () => { authority(); assertSet(); };
+    check();
+    const bindings = await withProjectClipLedger(storageDirectory, sessionId, form.draftId, { projectKey, assertCurrent: check }, async (ledger, head) => {
+      if (head.revision !== form.expectedRevision) throw new ScoreDraftRevisionError();
+      return parts.map(part => readPartTrackBinding(ledger, part.address));
+    }, true);
+    check();
+    // Keep the original picker numbering when the submitted parts are a subset or in a different order.
+    const { partIds, ...view } = form;
+    const labels = disambiguateScoreLabels(parts.map(part => part.name));
+    const scope = { ...view, labels: new Map(partIds.map((id, i) => [id, labels[i] === parts[i]!.name ? undefined : labels[i]])) };
+    const tokens = new Map<string, string>();
+    const tracks = observePublicationTracks((track, token) => {
+      choices.set(token, { kind: 'scene-track', form: scope, track });
+      tokens.set(track.trackId, token);
+    });
+    const saved = bindings.flatMap(({ projectKey: origin, row }, i) => {
+      if (!row) return [];
+      const choiceToken = origin === projectKey && row.trackId && tokens.get(row.trackId);
+      return [{ partId: partIds[i]!, trackLabel: row.trackLabel, ...(choiceToken ? { choiceToken } : {}) }];
+    });
+    return { choices: tracks, saved };
   }
   async function publicationTracks(form: ScorePublicationTrackForm, address: ScorePartAddress, authority: () => void, token?: string) {
     const check = () => { authority(); assertSet(); };
@@ -371,6 +413,20 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
   }
   function publicationRequest(input: ScorePublicationInput): { request: ScorePublicationRequest; trackChoice?: Extract<TrackChoice, {kind:'track'}> } {
     if (!input.destination) return { request: input };
+    if (input.destination.kind === 'new-scene') {
+      const { partIds, sourceId, destination } = input;
+      const selected = destination.trackTokens.map(token => choices.get(token));
+      choices.clear();
+      const tracks = selected.map((choice, index) => {
+        const partId = partIds[index]!;
+        if (choice?.kind !== 'scene-track' || choice.form.draftId !== input.draftId || choice.form.expectedRevision !== input.expectedRevision ||
+            choice.form.sourceId !== sourceId || choice.form.layoutId !== input.layoutId || !choice.form.labels.has(partId))
+          throw problem('Choose a current MIDI track.');
+        const partLabel = choice.form.labels.get(partId);
+        return partLabel ? { ...choice.track, partLabel } : choice.track;
+      });
+      return { request: { partIds, ...(sourceId ? { sourceId } : {}), destination: { kind: 'new-scene', name: destination.name, tracks } } };
+    }
     const choice = choices.get(input.destination.token);
     choices.clear();
     if (input.destination.kind === 'arrangement-track' || input.destination.kind === 'take-lane') {
@@ -389,7 +445,7 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
     }
     if (choice?.kind !== 'slot' || choice.draftId !== input.draftId || choice.revision !== input.expectedRevision) throw problem('Choose a current empty Session slot.');
     emptyPublicationSlot(context, choice.slot);
-    return { request: { partIds: input.partIds, ...(input.sourceId ? {sourceId: input.sourceId} : {}), destination: { kind: 'session', slot: choice.slot } } };
+    return { request: { partIds: [input.partIds[0]!], ...(input.sourceId ? {sourceId: input.sourceId} : {}), destination: { kind: 'session', slot: choice.slot } } };
   }
   async function select(token: string) {
     const choice = choices.get(token); choices.clear(); assertSet();
@@ -411,6 +467,7 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
     return found;
   }
   function revisionAccepted(revision: number) {
+    for (const [token, choice] of choices) if (choice.kind === 'scene-track' && choice.form.expectedRevision !== revision) choices.delete(token);
     if (setReview && setReview.view.revision !== revision) {
       setController?.abort();
       setController = undefined;
@@ -828,6 +885,7 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
         error = reason instanceof UiMessageError ? reason.displayMessage : uiMessage(request.destination?.kind === 'take-lane'
           ? 'The Take Lane Clip could not be confirmed. Check the Live result before publishing again.' : request.destination?.kind === 'arrangement-track'
           ? 'The Arrangement Clip could not be confirmed. Check the Live result before publishing again.'
+          : request.destination?.kind === 'new-scene' ? 'The new Scene could not be confirmed. Check the Live result before publishing again.'
           : request.destination ? 'The Session Clip could not be confirmed. Check the Live result before publishing again.'
           : 'The score could not be confirmed in Live. Check the created MIDI tracks before continuing.');
         throw reason;
@@ -840,8 +898,18 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
         invalidateSessionState(storageDirectory,{sessionId,source:eventSource});notify();
       }
     }
-    if(prepared.requiresReview){setReview={view:{purpose:'publish',actions:prepared.actions,...(prepared.arrangementDestination ? {arrangementDestination:prepared.arrangementDestination} : {}),...(prepared.takeLaneDestination ? {takeLaneDestination:prepared.takeLaneDestination} : {}),...(prepared.sessionDestination ? {sessionDestination:prepared.sessionDestination} : {}),token:createStorageId('score-publish-review'),revision:current.revision,previews:[]},apply:authority=>{confirmingAuthority=authority;return apply(true);}};status='review';notify();}
-    else await apply(false);
+    if (prepared.requiresReview) {
+      setReview = {
+        view: { purpose: 'publish', actions: prepared.actions,
+          ...(prepared.arrangementDestination ? { arrangementDestination: prepared.arrangementDestination } : {}),
+          ...(prepared.takeLaneDestination ? { takeLaneDestination: prepared.takeLaneDestination } : {}),
+          ...(prepared.sessionDestination ? { sessionDestination: prepared.sessionDestination } : {}),
+          ...(prepared.sceneDestination ? { sceneDestination: prepared.sceneDestination } : {}),
+          token: createStorageId('score-publish-review'), revision: current.revision, previews: [] },
+        apply: authority => { confirmingAuthority = authority; return apply(true); },
+      };
+      status = 'review'; notify();
+    } else await apply(false);
   }
   function reviewedSet(token:string,authority:()=>void) {
     authority();
@@ -851,6 +919,7 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
   function confirmSet(token:string,authority:()=>void) { return reviewedSet(token,authority).apply(authority); }
   function cancelSet(token:string,authority:()=>void) {
     reviewedSet(token,authority);
+    choices.clear();
     setController?.abort(); setController=undefined; setReview=undefined;
     status=grant ? 'synced' : 'offline'; error=undefined; notify();
   }
@@ -868,7 +937,7 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
     }
     throw problem('Choose a current Live Clip.');
   }
-  return { view, readLocators, sourceTarget, preparePublication, prepareSet, confirmSet, cancelSet, attach, attachProject, choose, publicationTracks, publicationLanes, choosePublicationSlots, select, revisionAccepted, accepted, prepareGesture, enable, confirm, recheck, stop,
+  return { view, readLocators, sourceTarget, preparePublication, prepareSet, confirmSet, cancelSet, attach, attachProject, choose, publicationTracks, publicationSceneTracks, publicationLanes, choosePublicationSlots, select, revisionAccepted, accepted, prepareGesture, enable, confirm, recheck, stop,
     placement(snapshot: ScoreClipSnapshot, projectBeat?: number) {
       const targets = project?.targets ?? (record ? [{ baseline: record.baseline, projectBeat: 0 }] : []);
       return capturedClipPlacement(targets, snapshot, projectKey, projectBeat);

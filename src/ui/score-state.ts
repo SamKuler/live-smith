@@ -50,6 +50,7 @@ export interface ScoreMovementSourcesReply {
 }
 
 export type ScoreOperationReply<Method extends string> = Method extends 'midi_controls' ? ScoreMidiControlsReply
+  : Method extends 'live_publish_scene_tracks' ? ScoreSceneTrackReply
   : Method extends 'movement_sources' ? ScoreMovementSourcesReply : ScoreWindowCommandResult;
 
 export interface ScoreWindowCommandResult extends ScoreWindowSnapshot {
@@ -112,17 +113,33 @@ export interface ScorePublishTracks {
 }
 export type ScorePublicationView = { sourceId?: string; layoutId?: string };
 export type ScorePublicationTrackForm = ScorePublicationView & { draftId: string; expectedRevision: number; partId: string };
+export type ScoreSceneTrackForm = ScorePublicationView & { draftId: string; expectedRevision: number; partIds: string[] };
+export interface ScorePublishSceneTracks {
+  choices: ScorePublishTracks['choices'];
+  saved: { partId: string; trackLabel: string; choiceToken?: string }[];
+}
+export interface ScoreSceneTrackReply {
+  draftId: string;
+  expectedRevision: number;
+  sceneTracks: ScorePublishSceneTracks;
+}
+export interface ScoreSceneDestination {
+  sceneIndex: number;
+  sceneName: string;
+  tracks: (Pick<ScorePublishSlotChoice, 'trackIndex' | 'trackName'> & { partLabel?: string })[];
+}
 export type ScorePublicationInput = ScorePublicationView & {
   draftId: string;
   expectedRevision: number;
 } & (
   | { partIds: string[]; startBeat: number; syncTempo: boolean; destination?: never }
   | { partIds: [string]; startBeat: number; syncTempo?: never; destination: { kind: 'arrangement-track' | 'take-lane'; token: string } }
+  | { partIds: string[]; destination: { kind: 'new-scene'; name: string; trackTokens: string[] }; startBeat?: never; syncTempo?: never }
   | { partIds: [string]; destination: { kind: 'session'; token: string }; startBeat?: never; syncTempo?: never }
 );
 export type ScoreSetAction = import('../storage/score-live-project.js').ScoreSetAction;
 export type ScoreLivePlanAction = ScoreSetAction | Extract<import('../agent/action-schema.js').AgentAction, {
-  type: 'create_midi_track' | 'create_midi_clip' | 'create_session_midi_clip';
+  type: 'create_midi_track' | 'create_midi_clip' | 'create_session_midi_clip' | 'create_scene';
 }>;
 export type ScoreLiveSourceContext = Omit<import('../live/score-binding.js').ScoreClipSnapshot, 'notes' | 'trackName' | 'clipName' | 'location' | 'duration'>;
 export interface ScoreLiveView {
@@ -138,7 +155,7 @@ export interface ScoreLiveView {
   canLink?: boolean;
   canReadSource?: boolean;
   canRecheck?: boolean;
-  lastResult?: { revision: number; status: 'pending' | 'applied' | 'partial' | 'cancelled'; targets: { targetId: string; outcome?: 'candidate' | 'baseline' | 'external' | 'unavailable' }[] };
+  lastResult?: { revision: number; scene?: { index: number; name: string; partCount: number }; status: 'pending' | 'applied' | 'partial' | 'cancelled'; targets: { targetId: string; outcome?: 'candidate' | 'baseline' | 'external' | 'unavailable' }[] };
   sources?: { targetId: string; sourceId?: string; partId?: string; laneIndex?: number; canRefresh?: boolean; trackName: string; clipName: string; projectBeat: number; available: boolean; location?: import('../live/score-binding.js').ScoreClipLocation; context?: ScoreLiveSourceContext }[];
   source?: { context?: ScoreLiveSourceContext; clipName: string; trackName: string; location: import('../live/score-binding.js').ScoreClipLocation };
   error?: import('../i18n/ui-message.js').UiMessage;
@@ -147,6 +164,7 @@ export interface ScoreLiveView {
     actions?: ScoreLivePlanAction[];
     arrangementDestination?: Pick<ScorePublishSlotChoice, 'trackIndex' | 'trackName'>;
     takeLaneDestination?: Pick<ScorePublishSlotChoice, 'trackIndex' | 'trackName'> & Pick<ScorePublishLaneChoice, 'takeLaneIndex' | 'laneName'>;
+    sceneDestination?: ScoreSceneDestination;
     sessionDestination?: Pick<ScorePublishSlotChoice, 'trackIndex' | 'trackName' | 'sceneName'>;
     token: string;
     revision: number;

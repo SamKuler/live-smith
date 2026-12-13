@@ -1,3 +1,4 @@
+import { prepareSceneAppend, readPublishedScene, sceneChanged, type SceneAppendDestination } from './publication-scene.js';
 import { MidiClip, MidiTrack, TakeLane, type ExtensionContext } from '@ableton-extensions/sdk';
 import { isDeepStrictEqual } from 'node:util';
 import { requiresExplicitConfirmation, validateAgentPlan, type AgentPlan } from '../../agent/actions.js';
@@ -19,6 +20,7 @@ import { appendSessionEvent, loadSessionRecoveryEvents } from '../../storage/eve
 import { ScoreDraftRevisionError } from '../../storage/score-drafts.js';
 import { readScoreLiveRecordInDraft, type ScoreLiveRecord } from '../../storage/score-live.js';
 import { activeProjectClipTargets, projectFrontExtension, unresolvedProjectOperation, scorePublicationDigest, scorePublicationPending, withProjectClipLedger, readProjectClipLedgerInTransaction, type ScoreArrangementDestination, type ScorePublicationTakeLane, type ScorePublicationSessionSlot, type ProjectClipLedger, type ScorePublicationPart, type ScorePublicationIntent, type ScorePublicationReceipt } from '../../storage/score-live-project.js';
+import type { StorageTransactionContext } from '../../storage/persistence.js';
 import { listSessionsInTransaction, type AgentSession } from '../../storage/sessions.js';
 import type { ScoreLivePlanAction } from '../../ui/score-state.js';
 import { preflightAgentPlan } from '../agent-request.js';
@@ -34,6 +36,7 @@ export type ScorePublicationRequest = {sourceId?: string} & (
   | {partIds: string[]; startBeat: number; syncTempo: boolean; destination?: never}
   | {partIds: [string]; startBeat: number; destination: {kind: 'arrangement-track'; trackId: string}; syncTempo?: never}
   | {partIds: [string]; startBeat: number; destination: {kind: 'take-lane'; trackId: string; lane: ScorePublicationTakeLane}; syncTempo?: never}
+  | {partIds: string[]; destination: SceneAppendDestination; startBeat?: never; syncTempo?: never}
   | {partIds: [string]; destination: {kind: 'session'; slot: ScorePublicationSessionSlot}; startBeat?: never; syncTempo?: never}
 );
 const unresolved=()=>new UiMessageError(uiMessage('Check the previous Live score operation before syncing again.'));
@@ -81,9 +84,12 @@ export function emptyPublicationSlot(context: Api, destination: ScorePublication
   return found;
 }
 
-type ExistingPart = Extract<ScorePublicationPart, {sessionSlot: ScorePublicationSessionSlot} | {existingArrangement: ScoreArrangementDestination}>;
+type ExistingPart = ScorePublicationPart & ({ sessionSlot: ScorePublicationSessionSlot } | { existingArrangement: ScoreArrangementDestination });
+function hasExistingDestination(part: ScorePublicationPart): part is ExistingPart {
+  return !!(part.sessionSlot || part.existingArrangement);
+}
 
-function observeReturnedClip(context: Api, songId: string, part: ExistingPart) {
+function observeReturnedClip(context: Api, songId: string, part: ExistingPart, sceneIndex?: number) {
   if (String(context.application.song.handle.id) !== songId) throw unresolved();
   if (part.existingArrangement) {
     const { trackId, takeLane } = part.existingArrangement;
@@ -101,11 +107,12 @@ function observeReturnedClip(context: Api, songId: string, part: ExistingPart) {
     }
     return snapshot;
   }
-  const occupant = publicationSlot(context, part.sessionSlot).slot.clip;
+  const destination = sceneIndex === undefined ? part.sessionSlot : { ...part.sessionSlot, slotIndex: sceneIndex };
+  const occupant = publicationSlot(context, destination).slot.clip;
   if (!(occupant instanceof MidiClip) || String(occupant.handle.id) !== part.clipId) throw unresolved();
   const { binding, snapshot } = captureScoreClip(context, occupant);
   if (String(binding.track.handle.id) !== part.sessionSlot.trackId || String(binding.clip.parent?.handle.id) !== part.sessionSlot.slotId ||
-      snapshot.location.kind !== 'session' || snapshot.location.slotIndex !== part.sessionSlot.slotIndex) throw unresolved();
+      snapshot.location.kind !== 'session' || snapshot.location.slotIndex !== destination.slotIndex) throw unresolved();
   return snapshot;
 }
 
@@ -175,17 +182,19 @@ export async function recheckScorePublication(owner:Owner,context:Api,assertCurr
     const existing = operation.parts[0]?.existingArrangement;
     const origin = existing?.projectKey ?? operation.projectKey;
     if (origin !== projectKey) throw unresolved();
-    if(String(context.application.song.handle.id)!==operation.songId)throw existing?.takeLane ? takeLaneChanged() : existing ? existingArrangementChanged() : operation.parts[0]?.sessionSlot ? sessionUnconfirmed() : arrangementChanged();
+    if(String(context.application.song.handle.id)!==operation.songId)throw operation.scene ? sceneChanged() : existing?.takeLane ? takeLaneChanged() : existing ? existingArrangementChanged() : operation.parts[0]?.sessionSlot ? sessionUnconfirmed() : arrangementChanged();
+    const scene = operation.scene?.started ? readPublishedScene(context, operation.scene, 'recheck') : undefined;
     const targets:ProjectClipLedger['targets']=[];
     let partialClip = false;
     for (const part of operation.parts) {
       let snapshot: ScoreClipSnapshot;
       let trackId: string, parentId: string;
-      if (part.sessionSlot || part.existingArrangement) {
+      if (part.sceneTrackId && !part.sessionSlot) continue;
+      if (hasExistingDestination(part)) {
         if (!part.clipStarted) continue;
         const initial = part.createdSnapshot;
         if (!initial || !part.clipId || !acceptableCreation(part, initial)) throw unresolved();
-        snapshot = observeReturnedClip(context, operation.songId, part);
+        snapshot = observeReturnedClip(context, operation.songId, part, scene?.index);
         if (!scoreClipGeometryMatches(snapshot, initial)) throw unresolved();
         if (snapshot.clipName !== part.name || !scoreClipSnapshotMatches(snapshot, initial, part.sources)) {
           if (snapshot.clipName !== initial.clipName && snapshot.clipName !== part.name ||
@@ -211,8 +220,14 @@ export async function recheckScorePublication(owner:Owner,context:Api,assertCurr
     }
     const tempo=operation.tempo;
     if(tempo?.attempted && context.application.song.tempo!==tempo.value && context.application.song.tempo!==tempo.before)throw unresolved();
-    const receipt:ScorePublicationReceipt={id:operation.id,digest:operation.digest,revision:operation.revision,eventRecorded:false,targetIds:targets.map(t=>t.targetId!),
-      status:targets.length===operation.parts.length && (!tempo||context.application.song.tempo===tempo.value)?'applied':partialClip||targets.length||tempo?.attempted&&context.application.song.tempo===tempo.value?'partial':'cancelled'};
+    const applied = targets.length === operation.parts.length && (!tempo || context.application.song.tempo === tempo.value)
+      && (!operation.scene || scene?.name === operation.scene.name);
+    const partial = scene || partialClip || targets.length || tempo?.attempted && context.application.song.tempo === tempo.value;
+    const receipt: ScorePublicationReceipt = {
+      id: operation.id, digest: operation.digest, revision: operation.revision, eventRecorded: false,
+      targetIds: targets.map(t => t.targetId!), status: applied ? 'applied' : partial ? 'partial' : 'cancelled',
+      ...(scene && { scene: { ...scene, partCount: operation.parts.length } }),
+    };
     const confirmedTargets=new Set(targets.map(target=>target.targetId));
     const completeParts=new Set(operation.parts.map(part=>part.partId));
     for(const expected of operation.parts)if(!confirmedTargets.has(expected.targetId))completeParts.delete(expected.partId);
@@ -227,13 +242,15 @@ export async function recheckScorePublication(owner:Owner,context:Api,assertCurr
 export async function prepareScorePublication(owner:Owner,host:Host,session:AgentSession,document:ScoreOwnerDocument,request:ScorePublicationRequest,
   signal:AbortSignal,assertCurrent:()=>void,recoveryAvailable:()=>Promise<unknown>) {
   const {storageDirectory:dir,sessionId,draftId,projectKey}=owner,{context}=host;
-  const changed = request.destination?.kind === 'take-lane' ? takeLaneChanged : request.destination?.kind === 'arrangement-track' ? existingArrangementChanged : request.destination ? sessionUnconfirmed : arrangementChanged;
+  const destination = request.destination;
+  const scene = destination?.kind === 'new-scene' ? prepareSceneAppend(context, destination, request.partIds.length) : undefined;
+  const changed = scene ? sceneChanged : request.destination?.kind === 'take-lane' ? takeLaneChanged : request.destination?.kind === 'arrangement-track' ? existingArrangementChanged : request.destination ? sessionUnconfirmed : arrangementChanged;
   const songId=String(context.application.song.handle.id),options={projectKey,signal,assertCurrent};
   const selected=request.sourceId===undefined?document:document.version===3?document.sources.find(s=>s.id===request.sourceId)?.document:undefined;
   if(!selected)throw changed();
   const {parts}=scoreOwnerStructure(selected);
   if(!request.partIds.length || new Set(request.partIds).size!==request.partIds.length || request.partIds.some(id=>!parts.some(p=>p.id===id)) ||
-    (request.destination?.kind !== 'session' && (!Number.isFinite(request.startBeat)||request.startBeat!<0)))throw changed();
+    (!scene && destination?.kind !== 'session' && (!Number.isFinite(request.startBeat)||request.startBeat!<0)))throw changed();
   let retainedLeaf:ScoreLiveRecord|undefined;
   const saved=await withProjectClipLedger(dir,sessionId,draftId,options,async(ledger,head,tx)=>{
     if(!isDeepStrictEqual(head,document))throw new ScoreDraftRevisionError();
@@ -251,35 +268,37 @@ export async function prepareScorePublication(owner:Owner,host:Host,session:Agen
   // Whole-project playback uses displayed zero; the ledger retains coordinates before front extension.
   const projectBeat=sourceId===undefined?-projectFrontExtension(activeProjectClipTargets(document,saved)):0;
   const operation:ScorePublicationIntent={id:createStorageId('score-publish'),digest:'',revision:document.revision,songId,projectBeat,
-    ...(request.destination && request.destination.kind !== 'session' ? {} : {projectKey}),
-    ...(sourceId?{sourceId}:{}),parts:request.partIds.flatMap((partId):ScorePublicationPart[]=>{
+    ...(scene && { scene: scene.scene }),
+    ...(destination && !scene && destination.kind !== 'session' ? {} : {projectKey}),
+    ...(sourceId?{sourceId}:{}),parts:request.partIds.flatMap((partId, index):ScorePublicationPart[]=>{
       const name=parts.find(p=>p.id===partId)!.name;
       const lanes = projectedPartLanes(performance.notes.filter(note => note.partId === partId),origins);
       if (request.destination) {
         if (lanes.length !== 1) throw new UiMessageError(uiMessage('This part needs {count} Live Clips to preserve its notes. Create MIDI tracks or export MIDI.', {count: lanes.length}));
-        return [{ targetId: createStorageId('score-target'), partId, name: name.trim() || partId,
+        const part = { targetId: createStorageId('score-target'), partId, name: name.trim() || partId, durationBeats, sources: lanes[0]! };
+        if (request.destination.kind === 'new-scene') return [{ ...part, sceneTrackId: request.destination.tracks[index]!.trackId }];
+        return [{ ...part,
           ...(request.destination.kind === 'session' ? { sessionSlot: request.destination.slot } :
             { existingArrangement: { projectKey, trackId: request.destination.trackId,
-              ...(request.destination.kind === 'take-lane' ? {takeLane: request.destination.lane} : {}) }, startBeat: request.startBeat! }),
-          durationBeats, sources: lanes[0]! }];
+              ...(request.destination.kind === 'take-lane' ? {takeLane: request.destination.lane} : {}) }, startBeat: request.startBeat! }) }];
       }
       return lanes.map((sources,laneIndex)=>({targetId:createStorageId('score-target'),partId,laneIndex,name:laneIndex?`${name} · ${laneIndex+1}`:name,
         startBeat:request.startBeat,durationBeats,sources}));
     })};
   if(request.syncTempo && performance.initialTempo!==undefined)operation.tempo={before:context.application.song.tempo,value:performance.initialTempo};
   operation.digest=scorePublicationDigest(operation);
-  const destination = request.destination;
-  const message = destination?.kind === 'take-lane' ? 'Publish score to Take Lane Clip' : destination?.kind === 'arrangement-track' ? 'Publish score to Arrangement Clip' : destination ? 'Publish score to Session Clip' : 'Create MIDI tracks from score';
+  const message = scene ? scene.plan.message : destination?.kind === 'take-lane' ? 'Publish score to Take Lane Clip' : destination?.kind === 'arrangement-track' ? 'Publish score to Arrangement Clip' : destination ? 'Publish score to Session Clip' : 'Create MIDI tracks from score';
   const stages: AgentPlan[] = operation.parts.map(part => {
     const notes = publishedClipNotes(part.sources);
-    if (part.sessionSlot || part.existingArrangement) {
-      const placement = part.sessionSlot ? { type: 'create_session_midi_clip', slotIndex: part.sessionSlot.slotIndex }
+    if (scene || part.sessionSlot || part.existingArrangement) {
+      const slotIndex = scene?.scene.index ?? part.sessionSlot?.slotIndex;
+      const placement = slotIndex !== undefined ? { type: 'create_session_midi_clip', slotIndex }
         : { type: 'create_midi_clip', startBeat: part.startBeat,
           ...(part.existingArrangement?.takeLane ? {laneIndex: part.existingArrangement.takeLane.takeLaneIndex} : {}) };
       try {
         return validateAgentPlan({ message, actions: [{ ...placement, requireEmpty: true, name: part.name, durationBeats: part.durationBeats, notes }] });
       } catch {
-        throw new UiMessageError(uiMessage(part.sessionSlot
+        throw new UiMessageError(uiMessage(slotIndex !== undefined
           ? 'The selected performance does not fit one Session Clip. Shorten or split the part before publishing.'
           : part.existingArrangement?.takeLane ? 'The selected performance does not fit one Take Lane Clip. Shorten or split the part before publishing.'
           : 'The selected performance does not fit one Arrangement Clip. Shorten or split the part before publishing.'));
@@ -291,7 +310,7 @@ export async function prepareScorePublication(owner:Owner,host:Host,session:Agen
     ]});
   });
   if(operation.tempo)stages.push(validateAgentPlan({message,actions:[{type:'set_tempo',tempo:operation.tempo.value}]}));
-  const actions=stages.flatMap(p=>p.actions) as ScoreLivePlanAction[];
+  const actions = [...(scene?.plan.actions ?? []), ...stages.flatMap(plan => plan.actions)] as ScoreLivePlanAction[];
   const approval=stages.find(requiresExplicitConfirmation)??stages[0]!;
   const scope=createToolScope({storageDirectory:dir,projectKey,session,signal});
   const check=()=>{
@@ -300,14 +319,41 @@ export async function prepareScorePublication(owner:Owner,host:Host,session:Agen
   };
   check();
   if (destination?.kind === 'session') emptyPublicationSlot(context, destination.slot);
-  const interaction = destination ? { ...host.interaction, target: {
-    get track() { return publicationTrack(context, destination.kind === 'session' ? destination.slot.trackId : destination.trackId).track; },
-  } } : host.interaction;
-  const preflight=(plan:AgentPlan)=>preflightAgentPlan(context,interaction,plan,signal,undefined,undefined,{
-    refresh:()=>scope.readEditScopes(),assert:(plan,bindings)=>assertEditScopesAllow(requiredEditScopesForPlan(context,plan,bindings),scope.currentEditScopes()),
-  });
-  const guards:Awaited<ReturnType<typeof preflight>>[]=[];for(const stage of stages)guards.push(await preflight(stage));
+  const preflight = (plan: AgentPlan, interaction: LiveInteractionContext) =>
+    preflightAgentPlan(context, interaction, plan, signal, undefined, undefined, {
+      refresh: () => scope.readEditScopes(),
+      assert: (plan, bindings) => {
+        assertEditScopesAllow(requiredEditScopesForPlan(context, plan, bindings), scope.currentEditScopes());
+        // A new Scene has no slots to bind until Live returns it. Reserve both scopes before creating the row.
+        if (scene) assertEditScopesAllow(['structure','midi'], scope.currentEditScopes());
+      },
+    });
+  type Step = {
+    plan: AgentPlan; interaction: LiveInteractionContext; partIndex?: number;
+    guard?: Awaited<ReturnType<typeof preflight>>;
+  };
+  const steps: Step[] = [];
+  if (scene) steps.push({ plan: scene.plan, interaction: host.interaction, guard: await preflight(scene.plan, host.interaction) });
+  for (const [partIndex, plan] of stages.entries()) {
+    const part = operation.parts[partIndex];
+    const trackId = part?.sceneTrackId ?? part?.sessionSlot?.trackId ?? part?.existingArrangement?.trackId;
+    const interaction = trackId ? { ...host.interaction, target: {
+      get track() { return publicationTrack(context, trackId).track; },
+    } } : host.interaction;
+    const step: Step = { plan, interaction, partIndex };
+    if (!scene) step.guard = await preflight(plan, interaction);
+    steps.push(step);
+  }
+  async function checkAuthorization(tx: StorageTransactionContext, confirmed: boolean) {
+    await scope.readEditScopes(tx);
+    if (scene) assertEditScopesAllow(['structure','midi'], scope.currentEditScopes());
+    if (confirmed) return;
+    const current = (await listSessionsInTransaction(tx, dir, projectKey)).find(s => s.id === sessionId && !s.archivedAt);
+    if (current?.approvalMode !== 'everything' && !(current?.approvalMode === 'low-risk' && !requiresExplicitConfirmation(approval)))
+      throw new UiMessageError(uiMessage('Approval settings changed. Review the publication again.'));
+  }
   const decision=await decidePlanApproval(dir,sessionId,approval,async()=>false);check();
+  scene?.beforeAppend();
   const reviewed = destination?.kind === 'session' && emptyPublicationSlot(context, destination.slot);
   const sessionDestination = reviewed && { trackIndex: reviewed.trackIndex, trackName: reviewed.track.name,
     sceneName: context.application.song.scenes[destination.slot.slotIndex]?.name ?? '' };
@@ -316,13 +362,16 @@ export async function prepareScorePublication(owner:Owner,host:Host,session:Agen
   const takeLane = destination?.kind === 'take-lane' && publicationTakeLane(context, destination.trackId, destination.lane);
   const takeLaneDestination = takeLane && {trackIndex: takeLane.trackIndex, trackName: takeLane.track.name,
     takeLaneIndex: takeLane.takeLaneIndex, laneName: takeLane.lane.name};
-  return {actions,sessionDestination,arrangementDestination,takeLaneDestination,requiresReview:!decision.confirmed,async execute(confirmed:boolean) {
+  return {actions,sessionDestination,arrangementDestination,takeLaneDestination,sceneDestination:scene?.preview,requiresReview:!decision.confirmed,async execute(confirmed:boolean) {
     scope.subscribe();
     try {
       await host.mutationQueue.run(signal,async()=>{
-        await recoveryAvailable();check();for(const guard of guards){await guard();check();}
+        await recoveryAvailable();check();
+        for (const { guard } of steps) if (guard) { await guard(); check(); }
+        scene?.beforeAppend();
         await withProjectClipLedger(dir,sessionId,draftId,options,async(ledger,head,tx,persist)=>{
           if(!isDeepStrictEqual(head,document)||!isDeepStrictEqual(publicationGuardState(ledger),publicationGuardState(saved))||publicationPending(ledger)||unresolvedProjectOperation(ledger)||ledger.set?.operation)throw changed();
+          await checkAuthorization(tx, confirmed);
           if(document.version!==3)ledger.leafSourceId=operation.sourceId!;
           if(retainedLeaf&&document.version!==3) {
             if(!isDeepStrictEqual(await readScoreLiveRecordInDraft(tx,dir,sessionId,draftId),retainedLeaf))throw changed();
@@ -332,23 +381,43 @@ export async function prepareScorePublication(owner:Owner,host:Host,session:Agen
           ledger.publication=operation;await persist();
         },true);
         await appendSessionEvent(dir,sessionId,{kind:'apply_requested',content:message,applyOperation:{id:operation.id,status:'proposed'}});
-        for(const [stageIndex,stage] of stages.entries()) {
-          const guard = destination ? guards[stageIndex]! : await preflight(stage);
+        for (const { plan: stage, interaction, partIndex, guard: reviewedGuard } of steps) {
+          const guard = destination && reviewedGuard ? reviewedGuard : await preflight(stage, interaction);
           const bindings = await guard(); check();
           await withProjectClipLedger(dir,sessionId,draftId,{projectKey},async(ledger,head,tx,persist)=>{
             const current=ledger.publication;
             if(current?.id!==operation.id||current.digest!==operation.digest||!isDeepStrictEqual(head,document))throw changed();
-            const part=current.parts[stageIndex];
-            await scope.readEditScopes(tx);
-            if(!confirmed) {
-              const liveSession=(await listSessionsInTransaction(tx,dir,projectKey)).find(s=>s.id===sessionId&&!s.archivedAt);
-              if(liveSession?.approvalMode!=='everything'&&!(liveSession?.approvalMode==='low-risk'&&!requiresExplicitConfirmation(approval)))throw changed();
+            await checkAuthorization(tx, confirmed);
+            const readProgress = async () => {
+              const stored = (await readProjectClipLedgerInTransaction(dir, sessionId, draftId, tx, {projectKey}))?.publication;
+              if (stored?.id !== operation.id || stored.digest !== operation.digest) throw unresolved();
+              return stored;
+            };
+            const authorize = (index: number) => {
+              check();
+              assertEditScopesAllow(requiredEditScopesForAction(context,stage.actions[index]!,index,bindings),scope.currentEditScopes());
+              if (scene) assertEditScopesAllow(['structure','midi'],scope.currentEditScopes());
+            };
+            if (partIndex === undefined) {
+              const append = scene!.creation(current, persist, readProgress);
+              try {
+                await executeAgentPlanWithProgress(context, stage, interaction.target, signal, bindings,
+                  index => { authorize(index); append.check(); }, undefined, undefined, undefined, append.hooks);
+                scene!.checkCreated(current);
+              } catch (reason) {
+                await append.clearUncalledReservation();
+                throw reason;
+              }
+              return;
             }
+            const part = current.parts[partIndex];
+            if (scene && !part?.sessionSlot) throw unresolved();
             let initialContentsChecked = false;
             const assertAction=(index:number)=>{
-              check();assertEditScopesAllow(requiredEditScopesForAction(context,stage.actions[index]!,index,bindings),scope.currentEditScopes());
-              if (part?.sessionSlot) {
-                const { track, slot } = publicationSlot(context, part.sessionSlot);
+              authorize(index);
+              if (part?.sessionSlot && hasExistingDestination(part)) {
+                const { track, trackIndex, slot } = publicationSlot(context, part.sessionSlot);
+                scene?.checkTrack(current, partIndex, trackIndex, track.name);
                 if (bindings.actionTracks.get(index)?.handle.id !== track.handle.id || bindings.actionObjects.get(index)?.slot?.handle.id !== slot.handle.id ||
                     (part.clipId ? String(slot.clip?.handle.id) !== part.clipId : slot.clip !== null)) throw unresolved();
                 if (part.clipId && !initialContentsChecked) {
@@ -361,11 +430,8 @@ export async function prepareScorePublication(owner:Owner,host:Host,session:Agen
               if(!part&&current.tempo&&context.application.song.tempo!==current.tempo.before)throw changed();
             };
             if(!part){assertAction(0);current.tempo!.attempted=true;await persist();}
-            const creation = (part?.sessionSlot || part?.existingArrangement) && existingClipCreation(context, songId, part, persist, async () => {
-              const stored = (await readProjectClipLedgerInTransaction(dir, sessionId, draftId, tx, {projectKey}))?.publication;
-              if (stored?.id !== operation.id || stored.digest !== operation.digest || stored.parts[stageIndex]?.targetId !== part.targetId) throw unresolved();
-              return stored.parts[stageIndex]!;
-            });
+            const creation = part && hasExistingDestination(part) ? existingClipCreation(context, songId, part, persist,
+              async () => (await readProgress()).parts[partIndex]!) : undefined;
             const hooks: MidiCreationHooks | undefined = creation ? creation.hooks : part && {
               async before(index,kind){await scope.readEditScopes(tx);assertAction(index);if(kind==='track')part.trackStarted=true;else part.clipStarted=true;await persist();},
               async created(_index,object){

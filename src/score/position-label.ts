@@ -5,6 +5,11 @@ import type { ScoreDeclarationPosition } from './declaration-types.js';
 import type { IndexedScoreNote, indexMusicXml } from './index.js';
 import { ScoreError, type ScoreIndex, type ScoreMeter, type ScoreNote, type ScorePart, type ScorePosition } from './types.js';
 
+/** A collision gives the complete visible choice set unique order prefixes. */
+export function disambiguateScoreLabels(labels: readonly string[]): readonly string[] {
+  return new Set(labels).size === labels.length ? labels : labels.map((label, index) => `${index + 1} · ${label}`);
+}
+
 export function partLabelMessage(parts: readonly ScorePart[], id: string, format: (label: UiMessage) => string = formatUiMessage): UiMessage {
   const names = parts.map((part, i) => part.name.trim() ? part.name : uiMessage('Part {number}', { number: i + 1 }));
   const i = parts.findIndex(part => part.id === id);

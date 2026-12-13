@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { Validator, type Schema } from '@cfworker/json-schema';
+import { LIVE_OBJECT_ID_PATTERN } from '../live/object-id.js';
 import type { ScoreClipSnapshot } from '../live/score-binding.js';
 import type { ScoreOwnerDocument } from '../score/project.js';
 import { type LiveScoreSource, type ClipScoreSource, type ScoreDocument } from '../score/types.js';
@@ -51,7 +52,7 @@ interface ScoreLiveDraftMutation extends ScoreDraftMutation {
 }
 const integer: Schema = { type: 'integer', minimum: 0 };
 const identitySchema: Schema = { type: 'object', additionalProperties: false, required: ['song', 'track', 'parent', 'clip'],
-  properties: Object.fromEntries(['song', 'track', 'parent', 'clip'].map(key => [key, { type: 'string' as const, pattern: '^\\d+$' }])) };
+  properties: Object.fromEntries(['song', 'track', 'parent', 'clip'].map(key => [key, { type: 'string' as const, pattern: LIVE_OBJECT_ID_PATTERN.source }])) };
 const noteProperties: Record<string, Schema> = {
   pitch: { type: 'integer', minimum: 0, maximum: 127 },
   startTime: { type: 'number' }, duration: { type: 'number', exclusiveMinimum: 0 },
