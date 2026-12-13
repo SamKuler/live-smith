@@ -240,6 +240,27 @@ test("MCP splits and merges a chord while preserving an instrument change and os
   assert.deepEqual(h.writes, []);
 });
 
+test("MCP edits written MIDI automation using discovered part channels without changing Live", async t => {
+  const h = await setupScoreTools(t);
+  const initial = await h.save({ label: "Notation", xml: twoNotePhrase });
+  const inspect = async (artifactRef: string) => {
+    const reply = await h.result("inspect_score_artifact", { artifactRef, section: "midi-controls" });
+    assert.equal(reply.status, "completed", JSON.stringify(reply));
+    return reply.result as ScoreMidiControlInspection & { documentRevision: number };
+  };
+  const before = await inspect(initial);
+  const track = before.tracks[0]!;
+  assert.ok(track.notation);
+  const control = { kind: "cc", controller: 11, value: 86 };
+  const channel = track.channels[0]!, tick = track.ticksPerQuarterNote / 2;
+  const changed = await h.save({ revisionOf: initial, expectedRevision: before.documentRevision, edits: [
+    { type: "insert-midi-control", groupId: track.groupId, trackId: track.trackId, tick, channel, control },
+  ] });
+  assert.deepEqual((await inspect(changed)).events.map(e => [e.tick, e.channel, e.control]), [[480, channel, control]]);
+  assert.equal((await inspect(initial)).total, 0);
+  assert.deepEqual(h.writes, []);
+});
+
 test("MCP reads and revises native MIDI controls with the authorized score client", async t => {
   const h = await setup(t);
   const { document } = await importMidiScore(midiBytes({ tracks: [[...event(0, 0xc0, 3), ...noteTrack()]] }), { title: "Keys" });

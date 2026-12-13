@@ -1,11 +1,12 @@
 import Fraction from 'fraction.js';
 import type { ScoreMidiControl, ScoreMidiControlEdit, ScoreMidiControlInspection, ScoreMidiControlQuery } from '../../../score/midi-control-types.js';
 import { createScoreIconButton, removeScoreRowIcon } from './icon-button.js';
-import { disambiguateScoreLabels } from './labels.js';
+import { disambiguateScoreLabels, scoreNameLabels } from './labels.js';
 
 type MidiEvent = ScoreMidiControlInspection['events'][number];
 type Track = ScoreMidiControlInspection['tracks'][number];
 const kinds = { cc: 'Control change', 'pitch-bend': 'Pitch bend', 'program-change': 'Program change' } as const;
+const midiChannels = Array.from({ length: 16 }, (_, i) => i + 1);
 
 export function createMidiControlDialog(options: {
   t(text: string, values?: Record<string, string>): string;
@@ -52,18 +53,19 @@ export function createMidiControlDialog(options: {
   const filters = document.createElement('div');
   filters.className = 'score-midi-filters';
   const track = select('track'), filterChannel = select('filter-channel'), filterKind = select('filter-kind'), filterCC = select('filter-controller');
+  const trackField = field('MIDI track', track), channelFilterField = field('Channel', filterChannel);
   const ccFilterField = field('CC', filterCC);
-  filters.append(field('MIDI track', track), field('Channel', filterChannel), field('Type', filterKind), ccFilterField);
+  filters.append(trackField, channelFilterField, field('Type', filterKind), ccFilterField);
   for (const control of [filterChannel, filterKind, filterCC]) {
     const all = named('option', 'All'); all.value = ''; control.append(all);
   }
-  for (let i = 1; i <= 16; i++) filterChannel.add(new Option(String(i), String(i)));
   for (let i = 0; i <= 127; i++) filterCC.add(new Option(String(i), String(i)));
 
   const list = document.createElement('div'), columns = document.createElement('div'), rows = document.createElement('div');
   list.className = 'score-midi-list';
   columns.className = 'score-midi-columns';
-  columns.append(...['MIDI tick', 'Beat', 'Port', 'Channel', 'Type', 'Value'].map(text => named('span', text)));
+  const beatColumn = named('span', 'Beat');
+  columns.append(named('span', 'MIDI tick'), beatColumn, ...['Port', 'Channel', 'Type', 'Value'].map(text => named('span', text)));
   rows.setAttribute('role', 'radiogroup');
   const empty = named('p', 'No matching events');
   list.append(columns, rows, empty);
@@ -75,7 +77,9 @@ export function createMidiControlDialog(options: {
 
   const details = document.createElement('div');
   details.className = 'score-midi-details';
-  const tick = number('tick', 0, 0), channel = number('channel', 1, 16), kind = select('kind');
+  const tick = number('tick', 0, 0), kind = select('kind');
+  const nativeChannel = number('channel', 1, 16), partChannel = select('channel');
+  let channel: HTMLInputElement | HTMLSelectElement = nativeChannel;
   for (const control of [kind, filterKind]) for (const [value, name] of Object.entries(kinds)) {
     const option = named('option', name); option.value = value; control.append(option);
   }
@@ -107,8 +111,25 @@ export function createMidiControlDialog(options: {
   function describe(event: MidiEvent) {
     return event.control.kind === 'cc' ? 'CC ' + event.control.controller : t(kinds[event.control.kind]);
   }
+  function setChannels(filter?: number) {
+    const channels = current.notation ? current.channels : midiChannels;
+    const choices = () => channels.map(value => new Option(String(value), String(value)));
+    filterChannel.replaceChildren(filterChannel.options[0]!, ...choices());
+    filterChannel.value = filter === undefined ? '' : String(filter);
+    channelFilterField.hidden = channels.length === 1;
+    const input = current.notation ? partChannel : nativeChannel;
+    if (current.notation) {
+      partChannel.replaceChildren(...choices());
+      partChannel.disabled = channels.length === 1;
+    }
+    if (channel !== input) { channel.replaceWith(input); channel = input; }
+  }
   function showPage() {
-    const labels = disambiguateScoreLabels(page.tracks.map(item => [t('Track {number}', { number: String(item.index) }), item.name].filter(Boolean).join(' · ')));
+    trackField.firstElementChild!.textContent = t(current.notation ? 'Part' : 'MIDI track');
+    beatColumn.textContent = t(current.notation ? 'Written beat' : 'Beat');
+    const labels = disambiguateScoreLabels(current.notation
+      ? scoreNameLabels('part', page.tracks.map(item => item.name))
+      : page.tracks.map(item => [t('Track {number}', { number: String(item.index) }), item.name].filter(Boolean).join(' · ')));
     track.replaceChildren(...labels.map((label, i) => new Option(label, String(i))));
     track.selectedIndex = page.tracks.indexOf(current);
     timing.textContent = t('{ppq} PPQ · End tick {end}', { ppq: String(current.ticksPerQuarterNote), end: String(current.endTick) });
@@ -138,7 +159,7 @@ export function createMidiControlDialog(options: {
     const type = kind.value as ScoreMidiControl['kind'];
     const control: ScoreMidiControl = type === 'cc' ? { kind: type, controller: controller.valueAsNumber, value: value.valueAsNumber }
       : { kind: type, value: value.valueAsNumber };
-    return { tick: tick.valueAsNumber, channel: channel.valueAsNumber, control };
+    return { tick: tick.valueAsNumber, channel: Number(channel.value), control };
   }
   type OrderPage = Pick<ScoreMidiControlInspection, 'events' | 'offset' | 'total' | 'limit'>;
   let orderTick: number | undefined, orderPage: OrderPage | undefined;
@@ -214,12 +235,13 @@ export function createMidiControlDialog(options: {
     controller.disabled = ccField.hidden = kind.value !== 'cc';
     const at = tick.valueAsNumber;
     if (!event || at !== orderTick) {
-      beat.textContent = Number.isInteger(at) && at >= 0 && at <= current.endTick ? t('Beat {beat}', { beat: beatAt(at) }) : '';
+      beat.textContent = Number.isInteger(at) && at >= 0 && at <= current.endTick
+        ? t(current.notation ? 'Written beat {beat}' : 'Beat {beat}', { beat: beatAt(at) }) : '';
       updateOrder(at);
     }
     create.disabled = remove.disabled = !selected;
     apply.textContent = t(selected ? 'Apply' : 'Add event');
-    apply.disabled = !!selected && !before.value && at === selected.tick && channel.valueAsNumber === selected.channel
+    apply.disabled = !!selected && !before.value && at === selected.tick && Number(channel.value) === selected.channel
       && kind.value === selected.control.kind && value.valueAsNumber === selected.control.value
       && (selected.control.kind !== 'cc' || controller.valueAsNumber === selected.control.controller);
   }
@@ -235,10 +257,12 @@ export function createMidiControlDialog(options: {
   }
   function query(offset: number): ScoreMidiControlQuery {
     const target = page?.tracks[track.selectedIndex];
+    const filter = Number(filterChannel.value);
+    const keepChannel = !target?.notation || target.channels.length > 1 && target.channels.includes(filter);
     const type = filterKind.value as ScoreMidiControl['kind'];
     return {
       ...(target && { groupId: target.groupId, trackId: target.trackId }),
-      ...(filterChannel.value && { channel: Number(filterChannel.value) }),
+      ...(filter && keepChannel && { channel: filter }),
       ...(type && { kind: type }),
       ...(type === 'cc' && filterCC.value && { controller: Number(filterCC.value) }),
       ...(offset && { offset }),
@@ -274,6 +298,7 @@ export function createMidiControlDialog(options: {
         resetOrder();
         page = result;
         current = page.tracks.find(item => item.trackId === page.trackId && item.groupId === page.groupId)!;
+        setChannels(request.channel);
         fields.hidden = false;
         const updated = page.events.find(item => item.eventId === request.focusEventId);
         choose(updated ?? page.events[Math.min(neighbor, page.events.length - 1)]);

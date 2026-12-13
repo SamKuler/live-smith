@@ -231,6 +231,8 @@ await editor.saveVersion(state.workspace.document.revision);
 
 `insert-annotation` 和 `update-annotation` 可为 `words`、`rehearsal`、`dynamics`、`tempo`、`harmony` 和 `figured-bass` 指定印刷偏移。已有的 `lyric` 也可更新偏移。字段 `relativeX` 向右为正，`relativeY` 向上为正，单位为十分之一谱间。文字组和力度组由首项定位，和弦更新时传入 `chordIndex`，偏移作用于整个和弦符号。读取 `editableFields` 确认可写的轴。更新时省略某一轴会保留原值，`0` 表示显式零偏移，`null` 移除该轴的偏移属性。工程段落由工程的段落命令管理。
 
+在嵌入式编辑器中，`getMidiControls({}, expectedRevision)` 读取可编辑轨道和当前事件页。工程须传第三个参数 `{sourceId}`。选择带 `notation: true` 的分部轨道时，使用该轨道的 `groupId`、`trackId` 和 `channels` 中的通道号。写入刻度以 960 PPQ 计算，范围为 0 至 `endTick`。导入 MIDI 使用轨道自身的 `ticksPerQuarterNote`。将 `insert-midi-control`、`update-midi-control` 和 `remove-midi-control` 作为独立批次交给 `edit`。更新、删除时使用原事件的 `eventId`，同拍排序可指定 `beforeEventId`。
+
 `set-beaming` 的 `noteIds` 可跨连续小节和谱表，须选齐同一分部、同一书写声部中的连续节奏位置和已有符杠组。`change.kind` 支持 `group`、`auto`、`split-primary` 和 `split-secondary`。断开主杠或次级杠时，用 `change.beforeNoteId` 指定新组首音，使用音符身份区分不同小节的相同拍位。
 
 `split-voices` 和 `merge-voices` 均使用 `noteIds`，选中一个音头即包含整个和弦。拆分时可传 `voices` 指定从高音到低音的声部名称，数量至少覆盖最大的同时起音组。合并时用 `voice` 指定目标声部，默认值为 `"1"`。返回的 `edit.selection` 包含编辑后的音符 ID，可继续用于下一次编辑。选区跨越裁切或反复位置时，在对应的 `sourceId` 下使用来源音符 ID。

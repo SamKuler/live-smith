@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createScoreDocument, importScoreDocument } from '../../../src/score/document.js';
 import { createScoreOwnerEditor } from '../../../src/score/editor.js';
 import { importMidiScore } from '../../../src/score/midi.js';
 import type { ScoreMidiControlInspection } from '../../../src/score/midi-control-types.js';
 import { projectFromLeaf } from '../../../src/score/project.js';
+import type { ScoreDocument } from '../../../src/score/types.js';
 import { scoreWorkspaceState } from '../../../src/score/workspace-state.js';
 import { endTrack, event, meta, midiBytes, noteTrack } from '../../attachments/support/midi-test-helpers.js';
 import { scoreWorkspaceHarness } from './support/workspace.js';
@@ -14,6 +16,10 @@ async function workspace(t: test.TestContext, project = false, controls = [...ev
   const { document } = await importMidiScore(midiBytes({ tracks: [endTrack(480), lead,
     [...pedal, ...event(10, 0xb4, 11, 120), ...endTrack(305)]] }), { title: 'Piano' });
   document.layouts = [{ id: 'lead', name: 'Lead', partIds: ['P1'] }];
+  return midiWorkspace(t, document, project);
+}
+
+async function midiWorkspace(t: test.TestContext, document: ScoreDocument, project = false) {
   const editor = await createScoreOwnerEditor(project ? projectFromLeaf(document) : document);
   const reads: unknown[] = [], writes: number[] = [];
   let gate: Promise<ScoreMidiControlInspection> | undefined, writeGate: Promise<void> | undefined, reject = false;
@@ -69,6 +75,74 @@ async function workspace(t: test.TestContext, project = false, controls = [...ev
     block(value?: Promise<ScoreMidiControlInspection>) { gate = value; }, blockWrite(value: Promise<void>) { writeGate = value; },
     reject(value: boolean) { reject = value; } };
 }
+
+test('an empty score accepts control events at written positions on the selected part and follows undo', async t => {
+  const document = createScoreDocument({ title: 'Duo', parts: [
+    { id: 'V', name: 'Violin', presetId: 'violin' }, { id: 'D', name: 'Drums', presetId: 'drum-kit' },
+  ], measures: 1, meter: { beats: 4, beatType: 4 } });
+  const h = await midiWorkspace(t, document);
+  assert.equal(h.menu.hidden, false);
+  h.open(); await h.idle();
+  h.change('midi-track', '1'); await h.idle();
+  assert.equal(h.rows().length, 0);
+  assert.equal(h.field('midi-channel').value, '10');
+  h.change('midi-controller', '11'); h.change('midi-value', '93');
+  h.change('midi-tick', '3841'); await h.apply();
+  assert.deepEqual(h.writes, []);
+  h.change('midi-tick', '1440');
+  assert.equal(h.dialog().querySelector('output')!.textContent, 'Written beat 2 1/2');
+  await h.apply();
+  const target = { groupId: 'notation', trackId: 'D' };
+  const first = h.editor.inspectMidiControls(target).events[0]!;
+  assert.deepEqual(first.control, { kind: 'cc', controller: 11, value: 93 });
+  assert.equal(first.tick, 1440);
+  assert.equal(first.channel, 10);
+  assert.equal(h.rows().find(row => row.checked)?.value, first.eventId);
+  h.change('midi-tick', '3840'); h.change('midi-value', '42'); await h.apply();
+  const changed = h.editor.inspectMidiControls(target).events[0]!;
+  assert.deepEqual(changed, { ...first, tick: 3840, control: { ...first.control, value: 42 } });
+  h.button('Delete event').click(); await h.idle();
+  assert.equal(h.rows().length, 0);
+  assert.equal(h.editor.inspectMidiControls(target).total, 0);
+  h.button('Close').click();
+  h.control('Undo').click(); await h.idle();
+  h.open(); await h.idle();
+  assert.equal(h.rows().find(row => row.checked)?.value, changed.eventId);
+  assert.equal(h.field('midi-tick').value, '3840');
+});
+
+test('source part switches drop incompatible filters and offer only the selected part’s channels', async t => {
+  const document = importScoreDocument(`<score-partwise><part-list>
+    <score-part id="A"><part-name>Keys</part-name>
+      <score-instrument id="K1"><instrument-name>Piano</instrument-name></score-instrument>
+      <score-instrument id="K2"><instrument-name>Organ</instrument-name></score-instrument>
+      <midi-instrument id="K1"><midi-channel>2</midi-channel></midi-instrument>
+      <midi-instrument id="K2"><midi-channel>6</midi-channel></midi-instrument></score-part>
+    <score-part id="B"><part-name>Bass</part-name>
+      <score-instrument id="B1"><instrument-name>Bass</instrument-name></score-instrument>
+      <midi-instrument id="B1"><midi-channel>4</midi-channel></midi-instrument></score-part>
+    </part-list>${['A', 'B'].map(id => `<part id="${id}"><measure number="1"><attributes><divisions>1</divisions>
+      <time><beats>4</beats><beat-type>4</beat-type></time></attributes><note><rest/><duration>4</duration></note></measure></part>`).join('')}
+    </score-partwise>`);
+  const h = await midiWorkspace(t, document, true);
+  assert.equal(h.menu.hidden, true);
+  const sourceId = scoreWorkspaceState(h.editor).sources![0]!.id;
+  h.change('score-source', sourceId); await h.idle();
+  assert.equal(h.menu.hidden, false);
+  h.open(); await h.idle();
+  const choices = (name: string) => [...(h.field(name) as HTMLSelectElement).options].map(option => option.value);
+  assert.deepEqual(choices('midi-channel'), ['2', '6']);
+  assert.deepEqual(choices('midi-filter-channel'), ['', '2', '6']);
+  h.change('midi-filter-channel', '6'); await h.idle();
+  assert.equal(h.field('midi-channel').value, '6');
+  h.change('midi-track', '1'); await h.idle();
+  assert.equal(h.field('midi-filter-channel').value, '');
+  assert.deepEqual(choices('midi-channel'), ['4']);
+  assert.deepEqual(h.reads.at(-1), [{ groupId: 'notation', trackId: 'B' }, 0, { sourceId }]);
+  h.change('midi-kind', 'pitch-bend'); h.change('midi-value', '-500'); await h.apply();
+  const page = h.editor.inspectMidiControls({ groupId: 'notation', trackId: 'B' }, { sourceId });
+  assert.deepEqual(page.events.map(({ channel, control }) => [channel, control]), [[4, { kind: 'pitch-bend', value: -500 }]]);
+});
 
 test('MIDI edits keep the native event selected across broadcasts, same-tick ordering, moves and undo', async t => {
   const h = await workspace(t);
@@ -151,7 +225,7 @@ test('native track, channel and CC filters survive removal of the sole event on 
   assert.equal(h.editor.inspectMidiControls({ groupId, trackId, channel: 4, kind: 'pitch-bend' }).events[0]!.control.value, 8191);
 });
 
-test('only native source views inspect MIDI, and rejected writes retain the editable draft', async t => {
+test('imported MIDI controls stay scoped to the selected source and rejected writes retain the editable draft', async t => {
   const h = await workspace(t, true);
   assert.equal(h.menu.hidden, true);
   const sourceId = scoreWorkspaceState(h.editor).sources![0]!.id;

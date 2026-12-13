@@ -537,6 +537,45 @@ test('model MIDI control pages target the native project source and supply immut
   assert.deepEqual(JSON.parse((await inspect()).content).events, page.events);
 });
 
+test('large notation scores expose every part to the model without losing the selected control event', async t => {
+  const h = await setup(t);
+  const ids = Array.from({ length: 128 }, (_, i) => 'P' + (i + 1));
+  const parts = ids.map(id => `<score-part id="${id}"><part-name>Orchestra desk ${id}</part-name></score-part>`);
+  const bars = ids.map(id => `<part id="${id}"><measure number="1"><attributes><divisions>1</divisions></attributes>
+    <note><rest/><duration>4</duration></note></measure></part>`);
+  const created = await h.save({ label: 'Orchestra', xml: '<score-partwise><part-list>' + parts.join('') + '</part-list>' + bars.join('') + '</score-partwise>' });
+  assert.ok(!created.failed, created.content);
+  const original = created.artifacts![0]!.id;
+  const collected: ScoreMidiControlInspection['tracks'] = [], pages = new Set<string>();
+  let trackOffset: number | undefined = 0, revision = 0;
+  do {
+    const response = await h.inspect(original, 'midi-controls', trackOffset ? { trackOffset } : {});
+    assert.ok(!response.failed, response.content);
+    assert.ok([...response.content].length <= 16384);
+    assert.ok(!pages.has(response.progressKey!));
+    pages.add(response.progressKey!);
+    const page = JSON.parse(response.content) as ScoreMidiControlInspection & { documentRevision: number; nextTrackOffset?: number };
+    collected.push(...page.tracks);
+    trackOffset = page.nextTrackOffset;
+    if (trackOffset !== undefined) assert.equal(trackOffset, collected.length);
+    revision = page.documentRevision;
+  } while (trackOffset !== undefined);
+  assert.deepEqual(collected.map(t => t.trackId), ids);
+  const { groupId, trackId, channels } = collected.at(-1)!;
+  const control = { kind: 'cc', controller: 11, value: 99 };
+  const saved = await h.save({ revisionOf: original, expectedRevision: revision, edits: [
+    { type: 'insert-midi-control', groupId, trackId, tick: 960, channel: channels[0], control },
+  ] });
+  assert.ok(!saved.failed, saved.content);
+  const read = await h.inspect(saved.artifacts![0]!.id, 'midi-controls', { groupId, trackId, trackOffset: 127 });
+  assert.ok(!read.failed, read.content);
+  const result = JSON.parse(read.content);
+  assert.equal(result.tracks[0].trackId, trackId);
+  assert.deepEqual(result.events[0].control, control);
+  assert.equal((await h.inspect(original, 'midi-controls', { trackOffset: 129 })).invalidArguments, true);
+  assert.equal((await h.inspect(original, 'notes', { trackOffset: 1 })).invalidArguments, true);
+});
+
 test('control pagination resumes after the last complete event within the JSON budget', async t => {
   const h = await setup(t);
   const controls = Array.from({ length: 64 }, (_, n) => event(0, 0xb0, 11, n));

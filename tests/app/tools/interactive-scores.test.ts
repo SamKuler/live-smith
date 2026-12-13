@@ -119,6 +119,20 @@ test('component tuning reads stay bound to the admitted frame and draft after sw
   assert.equal(h.changes.length, 0);
 });
 
+test('mounted notation drafts expose editable part events through the component API', async t => {
+  const h = await setup(t);
+  const draft = await createScoreDraft(h.directory, h.session.id, { id: 'notation', document: importScoreDocument(twoNotePhrase) });
+  const opened = await h.call('scoreOpen', { source: { kind: 'score-draft', draftId: draft.id } }) as ToolScoreState;
+  const read = (state: ToolScoreState) => h.call('scoreMidiControls', { ...selected(state), query: {} }) as Promise<ScoreMidiControlInspection>;
+  const [track] = (await read(opened)).tracks;
+  assert.ok(track?.notation);
+  const event = { type: 'insert-midi-control', groupId: track.groupId, trackId: track.trackId,
+    tick: track.ticksPerQuarterNote, channel: track.channels[0], control: { kind: 'pitch-bend', value: -400 } };
+  const saved = await h.call('scoreEdit', { ...selected(opened), edits: [event] }) as ToolScoreState;
+  assert.deepEqual((await read(saved)).events.map(e => [e.tick, e.control]), [[960, event.control]]);
+  await assert.rejects(read(opened), ToolScoreOperationError);
+});
+
 test('control pages stay bound to the project source, frame and draft without publishing state on failure', async t => {
   const h = await setup(t);
   const project = projectFromLeaf((await importMidiScore(h.bytes, { title: 'Keys' })).document);

@@ -1,3 +1,4 @@
+import { twoNotePhrase } from '../../score/support/musicxml.js';
 import { event, midiBytes, noteTrack } from '../../attachments/support/midi-test-helpers.js';
 import { StatementSync } from 'node:sqlite';
 import assert from 'node:assert/strict';
@@ -177,24 +178,33 @@ test('splitting and merging staves preserves linked Clip notes and their edit ta
   assert.deepEqual([h.groups(), h.host.writes(), h.writes()], [2, 2, 0]);
 });
 
-test('MIDI controls and their history keep a linked project local until its Clip notes change', async t => {
+for (const written of [false, true]) test(`${written ? 'Written' : 'Recorded'} MIDI controls keep a linked project local until its Clip notes change`, async t => {
   const h = await fixture(t);
-  const bytes = midiBytes({ tracks: [[...event(0, 0xb0, 11, 64), ...noteTrack()]] });
-  const project = await h.window.importFile('Keys.mid', bytes, h.params());
+  const project = written
+    ? await h.window.importFile('Cello.musicxml', new TextEncoder().encode(twoNotePhrase), h.params())
+    : await h.window.importFile('Keys.mid', midiBytes({ tracks: [[...event(0, 0xb0, 11, 64), ...noteTrack()]] }), h.params());
   const sourceId = project.workspace.sources!.at(-1)!.id;
   await h.window.trustedOperate('live_enable', h.params());
   await status(h, 'synced');
   const read = async () => (await h.window.trustedOperate('midi_controls', { ...h.params(), sourceId, query: {} })).midiControls;
-  const { groupId, trackId, events } = await read();
-  const edit = { type: 'remove-midi-control', groupId, trackId, eventId: events[0]!.eventId };
+  const { groupId, trackId, events, tracks } = await read();
+  const edit = written
+    ? { type: 'insert-midi-control', groupId, trackId, channel: tracks[0]!.channels[0], tick: 480, control: { kind: 'cc', controller: 11, value: 64 } }
+    : { type: 'remove-midi-control', groupId, trackId, eventId: events[0]!.eventId };
   const changed = await h.window.trustedOperate('edit', { ...h.params(), sourceId, edits: [edit] });
   assert.equal(changed.live?.status, 'synced');
-  assert.equal((await read()).total, 0);
+  const verifyEvents = async (present: boolean) => {
+    assert.equal((await read()).total, present ? 1 : 0);
+    const performance = parseMidiPerformance(await h.window.exportFile(h.params(), 'midi'));
+    assert.equal(performance.tracks.some(track => track.events.some(e =>
+      e.kind === 'channel' && (e.status & 0xf0) === 0xb0 && e.data[0] === 11 && e.data[1] === 64)), present);
+  };
+  await verifyEvents(written);
   for (const direction of ['undo', 'redo']) {
     const result = await h.window.trustedOperate('history', { ...h.params(), direction, sourceId });
     assert.equal(result.live?.linked, true);
     assert.equal(result.live?.status, 'synced');
-    assert.equal((await read()).total, direction === 'undo' ? 1 : 0);
+    await verifyEvents(direction === 'undo' ? !written : written);
   }
   assert.deepEqual([h.groups(), h.host.writes(), h.writes()], [0, 0, 0]);
   await update(h, ['D']); await status(h, 'synced');
