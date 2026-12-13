@@ -241,7 +241,15 @@ await editor.saveVersion(state.workspace.document.revision);
 
 工程视图可带 `sourceFingerings`，以显示音符 ID 为键，值为 `{ sourceId, localNoteId, measureIndex, staff }`。它标识无法在裁切位置表示、因而显示为括号来源指法的续音；`measureIndex` 是来源小节的零基序号，`staff` 是一基谱表号。该映射用于显示参考和定位原音符，弦品编辑仍提交当前可见 ID，由宿主按片段上下文映射。读取来源后，可用其 `localNoteId` 和 `sourceId` 编辑原起音。普通音符和来源视图省略该映射。
 
-`state.workspace.occurrences` 列出各出现项的 `id`、`sourceId`、`at` 和可选 `laneId`、`sourceStart`、`sourceEnd`。在整谱调用 `editor.edit([{ type: "move-occurrence", occurrenceId, at: "5/2" }], revision)` 可设置起拍。以 `place-occurrence` 提交 `sourceId` 和 `at` 放置一次，加入 `laneId: original.laneId ?? original.id` 可沿用原谱表。以 `set-occurrence-window` 提交 `occurrenceId` 和一对精确的来源演奏端点，可设置半开区间 `[sourceStart, sourceEnd)`。两个端点都传 `null` 时恢复完整来源。`place-occurrence` 也接受一对来源端点。以 `remove-occurrence` 提交 `occurrenceId` 可移除片段。编排命令单独成批提交。聊天工具用 `inspect_score_artifact` 的 `occurrences` 分页获取同一组标识。
+`state.workspace.occurrences` 列出各出现项的 `id`、`sourceId`、`at` 和可选 `laneId`、`sourceStart`、`sourceEnd`。在整谱调用 `editor.edit([{ type: "move-occurrence", occurrenceId, at: "5/2" }], revision)` 可设置起拍。以 `place-occurrence` 提交 `sourceId` 和 `at` 放置一次，加入 `laneId: original.laneId ?? original.id` 可沿用原谱表。以 `set-occurrence-window` 提交 `occurrenceId` 和一对精确的来源演奏端点，可设置半开区间 `[sourceStart, sourceEnd)`。两个端点都传 `null` 时恢复完整来源。`place-occurrence` 也接受一对来源端点。原样重复现有片段时，传入相同的 `sourceId` 和 `repeatOf: occurrenceId`，省略来源端点和循环字段，保留原片段各遍的末端控制事件。以 `remove-occurrence` 提交 `occurrenceId` 可移除片段。编排命令单独成批提交。聊天工具用 `inspect_score_artifact` 的 `occurrences` 分页获取同一组标识。
+
+工程总谱支持以下编排命令。拍位为从零开始的四分音符拍数字符串，允许分数。整批沿用当前工程修订，省略 `sourceId` 与命名分谱的 `layoutId`。
+
+- `{ type: "copy-project-range", start: "2", end: "8", at: "16" }` 将各谱表在工程区间 `[2,8)` 内的片段关联复制到第 16 拍。目标与现有片段冲突时整批回滚。
+- `{ type: "split-occurrence", occurrenceId, at: "9/2" }` 在工程第 4.5 拍拆开该片段。前段保留原 ID，后段使用新 ID。
+- `{ type: "join-occurrences", firstId, secondId }` 按播放顺序合并同来源、同谱表且能连成单一区间或循环的相邻片段。工作区的 `occurrences[].joinNext` 提供可组合的下一片段 ID。合并保留前段 ID。
+
+编辑后从返回的 `workspace.occurrences` 读取新标识。模型和 MCP 通过 `inspect_score_artifact` 重新读取 `occurrences` 与 `documentRevision`。
 
 调用方在挂载前检查来源是否可用。返回 handle 提供 `ready`、`getState`、`onStateChange`、
 `getView`、`getSourceView`、`getStaffTuning`、`getStaffRole`、`edit`、`history`、`save`、`reload`、`saveVersion`、`export` 和幂等 `dispose`。

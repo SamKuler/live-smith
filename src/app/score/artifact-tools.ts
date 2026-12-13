@@ -22,7 +22,7 @@ import type { ScoreStaffRolePosition } from '../../score/staff-role-types.js';
 import { inspectScoreStaffTuning } from '../../score/staff-tuning-inspect.js';
 import type { ScoreStaffTuningPosition, ScoreStaffTuningScope } from '../../score/staff-tuning-types.js';
 import { SCORE_PITCH_VIEWS, ScoreError, type ScorePitchView } from '../../score/types.js';
-import { SCORE_ORCHESTRATION_GUIDE } from '../../tools/score-contract.js';
+import { SCORE_ARRANGEMENT_GUIDE, SCORE_ORCHESTRATION_GUIDE } from '../../tools/score-contract.js';
 import { createStorageId, isSafeStorageId } from '../../storage/id.js';
 import { isStorageCommitOutcomeUnknownError } from '../../storage/persistence.js';
 import { readScoreArtifact, saveScoreArtifact, scoreArtifactSummary, type ScoreArtifact } from '../../storage/score-artifacts.js';
@@ -77,7 +77,10 @@ const saveValidator = new Validator(saveSchema), inspectValidator = new Validato
 const midiControlGuide = 'Inspect midi-controls before editing controller, pitch bend or program events. Submit insert-midi-control, update-midi-control or remove-midi-control with the inspected groupId and trackId. Update and removal use eventId. Supply tick, channel and control on insert or update. Pass sourceId for a project and keep MIDI controls in their own batch.';
 const staffStructureGuide = 'Use add-staff with partId, one-based referenceStaff, side above or below, and optional clef {clef,octaveChange?}. Omit clef to inherit the reference staff setup. Use delete-staff with partId and one-based staff to remove that staff and its contents. Structure edits in a project require sourceId and local partId from that source. Each command uses the staff numbering after earlier commands in the batch.';
 
-const scoreEditGuide = [staffStructureGuide, 'Inspect staff-role for the staff position and notes for note IDs.', SCORE_ORCHESTRATION_GUIDE, midiControlGuide].join(' ');
+const scoreEditGuide = [
+  SCORE_ARRANGEMENT_GUIDE, 'Inspect occurrences on the saved artifactRef for current IDs and documentRevision.',
+  staffStructureGuide, 'Inspect staff-role for the staff position and notes for note IDs.', SCORE_ORCHESTRATION_GUIDE, midiControlGuide,
+].join(' ');
 
 export const scoreArtifactTools = [{ type: 'function', function: {
   name: 'save_score_artifact',
@@ -314,7 +317,7 @@ function inspectPage(artifact: ScoreArtifact, owner: ScoreOwnerDocument, args: R
     if (args.sourceId !== undefined || limit > 256) throw new ScoreError('invalid-edit', 'Score item pages accept a limit of at most 256 items.');
     const items = owner.version === 3 ? owner.occurrences : [];
     if (offset > items.length) throw new ScoreError('invalid-edit', 'Score page is out of range.');
-    const page = items.slice(offset, offset + limit).map(item => ({ ...item, at: item.at ?? '0' }));
+    const page = items.slice(offset, offset + limit).map(({ naturalEnds: _, continuityId: _origin, playbackIds: _ids, ...item }) => ({ ...item, at: item.at ?? '0' }));
     return { ...scoreArtifactView(artifact), section, offset, limit, total: items.length, paginationUnit: 'items', occurrences: page,
       ...(offset + page.length < items.length ? { nextOffset: offset + page.length } : {}) };
   }

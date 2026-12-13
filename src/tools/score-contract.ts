@@ -20,6 +20,13 @@ export interface ToolScoreDraftSummary {
   draftId: string; title: string; revision: number; updatedAt: string;
   source: ToolMidiScoreSource; toolArtifactId: string; copyNumber: number;
 }
+export const SCORE_ARRANGEMENT_GUIDE =
+  'Arrange a project in a separate full-score batch using absolute quarter beats as strings. ' +
+  'copy-project-range(start,end,at) links all lanes in [start,end) at a free destination, preserving gaps and project timing. ' +
+  'place-occurrence with repeatOf copies that placement’s playback window. Omit explicit window fields in this case. ' +
+  'split-occurrence(occurrenceId,at) splits inside the placement and keeps its first ID. Each side needs source material. ' +
+  'join-occurrences(firstId,secondId) combines touching placements on one lane into a continuous or looping source window.';
+
 export const SCORE_ORCHESTRATION_GUIDE =
   'For staff role and instrument changes use the full score or a project source. Pass source.position as position. Project edits use source.sourceId as sourceId and affect every occurrence of that source. ' +
   'For set-staff-role choose regular, alternate on a staff after the first, or ossia for a silent staff with optional size in percent (integer 50–100, default 75). A null role restores inheritance. ' +

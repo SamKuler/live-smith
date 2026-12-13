@@ -38,7 +38,8 @@ import { readScoreArtifact, listScoreArtifacts } from "../../../src/storage/scor
 import { externalScoreArtifactTools } from "../../../src/app/score/artifact-tools.js";
 import { importMidiScore } from "../../../src/score/midi.js";
 import type { ScoreMidiControlInspection } from "../../../src/score/midi-control-types.js";
-import { exportScoreOwnerXml } from "../../../src/score/project.js";
+import { importScoreDocument } from "../../../src/score/document.js";
+import { exportScoreOwnerXml, projectFromLeaf, type ScoreProjectOccurrence } from "../../../src/score/project.js";
 import { event, midiBytes, noteTrack } from "../../attachments/support/midi-test-helpers.js";
 import type { ScoreStaffTuningInspection } from "../../../src/score/staff-tuning-types.js";
 import type { ScoreNote } from "../../../src/score/types.js";
@@ -164,6 +165,32 @@ async function setupScoreTools(t: test.TestContext) {
   };
   return { ...h, save, notes };
 }
+
+test("MCP splits and joins a linked range using IDs read from each saved revision", async t => {
+  const h = await setupScoreTools(t);
+  const project = projectFromLeaf(importScoreDocument(twoNotePhrase));
+  const first = await h.save({ label: "Phrase", xml: exportScoreOwnerXml(project) });
+  const read = async (artifactRef: string) => {
+    const page = await h.result("inspect_score_artifact", { artifactRef, section: "occurrences", offset: 1 });
+    assert.equal(page.status, "completed", JSON.stringify(page));
+    return page.result as { documentRevision: number; occurrences: ScoreProjectOccurrence[] };
+  };
+  const copied = await h.save({ revisionOf: first, expectedRevision: project.revision, edits: [
+    { type: "copy-project-range", start: "0", end: "1", at: "4" },
+  ] });
+  const copy = await read(copied);
+  const split = await h.save({ revisionOf: copied, expectedRevision: copy.documentRevision, edits: [
+    { type: "split-occurrence", occurrenceId: copy.occurrences[0]!.id, at: "9/2" },
+  ] });
+  const parts = await read(split);
+  assert.deepEqual(parts.occurrences.map(item => [item.at, item.sourceStart, item.sourceEnd]),
+    [["4", "0", "1/2"], ["9/2", "1/2", "1"]]);
+  const joined = await h.save({ revisionOf: split, expectedRevision: parts.documentRevision, edits: [
+    { type: "join-occurrences", firstId: parts.occurrences[0]!.id, secondId: parts.occurrences[1]!.id },
+  ] });
+  assert.deepEqual((await read(joined)).occurrences, copy.occurrences);
+  assert.deepEqual(h.writes, []);
+});
 
 test("MCP pages successive figured bass columns and revises a duration by annotation ID", async t => {
   const h = await setupScoreTools(t);

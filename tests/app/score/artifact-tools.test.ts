@@ -965,6 +965,59 @@ test('model tools crop a single occurrence in a new artifact revision and page t
   assert.equal(rejected.invalidArguments,true);
 });
 
+test('copying a project range requires a saved project and leaves its section marks in place', async t => {
+  const h = await setup(t);
+  const leaf = (await h.save({ label: 'Phrase', xml: twoNotePhrase })).artifacts![0]!.id;
+  const section = { type: 'add-section', at: '0', text: 'Intro' };
+  const copy = { type: 'copy-project-range', start: '0', end: '1', at: '4' };
+  const mixed = await h.save({ revisionOf: leaf, expectedRevision: 0, edits: [section, copy] });
+  assert.equal(mixed.invalidArguments, true);
+  assert.deepEqual((await listScoreArtifacts(h.input.storageDirectory, h.input.sessionId)).artifacts.map(a => a.id), [leaf]);
+
+  const project = await h.save({ revisionOf: leaf, expectedRevision: 0, edits: [section] });
+  assert.equal(project.failed, undefined, project.content);
+  const revisionOf = project.artifacts![0]!.id;
+  const before = JSON.parse((await h.inspect(revisionOf, 'sections')).content);
+  const result = await h.save({ revisionOf, expectedRevision: before.documentRevision, edits: [copy] });
+  assert.equal(result.failed, undefined, result.content);
+  const saved = result.artifacts![0]!.id;
+  assert.equal(JSON.parse((await h.inspect(saved, 'occurrences')).content).total, 2);
+  assert.deepEqual(JSON.parse((await h.inspect(saved, 'sections')).content).sections, before.sections);
+});
+
+test('model range copies keep staggered source links and reject an overlapping revision atomically', async t => {
+  const h = await setup(t), { storageDirectory, sessionId } = h.input;
+  const document = appendScoreSource(importScoreDocument(clarinetScore), importScoreDocument(clarinetScore),
+    { placement: { shift: 1, at: 2 } });
+  const initial = await saveScoreArtifact(storageDirectory, sessionId, { label: 'Duet', document, source: h.input.actor });
+  const copy = { type: 'copy-project-range', start: '1', end: '7/2', at: '8' };
+  const result = await h.save({ revisionOf: initial.id, expectedRevision: 0, edits: [copy] });
+  assert.equal(result.failed, undefined, result.content);
+  const revisionOf = result.artifacts![0]!.id;
+  const page = JSON.parse((await h.inspect(revisionOf, 'occurrences', { offset: 2 })).content);
+  const [first, second] = page.occurrences;
+  assert.deepEqual([first.laneId, first.sourceId, first.at, first.sourceEnd],
+    [document.occurrences[0]!.id, document.sources[0]!.id, '8', '5/2']);
+  assert.deepEqual([second.laneId, second.sourceId, second.at, second.sourceEnd],
+    [document.occurrences[1]!.id, document.sources[1]!.id, '9', '3/2']);
+  const input = { revisionOf, expectedRevision: page.documentRevision };
+  const versions = await listScoreArtifacts(storageDirectory, sessionId);
+  const rejected = await h.save({ ...input, edits: [{ type: 'move-occurrence', occurrenceId: first.id, at: '12' }, copy] });
+  assert.equal(rejected.invalidArguments, true);
+  assert.deepEqual(await listScoreArtifacts(storageDirectory, sessionId), versions);
+
+  const revised = await h.save({ ...input, sourceId: first.sourceId, edits: [
+    { type: 'set-note-velocity', noteId: 'clarinet', velocity: 83 },
+  ] });
+  assert.equal(revised.failed, undefined, revised.content);
+  const attacks = async (id: string) => {
+    const { notes } = JSON.parse((await h.inspect(id, 'notes')).content) as { notes: { at: string; attackVelocity: unknown }[] };
+    return notes.filter(note => note.attackVelocity === 83).map(note => note.at);
+  };
+  assert.deepEqual(await attacks(revised.artifacts![0]!.id), ['1', '8']);
+  assert.deepEqual(await attacks(revisionOf), []);
+});
+
 test('model authors section batches with stable identities in paged immutable project versions',async t=>{
   const h=await setup(t), first=(await h.save()).artifacts![0]!.id;
   const marked=await h.save({revisionOf:first,expectedRevision:0,edits:[{type:'add-section',at:'0',text:'Intro'},{type:'add-section',at:'3/2',text:'Verse'}]});

@@ -235,6 +235,29 @@ test('SDK operations read, edit and export exact pitch views without publishing 
   assert.equal(notes(secondLocal)[0]!.pitch!.alter, -1);
 });
 
+test('SDK project arrangements require the full score and undo a batch with its generated IDs', async t => {
+  const h = await setup(t), document = clarinetLayoutProject();
+  const draft = await createScoreDraft(h.directory, h.session.id, { id: 'arrangement', document });
+  const opened = await h.call('scoreOpen', { source: { kind: 'score-draft', draftId: draft.id } }) as ToolScoreState;
+  const first = opened.workspace.occurrences![0]!;
+  const edits = [
+    { type: 'split-occurrence', occurrenceId: first.id, at: '2' },
+    { type: 'copy-project-range', start: '2', end: '4', at: '6' },
+  ];
+  for (const scope of [{ sourceId: first.sourceId }, { layoutId: document.layouts![0]!.id }]) {
+    await assert.rejects(h.call('scoreEdit', { ...selected(opened), ...scope, edits }), ToolScoreOperationError);
+  }
+  const changed = await h.call('scoreEdit', { ...selected(opened), edits }) as ToolScoreState;
+  assert.equal(changed.workspace.document.revision, opened.workspace.document.revision + 1);
+  const lane = changed.workspace.occurrences!.filter(item => item.sourceId === first.sourceId);
+  assert.deepEqual(lane.map(item => [item.at, item.sourceStart, item.sourceEnd]),
+    [['0', '0', '2'], ['2', '2', '4'], ['6', '2', '4']]);
+  const undo = await h.call('scoreHistory', { ...selected(changed), direction: 'undo' }) as ToolScoreState;
+  assert.deepEqual(undo.workspace.occurrences, opened.workspace.occurrences);
+  const redo = await h.call('scoreHistory', { ...selected(undo), direction: 'redo' }) as ToolScoreState;
+  assert.deepEqual(redo.workspace.occurrences, changed.workspace.occurrences);
+});
+
 test('SDK score reads select a named layout without changing the base score state', async t => {
   const h = await setup(t), document = clarinetLayoutProject();
   const boundaryPart = scoreOwnerStructure(document).parts[1]!;
