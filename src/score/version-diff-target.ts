@@ -1,6 +1,7 @@
+import { POSITIONABLE_ANNOTATION_KINDS } from './annotation-types.js';
 import type { ScoreLayoutMeasureRef, ScoreLayoutRead } from './types.js';
 
-export const SCORE_NOTATION_DIFF_ANNOTATIONS = ['words', 'rehearsal', 'dynamics', 'lyric', 'figured-bass', 'tempo', 'time-signature'] as const;
+export const SCORE_NOTATION_DIFF_ANNOTATIONS = [...POSITIONABLE_ANNOTATION_KINDS, 'time-signature'] as const;
 export type ScoreNotationDiffAnnotationKind = typeof SCORE_NOTATION_DIFF_ANNOTATIONS[number];
 export const SCORE_LAYOUT_DIFF_POSITIONS = {
   break:'breaks', 'rest-split':'splitBefore', 'measure-spacing':'measureSpacing',

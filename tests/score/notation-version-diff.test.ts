@@ -388,6 +388,37 @@ test('member and rest split arrays use score order and track selections independ
     [['P1', true, null], ['P2', true, null]]);
 });
 
+test('printed offsets compare independently of beats, staff and note attachments', async () => {
+  const source = scoreNotationDiffLeafFixture().before;
+  const before = importScoreDocument(source.xml.replace('<note id="melody">', `
+    <direction><direction-type><dynamics id="direction-mark"><p/></dynamics></direction-type></direction>
+    <direction><direction-type><metronome id="relation"><beat-unit>quarter</beat-unit><beat-unit>half</beat-unit></metronome></direction-type></direction>
+    <harmony id="chord"><root><root-step>C</root-step></root><kind>major</kind>
+      <root><root-step>G</root-step></root><kind>dominant</kind></harmony>
+    <figured-bass id="bass"><figure><figure-number>6</figure-number></figure></figured-bass>
+    <note id="melody">`));
+  const after = importScoreDocument(before.xml.replace(/<(words|dynamics|metronome|lyric|figured-bass|harmony|rehearsal) /gu,
+    '<$1 relative-x="0" relative-y="-12.5" '));
+  const diff = await compareScoreNotationVersions(before, after);
+  assert.deepEqual(diff.counts, { added: 0, removed: 0, modified: 9 });
+  for (const row of diff.rows) {
+    assert.ok(row.category === 'annotation' && row.kind === 'modified' && isScoreNotationDiffRow(row));
+    assert.deepEqual(row.changed, ['content']);
+    assert.deepEqual(row.after.content, { ...row.before.content, relativeX: 0, relativeY: -12.5 });
+    const position = readNativeScoreDiffAnnotation(before, row.before.target);
+    assert.ok(position);
+    assert.deepEqual(readNativeScoreDiffAnnotation(after, row.after.target), position);
+    if (row.before.content.kind === 'harmony') {
+      assert.deepEqual(row.before.content.symbols, ['C', 'G7']);
+      assert.deepEqual(row.before.attachment, { kind: 'staff' });
+    }
+    for (const invalid of [{ relativeX: '0' }, { relativeY: null }]) {
+      assert.equal(isScoreNotationDiffRow({ ...row, after: { ...row.after, content: { ...row.after.content, ...invalid } } }), false);
+    }
+  }
+  assert.equal((await compareScoreVersions(before, after)).total, 0);
+});
+
 test('moving a printed rehearsal mark preserves the musical anchor in both versions', async () => {
   const before = importScoreDocument(`<score-partwise><part-list><score-part id="K"><part-name>Piano</part-name></score-part></part-list>
     <part id="K"><measure number="1"><attributes><divisions>1</divisions></attributes>

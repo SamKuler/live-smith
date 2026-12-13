@@ -1248,6 +1248,34 @@ for (const change of ['scope', 'baseline', 'collapse', 'version'] as const) {
   });
 }
 
+test('a chord offset compares in staff spaces and opens the matching saved measure', async t => {
+  const source = scoreVersionDiffLeafFixture().before;
+  const before = importScoreDocument(source.xml.replace('<note id="melody">', `
+    <harmony id="chord" relative-x="5"><root><root-step>G</root-step></root><kind>dominant</kind></harmony>
+    <note id="melody">`));
+  const editor = await createScoreOwnerEditor(before);
+  const { document: after } = await editor.apply([{ type: 'update-annotation', annotationId: 'chord',
+    change: { kind: 'harmony', chordIndex: 0, relativeX: 0, relativeY: -12.5 } }], before.revision);
+  const s = await setup('zh-CN'), { h } = s;
+  const read = await installNotationDifferences(t, s, { before, after });
+  try {
+    s.open(); await waitForPreview(h);
+    h.click('.artifact-diff > summary'); h.select(notationScope, notationScopeValue);
+    await waitForCondition(() => !!notationRow(h, /和弦符号/u), 'Expected a chord comparison');
+    const row = notationRow(h, /和弦符号/u)!;
+    assert.match(row.textContent!, /G7 · 向右（谱间） 0\.5 → G7 · 向右（谱间） 0 · 向上（谱间） -1\.25/u);
+    row.querySelector<HTMLButtonElement>('button[aria-label="查看当前版本 v2"]')!.click();
+    await waitForCondition(() => read.locations.length === 1, 'Expected the chord location');
+    const { request, finish } = read.locations[0]!;
+    assert.equal(request.side, 'after');
+    assert.deepEqual(request.target, { kind: 'annotation', annotationKind: 'harmony', ordinal: 0 });
+    finish();
+    await waitForCondition(() => h.document.querySelector('.artifact-score-preview-heading h3')?.textContent === '当前 v2 · 和弦符号',
+      'Expected the chosen chord preview');
+    assert.deepEqual(h.errors, []);
+  } finally { read.locations.forEach(location => location.finish()); h.close(); }
+});
+
 test('a saved figured bass row opens the version containing its attached note', async t => {
   const { before } = scoreVersionDiffLeafFixture();
   const after = importScoreDocument(before.xml.replace('<note id="melody">', `<figured-bass id="continuo" parentheses="yes" print-object="no">

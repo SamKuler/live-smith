@@ -1,30 +1,34 @@
 import type { UiMessage } from '../i18n/ui-message.js';
 import Fraction from 'fraction.js';
 import { throwIfAborted, yieldToHost } from '../runtime/host.js';
-import { hasAnnotationContent, type DirectionPosition, type Placement, type PointAnnotation } from './annotation-types.js';
+import { ANNOTATION_OFFSETS, hasAnnotationContent, isPositionableAnnotation,
+  type AnnotationOffsets, type DirectionPosition, type Placement, type PositionableAnnotation } from './annotation-types.js';
 import { compareScoreDocumentInfo, type NativeScoreInfo, type ScoreDocumentInfoChangeGroup } from './document-info-version-diff.js';
 import { compareScoreLayouts, type LayoutDiffChange } from './layout-version-diff.js';
 import { wordKey } from './layout-words.js';
 import { completeMeterDuration } from './measure-declarations.js';
 import { independentMeterPhase } from './meter-scope.js';
-import { isScoreNotationDiffAnnotationKind, type ScoreNotationDiffAnnotationKind, type ScoreNotationDiffAnnotationTarget,
-  type ScoreNotationDiffTarget } from './version-diff-target.js';
+import type { ScoreNotationDiffAnnotationTarget, ScoreNotationDiffTarget } from './version-diff-target.js';
 import type { ScoreOwnerDocument } from './project.js';
 import type { ProjectTempoEvent, ScoreLayoutBreak, ScoreMeter, ScorePageOverride, ScorePageSettings, ScorePosition, WrittenDuration } from './types.js';
 import { comparisonCanvasPosition, indexVersionDiffSource, nativeDiffAddress, normalizeDiffMarkPosition, pairVersionDiffSources, versionDiffPage, versionDiffSources,
   type ScoreNotationDiffNativeAddress, type ScoreVersionDiffOptions, type VersionDiffSourceIndex } from './version-diff-sources.js';
 
-type NativeMark = Extract<PointAnnotation, { kind: ScoreNotationDiffAnnotationKind }>;
-type Lyric = Pick<Extract<NativeMark, { kind: 'lyric' }>, 'verse' | 'name' | 'contentKind' | 'runs' | 'syllabics' | 'elisions' | 'extend'>;
+type Lyric = Pick<Extract<PositionableAnnotation, { kind: 'lyric' }>, 'verse' | 'name' | 'contentKind' | 'runs' | 'syllabics' | 'elisions' | 'extend'>;
 
-export type ScoreNotationDiffContent =
+type MarkContent = AnnotationOffsets & (
   | { kind: 'words'; text: string }
-  | { kind: 'rehearsal'; text: string; relativeX?: number; relativeY?: number }
-  | ({ kind: 'dynamics' } & Pick<Extract<NativeMark, { kind: 'dynamics' }>, 'marks'>)
+  | { kind: 'rehearsal'; text: string }
+  | Pick<Extract<PositionableAnnotation, { kind: 'dynamics' }>, 'kind' | 'marks'>
+  | { kind: 'harmony'; symbols: string[] }
   | ({ kind: 'lyric' } & Lyric)
-  | Pick<Extract<NativeMark, { kind: 'figured-bass' }>, 'kind' | 'figures' | 'duration' | 'parentheses' | 'visible'>
-  | { kind: 'time-signature'; groups: ScoreMeter[]; symbol?: 'common' | 'cut'; pickup?: string; independentBarlines?: true; phase?: string }
-  | { kind: 'tempo'; beat: WrittenDuration; perMinute: string };
+  | Pick<Extract<PositionableAnnotation, { kind: 'figured-bass' }>, 'kind' | 'figures' | 'duration' | 'parentheses' | 'visible'>
+  | { kind: 'tempo'; beat: WrittenDuration; perMinute: string }
+  | { kind: 'tempo'; beat: null; perMinute: null }
+);
+
+export type ScoreNotationDiffContent = MarkContent
+  | { kind: 'time-signature'; groups: ScoreMeter[]; symbol?: 'common' | 'cut'; pickup?: string; independentBarlines?: true; phase?: string };
 
 export type { ScoreNotationDiffNativeAddress } from './version-diff-sources.js';
 export type ScoreNotationDiffAttachment = { kind: 'direction' } | { kind: 'note'; noteId: string } | { kind: 'staff' };
@@ -95,18 +99,17 @@ export interface ScoreNotationVersionDiff {
   documentInfoChanges?: ScoreDocumentInfoChangeGroup[];
 }
 
-function content(mark: NativeMark): ScoreNotationDiffContent | undefined {
+function content(mark: PositionableAnnotation): MarkContent | undefined {
   switch (mark.kind) {
-    case 'words': return hasAnnotationContent(mark) ? { kind: mark.kind, text: mark.text } : undefined;
-    case 'rehearsal': return { kind: mark.kind, text: mark.text,
-      ...(mark.relativeX !== undefined && { relativeX: mark.relativeX }),
-      ...(mark.relativeY !== undefined && { relativeY: mark.relativeY }) };
+    case 'words':
+    case 'rehearsal': return hasAnnotationContent(mark) ? { kind: mark.kind, text: mark.text } : undefined;
     case 'dynamics': return { kind: mark.kind, marks: mark.marks };
+    case 'harmony': return { kind: mark.kind, symbols: mark.chords.map(chord => chord.symbol) };
     case 'figured-bass': return mark.figures.length ? { kind: mark.kind, figures: mark.figures,
       ...(mark.duration !== undefined && { duration: mark.duration }),
       ...(mark.parentheses && { parentheses: true }),
       ...(mark.visible === false && { visible: false }) } : undefined;
-    case 'tempo': return mark.value ? { kind: mark.kind, ...mark.value } : undefined;
+    case 'tempo': return { kind: mark.kind, ...(mark.value ?? { beat: null, perMinute: null }) };
     case 'lyric': {
       const { kind, verse, name, contentKind, runs, syllabics, elisions, extend } = mark;
       return { kind, verse, name, contentKind, runs, syllabics, elisions, extend };
@@ -133,7 +136,8 @@ interface AnnotationEntry {
 function annotationEntry(mark: Omit<AnnotationEntry, 'contentKey' | 'offset' | 'positionKey' | 'attachmentKey'>): AnnotationEntry {
   const { content: value, position, at, attachment } = mark;
   return { ...mark,
-    contentKey: JSON.stringify(value.kind === 'tempo' ? { ...value, perMinute: new Fraction(value.perMinute.trim()).toFraction() } : value),
+    contentKey: JSON.stringify(value.kind === 'tempo' && value.perMinute !== null
+      ? { ...value, perMinute: new Fraction(value.perMinute.trim()).toFraction() } : value),
     offset: new Fraction(position.offset), positionKey: JSON.stringify([position.partId, position.measureIndex, position.offset, at, position.staff, position.voice]),
     attachmentKey: JSON.stringify(attachment) };
 }
@@ -154,13 +158,14 @@ function timeSignatureAt(index: VersionDiffSourceIndex, ordinal: number): Annota
 }
 
 function annotationAt(index: VersionDiffSourceIndex, ordinal: number): AnnotationEntry | undefined {
-  const mark = index.annotations.annotations[ordinal]?.view;
-  if (!mark || !isScoreNotationDiffAnnotationKind(mark.kind)) return;
-  const entry = mark as NativeMark;
+  const entry = index.annotations.annotations[ordinal]?.view;
+  if (!entry || !isPositionableAnnotation(entry)) return;
   const value = content(entry);
   if (!value) return;
+  for (const [field] of ANNOTATION_OFFSETS) if (entry[field] !== undefined) value[field] = entry[field];
   const attachment: ScoreNotationDiffAttachment = 'noteId' in entry
     ? { kind: 'note', noteId: entry.noteId }
+    : entry.kind === 'harmony' ? { kind: 'staff' }
     : entry.kind === 'dynamics' && entry.owner.kind === 'note' ? entry.owner : { kind: 'direction' };
   const measure = index.parts.get(entry.position.partId)!.measures[entry.position.measureIndex]!;
   const position = normalizeDiffMarkPosition(entry.position, measure);

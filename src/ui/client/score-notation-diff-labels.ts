@@ -11,7 +11,7 @@ import type { ScorePreviewHeading } from "./score/preview.js";
 
 const annotationLabels = {
   words: "Text marking", rehearsal: "Rehearsal mark", dynamics: "Dynamics", lyric: "Lyrics", "figured-bass": "Figured bass", tempo: "Notated tempo",
-  "time-signature": "Time signature",
+  harmony: "Chord symbol", "time-signature": "Time signature",
 };
 const layoutLabels: Record<keyof ScoreLayoutDiffValue, string> = {
   layout: "Named layout", name: "Layout name", "member-mode": "Visible parts", member: "Visible parts", "part-selection": "Visible staves and voices",
@@ -65,12 +65,19 @@ export function notationDiffLabels(t: Translate) {
   }
   function content(mark: ScoreNotationDiffAnnotation): string {
     const value = mark.content;
+    const labels = [marking(mark)];
+    if (value.kind !== "time-signature") {
+      if (value.relativeX !== undefined) labels.push(t("Right (staff spaces)") + " " + staffSpacesFromTenths(value.relativeX));
+      if (value.relativeY !== undefined) labels.push(t("Up (staff spaces)") + " " + staffSpacesFromTenths(value.relativeY));
+    }
+    return labels.join(" · ");
+  }
+  function marking(mark: ScoreNotationDiffAnnotation): string {
+    const value = mark.content;
     switch (value.kind) {
-      case "words": return value.text;
-      case "rehearsal": return [value.text,
-        ...(value.relativeX === undefined ? [] : [t("Right (staff spaces)") + " " + staffSpacesFromTenths(value.relativeX)]),
-        ...(value.relativeY === undefined ? [] : [t("Up (staff spaces)") + " " + staffSpacesFromTenths(value.relativeY)]),
-      ].join(" · ");
+      case "words":
+      case "rehearsal": return value.text;
+      case "harmony": return value.symbols.join(" · ");
       case "dynamics": return value.marks.map(mark => "symbol" in mark ? mark.symbol : mark.text).join(" · ");
       case "figured-bass": {
         const figures = formatBassFigures(value.figures);
@@ -79,7 +86,8 @@ export function notationDiffLabels(t: Translate) {
           ...(value.visible === false ? [t("Hidden")] : []),
         ].join(" · ");
       }
-      case "tempo": return `${t(noteValueLabel(value.beat.value))}${".".repeat(value.beat.dots)} = ${value.perMinute}`;
+      case "tempo": return value.beat === null ? t("Metronome mark") :
+        `${t(noteValueLabel(value.beat.value))}${".".repeat(value.beat.dots)} = ${value.perMinute}`;
       case "time-signature": return [
         value.groups.map(group => `${group.beats}/${group.beatType}`).join(" + "),
         ...(value.symbol ? [t(value.symbol === "common" ? "Common time" : "Cut time")] : []),

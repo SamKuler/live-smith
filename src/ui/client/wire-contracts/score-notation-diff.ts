@@ -1,7 +1,7 @@
 import Fraction from "fraction.js";
 import type { ScoreLayoutDiffValue, ScoreNotationDiffNativeAddress, ScoreNotationDiffRow } from "../../../score/notation-version-diff.js";
 import { isLayoutDiffBoundary, isScoreDiffTarget } from "../../../score/version-diff-target.js";
-import { DYNAMIC_SYMBOLS } from "../../../score/annotation-types.js";
+import { ANNOTATION_OFFSETS, DYNAMIC_SYMBOLS } from "../../../score/annotation-types.js";
 import { isScorePageOverrides } from "../../../score/layouts.js";
 import { matchesMeterSymbol, MAX_METER_BEATS, MAX_METER_GROUPS, METER_BEAT_UNITS } from "../../../score/meter-scope.js";
 import { MAX_MEASURE_SPACING_PERCENT, MAX_SCORE_BLANK_PAGES, MIN_MEASURE_SPACING_PERCENT, NOTE_VALUES, type ScorePosition } from "../../../score/types.js";
@@ -17,6 +17,7 @@ const signature = (value: unknown): value is string => text(value) && fraction(v
 const partKeys = ["partId", "partIndex", "partName"] as const;
 const measureKeys = [...partKeys, "measureIndex", "measureNumber", "repeatedMeasureNumber"] as const;
 const addressKeys = [...measureKeys, "sourceId", "sourceIndex", "sourceName", "offset", "at", "staff", "voice"] as const;
+const markKeys = ["kind", ...ANNOTATION_OFFSETS.map(([field]) => field)] as const;
 
 function isPart(value: Record<string, unknown>) {
   return address(value.partId) && natural(value.partIndex) && text(value.partName);
@@ -29,19 +30,17 @@ function isNativeAddress(value: Record<string, unknown>): value is Record<string
     fraction(value.offset) && fraction(value.at) && (value.staff === null || natural(value.staff) && value.staff > 0) && optionalText(value.voice);
 }
 function isContent(value: unknown, staff: number | null) {
-  if (!isWireRecord(value)) return false;
+  if (!isWireRecord(value) || ANNOTATION_OFFSETS.some(([field]) => value[field] !== undefined && !isFiniteNumber(value[field]))) return false;
   switch (value.kind) {
-    case "words": return hasOnlyWireKeys(value, ["kind", "text"]) && text(value.text);
-    case "rehearsal":
-      return hasOnlyWireKeys(value, ["kind", "text", "relativeX", "relativeY"]) && text(value.text) &&
-        (value.relativeX === undefined || isFiniteNumber(value.relativeX)) &&
-        (value.relativeY === undefined || isFiniteNumber(value.relativeY));
+    case "words":
+    case "rehearsal": return hasOnlyWireKeys(value, [...markKeys, "text"]) && text(value.text);
+    case "harmony": return hasOnlyWireKeys(value, [...markKeys, "symbols"]) && Array.isArray(value.symbols) && value.symbols.every(text);
     case "dynamics":
-      return hasOnlyWireKeys(value, ["kind", "marks"]) && Array.isArray(value.marks) && value.marks.every(mark =>
+      return hasOnlyWireKeys(value, [...markKeys, "marks"]) && Array.isArray(value.marks) && value.marks.every(mark =>
         isWireRecord(mark) && (hasOnlyWireKeys(mark, ["symbol"]) && includes(DYNAMIC_SYMBOLS, mark.symbol) ||
           hasOnlyWireKeys(mark, ["text"]) && text(mark.text)));
     case "figured-bass":
-      return hasOnlyWireKeys(value, ["kind", "figures", "duration", "parentheses", "visible"]) &&
+      return hasOnlyWireKeys(value, [...markKeys, "figures", "duration", "parentheses", "visible"]) &&
         (value.duration === undefined || signature(value.duration) && !value.duration.startsWith("0")) &&
         (value.parentheses === undefined || typeof value.parentheses === "boolean") &&
         (value.visible === undefined || typeof value.visible === "boolean") &&
@@ -61,11 +60,13 @@ function isContent(value: unknown, staff: number | null) {
         (value.independentBarlines === undefined || staff !== null && value.independentBarlines === true) &&
         (value.phase === undefined || value.independentBarlines === true && signature(value.phase) && value.phase !== "0");
     case "tempo":
-      return hasOnlyWireKeys(value, ["kind", "beat", "perMinute"]) && isWireRecord(value.beat) && hasOnlyWireKeys(value.beat, ["value", "dots"]) &&
+      if (!hasOnlyWireKeys(value, [...markKeys, "beat", "perMinute"])) return false;
+      if (value.beat === null) return value.perMinute === null;
+      return isWireRecord(value.beat) && hasOnlyWireKeys(value.beat, ["value", "dots"]) &&
         includes(NOTE_VALUES, value.beat.value) && natural(value.beat.dots) && value.beat.dots <= 3 &&
         text(value.perMinute) && /^(?:\d+(?:\.\d*)?|\.\d+)$/u.test(value.perMinute.trim()) && positive(Number(value.perMinute));
     case "lyric":
-      return hasOnlyWireKeys(value, ["kind", "verse", "name", "contentKind", "runs", "syllabics", "elisions", "extend"]) && text(value.verse) &&
+      return hasOnlyWireKeys(value, [...markKeys, "verse", "name", "contentKind", "runs", "syllabics", "elisions", "extend"]) && text(value.verse) &&
         optionalText(value.name) && includes(["text", "extend", "humming", "laughing"], value.contentKind) && optionalText(value.extend) &&
         Array.isArray(value.runs) && value.runs.every((run, index) => isWireRecord(run) && hasOnlyWireKeys(run, ["index", "text", "syllableIndex"]) &&
           run.index === index && text(run.text) && natural(run.syllableIndex)) &&
@@ -84,8 +85,8 @@ function isAnnotation(value: unknown) {
       !isContent(value.content, value.staff) || value.placement !== null && !includes(["above", "below"], value.placement) ||
       !isWireRecord(value.attachment)) return false;
   const attached = value.attachment;
-  if (value.content.kind === "time-signature") return value.voice === null && value.placement === null &&
-    hasOnlyWireKeys(attached, ["kind"]) && attached.kind === "staff";
+  if (value.content.kind === "time-signature" || value.content.kind === "harmony") return attached.kind === "staff" &&
+    hasOnlyWireKeys(attached, ["kind"]) && (value.content.kind === "harmony" || value.voice === null && value.placement === null);
   const noteOnly = value.content.kind === "lyric" || value.content.kind === "figured-bass";
   if (attached.kind === "note") return (noteOnly || value.content.kind === "dynamics") &&
     hasOnlyWireKeys(attached, ["kind", "noteId"]) && address(attached.noteId);
