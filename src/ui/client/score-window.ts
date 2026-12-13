@@ -20,9 +20,8 @@ import { actionDiffGroups } from '../action-diff.js';
 import { readScoreClipboard, writeScoreClipboard } from './score/clipboard-adapter.js';
 import type { ScoreClipboardInspection } from '../../score/clipboard-inspect.js';
 import type { MeasureExcerpt } from '../../score/measure-excerpt.js';
-import { excerptFileTitle } from './notation/excerpt-form.js';
-import { createMusicXmlScoreFile } from './notation/export.js';
-import { scoreFileName, type ScoreFile, type ScorePrintView } from '../../score/export-contracts.js';
+import { createEditorScoreFile } from './notation/export.js';
+import type { ScoreFile, ScorePrintView } from '../../score/export-contracts.js';
 import { readOriginalScoreFile } from './score/read-original.js';
 import { createScoreExportMenu, editorExportChoices, editorExportLabel, editorExportTarget, type EditorExportChoice, originalChoices, isOriginalChoice, originalChoiceId, originalChoiceLabel, type OriginalChoice } from './notation/export-menu.js';
 import { saveScoreFile } from './notation/save-file.js';
@@ -641,13 +640,10 @@ async function exportScore(choice: EditorExportChoice | OriginalChoice, selected
       if (!signal.aborted && result.state) apply(result.state);
       throw new Error(localization.format(result.error));
     }
-    const baseTitle = scoreTitle(current.draft.title);
-    const title = selected ? excerptFileTitle(baseTitle, selected.range) : baseTitle;
-    if (engraved && format !== 'midi') {
-      const view: ScorePrintView = await response.json();
-      return createMusicXmlScoreFile(view, format, title, signal);
-    }
-    return { name: scoreFileName(title, format), format, bytes: new Uint8Array(await response.arrayBuffer()) };
+    const file = engraved && format !== 'midi'
+      ? { format, view: await response.json() as ScorePrintView }
+      : { format, bytes: new Uint8Array(await response.arrayBuffer()) };
+    return createEditorScoreFile(scoreTitle(current.draft.title), current.workspace, target, file, signal);
   }
 }
 async function save() {

@@ -11,9 +11,6 @@ export interface ExcerptFormTarget {
   current(): boolean;
   save(format:ScoreNotationFormat,range:MeasureExcerpt):void;
 }
-export function excerptFileTitle(title:string,range:MeasureExcerpt) {
-  return formatScoreMessage(uiMessage('{title} · Bars {first}–{last}',{title,first:range.first+1,last:range.last+1}));
-}
 export function openExcerptForm(anchor: HTMLButtonElement, target: ExcerptFormTarget, closed:()=>void) {
   const {bars, parts, range}=measureExcerptChoices(target.xml,target.writtenIds);
   const t=(s:string)=>window.LiveSmithI18n?.t(s)??s;

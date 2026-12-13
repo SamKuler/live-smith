@@ -1889,16 +1889,17 @@ for (const format of ['musicxml', 'mxl'] as const) test(`${format} SDK and compo
   const layout = { id: 'solo', name: 'Solo', partIds: [part], pageOverrides };
   await editor.edit([{ type: 'set-layout', layout }], 0);
   const { importScoreFile } = await import('../../../src/score/files.js');
-  const files: Buffer[] = [];
-  Object.defineProperty(dom.window, 'webkit', { value: { messageHandlers: { scoreFile: { postMessage(value: { id: string; base64: string }) {
-    files.push(Buffer.from(value.base64, 'base64'));
+  const files: Array<{ name: string; bytes: Buffer }> = [];
+  Object.defineProperty(dom.window, 'webkit', { value: { messageHandlers: { scoreFile: { postMessage(value: { id: string; base64: string; name: string }) {
+    files.push({ name: value.name, bytes: Buffer.from(value.base64, 'base64') });
     (dom.window as unknown as { LiveSmithScoreFiles: { receive(value: unknown): void } }).LiveSmithScoreFiles.receive({ id: value.id, status: 'saved' });
   } } } } });
   const sdkChoice: { layoutId: string; pitchView: ScorePitchView } = { layoutId: 'solo', pitchView: 'concert' };
   const sdkExport = editor.export(format, 1, sdkChoice);
   sdkChoice.layoutId = 'full-score'; sdkChoice.pitchView = 'written';
   assert.equal(await sdkExport, 'saved');
-  const soloFile = importScoreFile(files[0]!, `score.${format}`);
+  assert.equal(files[0]!.name, `Clarinet study · Solo.${format}`);
+  const soloFile = importScoreFile(files[0]!.bytes, files[0]!.name);
   assert.deepEqual(inspectScoreDocument(soloFile).notes.map(note => [note.pitch?.step, note.midiPitch]), [['C', 60]]);
   const exported = importPortableScore(soloFile);
   assert.equal(exported.version, 2); assert.deepEqual(inspectScoreDocument(scoreOwnerView(exported)).parts.map(row => row.id), [part]);
@@ -1920,21 +1921,24 @@ for (const format of ['musicxml', 'mxl'] as const) test(`${format} SDK and compo
   const menu = pane.querySelector('[role=menu][aria-label="Export score"]')!;
   [...menu.querySelectorAll('button')].find(button => button.textContent === `Full score · ${format === 'mxl' ? 'MXL' : 'MusicXML'}`)!.click();
   await waitForCondition(() => files.length === 2);
-  const fullFile = importScoreFile(files[1]!, `score.${format}`);
+  assert.equal(files[1]!.name, `Clarinet study.${format}`);
+  const fullFile = importScoreFile(files[1]!.bytes, files[1]!.name);
   assert.deepEqual(inspectScoreDocument(fullFile).notes.map(note => [note.pitch?.step, note.midiPitch]), [['C', 60], ['C', 60]]);
   const full = importPortableScore(fullFile); assert.equal(full.version, 3); assert.equal(full.layouts![0]!.id, 'solo');
   assert.deepEqual(full.layouts![0]!.pageOverrides, pageOverrides);
   if (format === 'musicxml') {
     const { parseMidi } = await import('midi-file');
     assert.equal(await editor.export('midi', 1, {layoutId:'solo'}), 'saved');
-    const pitches = (index:number) => parseMidi(files[index]!).tracks.flat().flatMap(e => e.type === 'noteOn' ? [e.noteNumber] : []);
+    assert.equal(files[2]!.name, 'Clarinet study · Solo.mid');
+    const pitches = (index:number) => parseMidi(files[index]!.bytes).tracks.flat().flatMap(e => e.type === 'noteOn' ? [e.noteNumber] : []);
     assert.deepEqual(pitches(2), [60]);
-    for (const [label, expected] of [['Current layout · MIDI', [60]], ['Full score · MIDI', [60,60]]] as const) {
+    for (const [label, expected, name] of [['Current layout · MIDI', [60], 'Clarinet study · Solo.mid'], ['Full score · MIDI', [60,60], 'Clarinet study.mid']] as const) {
       const index = files.length;
       file.click(); pane.querySelector<HTMLButtonElement>('[data-label="Export score"]')!.click();
       [...menu.querySelectorAll('button')].find(button => button.textContent === label)!.click();
       await waitForCondition(() => files.length > index);
       assert.deepEqual(pitches(index),expected);
+      assert.equal(files[index]!.name, name);
       await waitForCondition(() => !pane.querySelector<HTMLButtonElement>('[data-label="Export score"]')!.disabled);
     }
   }

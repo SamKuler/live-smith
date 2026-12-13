@@ -19,9 +19,15 @@ export interface ScoreFile { name: string; format: ScoreFileFormat; bytes: Uint8
 export const scoreMediaTypes = { pdf: 'application/pdf', svg: 'image/svg+xml', musicxml: 'application/vnd.recordare.musicxml+xml', mxl: 'application/vnd.recordare.musicxml', midi: 'audio/midi' } as const;
 export const isScoreFileFormat = (value: unknown): value is ScoreFileFormat => typeof value === 'string' && Object.hasOwn(scoreMediaTypes, value);
 
-export function scoreFileName(title: string, format: ScoreFileFormat): string {
-  const clean = [...title.normalize('NFC').replace(/[\u0000-\u001f\u007f/\\:*?"<>|]/g, '_').replace(/^[. ]+|[. ]+$/g, '')].slice(0, 100).join('') || 'MIDI';
-  return `${clean}.${format === 'midi' ? 'mid' : format}`;
+export function scoreFileName(title: string, format: ScoreFileFormat, layoutName = '', excerptSuffix = ''): string {
+  const clean = (value: string) => value.normalize('NFC').replace(/[\p{Cc}\p{Cf}/\\:*?"<>|]/gu, '_').replace(/^[. ]+|[. ]+$/g, '');
+  const work = [...(clean(title) || 'MIDI')], layout = layoutName ? [...(clean(layoutName) || '_')] : [];
+  const separator = layout.length ? ' · ' : '';
+  const available = 100 - separator.length - [...excerptSuffix].length;
+  // Reserve the range, then share the remaining space between long work and layout names.
+  const part = layout.slice(0, Math.max(available - work.length, Math.ceil(available / 2)));
+  const stem = work.slice(0, available - part.length).join('') + separator + part.join('') + excerptSuffix;
+  return `${stem}.${format === 'midi' ? 'mid' : format}`;
 }
 
 export function originalScoreFile(name: string, bytes: Uint8Array): ScoreFile {

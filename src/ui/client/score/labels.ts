@@ -1,12 +1,13 @@
 import { Decimal } from 'decimal.js';
 import { formatUiMessage, uiMessage, type UiMessage } from '../../../i18n/ui-message.js';
 import type { indexMusicXml } from '../../../score/index.js';
+import { FULL_SCORE_LAYOUT_ID } from '../../../score/layouts.js';
 import type { ScoreDeclarationPosition } from '../../../score/declaration-types.js';
 import { disambiguateScoreLabels, partLabelMessage, printedBeat } from '../../../score/position-label.js';
 import type { HarmonyKind } from '../../../score/annotation-types.js';
 import { displayedScorePitch } from './octave-context.js';
 import { noteViewPosition } from './rhythm-context.js';
-import type { NoteValue, ScoreDocumentView, ScoreIndex, ScoreNote, ScorePart, WrittenPitch } from '../../../score/types.js';
+import type { NoteValue, ScoreDocumentView, ScoreIndex, ScoreLayoutRead, ScoreNote, ScorePart, WrittenPitch } from '../../../score/types.js';
 
 export function staffSpacesFromTenths(tenths: number): string {
   return new Decimal(tenths).div(10).toFixed();
@@ -18,6 +19,13 @@ function unnamedScoreLabel(kind: 'part' | 'instrument', index: number): string {
 }
 
 export { disambiguateScoreLabels };
+
+export function scoreLayoutChoices(saved: readonly ScoreLayoutRead[]) {
+  const full = { id: FULL_SCORE_LAYOUT_ID, name: window.LiveSmithI18n?.t('Full score') ?? 'Full score' };
+  const choices = [full, ...saved.map(item => item.layout).filter(layout => layout.id !== FULL_SCORE_LAYOUT_ID)];
+  const labels = disambiguateScoreLabels(choices.map(item => item.name));
+  return choices.map(({ id }, index) => ({ id, name: labels[index]! }));
+}
 
 export function scoreBarChoiceLabels(labels: string[], barOrder: (index: number) => number | undefined): readonly string[] {
   const seen = new Set<string>(), repeated = new Set<string>();

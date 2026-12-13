@@ -10,7 +10,11 @@ import { selectionEngraver } from '../score/engraving-ownership.js';
 import { projectLayoutXml } from '../../../score/layout-xml.js';
 import { prependScorePages } from './front-matter.js';
 import type { ScoreLayout } from '../../../score/types.js';
-import { DEFAULT_SCORE_PAGE, scorePageDimensions } from '../../../score/layouts.js';
+import { DEFAULT_SCORE_PAGE, FULL_SCORE_LAYOUT_ID, scorePageDimensions } from '../../../score/layouts.js';
+import type { ScoreWorkspaceState } from '../../../score/workspace-state.js';
+import type { MeasureExcerpt } from '../../../score/measure-excerpt.js';
+import { uiMessage } from '../../../i18n/ui-message.js';
+import { formatScoreMessage, scoreLayoutChoices } from '../score/labels.js';
 import { pageEngravingOptions, renderScorePages } from './layout-rendering.js';
 import { preparePdfText } from './pdf-text.js';
 import { preparePdfPaint } from './pdf-paint.js';
@@ -40,7 +44,24 @@ export function createMusicXmlScoreFile(source: string | ScorePrintView, format:
   }, format, title, true, signal);
 }
 
-async function exportDocument(source: () => Promise<ScorePrintView>, format: ScoreExportOptions['format'], title: string, fullDocument: boolean, signal?: AbortSignal): Promise<ScoreFile> {
+export function excerptFileTitle(title: string, range: MeasureExcerpt) {
+  return formatScoreMessage(uiMessage('{title} · Bars {first}–{last}', { title, first: range.first + 1, last: range.last + 1 }));
+}
+
+export async function createEditorScoreFile(
+  title: string, workspace: ScoreWorkspaceState, target: { layoutId?: string | undefined; excerpt?: MeasureExcerpt },
+  file: Pick<ScoreFile, 'format' | 'bytes'> | { format: ScoreNotationFormat; view: ScorePrintView }, signal: AbortSignal,
+): Promise<ScoreFile> {
+  const { layoutId, excerpt } = target;
+  const layoutName = layoutId && layoutId !== FULL_SCORE_LAYOUT_ID
+    ? scoreLayoutChoices(workspace.layouts ?? []).find(item => item.id === layoutId)?.name : undefined;
+  const range = excerpt ? excerptFileTitle('', excerpt) : '';
+  const name = scoreFileName(title, file.format, layoutName, range);
+  if ('bytes' in file) return { ...file, name };
+  return exportDocument(async () => file.view, file.format, title + range, true, signal, name);
+}
+
+async function exportDocument(source: () => Promise<ScorePrintView>, format: ScoreExportOptions['format'], title: string, fullDocument: boolean, signal?: AbortSignal, name = scoreFileName(title, format)): Promise<ScoreFile> {
   if (exporting) throw new StaffScoreError('A score export is already in progress.');
   exporting = true;
   const wait = <T>(operation: Promise<T>) => waitForPromiseWithSignal(operation, signal);
@@ -138,6 +159,6 @@ async function exportDocument(source: () => Promise<ScorePrintView>, format: Sco
       }
     }
     throwIfAborted(signal);
-    return { name: scoreFileName(title, format), format, bytes };
+    return { name, format, bytes };
   } finally { engine?.dispose(); host?.remove(); exporting = false; }
 }

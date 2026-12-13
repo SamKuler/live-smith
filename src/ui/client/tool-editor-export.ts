@@ -1,8 +1,7 @@
 import { isMeasureExcerpt, type MeasureExcerpt } from '../../score/measure-excerpt.js';
-import { excerptFileTitle } from './notation/excerpt-form.js';
-import { createMusicXmlScoreFile } from './notation/export.js';
+import { createEditorScoreFile } from './notation/export.js';
 import { saveScoreFile } from './notation/save-file.js';
-import { isScoreFileFormat, scoreFileName, type ScoreFile } from '../../score/export-contracts.js';
+import { isScoreFileFormat } from '../../score/export-contracts.js';
 import { isScorePitchView, type ScorePitchView } from '../../score/types.js';
 import type { ToolScoreFormat, ToolScoreSaveResult, ToolScoreState } from '../../tools/score-contract.js';
 import { throwIfAborted } from '../../runtime/cancellation.js';
@@ -33,10 +32,9 @@ export async function exportToolEditor(request: ToolEditorExportRequest, options
     await new Promise<void>(resolve => setTimeout(resolve, 0)); throwIfAborted(options.signal);
     const state = await options.state(params, options.signal); throwIfAborted(options.signal);
     const workTitle = new DOMParser().parseFromString(state.workspace.document.xml, 'application/xml').querySelector('work-title,movement-title')?.textContent || 'Score';
-    const title=request.excerpt?excerptFileTitle(workTitle,request.excerpt):workTitle;
-    const file: ScoreFile = format === 'midi'
-      ? { name: scoreFileName(title, 'midi'), format: 'midi', bytes: await options.midi(target, options.signal) }
-      : await createMusicXmlScoreFile(state.workspace.document, format, title, options.signal);
+    const file = await createEditorScoreFile(workTitle, state.workspace, target, format === 'midi'
+      ? { format, bytes: await options.midi(target, options.signal) }
+      : { format, view: state.workspace.document }, options.signal);
     throwIfAborted(options.signal); await options.state(params, options.signal); throwIfAborted(options.signal);
     options.handoff(); return await saveScoreFile(file);
   } catch (error) { if (options.signal.aborted) return 'cancelled'; throw error; }

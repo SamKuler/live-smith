@@ -520,8 +520,7 @@ Live 发布沿用完整来源分部的目标身份。窗口的四类发布目的
 保存失败时保留工作区供重连。关闭会取消尚未完成的窗口启动并等待已接纳操作。Session
 被实际删除后，内部回收路径可以释放其内存稿；归档或工程不匹配仍按保存约束处理。
 原件导出经窗口或聊天的认证读取接口返回字节。文件格式和安全命名由
-`score/export-contracts.ts` 统一定义；原生保存支持 MXL，以及 XML、MIDI 的通用后缀
-别名。MCP 使用独立的 `score` 与 `score-original` 资源读取便携 MusicXML 和原件，
+`score/export-contracts.ts` 统一定义。独立窗口和嵌入编辑器根据导出目标生成文件名，分谱名和小节范围在截短长标题时保留各自的空间。原生保存支持 MXL，以及 XML、MIDI 的通用后缀别名。MCP 使用独立的 `score` 与 `score-original` 资源读取便携 MusicXML 和原件，
 较大的内容沿用受授权保护的下载通道。
 
 `ui/client/score-window.ts` 复用共享编辑工作区，在同一工具栏提供文件菜单和导出。

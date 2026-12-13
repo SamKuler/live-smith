@@ -1746,6 +1746,8 @@ test('the standalone export menu sends the selected layout or the full score to 
     await wait(() => h.files.length > before);
     assert.deepEqual(JSON.parse(String(h.uploadCall()!.options.body)), { draftId: 'first', expectedRevision: 2, layoutId, ...(before === 0 ? {} : { pitchView: 'written' }) });
     const file = h.files.at(-1)!;
+    const title = layoutId === 'full-score' ? 'Theme & variation 🎵' : 'Theme & variation 🎵 · Viola part';
+    assert.equal(file.name, title + (label.endsWith('MXL') ? '.mxl' : '.musicxml'));
     assert.deepEqual(inspectScoreDocument(importScoreFile(Buffer.from(file.base64, 'base64'), file.name)).parts.map(part => part.id), parts);
     (h.dom.window as unknown as { LiveSmithScoreFiles: { receive(value: unknown): void } }).LiveSmithScoreFiles.receive({ id: file.id, status: 'saved' });
     await wait(() => !h.button('Export score').disabled);
@@ -1754,9 +1756,73 @@ test('the standalone export menu sends the selected layout or the full score to 
     const before = h.files.length; h.chooseExport(label!);
     await wait(() => h.files.length > before);
     assert.deepEqual(JSON.parse(String(h.uploadCall()!.options.body)),{draftId:'first',expectedRevision:2,layoutId});
+    assert.equal(h.files.at(-1)!.name, layoutId === 'full-score' ? 'Theme & variation 🎵.mid' : 'Theme & variation 🎵 · Viola part.mid');
     (h.dom.window as unknown as { LiveSmithScoreFiles: {receive(value:unknown):void} }).LiveSmithScoreFiles.receive({id:h.files.at(-1)!.id,status:'saved'});
     await wait(() => !h.button('Export score').disabled);
   }
+});
+
+test('same-name layouts save with their sidebar numbers while printed metadata keeps the work title', async t => {
+  const h = await harness(t), { window } = h.dom;
+  for (const dimension of ['width', 'height']) Object.defineProperty(window.SVGSVGElement.prototype, dimension, {
+    get(this: SVGSVGElement) { return { baseVal: { value: Number(this.getAttribute(dimension)) } }; },
+  });
+  Object.defineProperty(window.SVGElement.prototype, 'getBBox', { value(this: SVGElement) {
+    return { x: 0, y: 0, width: (this.textContent ?? '').length * 8, height: 12 };
+  } });
+  Object.defineProperty(window.document, 'fonts', { value: { ready: Promise.resolve() } });
+  const editor = await createScoreEditor(createScoreDocument({ title: '', parts: [
+    { id: 'V1', name: 'Violin', presetId: 'treble-staff' }, { id: 'V2', name: 'Violin', presetId: 'treble-staff' },
+  ], measures: 1, meter: { beats: 4, beatType: 4 } }));
+  await editor.apply(['V1', 'V2'].map(id => ({ type: 'set-layout', layout: { id, name: 'Violin', partIds: [id] } })), 0);
+  const state = h.state({ workspace: scoreWorkspaceState(editor) });
+  state.draft.title = 'Suite';
+  h.socket.receive({ state });
+  h.notationResult(() => editor.snapshot());
+  for (const [id, format] of [['V1', 'SVG'], ['V2', 'SVG'], ['V2', 'PDF']] as const) {
+    const layout = window.document.querySelector<HTMLButtonElement>(`[data-layout-id=${id}]`)!;
+    if (layout.getAttribute('aria-pressed') !== 'true') {
+      layout.click();
+      h.reply(await h.next('source_view'), h.state({ workspace: scoreWorkspaceState(editor, undefined, undefined, id) }));
+    }
+    const before = h.files.length;
+    h.chooseExport('Current layout · ' + format);
+    await wait(() => h.files.length > before);
+    const file = h.files.at(-1)!, bytes = Buffer.from(file.base64, 'base64');
+    assert.equal(file.name, `Suite · ${layout.textContent}.${format.toLowerCase()}`);
+    const title = format === 'SVG'
+      ? new window.DOMParser().parseFromString(bytes.toString(), 'image/svg+xml').querySelector('svg > title')?.textContent
+      : bytes.toString('latin1').match(/\/Title\s*\(([^)]*)\)/u)?.[1];
+    assert.equal(title, 'Suite');
+    (window as unknown as { LiveSmithScoreFiles: { receive(value: unknown): void } }).LiveSmithScoreFiles.receive({ id: file.id, status: 'saved' });
+    await wait(() => !h.button('Export score').disabled);
+  }
+  assert.notEqual(h.files[0]!.name, h.files[1]!.name);
+});
+
+test('an excerpt keeps the layout and measure range when a long title needs shortening', async t => {
+  const h = await harness(t), title = '🎵'.repeat(110);
+  const layout = { id: 'solo', name: 'Guitar / Solo', partIds: ['P1'] };
+  await h.editor.apply([{ type: 'set-layout', layout }], 0);
+  const state = h.state();
+  state.draft.title = title;
+  h.socket.receive({ state });
+  h.dom.window.document.querySelector<HTMLButtonElement>('[data-layout-id=solo]')!.click();
+  h.reply(await h.next('source_view'), h.state({ workspace: scoreWorkspaceState(h.editor, undefined, undefined, layout.id) }));
+  h.button('File').click(); h.button('Export score').click();
+  const range = [...h.exportMenu().querySelectorAll('button')].find(item => item.textContent === 'Export measure range…')!;
+  await wait(() => !range.disabled);
+  range.click();
+  const first = h.field<HTMLSelectElement>('excerpt-first');
+  first.value = '1';
+  h.field<HTMLSelectElement>('excerpt-last').value = '1';
+  first.form!.requestSubmit();
+  await wait(() => h.files.length === 1);
+  const file = h.files[0]!;
+  const suffix = ' · Guitar _ Solo · Bars 2–2';
+  assert.equal(file.name, '🎵'.repeat(100 - suffix.length) + suffix + '.musicxml');
+  assert.deepEqual(inspectScoreDocument(importScoreFile(Buffer.from(file.base64, 'base64'), file.name)).parts[0]!.measures.map(measure => measure.number), ['2']);
+  (h.dom.window as unknown as { LiveSmithScoreFiles: { receive(value: unknown): void } }).LiveSmithScoreFiles.receive({ id: file.id, status: 'saved' });
 });
 
 test('standalone notation export keeps the clicked pitch and layout across delayed reads and source changes', async t => {
