@@ -244,6 +244,26 @@ test('insert measures updates linked source endpoints and preserves Clip geometr
   for(const [key,value]of Object.entries(geometry))assert.equal(h.clipData[key as keyof typeof geometry],value);
   await h.state.trustedOperate('history',{...h.input(),direction:'undo'});await h.synced();assert.deepEqual(h.clipData.notes,before);
 });
+test('extracting an independent movement keeps the performance but leaves the Live target on the original draft', async t => {
+  const h = await fixture(t, 'arrangement', undefined, {
+    notes: [{pitch:60,startTime:0,duration:1,velocity:83,releaseVelocity:32}], startTime:0,endTime:4,duration:4,
+    startMarker:0,endMarker:4,loopStart:0,loopEnd:4,
+  });
+  await h.enable();
+  const source = h.input(), original = await h.liveRecord();
+  const result = await h.state.trustedOperate('movement', { ...source, first:0, last:0, title:'Solo' });
+  assert.equal(result.live?.linked,false);
+  await assert.rejects(h.enable());
+  assert.equal(await h.liveRecord(),undefined);
+  const saved = await readScoreDraft(h.directory, h.session.id, result.draft.id);
+  assert.deepEqual((await projectScoreNotes(saved.document)).notes.map(n => [n.pitch, n.velocity, n.releaseVelocity]), [[60,83,32]]);
+  await h.edit('D');
+  assert.equal(h.writes(),0);
+  const restored = await h.state.operate('open', { draftId:source.draftId });
+  assert.equal(restored.live?.canLink,true);
+  assert.deepEqual(await h.liveRecord(),original);
+});
+
 test('deleting the linked part revokes Link after save and undo requires explicit enable', async t => {
   const h = await fixture(t); await addOtherPart(h); await h.enable();
   await deletePart(h, h.options.initialClip.targetPartId);

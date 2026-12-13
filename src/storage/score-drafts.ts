@@ -123,6 +123,7 @@ export interface CreateScoreDraftInput extends ScoreDraftMutation {
   /** Reserved by the caller so an unknown commit can be retried under the same identity. */
   id: string;
   document: ScoreOwnerDocument;
+  sourceRevisions?: readonly { draftId: string; expectedRevision: number }[];
   toolSource?: ScoreDraftToolSource;
   original?: { name: string; bytes: Uint8Array; mediaType: string };
 }
@@ -181,6 +182,10 @@ export async function createScoreDraftInTransaction(transaction: StorageTransact
     if (existing.summary.original) await verifyScoreDraftOriginal(directory, existing.summary, input);
     current();
     return existing.summary;
+  }
+  for (const source of input.sourceRevisions ?? []) {
+    const saved = await readDraftSummary(directory, sessionId, source.draftId);
+    if (saved.revision !== source.expectedRevision) throw new ScoreDraftRevisionError();
   }
   const summary = { ...summarize(sessionId, id, document, original?.metadata), ...(input.manifestSource?.owner.originalManifest ? { originalManifest: input.manifestSource.owner.originalManifest } : {}), ...(input.toolSource ? { toolSource: input.toolSource } : {}), ...(lastPublished ? { lastPublished } : {}) };
   const bytes = recordBytes(summary, document);

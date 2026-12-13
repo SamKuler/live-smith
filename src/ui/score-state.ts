@@ -41,7 +41,16 @@ export interface ScoreMidiControlsReply {
   midiControls: ScoreMidiControlInspection;
 }
 
-export type ScoreOperationReply<Method extends string> = Method extends 'midi_controls' ? ScoreMidiControlsReply : ScoreWindowCommandResult;
+export type ScoreMovementSource = { draftId: string; expectedRevision: number; sourceId?: string };
+export type ScoreMovementRequest = ScoreMovementSource & { title: string } & (
+  { first: number; last: number } | { append: ScoreMovementSource }
+);
+export interface ScoreMovementSourcesReply {
+  movementSources: { sourceId?: string; title: string; bars: string[] }[];
+}
+
+export type ScoreOperationReply<Method extends string> = Method extends 'midi_controls' ? ScoreMidiControlsReply
+  : Method extends 'movement_sources' ? ScoreMovementSourcesReply : ScoreWindowCommandResult;
 
 export interface ScoreWindowCommandResult extends ScoreWindowSnapshot {
   edit?: Partial<ScoreEditFeedback>;

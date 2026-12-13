@@ -28,6 +28,11 @@
 .score-form-actions { justify-content: flex-end; margin-top: var(--spacing-3); }
 .score-template-actions { flex-wrap: wrap; }
 .score-new-form { display: grid; gap: var(--spacing-3); }
+.score-movement-form { grid-template-columns: minmax(0, 1fr); }
+.score-movement-form :is(label, input) { min-width: 0; }
+.score-movement-form select { text-overflow: ellipsis; }
+.score-movement-form output { color: var(--color-muted); overflow-wrap: anywhere; }
+.score-movement-form .score-form-actions { margin-top: 0; }
 .score-instrument-picker { display: flex; align-items: end; gap: var(--spacing-2); }
 .score-instrument-picker label { flex: 1; min-width: 0; }
 .score-instrument-list { margin: 0; padding: 0; list-style: none; }

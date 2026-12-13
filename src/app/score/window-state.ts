@@ -54,11 +54,13 @@ import { MAX_SEARCH_QUERY_LENGTH } from '../session/search-contracts.js';
 import { MaterialLibraryError, readLibraryPassage, saveLibraryPassage, saveLibraryMaterial } from '../../storage/material-library.js';
 import { listSessions } from '../../storage/sessions.js';
 import { invalidateSessionState } from '../session/session-state-events.js';
-import type { NewScoreOptions, ScoreMidiControlsReply, ScoreOperationReply, ScorePassagePreviewReply, ScorePublicationInput, ScorePublicationTrackForm, ScorePublicationView, ScoreTrackFormMethod, ScoreTrackFormReply, ScoreLaneFormReply, ScoreWindowCommandResult, ScoreWindowDraft, ScoreWindowSnapshot } from '../../ui/score-state.js';
+import type { NewScoreOptions, ScoreMidiControlsReply, ScoreMovementRequest, ScoreMovementSourcesReply, ScoreOperationReply, ScorePassagePreviewReply, ScorePublicationInput, ScorePublicationTrackForm, ScorePublicationView, ScoreTrackFormMethod, ScoreTrackFormReply, ScoreLaneFormReply, ScoreWindowCommandResult, ScoreWindowDraft, ScoreWindowSnapshot } from '../../ui/score-state.js';
 import { operateInstrumentLibrary, resolveEditInstruments } from './instrument-library.js';
 import { captureScoreEnsemble } from '../../score/ensemble-template.js';
 import { changeScoreTemplateInTransaction } from '../../storage/score-templates.js';
 import { parseScoreTemplateOperation, readScoreTemplateLibrary } from './template-library.js';
+import { movementSources } from '../../score/movements.js';
+import { parseMovementRequest, prepareMovement, readMovementDraft } from './movement-draft.js';
 import { createWindowScoreDocument, parseNewScoreOptions, resolveNewScoreDocument } from './new-score.js';
 
 const invalid = () => new UiMessageError(uiMessage('Choose a valid score operation.'));
@@ -200,7 +202,7 @@ export async function createScoreWindowState(options: {
   let opening: { draftId: string; pitchView: ScorePitchView; layoutId?: string } | undefined;
   let savedRevision = initial?.document.revision;
   let pendingCreation: Pick<CreateScoreDraftInput, 'document' | 'original'> | undefined = initial ? undefined : { document: editor.snapshot() };
-  let unconfirmedNewScore: { id: string; previousDraftId: string; input: NewScoreOptions; ready: typeof editor } | undefined;
+  let unconfirmedNewScore: { id: string; previousDraftId: string; input: NewScoreOptions | ScoreMovementRequest; ready: typeof editor } | undefined;
   type PreparedGesture = ReturnType<ScoreLiveWindow['prepareGesture']>;
   let unsavedGesture: PreparedGesture | undefined;
   type PartSave = {
@@ -336,20 +338,29 @@ export async function createScoreWindowState(options: {
   function run(operation: () => Promise<void>): Promise<ScoreWindowSnapshot> {
     return enqueue(operation,true).then(() => snapshot());
   }
-  async function createNewDraft(input: NewScoreOptions, work: ScoreEditorWork, privateLibrary: boolean) {
-    if (!privateLibrary && input.template) throw new ScoreError('invalid-edit','Choose a score template available to this session.');
-    if (!privateLibrary && input.parts?.some(choice => typeof choice === 'object'))
-      throw new ScoreError('invalid-edit','Choose an instrument available to this session.');
-    await save();
+  async function createNewDraft(input: NewScoreOptions | ScoreMovementRequest, work: ScoreEditorWork, privateLibrary: boolean) {
+    const movement = 'draftId' in input;
+    if (!movement && !privateLibrary) {
+      if (input.template) throw new ScoreError('invalid-edit','Choose a score template available to this session.');
+      if (input.parts?.some(choice => typeof choice === 'object'))
+        throw new ScoreError('invalid-edit','Choose an instrument available to this session.');
+    }
+    if (movement) selected(input);
+    await save(movement ? input : undefined);
     const retry = unconfirmedNewScore?.previousDraftId === summary.id && isDeepStrictEqual(unconfirmedNewScore.input, input) ? unconfirmedNewScore : undefined;
     const candidate = retry ?? {
       id: createStorageId('score'), previousDraftId: summary.id, input,
-      ready: await createScoreOwnerEditor(await resolveNewScoreDocument(storageDirectory,input,language,privateLibrary), work),
+      ready: await createScoreOwnerEditor(movement
+        ? await prepareMovement(storageDirectory, sessionId, editor.snapshot(), input)
+        : await resolveNewScoreDocument(storageDirectory, input, language, privateLibrary), work),
     };
     const document = candidate.ready.snapshot();
     let receipt: ScoreDraftSummary;
     try {
+      const sources: { draftId: string; expectedRevision: number }[] = movement ? [input] : [];
+      if (movement && 'append' in input && input.append.draftId !== input.draftId) sources.push(input.append);
       receipt = await createScoreDraft(storageDirectory, sessionId, { id: candidate.id, document, projectKey,
+        sourceRevisions: sources,
         ...(work.signal ? { signal: work.signal } : {}), ...(work.assertCurrent ? { assertCurrent: work.assertCurrent } : {}) });
     } catch (error) {
       if (!isStorageCommitOutcomeUnknownError(error)) throw error;
@@ -736,14 +747,29 @@ export async function createScoreWindowState(options: {
       if (generation !== liveGeneration || closing) throw new UiMessageError(uiMessage('This score window has disconnected. Reopen the score editor.'));
     };
   }
+  function trustedOperate(method: 'movement_sources', value: unknown, assertConnection?: () => void): Promise<ScoreMovementSourcesReply>;
   function trustedOperate(method: 'midi_controls', value: unknown, assertConnection?: () => void): Promise<ScoreMidiControlsReply>;
   function trustedOperate(method: 'passage_preview', value: unknown, assertConnection?: () => void): Promise<ScorePassagePreviewReply>;
   function trustedOperate(method: ScoreTrackFormMethod, value: unknown, assertConnection?: () => void): Promise<ScoreTrackFormReply>;
   function trustedOperate(method: 'live_publish_lanes', value: unknown, assertConnection?: () => void): Promise<ScoreLaneFormReply>;
   function trustedOperate(method: string, value: unknown, assertConnection?: () => void): Promise<ScoreWindowCommandResult>;
-  function trustedOperate(method: string, value: unknown, assertConnection?: () => void): Promise<ScoreWindowCommandResult | ScoreTrackFormReply | ScoreLaneFormReply | ScorePassagePreviewReply | ScoreMidiControlsReply> {
+  function trustedOperate(method: string, value: unknown, assertConnection?: () => void): Promise<ScoreWindowCommandResult | ScoreTrackFormReply | ScoreLaneFormReply | ScorePassagePreviewReply | ScoreMidiControlsReply | ScoreMovementSourcesReply> {
       const authority = trustedAuthority(assertConnection);
       try { value = cloneJsonValue(value); } catch { return Promise.reject(invalid()); }
+      if (method === 'movement_sources') return enqueue(async () => {
+        const { draftId, expectedRevision } = record(value, ['draftId','expectedRevision']);
+        if (!isSafeStorageId(draftId) || typeof expectedRevision !== 'number') throw invalid();
+        await ensureOwner(); authority();
+        const current = draftId === summary.id;
+        if (current) selected({ draftId, expectedRevision });
+        const document = current ? editor.snapshot() : await readMovementDraft(storageDirectory, sessionId, { draftId, expectedRevision });
+        authority();
+        return { movementSources: movementSources(document) };
+      }, false);
+      if (method === 'movement') return run(async () => {
+        authority();
+        await createNewDraft(parseMovementRequest(value), editorWork(authority), true);
+      });
       if (method === 'passage_preview') return (async () => {
         const input = record(value, ['draftId','expectedRevision','id'], ['sourceId','view']);
         if(input.view!==undefined && input.view!=='piano-roll' && input.view!=='notation') throw invalid();
