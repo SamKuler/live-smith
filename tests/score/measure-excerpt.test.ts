@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import test from 'node:test';
+import { bookmarkTarget } from '../../src/score/xml-bookmarks.js';
 import { measureExcerptChoices, measureExcerptXml } from '../../src/score/measure-excerpt.js';
 import { parseMusicXml, child, childElements, SCORE_PROJECT_FIELD } from '../../src/score/xml.js';
 import { indexMusicXml } from '../../src/score/index.js';
@@ -156,6 +157,36 @@ test('the first written bar restores inherited tuning, capo, transposition, and 
   assert.equal(parseMusicXml(crop(slow,1,1),true).getElementsByTagName('sound')[0]?.getAttribute('tempo'),'1.1234567');
   const explicit=parseMusicXml(crop(original,2,2),true);
   assert.deepEqual(Array.from(explicit.getElementsByTagName('sound'),x=>x.getAttribute('tempo')),['111']);
+});
+
+test('a bookmark on the first retained note still points to its pitch after setup and tempo are inserted',()=>{
+  const original=score(bar(setup+tempo(84)+note('a'))+bar('<bookmark id="entry" element="pitch"/>'+note('b')));
+  const root=parseMusicXml(crop(original,1,1),true), bookmark=root.getElementsByTagName('bookmark')[0]!;
+  assert.equal(bookmarkTarget(bookmark)?.parentElement?.getAttribute('id'),'b');
+});
+
+test('a cut at a new signature inherits only the missing setup and has one opening MIDI meter',async()=>{
+  const change='<attributes><key><fifths>-1</fifths></key><time><beats>3</beats><beat-type>4</beat-type></time></attributes>';
+  const original=score(bar(setup+note('a'))+bar(change+note('b')+note('c')+note('d')));
+  const cut=importScoreDocument(crop(original,1,1)), index=indexMusicXml(parseMusicXml(cut.xml));
+  const meters=parseMidi(await exportScoreMidi(cut)).tracks.flat().filter(e=>e.type==='timeSignature');
+  assert.deepEqual(meters.map(e=>[e.numerator,e.denominator,e.deltaTime]),[[3,4,0]]);
+  assert.equal(index.notes.get('b')!.clef,'F');
+  assert.equal(index.view.declarations.filter(d=>d.kind==='key-signature').length,1);
+});
+
+test('an upper staff change at the cut preserves the lower meter and respects the playback clock', async () => {
+  const piano = '<attributes><divisions>2</divisions><time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves></attributes>';
+  for (const local of [false, true]) {
+    const change = '<attributes><time number="1">' + (local ? '<?live-smith-meter local?>' : '') +
+      '<beats>3</beats><beat-type>4</beat-type></time></attributes>';
+    const excerpt = importScoreDocument(crop(score(bar(piano) + bar(change + note('b'))), 1, 1));
+    const { view } = indexMusicXml(parseMusicXml(excerpt.xml));
+    const signatures = view.declarations.filter(d => d.kind === 'time-signature');
+    assert.deepEqual(signatures.map(d => [d.staff, d.value?.groups[0]?.beats]), [[local ? null : 2, 4], [1, 3]]);
+    const events = parseMidi(await exportScoreMidi(excerpt)).tracks.flat().filter(e => e.type === 'timeSignature');
+    assert.deepEqual(events.map(e => e.numerator), [local ? 4 : 3]);
+  }
 });
 
 test('an inherited fractional tempo fills only uncovered repeat passes and enforces simultaneous entry values',async()=>{

@@ -1,6 +1,6 @@
 import { isStaffTuningReset, resetsStaffTuning, writeStaffTuningReset } from './staff-tuning.js';
 import { DEFAULT_OSSIA_SIZE } from './staff-role-types.js';
-import { instrumentChangeMarker, isInstrumentChangeElement } from './instrument-change-read.js';
+import { instrumentChangeMarker } from './instrument-change-read.js';
 import { carriesMeterClock, independentMeterPhase, isClockMeter, isLocalMeter, markClockMeter, markLocalMeter, setIndependentBarlines } from './meter-scope.js';
 import type { MeasureTimeline } from './measure-timeline.js';
 export { isClockMeter, isLocalMeter, markClockMeter, markLocalMeter, primaryTime } from './meter-scope.js';
@@ -45,10 +45,24 @@ export function prependMeasureSetup(measures:readonly IndexedScoreMeasure[], mea
   appendElement(attrs,'divisions',divisions);
   const first=childElements(measure.element).find(node=>!['print','bookmark','link'].includes(node.localName!));
   measure.element.insertBefore(attrs,first??null);
-  const opening=measureDeclarations([measure],measure.measureIndex,true).values;
+  const opening=measureDeclarations([measure],measure.measureIndex,true);
   const inherited: Element[] = [];
   for (const [key, value] of declarations.values) {
-    if (opening.has(key) && isInstrumentChangeElement(value)) continue;
+    const kind = value.localName!, replacement = opening.values.get(key) ?? opening.values.get(kind + ':0');
+    // Staff details are incremental. A local time signature can replace the display while retaining the clock.
+    if (kind !== 'staff-details' && replacement &&
+        !(kind === 'time' && carriesMeterClock(value) && isLocalMeter(replacement) && !opening.clockTime)) continue;
+    if (kind === 'time' && carriesMeterClock(value) && opening.clockTime) {
+      // A numbered clock at the cut can leave the preceding part-wide signature visible on other staves.
+      for (let staff = 1; staff <= declarations.staves; staff++) {
+        if (declarations.time(staff) !== value || opening.time(staff)) continue;
+        const local = declarationCopy(value);
+        local.setAttribute('number', String(staff));
+        markLocalMeter(local);
+        inherited.push(local);
+      }
+      continue;
+    }
     if (value.localName === 'staff-details') {
       const setup = measure.contexts[0]!.staffSetups.get(Number(value.getAttribute('number') ?? 1));
       // A cut inside an ossia needs the ordinary size for a subsequent return without a new size.

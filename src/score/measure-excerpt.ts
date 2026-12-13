@@ -1,3 +1,4 @@
+import { captureReferenceTargets } from './xml-bookmarks.js';
 import { standaloneLayout } from './layout-interchange.js';
 import type { Element } from '@xmldom/xmldom';
 import { indexMusicXml, type IndexedScoreMeasure } from './index.js';
@@ -36,7 +37,7 @@ export function measureExcerptChoices(xml: string, writtenIds: readonly string[]
   }
   const range:MeasureExcerpt={first:selected.length?first:0,last:selected.length?last:Math.max(0,bars.length-1),
     partIds:selected.length?[...new Set(selected.map(n=>n.partId))]:parts.map(p=>p.id)};
-  return {bars,parts,range};
+  return {title:index.view.title,bars,parts,range};
 }
 
 /** A standalone written excerpt retains whole measures and their XML contents. */
@@ -62,7 +63,7 @@ export function measureExcerptView(xml:string, range:MeasureExcerpt, layout?:Sco
       printOrigins.set(bar.element,{partId:bar.partId,measureIndex:bar.measureIndex,beat:clock.start(bar).toFraction()});
     }
   }
-  const refs=excerptReferences(root,index,clock);
+  const refs=excerptReferences(root,index,clock), bookmarks=captureReferenceTargets(root);
   const reference=index.view.parts.find(p=>chosen.has(p.id))!.id;
   const materialized=parts.filter(p=>{
     const id=p.getAttribute('id')!;
@@ -111,6 +112,7 @@ export function measureExcerptView(xml:string, range:MeasureExcerpt, layout?:Sco
     }
     writeScoreField(root,LAYOUT_FIELD,JSON.stringify({layouts:[standaloneLayout(root,local)],standalone:local.id}));
   }
+  bookmarks.restore();
   const standalone=serializeMusicXml(document);
   refs(parseMusicXml(standalone,true).documentElement!);
   return {xml:standalone,...(measureSpacing?.length && {measureSpacing})};
