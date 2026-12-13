@@ -2,6 +2,7 @@ import { scoreSourceTitle } from '../../../score/index.js';
 import type { ScorePageGeometry } from '../../../score/layouts.js';
 import type { MusicSheet, OpenSheetMusicDisplay } from 'opensheetmusicdisplay';
 import type { ScoreFrontMatter } from '../../../score/types.js';
+import { scorePageScale, setScorePageViewport } from './layout-rendering.js';
 
 const ns = 'http://www.w3.org/2000/svg';
 const serif = '"Times New Roman", "Songti SC", SimSun, serif';
@@ -100,27 +101,26 @@ function drawCover(svg: SVGSVGElement, page: ScorePageGeometry, sheet: MusicShee
   print(copyright, .72);
 }
 
-/** The first engraved page supplies the physical viewport. OSMD retains its
- * own music-page indexes for note bindings and pointer coordinates. */
-export function prependScorePages(host: HTMLElement, page: ScorePageGeometry, engine: OpenSheetMusicDisplay,
+/** OSMD retains its music-page indexes for note bindings and pointer coordinates. */
+export function prependScorePages(host: HTMLElement, paper: readonly ScorePageGeometry[], engine: OpenSheetMusicDisplay,
   matter: ScoreFrontMatter, parts: readonly { name: string }[], fallbackTitle: string) {
   const first = host.querySelector('svg');
   if (!first) return;
-  const pages = document.createDocumentFragment();
+  const pages = document.createDocumentFragment(), scale = scorePageScale(host);
   function leaf() {
     const wrapper = document.createElement('div'), svg = document.createElementNS(ns, 'svg');
-    for (const name of ['width', 'height', 'viewBox']) svg.setAttribute(name, first!.getAttribute(name)!);
+    setScorePageViewport(svg, paper[pages.childElementCount]!, scale);
     svg.style.backgroundColor = first!.style.backgroundColor;
     wrapper.append(svg); pages.append(wrapper);
     return svg;
   }
   if (matter.cover) {
-    // configureScorePage has applied authored overrides to OSMD's print labels.
+    // The engraver has applied authored overrides to OSMD's print labels.
     // These also include imported credits with styling or language attributes.
     const sheet = engine.Sheet, cover = leaf(), title = scoreSourceTitle(sheet.TitleString, parts) || fallbackTitle;
     cover.setAttribute('role', 'img');
     cover.setAttribute('aria-label', [title, sheet.SubtitleString, sheet.ComposerString, sheet.LyricistString, sheet.CopyrightString].filter(Boolean).join(' · '));
-    drawCover(cover, page, sheet, title, engine.EngravingRules.DefaultColorMusic);
+    drawCover(cover, paper[0]!, sheet, title, engine.EngravingRules.DefaultColorMusic);
   }
   for (let i = 0; i < (matter.blankPages ?? 0); i++) leaf().setAttribute('aria-hidden', 'true');
   host.prepend(pages);

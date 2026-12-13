@@ -3,7 +3,7 @@ import { selectsFocusedScoreItem } from '../../../score/shortcuts.js';
 import { isImeKeyboardEvent } from '../ime-keyboard.js';
 import { uiMessage, formatUiMessage } from '../../../i18n/ui-message.js';
 import { prependScorePages } from '../notation/front-matter.js';
-import { configureScorePage, pageEngravingOptions, resolveScorePageGeometry } from '../notation/layout-rendering.js';
+import { pageEngravingOptions, renderScorePages } from '../notation/layout-rendering.js';
 import { createScoreInteractionGeometry } from './interaction-geometry.js';
 import { displayedScorePitch } from './octave-context.js';
 import { noteViewPosition } from '../../../score/position-label.js';
@@ -32,6 +32,7 @@ let engraving: ReturnType<typeof importEngraver> | undefined;
 /** OSMD owns engraving; canonical note IDs own editing and selection. */
 export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) => void, options: ScoreCanvasOptions = {}): ScoreCanvas & {
   refreshAccessibleNames(): void;
+  revealPage(pageNumber: number): boolean;
   displayedParts(xml: string): readonly ScorePart[];
   unresolvedNotes(): readonly ScoreNote[];
   annotationBindings(): AnnotationBindings;
@@ -43,7 +44,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
   const canvas = document.createElement('div'); canvas.className = 'score-canvas'; element.append(canvas);
   let renderer: OpenSheetMusicDisplay | undefined, source: ScoreEngravingSource | undefined;
   let current: Parameters<ScoreCanvas['update']>[0] | undefined, selected = new Set<string>(), bindings: ScoreHeadBinding[] = [], unresolved: ScoreNote[] = [];
-  let paginated = false, page: ReturnType<typeof resolveScorePageGeometry> | undefined;
+  let paginated = false;
   let expandedRests=false;
   let loadedXml: string | undefined, layoutKey = '', generation = 0, disposed = false, work = Promise.resolve();
   let focusId: string | undefined, resizeFrame: number | undefined, previousWidth = 0;
@@ -522,7 +523,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       const color = (name: string) => theme.getPropertyValue(name).trim() || root.getPropertyValue(name).trim();
       const pageView = !!decoration.pageView;
       const frontMatter = pageView ? decoration.frontMatter : undefined;
-      const key = JSON.stringify([pageView, frontMatter?.cover, frontMatter?.blankPages, element.clientWidth, color('--color-text'), color('--color-canvas'), color('--color-border-hover'), theme.fontFamily]);
+      const key = JSON.stringify([pageView, element.clientWidth, color('--color-text'), color('--color-canvas'), color('--color-border-hover'), theme.fontFamily]);
       const reload = current.xml !== loadedXml || paginated !== pageView;
       if (!reload && key === layoutKey) { layoutReady = true; paint(); reveal(); refreshEntry(); return; }
       cancelInteraction(); layoutGeneration++; layoutReady = false;
@@ -559,15 +560,17 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
           if (ticket !== generation) return;
           loadedXml = current.xml;
         } else source!.widthFactors = measureWidthFactors(source!.measureColumns, current.measureSpacing);
-        if (pageView) {
-          if (reload || !page) page = resolveScorePageGeometry(current.xml);
-          configureScorePage(engine,canvas,page,source!.documentInfo, frontMatter);
-        } else canvas.style.width = '';
         engine.EngravingRules.RenderMeasureNumbers = true;
         const focusToRestore=matching(document.activeElement) ??
           (document.activeElement===document.body && savedFocus && !savedFocus.element.isConnected ? savedFocus : undefined);
-        restorePaint(); glyphs.length = 0; engine.render();
-        if (frontMatter) prependScorePages(canvas, page!, engine, frontMatter, source!.index.parts, t('Score'));
+        restorePaint(); glyphs.length = 0;
+        if (pageView) {
+          const pages = renderScorePages(engine, canvas, decoration, source!, library);
+          if (frontMatter) prependScorePages(canvas, pages, engine, frontMatter, source!.index.parts, t('Score'));
+        } else {
+          canvas.style.width = '';
+          engine.render();
+        }
         layoutKey = key; previousWidth = element.clientWidth; installBindings(library); layoutReady = true;
         element.scrollTop = savedScroll.top; element.scrollLeft = savedScroll.left;
         if (focusToRestore && ticket===generation && ownsCanvasFocus()) {
@@ -641,14 +644,21 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       if (viewChanged) {expandedRests=false;loadedXml=undefined;}
       const coverChanged = nextDecoration.pageView && nextDecoration.frontMatter?.cover !== decoration.frontMatter?.cover;
       if (coverChanged) loadedXml = undefined;
-      const pagesChanged = coverChanged || nextDecoration.pageView && nextDecoration.frontMatter?.blankPages !== decoration.frontMatter?.blankPages;
+      const pagesChanged = coverChanged || nextDecoration.pageView && (
+        nextDecoration.frontMatter?.blankPages !== decoration.frontMatter?.blankPages ||
+        !sameJsonData(nextDecoration.pageOverrides, decoration.pageOverrides));
       const spacingChanged = !sameJsonData(current?.measureSpacing, document.measureSpacing);
-      if (spacingChanged) layoutKey = '';
+      if (spacingChanged || pagesChanged) layoutKey = '';
       if (viewChanged || pagesChanged || spacingChanged || current?.xml !== document.xml || current.revision !== document.revision || !!decoration.pageView !== !!nextDecoration.pageView) { cancelFocusRequest(); cancelInteraction(); generation++; layoutGeneration++; layoutReady = false; }
       if (current?.sourceFingerings !== document.sourceFingerings || current?.rangeStatusOverrides !== document.rangeStatusOverrides || decoration.showRangeWarnings !== nextDecoration.showRangeWarnings) labelLanguage = undefined;
       current = document; selected = new Set(drag?.active ? drag.ticket.noteIds : ids); decoration = nextDecoration; return enqueue();
     },
     revealPosition, unfoldPosition, setRestExpansion, refreshAccessibleNames,
+    revealPage(pageNumber) {
+      const page = canvas.querySelectorAll(':scope > div > svg')[pageNumber - 1];
+      page?.scrollIntoView?.({ block: 'start', inline: 'nearest' });
+      return !!page;
+    },
     displayedParts(xml){return loadedXml===xml && source?source.index.parts:[];},
     restDisplay:()=>({available:!!source?.restRanges.length,expanded:expandedRests}),
     refreshEntry,

@@ -15,7 +15,7 @@ import { compressMusicXml } from '../../../score/mxl-export.js';
 
 export interface ScorePreviewNavigation { signal:AbortSignal;current():boolean;ownsFocus():boolean;finish():void }
 
-export interface ScorePreviewHeading { title: string; context?: string }
+export interface ScorePreviewHeading { title: string; context?: string; pageNumber?: number }
 
 type ReviewDocumentReader = (comment: ReviewCommentView, signal: AbortSignal) => Promise<ScoreDocumentView | undefined>;
 interface PreviewVisit {
@@ -140,11 +140,10 @@ export function createSavedScorePreview(document: ScoreDocumentView, title: stri
     } catch (reason) { if (!disposed && !controller.signal.aborted) error(reason); }
     finally { if (exporting === controller) exporting = undefined; if (!disposed) menu.update(Boolean(exporting)); }
   }
-  function refreshLabels() {
+  function refreshLabels(text = visit?.label()) {
     titleBlock.hidden = Boolean(reviewDocument);
     list.textContent = t('Review comments…');
     comments.refresh();
-    const text = visit?.label();
     label.textContent = typeof text === 'string' ? text : text?.title ?? t('Score preview');
     const contextText = typeof text === 'string' ? '' : text?.context ?? '';
     context.textContent = contextText;
@@ -198,7 +197,10 @@ export function createSavedScorePreview(document: ScoreDocumentView, title: stri
     comments.close();reviewDocument=undefined;
     savedScroll ??= { top: canvas.element.scrollTop, left: canvas.element.scrollLeft };
     visit = { label, onReturn, openingNavigation: nav }; canvas.element.style.visibility = 'hidden';
-    exporting?.abort(); menu.close(); status.hidden = true; refreshLabels();
+    exporting?.abort(); menu.close(); status.hidden = true;
+    const heading = label();
+    const pageNumber = typeof heading === 'string' ? undefined : heading.pageNumber;
+    refreshLabels(heading);
     const ticket = ++generation;
     const artifactId = location.side === 'before' ? location.baseArtifactRef : location.artifactRef;
     const note = 'note' in location ? location.note : undefined;
@@ -211,6 +213,7 @@ export function createSavedScorePreview(document: ScoreDocumentView, title: stri
       await canvas.update(location.document, note ? [note.noteId] : [], {
         viewId: JSON.stringify([artifactId, ...scope]), pageView: layout !== undefined,
         ...(location.document.frontMatter && { frontMatter: location.document.frontMatter }),
+        ...(location.document.pageOverrides && { pageOverrides: location.document.pageOverrides }),
       });
       if (!nav.current() || ticket !== generation) return;
       if (position) await canvas.unfoldPosition!(position);
@@ -221,7 +224,13 @@ export function createSavedScorePreview(document: ScoreDocumentView, title: stri
       else if (target?.kind === 'project-tempo' && !position) visit.message = 'Showing the full score. This project beat has no visible tempo mark.';
       refreshLabels(); canvas.element.style.visibility = '';
       if (position) canvas.revealPosition!(position);
-      else { canvas.element.scrollTop = 0; canvas.element.scrollLeft = 0; }
+      else if (pageNumber === undefined || !canvas.revealPage(pageNumber)) {
+        canvas.element.scrollTop = 0; canvas.element.scrollLeft = 0;
+        if (pageNumber !== undefined) {
+          visit.message = 'Showing the full score. This page is unavailable in this layout.';
+          refreshLabels();
+        }
+      }
     } catch (reason) { if (nav.current() && ticket === generation) error(reason); }
   }
   update(document, title);

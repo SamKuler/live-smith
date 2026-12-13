@@ -1117,3 +1117,124 @@ test('a hidden enclosed word draws no glyph or hit target in page view and SVG e
   assert.match(canvas.element.textContent!,/KeepSibling/u);
   assert.deepEqual(await engraving(selected().xml),await engraving(clean));
 });
+
+test('a page override repacks measures at automatic page boundaries, preserving staff scale and note owners', async t => {
+  const { window, api } = harness(t), selected: string[] = [];
+  const canvas = api.createScoreCanvas(choice => { if ('noteId' in choice) selected.push(choice.noteId); });
+  window.document.body.append(canvas.element); t.after(() => canvas.dispose());
+  const source = pianoSystems([Array.from({ length: 90 }, () => [100])]);
+  const xml = source.xml.replace('<part-list>', '<defaults><scaling><millimeters>8</millimeters><tenths>40</tenths></scaling>' +
+    '<page-layout><page-width>700</page-width><page-height>500</page-height></page-layout></defaults><part-list>');
+  const view = { ...source, xml };
+  const pages = () => [...canvas.element.querySelectorAll('svg')];
+  const counts = (page: Element) => [...page.querySelectorAll('.osmd-staffline')].map(line => line.querySelectorAll('.vf-measure').length);
+  await canvas.update(view, [], { pageView: true });
+  const original = pages().map(counts);
+  const override = { pageNumber: 2, paper: 'letter', orientation: 'landscape', margins: { left: 31, top: 45, right: 18, bottom: 90 } } as const;
+  const revised = { pageOverrides: [override] };
+  await canvas.update(view, [], { pageView: true, ...revised });
+  const printed = pages(), [first, second, third] = printed;
+  assert.deepEqual(counts(first!), original[0]);
+  assert.ok(counts(second!)[0]! > original[1]![0]!, 'the wider second page fits more measures per system');
+  assert.equal(counts(third!)[0], original[1]![0]);
+  assert.deepEqual(second!.getAttribute('viewBox')!.split(' ').map(Number), [0, 0, 1397, 1079.5]);
+  const x = (stave: Element) => pageCoordinates(stave.querySelector('path')!)[0]! / 5;
+  assert.ok(Math.abs(x(second!.querySelector('.vf-stave')!) - 31) < .1);
+  const rows = staffEdges(second!);
+  assert.ok(rows[0]!.top >= 45 * 5 && rows.at(-1)!.bottom < (215.9 - 90) * 5);
+  assert.ok(rows.every(row => Math.abs(row.bottom - row.top - 40) < .1));
+  assert.deepEqual(printed.flatMap(page => [...page.querySelectorAll('.vf-notehead[data-note-id]')].map(head => head.getAttribute('data-note-id'))),
+    inspectScoreDocument(view).notes.map(note => note.id));
+  const hit = third!.querySelector('[data-note-id]')!;
+  hit.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  assert.deepEqual(selected, [hit.getAttribute('data-note-id')]);
+  await canvas.update(view, [], { pageView: true });
+  assert.deepEqual(pages().map(counts), original);
+});
+
+test('a native page-layout follows its printed break and local paper wins on that physical page only', async t => {
+  const { window, api } = harness(t), canvas = api.createScoreCanvas();
+  window.document.body.append(canvas.element); t.after(() => canvas.dispose());
+  const source = pianoSystems([[[100]], [[100]], [[100]]]);
+  const xml = source.xml.replace('<part-list>', '<defaults><scaling><millimeters>8</millimeters><tenths>40</tenths></scaling>' +
+    '<page-layout><page-width>1000</page-width><page-height>1400</page-height>' +
+    '<page-margins type="even"><left-margin>150</left-margin></page-margins></page-layout></defaults><part-list>')
+    .replace('<print new-system="yes"/>', '<print new-page="yes"><page-layout><page-width>1300</page-width></page-layout></print>')
+    .replace('<print new-system="yes"/>', '<print new-page="yes"/>');
+  const view = { ...source, xml };
+  const pages = () => [...canvas.element.querySelectorAll('svg')];
+  const dimensions = () => pages().map(page => page.getAttribute('viewBox')!.split(' ').slice(2).map(Number));
+  await canvas.update(view, [], { pageView: true });
+  assert.deepEqual(dimensions(), [[1000, 1400], [1300, 1400], [1000, 1400]]);
+  const secondLeft = () => pageCoordinates(pages()[1]!.querySelector('.vf-stave path')!)[0]!;
+  assert.ok(Math.abs(secondLeft() - 150) < .1);
+  const revised = { pageOverrides: [{ pageNumber: 2, paper: 'a4', orientation: 'landscape',
+    margins: { top: 15, left: 25, bottom: 15, right: 15 } } as const] };
+  await canvas.update(view, [], { pageView: true, ...revised });
+  assert.deepEqual(dimensions(), [[1000, 1400], [1485, 1050], [1000, 1400]]);
+  assert.ok(Math.abs(secondLeft() - 125) < .1);
+});
+
+test('a page that cannot fit one complete system reports the physical page and leaves continuous editing available', async t => {
+  const { window, api } = harness(t), canvas = api.createScoreCanvas(() => {});
+  window.document.body.append(canvas.element); t.after(() => canvas.dispose());
+  const base = pianoSystems([[[100, 100]], [[100, 100]]]);
+  const view = { ...base, xml: base.xml.replace('<print new-system="yes"/>', '<print new-page="yes"/>') };
+  for (const margins of [{ top: 140, bottom: 145, left: 15, right: 15 }, { top: 15, bottom: 15, left: 105, right: 100 }]) {
+    const decoration = { frontMatter: { cover: true as const },
+      pageOverrides: [{ pageNumber: 3, paper: 'a4' as const, orientation: 'portrait' as const, margins }] };
+    await assert.rejects(canvas.update(view, [], { pageView: true, ...decoration }), /page 3/u);
+    await assert.rejects(api.createMusicXmlScoreFile({ ...view, ...decoration }, 'svg', 'Piano'), /page 3/u);
+    await canvas.update(view, []);
+    assert.equal(canvas.element.querySelectorAll('.vf-notehead[data-note-id]').length, 4);
+  }
+});
+
+test('a native page too short for ledger notes requires more space on the numbered physical page', async t => {
+  const { window, api } = harness(t), canvas = api.createScoreCanvas();
+  window.document.body.append(canvas.element); t.after(() => canvas.dispose());
+  const source = pianoSystems([[[100]], [[100]]], [8]);
+  const xml = source.xml.replace('<part-list>', '<defaults><scaling><millimeters>8</millimeters><tenths>40</tenths></scaling>' +
+    '<page-layout><page-margins type="both"><top-margin>10</top-margin><bottom-margin>10</bottom-margin>' +
+    '<left-margin>20</left-margin><right-margin>20</right-margin></page-margins></page-layout></defaults><part-list>')
+    .replace('<print new-system="yes"/>', '<print new-page="yes"><page-layout><page-width>250</page-width><page-height>60</page-height></page-layout></print>')
+    .replace('<octave>8</octave>', '<octave>4</octave>');
+  const view = { ...source, xml };
+  await assert.rejects(canvas.update(view, [], { pageView: true }), /page 2/u);
+  await assert.rejects(api.createMusicXmlScoreFile({ xml, frontMatter: { cover: true } }, 'svg', 'Piano'), /page 3/u);
+  await canvas.update(view, [], { pageView: true, pageOverrides: [{ pageNumber: 2, paper: 'a4', orientation: 'portrait',
+    margins: { top: 15, left: 15, right: 15, bottom: 15 } }] });
+  const fixed = canvas.element.querySelectorAll('svg')[1]!;
+  assert.ok(staffEdges(fixed)[0]!.bottom < Number(fixed.getAttribute('viewBox')!.split(' ')[3]));
+});
+
+test('first-page credits follow asymmetric printable margins and clear the first staff in page view and SVG', async t => {
+  const { window, api } = harness(t), canvas = api.createScoreCanvas();
+  window.document.body.append(canvas.element); t.after(() => canvas.dispose());
+  const view = importScoreDocument(documentInfoScore);
+  const paper = { pageNumber: 1, paper: 'a4', orientation: 'portrait', margins: { top: 50, left: 120, right: 5, bottom: 15 } } as const;
+  const credits = (root: ParentNode) => ['title', 'subtitle', 'composer', 'lyricist', 'copyright'].map(role => {
+    const words = [...root.querySelectorAll('.osmd-' + role + ' text')];
+    assert.ok(words.length > 0, role);
+    return words.map(word => ({ x: Number(word.getAttribute('x')) * 7 / 40, y: Number(word.getAttribute('y')) * 7 / 40 }));
+  });
+  await canvas.update(view, [], { pageView: true });
+  const normal = credits(canvas.element);
+  await canvas.update(view, [], { pageView: true, pageOverrides: [paper] });
+  const printed = credits(canvas.element), [title, subtitle, composer, lyricist, copyright] = printed;
+  assert.ok(printed.flat().every(point => point.x >= 120 && point.x < 205 && point.y > 50));
+  assert.ok(title!.at(-1)!.y < subtitle![0]!.y && subtitle!.at(-1)!.y < Math.min(composer![0]!.y, lyricist![0]!.y));
+  const staff = staffEdges(canvas.element)[0]!;
+  assert.ok(Math.max(composer!.at(-1)!.y, lyricist!.at(-1)!.y) < staff.top * 7 / 40);
+  assert.ok(copyright![0]!.y > staff.bottom * 7 / 40);
+  const svg = await api.createMusicXmlScoreFile({ xml: view.xml, pageOverrides: [paper] }, 'svg', 'Piano');
+  assert.deepEqual(credits(new window.DOMParser().parseFromString(new TextDecoder().decode(svg.bytes), 'image/svg+xml')), printed);
+  const mirrored = { ...paper, margins: { top: 10, left: 5, right: 120, bottom: 15 } };
+  await canvas.update(view, [], { pageView: true, pageOverrides: [mirrored] });
+  for (const [index, point] of credits(canvas.element).flat().entries()) {
+    assert.ok(Math.abs(printed.flat()[index]!.x - point.x - 115) < .1);
+    assert.ok(Math.abs(printed.flat()[index]!.y - point.y - 40) < .2);
+  }
+  await canvas.update(view, [], { pageView: true, pageOverrides: [{ ...paper, pageNumber: 2 }] });
+  assert.deepEqual(credits(canvas.element), normal);
+});
