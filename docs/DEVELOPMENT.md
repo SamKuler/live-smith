@@ -251,6 +251,11 @@ await editor.saveVersion(state.workspace.document.revision);
 
 编辑后从返回的 `workspace.occurrences` 读取新标识。模型和 MCP 通过 `inspect_score_artifact` 重新读取 `occurrences` 与 `documentRevision`。
 
+创建独立乐章时，用 `inspect_score_artifact` 的 `movement-bars` 分页获取来源小节。每项的 `label` 是印刷编号，`index` 是从零开始的书写顺序。工程需指定 `sourceId`。向 `save_score_artifact` 提交 `label` 与 `movement`，生成新的乐谱产物。若本轮已选定继续创作的版本，保存操作只接收该版本的编辑。
+
+- 提取使用 `movement: { artifactRef, expectedRevision, first, last }`。两个索引均包含在内，`expectedRevision` 取产物的 `documentRevision`。
+- 合并使用 `movement: { artifactRef, expectedRevision, append: { artifactRef, expectedRevision } }`。两端分别指定产物版本，工程来源在对应的对象中附上 `sourceId`。合并使用完整来源谱。
+
 调用方在挂载前检查来源是否可用。返回 handle 提供 `ready`、`getState`、`onStateChange`、
 `getView`、`getSourceView`、`getStaffTuning`、`getStaffRole`、`edit`、`history`、`save`、`reload`、`saveVersion`、`export` 和幂等 `dispose`。
 编辑采用 `ScoreOwnerEdit[]` 与 `expectedRevision`，整批原子提交；`history` 接受 `undo` 或

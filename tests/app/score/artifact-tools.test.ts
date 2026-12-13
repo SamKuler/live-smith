@@ -385,6 +385,75 @@ test('new and empty scores publish exact model artifacts and share their list su
   assert.deepEqual(await listScoreDrafts(h.input.storageDirectory, h.input.sessionId), []);
 });
 
+test('movement bars address saved controlling groups across all parts, independent of a private draft and original file', async t => {
+  const h = await setup(t), { storageDirectory, sessionId } = h.input;
+  const xml = routedPitchedXml.replaceAll('<measure number="2">', '<measure number="1">');
+  const original = await saveScoreArtifact(storageDirectory, sessionId, {
+    document: importScoreDocument(xml), label: 'Duet', source: { kind: 'editor' },
+    original: { name: 'Duet.musicxml', mediaType: 'application/vnd.recordare.musicxml+xml', bytes: Buffer.from(xml) },
+  });
+  const draft = await openScoreArtifactDraft(storageDirectory, sessionId, original.id);
+  const editor = await createScoreEditor(draft.document);
+  const human = await editor.apply([pitchEdit('B', 'fl-two')], 0);
+  await saveScoreDraft(storageDirectory, sessionId, draft.summary.id, { document: human.document, expectedRevision: 0 });
+  const page = async (offset: number) => {
+    const read = await h.inspect(original.id, 'movement-bars', { offset, limit: 1 });
+    assert.ok(!read.failed, read.content);
+    return JSON.parse(read.content);
+  };
+  const start = await page(0), end = await page(start.nextOffset);
+  assert.equal(start.total, 2);
+  assert.deepEqual([...start.bars, ...end.bars], [{ index: 0, label: '1' }, { index: 1, label: '1' }]);
+  assert.equal(end.nextOffset, undefined);
+  const movement = { artifactRef: original.id, expectedRevision: end.documentRevision, first: end.bars[0].index, last: end.bars[0].index };
+  const saved = await h.save({ label: '  Finale  ', movement });
+  assert.ok(!saved.failed, saved.content);
+  const { artifact, document } = await readScoreArtifact(storageDirectory, sessionId, saved.artifacts![0]!.id);
+  assert.deepEqual(artifact.version, { groupId: artifact.id, number: 1 });
+  assert.equal(artifact.label, 'Finale');
+  assert.equal(artifact.title, 'Finale');
+  assert.equal(document.revision, 0);
+  assert.equal(await readScoreArtifactOriginal(storageDirectory, sessionId, artifact.id), undefined);
+  const score = inspectScoreDocument(document);
+  assert.deepEqual(score.parts.map(part => part.measures.length), [1, 1]);
+  assert.deepEqual(score.notes.flatMap(note => note.pitch ? [note.pitch.step] : []), ['F', 'A']);
+  assert.deepEqual((await readScoreDraft(storageDirectory, sessionId, draft.summary.id)).document, human.document);
+  assert.deepEqual((await readScoreArtifactOriginal(storageDirectory, sessionId, original.id))?.bytes, Buffer.from(xml));
+});
+
+test('movement joins validate both source IDs against the project revision and keep creation separate from edits', async t => {
+  const h = await setup(t), { storageDirectory, sessionId } = h.input;
+  const leaf = importScoreDocument(twoNotePhrase), project = appendScoreSource(leaf, leaf);
+  const initial = await saveScoreArtifact(storageDirectory, sessionId, { document: project, label: 'Duo', source: { kind: 'editor' } });
+  const sourceId = project.sources[1]!.id;
+  const edited = await h.save({ revisionOf: initial.id, expectedRevision: 0, sourceId, edits: [pitchEdit('G', 'first')] });
+  assert.ok(!edited.failed, edited.content);
+  const artifactRef = edited.artifacts![0]!.id;
+  const read = await h.inspect(artifactRef, 'movement-bars', { sourceId });
+  assert.ok(!read.failed, read.content);
+  const expectedRevision = JSON.parse(read.content).documentRevision;
+  const left = { artifactRef, expectedRevision, sourceId }, append = { ...left, sourceId: project.sources[0]!.id };
+  const movement = { ...left, append }, label = 'Together';
+  const locked = createScoreArtifactToolset({ ...h.input, revisionOf: artifactRef });
+  assert.equal((await locked.callTool({ name: 'save_score_artifact', id: 'locked', arguments: JSON.stringify({ label, movement }) })).invalidArguments, true);
+  for (const scope of [{}, { sourceId, layoutId: 'full-score' }, { sourceId, pitchView: 'written' }, { sourceId, limit: 257 }])
+    assert.equal((await h.inspect(artifactRef, 'movement-bars', scope)).invalidArguments, true);
+  for (const invalid of [
+    { ...movement, expectedRevision: 0 }, { ...movement, append: { ...append, expectedRevision: 0 } },
+    { ...movement, append: left }, { ...movement, append: { ...append, sourceId: 'missing' } },
+    { ...movement, sourceId: undefined }, { ...movement, append: { ...append, sessionId } },
+    { ...movement, append: { ...append, artifactRef: '../other' } }, { ...movement, first: 0 }, { ...movement, last: 0 },
+    { ...left, first: 0, last: 1 }, { ...left, first: 0 }, { ...left, first: 0, last: 0.5 },
+  ]) assert.equal((await h.save({ label, movement: invalid })).invalidArguments, true, JSON.stringify(invalid));
+  for (const extra of [{ xml: twoNotePhrase }, { revisionOf: artifactRef }, { edits: [pitchEdit()], expectedRevision }])
+    assert.equal((await h.save({ label, movement, ...extra })).invalidArguments, true);
+  assert.equal((await listScoreArtifacts(storageDirectory, sessionId)).artifacts.length, 2);
+  const saved = await h.save({ label, movement });
+  assert.ok(!saved.failed, saved.content);
+  const { document } = await readScoreArtifact(storageDirectory, sessionId, saved.artifacts![0]!.id);
+  assert.deepEqual(inspectScoreDocument(document).notes.flatMap(n => n.pitch ? [n.pitch.step] : []), ['G', 'D', 'C', 'D']);
+});
+
 test('shared command schema rejects injected fields and mutually exclusive save shapes before storage', async t => {
   const h = await setup(t);
   const schema = new Validator(scoreArtifactTools[0]!.function.parameters as Schema);

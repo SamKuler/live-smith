@@ -34,7 +34,7 @@ import { createSessionAudioJob } from "../../../src/app/audio/audio-job-runtime.
 import { saveAudioAsset } from "../../../src/storage/audio-assets.js";
 import { generationJobCases } from "../../storage/support/audio-storage-test-helpers.js";
 import { connectPluginMcpServer } from "../../../src/plugins/mcp/client.js";
-import { readScoreArtifact, listScoreArtifacts } from "../../../src/storage/score-artifacts.js";
+import { readScoreArtifact, listScoreArtifacts, saveScoreArtifact } from "../../../src/storage/score-artifacts.js";
 import { externalScoreArtifactTools } from "../../../src/app/score/artifact-tools.js";
 import { importMidiScore } from "../../../src/score/midi.js";
 import type { ScoreMidiControlInspection } from "../../../src/score/midi-control-types.js";
@@ -165,6 +165,30 @@ async function setupScoreTools(t: test.TestContext) {
   };
   return { ...h, save, notes };
 }
+
+test("MCP creates independent movements from saved versions in its own Session", async t => {
+  const h = await setupScoreTools(t), sessionId = h.grant.client.sessionId;
+  const artifactRef = await h.save({ label: "Phrase", xml: twoNotePhrase });
+  const page = await h.result("inspect_score_artifact", { artifactRef, section: "movement-bars" });
+  assert.equal(page.status, "completed", JSON.stringify(page));
+  const { documentRevision, bars } = page.result as { documentRevision: number; bars: { index: number }[] };
+  const source = { artifactRef, expectedRevision: documentRevision };
+  const excerpt = await h.save({ label: "A", movement: { ...source, first: bars[0]!.index, last: bars.at(-1)!.index } });
+  const movement = { ...source, append: { artifactRef: excerpt, expectedRevision: (await h.notes(excerpt)).documentRevision } };
+  const joined = await h.save({ label: "A twice", movement });
+  const { artifact } = await readScoreArtifact(h.directory, sessionId, joined);
+  assert.deepEqual(artifact.source, { kind: "mcp", clientId: h.grant.client.id, clientName: h.grant.client.name });
+  assert.deepEqual(artifact.version, { groupId: joined, number: 1 });
+  assert.deepEqual((await h.notes(joined)).notes.flatMap(n => n.pitch ? [n.pitch.step] : []), ["C", "D", "C", "D"]);
+  const foreign = await h.service.createClient("Other");
+  const other = await saveScoreArtifact(h.directory, foreign.client.sessionId, {
+    label: "Other", document: importScoreDocument(twoNotePhrase), source: { kind: "editor" },
+  });
+  const denied = await h.result("save_score_artifact", { label: "Private", movement: { ...source, append: { artifactRef: other.id, expectedRevision: 0 } } });
+  assert.equal(denied.status, "failed");
+  assert.equal((await listScoreArtifacts(h.directory, sessionId)).artifacts.length, 3);
+  assert.deepEqual(h.writes, []);
+});
 
 test("MCP splits and joins a linked range using IDs read from each saved revision", async t => {
   const h = await setupScoreTools(t);

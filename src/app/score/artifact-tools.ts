@@ -7,12 +7,14 @@ import type { Toolset } from '../../plugins/registry.js';
 import { throwIfAborted } from '../../runtime/host.js';
 import { SCORE_EDITS_SCHEMA, SCORE_PUBLIC_EDITS_SCHEMA, SCORE_STAFF_ROLE_POSITION_SCHEMA } from '../../score/commands.js';
 import { FULL_SCORE_LAYOUT_ID } from '../../score/layouts.js';
+import { measureExcerptChoices } from '../../score/measure-excerpt.js';
+import { extractMovement, joinMovements, movementScore } from '../../score/movements.js';
 import { SCORE_MIDI_CONTROL_QUERY_SCHEMA } from '../../score/midi-control-schema.js';
 import { inspectOwnerMidiControls } from '../../score/midi-control-scope.js';
 import { markedTuplets } from '../../score/rhythm-tuplets.js';
 import { importScoreDocument, inspectScoreDocument, indexScoreView } from '../../score/document.js';
 import { reviewProjection } from '../../score/review-comments.js';
-import { scoreLayoutContext, scoreLayoutReads, exportScoreOwnerXml, importPortableScore, scoreLayoutPitchView, scoreOwnerView, type ScoreOwnerDocument } from '../../score/project.js';
+import { editableScoreSource, scoreLayoutContext, scoreLayoutReads, exportScoreOwnerXml, importPortableScore, scoreLayoutPitchView, scoreOwnerView, type ScoreOwnerDocument } from '../../score/project.js';
 import { scoreNotePlaybackView } from '../../score/note-velocity-view.js';
 import { scoreNotePlaybackReader } from '../../score/note-playback-inspect.js';
 import { projectNotation } from '../../score/project-notation.js';
@@ -25,7 +27,7 @@ import { SCORE_PITCH_VIEWS, ScoreError, type ScorePitchView } from '../../score/
 import { SCORE_ARRANGEMENT_GUIDE, SCORE_ORCHESTRATION_GUIDE } from '../../tools/score-contract.js';
 import { createStorageId, isSafeStorageId } from '../../storage/id.js';
 import { isStorageCommitOutcomeUnknownError } from '../../storage/persistence.js';
-import { readScoreArtifact, saveScoreArtifact, scoreArtifactSummary, type ScoreArtifact } from '../../storage/score-artifacts.js';
+import { readScoreArtifact, saveScoreArtifact, scoreArtifactSummary, ScoreArtifactStorageError, type ScoreArtifact } from '../../storage/score-artifacts.js';
 
 import { newScoreSchema, parseNewScoreOptions, resolveNewScoreDocument } from './new-score.js';
 import { instrumentTool, operateInstrumentLibrary, resolveEditInstruments } from './instrument-library.js';
@@ -41,20 +43,37 @@ import type { ClipboardLaneMapping } from '../../score/clipboard-paste.js';
 const templateValidator = new Validator(scoreTemplateTool.function.parameters);
 const instrumentValidator = new Validator(instrumentTool.function.parameters);
 const passageValidator = new Validator(passageTool.function.parameters);
-const saveSchema = {
-  type: 'object', additionalProperties: false,
-  properties: {
-    label: { type: 'string', minLength: 1, maxLength: 120 }, create:newScoreSchema, xml: { type: 'string', minLength: 1 },
-    revisionOf: { type: 'string' }, layoutId:{type:'string',minLength:1}, sourceId: { type: 'string' }, pitchView: { enum: [...SCORE_PITCH_VIEWS] },
-    expectedRevision: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER }, edits: SCORE_EDITS_SCHEMA,
-  },
-  not:{required:['sourceId','layoutId']},
-  oneOf: [
-    { required: ['label','create'], not:{anyOf:['xml','edits','expectedRevision','revisionOf','sourceId','layoutId','pitchView'].map(name=>({required:[name]}))} },
-    { required: ['label', 'xml'], not: { anyOf: [{required:['create']},{ required: ['edits'] }, { required: ['expectedRevision'] }, { required: ['revisionOf'] }, { required: ['sourceId'] }, { required: ['pitchView'] },{required:['layoutId']}] } },
-    { required: ['edits', 'expectedRevision'], not: { anyOf:[{required:['xml']},{required:['create']}] } },
-  ],
+type MovementSource = { artifactRef: string; expectedRevision: number; sourceId?: string };
+type ArtifactMovement = MovementSource & ({ first: number; last: number } | { append: MovementSource });
+const ordinal = { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER } satisfies Schema;
+const movementSource = {
+  type: 'object', additionalProperties: false, required: ['artifactRef', 'expectedRevision'],
+  properties: { artifactRef: { type: 'string', minLength: 1 }, expectedRevision: ordinal, sourceId: { type: 'string', minLength: 1 } },
 } satisfies Schema;
+const movementSchema = {
+  ...movementSource, properties: { ...movementSource.properties, first: ordinal, last: ordinal, append: movementSource },
+  if: { required: ['append'] }, then: { not: { anyOf: [{ required: ['first'] }, { required: ['last'] }] } },
+  else: { required: ['first', 'last'] },
+} satisfies Schema;
+
+function scoreSaveSchema(model: boolean): Schema {
+  const creation = { xml: { type: 'string', minLength: 1 }, movement: movementSchema, ...(model && { create: newScoreSchema }) } satisfies Record<string, Schema>;
+  const modes = Object.keys(creation);
+  return {
+    type: 'object', additionalProperties: false,
+    properties: {
+      label: { type: 'string', minLength: 1, maxLength: 120 }, ...creation,
+      revisionOf: { type: 'string' }, layoutId: { type: 'string', minLength: 1 }, sourceId: { type: 'string' }, pitchView: { enum: [...SCORE_PITCH_VIEWS] },
+      expectedRevision: ordinal, edits: model ? SCORE_EDITS_SCHEMA : SCORE_PUBLIC_EDITS_SCHEMA,
+    },
+    not: { required: ['sourceId', 'layoutId'] },
+    oneOf: [
+      ...modes.map(name => ({ required: ['label', name], maxProperties: 2 })),
+      { required: ['edits', 'expectedRevision'], not: { anyOf: modes.map(name => ({ required: [name] })) } },
+    ],
+  };
+}
+const saveSchema = scoreSaveSchema(true);
 const { additionalProperties: _queryOnly, properties: { offset: itemOffset, limit: controlLimit, ...eventFilters },
   ...controlQueryRules } = SCORE_MIDI_CONTROL_QUERY_SCHEMA;
 const controlFilters = { ...eventFilters, trackOffset: itemOffset };
@@ -64,12 +83,13 @@ const inspectSchema = {
     { if: { required: ['layoutId'] }, then: { properties: { section: { enum: ['xml', 'staff-tuning', 'staff-role', 'midi-controls', 'parts', 'notes', 'tuplets', 'declarations', 'annotations', 'directions', 'review-comments'] } }, not: { required: ['sourceId'] } } },
     { if: { properties: { section: { enum: ['staff-tuning', 'staff-role'] } } }, then: { required: ['position'] }, else: { not: { required: ['position'] } } },
     { if: { properties: { section: { const: 'staff-tuning' } } }, then: { properties: { limit: { maximum: 256 } } } },
+    { if: { properties: { section: { const: 'movement-bars' } } }, then: { properties: { limit: { maximum: 256 } }, not: { required: ['pitchView'] } } },
     { if: { properties: { section: { const: 'midi-controls' } } }, then: {
       ...controlQueryRules, properties: { limit: controlLimit, layoutId: { const: FULL_SCORE_LAYOUT_ID } }, not: { required: ['pitchView'] },
     }, else: { not: { anyOf: Object.keys(controlFilters).map(name => ({ required: [name] })) } } },
     { if: { properties: { section: { const: 'staff-role' } } }, then: { properties: { offset: { const: 0 }, limit: { const: 1 } } } },
   ],
-  properties: { artifactRef: { type: 'string' }, layoutId: { type: 'string', minLength: 1 }, sourceId: { type: 'string' }, section: { enum: ['summary', 'sources', 'occurrences', 'sections', 'timing', 'layouts', 'parts', 'notes', 'tuplets', 'declarations', 'annotations', 'directions', 'staff-tuning', 'staff-role', 'midi-controls', 'review-comments','xml'] },
+  properties: { artifactRef: { type: 'string' }, layoutId: { type: 'string', minLength: 1 }, sourceId: { type: 'string' }, section: { enum: ['summary', 'sources', 'movement-bars', 'occurrences', 'sections', 'timing', 'layouts', 'parts', 'notes', 'tuplets', 'declarations', 'annotations', 'directions', 'staff-tuning', 'staff-role', 'midi-controls', 'review-comments','xml'] },
     pitchView: { enum: [...SCORE_PITCH_VIEWS] }, position: SCORE_STAFF_ROLE_POSITION_SCHEMA,
     ...controlFilters, offset: itemOffset, limit: { type: 'integer', minimum: 1, maximum: 16384 } },
 } satisfies Schema;
@@ -78,6 +98,7 @@ const midiControlGuide = 'Inspect midi-controls before editing controller, pitch
 const staffStructureGuide = 'Use add-staff with partId, one-based referenceStaff, side above or below, and optional clef {clef,octaveChange?}. Omit clef to inherit the reference staff setup. Use delete-staff with partId and one-based staff to remove that staff and its contents. Structure edits in a project require sourceId and local partId from that source. Each command uses the staff numbering after earlier commands in the batch.';
 
 const scoreEditGuide = [
+  'For an independent score, provide label as title and movement with artifactRef, expectedRevision from documentRevision and, for a project, sourceId. Add inclusive first and last indices from movement-bars for an all-part extract, or append with a second such reference to join two distinct complete sources in order.',
   SCORE_ARRANGEMENT_GUIDE, 'Inspect occurrences on the saved artifactRef for current IDs and documentRevision.',
   staffStructureGuide, 'Inspect staff-role for the staff position and notes for note IDs.', SCORE_ORCHESTRATION_GUIDE, midiControlGuide,
 ].join(' ');
@@ -88,16 +109,15 @@ export const scoreArtifactTools = [{ type: 'function', function: {
   parameters: saveSchema,
 } }, { type: 'function', function: {
   name: 'inspect_score_artifact',
-  description: 'Read an exact Session score version. Choose summary, sources, occurrences, sections, timing, layouts, parts, notes, tuplets, declarations, annotations, directions, staff-tuning, staff-role, midi-controls, review-comments or xml. For midi-controls, use a full score or a project sourceId. Tracks flagged notation use written quarter notes at 960 PPQ, one track per part. Choose a listed channel on these tracks. Imported MIDI uses its own tracks and timebase. Omit pitchView and named layouts. The page includes tracks and events from the first populated track. Set groupId and trackId together to select a track. Filter by exact tick, channel (1–16), kind (cc, pitch-bend, program-change) and, for cc, controller. Tick is absolute in the source track at its ticksPerQuarterNote. CC numbers, values and programs use 0–127. Pitch bend uses -8192 to 8191, centered at 0. Events use item offset and limit 1–64 (default 32). Use nextOffset as offset to continue events. Use nextTrackOffset as trackOffset to continue the track list independently. Keep the same filters. Review comments list their stable IDs, text, resolution (open or resolved), attachment status and first visible position. Use update-review-comment with commentId and resolution to resolve or reopen at the exact expectedRevision. Declarations provide stable clef, key and time IDs, staff scope and exact measure positions. A time-signature with a numbered staff is local to that staff. Its value.independentBarlines is true when the staff has its own repeating barlines. Omit independentBarlines on revision to keep the setting. A null staff denotes a shared meter. set-clef supports G/F/C on staff lines 1–5: treble=G2, bass=F4, alto=C3, tenor=C4; the other positions use their sign and line, such as G3 or F2. octaveChange is an independent display shift from -2 to 2; omitting it preserves an existing declaration and 0 clears the shift. Pass the inspected id as declarationId and reuse the position and pitchView for an exact revision. Use set-clef, set-key-signature or set-time-signature to edit a supported value, move-declaration to reposition it, and delete-declaration to restore inheritance. Tuplet IDs belong to written group markers. Create a group with create-tuplet using position, actual and normal counts, and unit; use ordinary insert-event to fill its slots. Use edit-tuplet with a tupletId to reshape the ratio, change bracket visibility, or dissolve the group. Layouts return entries with layout and positions. The layout contains page settings, optional frontMatter (cover: true and/or blankPages: 1–8), visible canonical parts, partSelections, break targets, measureSpacing (target and percent, 75–300), rest split targets and hiddenWords. In a named layout, use partSelections entries with partId and staves. Each row has its native one-based staff number and optional nonempty array of native voice strings. Omit voices to include the whole staff. An unlisted part remains complete wherever it is visible. Read the full score or its source for native staff and voice identities. Named layout notation uses consecutive visible staff numbers. Pass its layoutId when submitting edits with positions from that view. The positions arrays report one current display position per saved break or rest split; measureIndex appears when the boundary is printable. A named layout hides a native words annotation by annotationId and, in a project, sourceId. Read annotations in that source to get the local ID. Restore its visibility by removing the reference from hiddenWords. Submit set-layout with the complete entry.layout or remove-layout with its layoutId in a separate owner-level batch. Keep existing target values to preserve boundaries. To add or move a boundary, use the inspected full-score partId and zero-based measureIndex. For a single physical page, add a pageOverrides entry with a unique one-based pageNumber, paper, orientation and all four margins in mm. Count the cover and blank pages. Staff size and system distance follow the layout. Remove an entry to restore the page defaults and omit pageOverrides when empty. To share default page settings, submit one set-layout per selected layout in the same batch, changing only layout.page. The built-in full-score layout includes every part. Sources list stable IDs and titles. Timing lists project-owned meter and tempo events with stable IDs, exact quarter positions, and optional ramp endpoints. Use set-project-meter, set-project-tempo or remove-project-timing in the full score. Sections list section IDs, exact performed project beats and text. Use add-section, update-section or remove-section in a full-score revision. Occurrences list source IDs, exact project starts and optional half-open source windows. playLength spans all visits; repeatFrom is the source beat revisited after sourceEnd. Use set-occurrence-window or pass sourceStart and sourceEnd when placing an occurrence. Set both endpoints to null to restore the whole source. Pass sourceId to read that source with its local editable IDs. Set pitchView to written or concert to choose the displayed notation. Notation pages return the effective pitchView for subsequent pages and edits. Summary has counts, version, documentRevision and original-file metadata. Parts and notes accept layoutId for the visible layout or sourceId for the native source. Parts can include a sounding pitch range. Use set-part-range with inclusive playable bounds and optional nested comfortable bounds, or null to clear. Eligible pitched notes return rangeStatus. For a playing note, attackVelocity is its native override or null for inheritance; mixed identifies differing fragments and unavailable identifies uncertain playback. Use set-note-velocity with noteId and velocity (1–127 or null). releaseVelocity reports the native release override with the same inheritance and availability states. Use set-note-release-velocity with noteId and releaseVelocity (0–127 or null). Parts include names, abbreviations, display overrides and declared percussion instrument IDs with zero-based MIDI keys and optional defaultAppearance for new entries. A keys array lists the declared alternatives for an instrument with timed mapping changes. For insert-event, add-chord-note or conversion of a rest, pass the selected instrumentId, displayStep, displayOctave and notehead in an unpitched input. On an existing drum note, set-unpitched accepts the fields to change across its sustain. Staff-role requires position with partId, zero-based measureIndex, exact measure-relative quarter-note offset and one-based staff. staffRole returns the effective role, declaredHere for a local role declaration, size for an ossia staff, and source with the native position. staffRole.instrumentChange contains {presetId,label} only at a local instrument change. To edit a project source with set-staff-role or set-instrument-change, use staffRole.source.position with its sourceId and the pitchView from a source read. Staff-tuning requires position with partId, zero-based measureIndex, exact quarter-note offset from the measure start and one-based staff. It returns physical open-string pitches, capo and which values are declared at that position. Use sourceId to read a source or layoutId to filter the read by a named layout. To edit in place in the full score or a named layout, submit set-staff-tuning with tuning.position and pass the returned layoutId and pitchView to save_score_artifact. For a direct edit to a project source, use tuning.source.position and pass tuning.source.sourceId to save_score_artifact. Omit unchanged strings or capo and use null to clear a local declaration. Parts, notes, annotations, directions and staff-tuning use item offsets with limit 1–256 (default 64); notes include editable IDs, rests, voice/staff and exact rational quarter-note times. Part, annotation, direction and tuning pages can contain fewer items than the requested limit and share the 16384-code-point JSON payload budget; oversized individual items are explicitly omitted with an XML paging fallback. Annotation run and chord indexes belong to this documentRevision. Harmony groups include their complete displayed symbol and independent root, kind, text, bass and degrees. Insert or update kind harmony with symbol (e.g. Cm7, F#7(b9)/A#, N.C.) in the returned pitchView, or use structural fields; choose one input form. Updates require chordIndex. A harmony owns one shared frame with physical strings, frets, optional firstFret and unplayed mark, and frame-note entries in notes. Fret 0 is open, absent strings are unplayed. Pair barre start on the larger string with stop on the smaller string at the same fret. Omit frame to retain it, set it to null to clear it, and use printFrame for score visibility. The text parser retains root and bass spelling; C11 omits 3, C13/maj13 omit 11, and alt expands b5,#5,b9,#9,#11,b13. For a portable MusicXML export, request xml with a layout.id from layouts or full-score, and omit sourceId. XML uses Unicode code-point offsets with limit 1–16384 (default 8192); concatenate pages using nextOffset to reconstruct the complete XML for the selected view. Summary accepts offset 0 and limit 1. MIDI backing and original bytes remain host-owned.',
+  description: 'Read an exact Session score version. Choose summary, sources, movement-bars, occurrences, sections, timing, layouts, parts, notes, tuplets, declarations, annotations, directions, staff-tuning, staff-role, midi-controls, review-comments or xml. For midi-controls, use a full score or a project sourceId. Tracks flagged notation use written quarter notes at 960 PPQ, one track per part. Choose a listed channel on these tracks. Imported MIDI uses its own tracks and timebase. Omit pitchView and named layouts. The page includes tracks and events from the first populated track. Set groupId and trackId together to select a track. Filter by exact tick, channel (1–16), kind (cc, pitch-bend, program-change) and, for cc, controller. Tick is absolute in the source track at its ticksPerQuarterNote. CC numbers, values and programs use 0–127. Pitch bend uses -8192 to 8191, centered at 0. Events use item offset and limit 1–64 (default 32). Use nextOffset as offset to continue events. Use nextTrackOffset as trackOffset to continue the track list independently. Keep the same filters. Review comments list their stable IDs, text, resolution (open or resolved), attachment status and first visible position. Use update-review-comment with commentId and resolution to resolve or reopen at the exact expectedRevision. Declarations provide stable clef, key and time IDs, staff scope and exact measure positions. A time-signature with a numbered staff is local to that staff. Its value.independentBarlines is true when the staff has its own repeating barlines. Omit independentBarlines on revision to keep the setting. A null staff denotes a shared meter. set-clef supports G/F/C on staff lines 1–5: treble=G2, bass=F4, alto=C3, tenor=C4; the other positions use their sign and line, such as G3 or F2. octaveChange is an independent display shift from -2 to 2; omitting it preserves an existing declaration and 0 clears the shift. Pass the inspected id as declarationId and reuse the position and pitchView for an exact revision. Use set-clef, set-key-signature or set-time-signature to edit a supported value, move-declaration to reposition it, and delete-declaration to restore inheritance. Tuplet IDs belong to written group markers. Create a group with create-tuplet using position, actual and normal counts, and unit; use ordinary insert-event to fill its slots. Use edit-tuplet with a tupletId to reshape the ratio, change bracket visibility, or dissolve the group. Layouts return entries with layout and positions. The layout contains page settings, optional frontMatter (cover: true and/or blankPages: 1–8), visible canonical parts, partSelections, break targets, measureSpacing (target and percent, 75–300), rest split targets and hiddenWords. In a named layout, use partSelections entries with partId and staves. Each row has its native one-based staff number and optional nonempty array of native voice strings. Omit voices to include the whole staff. An unlisted part remains complete wherever it is visible. Read the full score or its source for native staff and voice identities. Named layout notation uses consecutive visible staff numbers. Pass its layoutId when submitting edits with positions from that view. The positions arrays report one current display position per saved break or rest split; measureIndex appears when the boundary is printable. A named layout hides a native words annotation by annotationId and, in a project, sourceId. Read annotations in that source to get the local ID. Restore its visibility by removing the reference from hiddenWords. Submit set-layout with the complete entry.layout or remove-layout with its layoutId in a separate owner-level batch. Keep existing target values to preserve boundaries. To add or move a boundary, use the inspected full-score partId and zero-based measureIndex. For a single physical page, add a pageOverrides entry with a unique one-based pageNumber, paper, orientation and all four margins in mm. Count the cover and blank pages. Staff size and system distance follow the layout. Remove an entry to restore the page defaults and omit pageOverrides when empty. To share default page settings, submit one set-layout per selected layout in the same batch, changing only layout.page. The built-in full-score layout includes every part. Sources list stable IDs and titles. For movement-bars pass sourceId only for a project and omit layoutId and pitchView. Page with offset and limit (1–256). Each bar has a zero-based index for its controlling group and a printed label that can repeat. Timing lists project-owned meter and tempo events with stable IDs, exact quarter positions, and optional ramp endpoints. Use set-project-meter, set-project-tempo or remove-project-timing in the full score. Sections list section IDs, exact performed project beats and text. Use add-section, update-section or remove-section in a full-score revision. Occurrences list source IDs, exact project starts and optional half-open source windows. playLength spans all visits; repeatFrom is the source beat revisited after sourceEnd. Use set-occurrence-window or pass sourceStart and sourceEnd when placing an occurrence. Set both endpoints to null to restore the whole source. Pass sourceId to read that source with its local editable IDs. Set pitchView to written or concert to choose the displayed notation. Notation pages return the effective pitchView for subsequent pages and edits. Summary has counts, version, documentRevision and original-file metadata. Parts and notes accept layoutId for the visible layout or sourceId for the native source. Parts can include a sounding pitch range. Use set-part-range with inclusive playable bounds and optional nested comfortable bounds, or null to clear. Eligible pitched notes return rangeStatus. For a playing note, attackVelocity is its native override or null for inheritance; mixed identifies differing fragments and unavailable identifies uncertain playback. Use set-note-velocity with noteId and velocity (1–127 or null). releaseVelocity reports the native release override with the same inheritance and availability states. Use set-note-release-velocity with noteId and releaseVelocity (0–127 or null). Parts include names, abbreviations, display overrides and declared percussion instrument IDs with zero-based MIDI keys and optional defaultAppearance for new entries. A keys array lists the declared alternatives for an instrument with timed mapping changes. For insert-event, add-chord-note or conversion of a rest, pass the selected instrumentId, displayStep, displayOctave and notehead in an unpitched input. On an existing drum note, set-unpitched accepts the fields to change across its sustain. Staff-role requires position with partId, zero-based measureIndex, exact measure-relative quarter-note offset and one-based staff. staffRole returns the effective role, declaredHere for a local role declaration, size for an ossia staff, and source with the native position. staffRole.instrumentChange contains {presetId,label} only at a local instrument change. To edit a project source with set-staff-role or set-instrument-change, use staffRole.source.position with its sourceId and the pitchView from a source read. Staff-tuning requires position with partId, zero-based measureIndex, exact quarter-note offset from the measure start and one-based staff. It returns physical open-string pitches, capo and which values are declared at that position. Use sourceId to read a source or layoutId to filter the read by a named layout. To edit in place in the full score or a named layout, submit set-staff-tuning with tuning.position and pass the returned layoutId and pitchView to save_score_artifact. For a direct edit to a project source, use tuning.source.position and pass tuning.source.sourceId to save_score_artifact. Omit unchanged strings or capo and use null to clear a local declaration. Parts, notes, annotations, directions and staff-tuning use item offsets with limit 1–256 (default 64); notes include editable IDs, rests, voice/staff and exact rational quarter-note times. Part, annotation, direction and tuning pages can contain fewer items than the requested limit and share the 16384-code-point JSON payload budget; oversized individual items are explicitly omitted with an XML paging fallback. Annotation run and chord indexes belong to this documentRevision. Harmony groups include their complete displayed symbol and independent root, kind, text, bass and degrees. Insert or update kind harmony with symbol (e.g. Cm7, F#7(b9)/A#, N.C.) in the returned pitchView, or use structural fields; choose one input form. Updates require chordIndex. A harmony owns one shared frame with physical strings, frets, optional firstFret and unplayed mark, and frame-note entries in notes. Fret 0 is open, absent strings are unplayed. Pair barre start on the larger string with stop on the smaller string at the same fret. Omit frame to retain it, set it to null to clear it, and use printFrame for score visibility. The text parser retains root and bass spelling; C11 omits 3, C13/maj13 omit 11, and alt expands b5,#5,b9,#9,#11,b13. For a portable MusicXML export, request xml with a layout.id from layouts or full-score, and omit sourceId. XML uses Unicode code-point offsets with limit 1–16384 (default 8192); concatenate pages using nextOffset to reconstruct the complete XML for the selected view. Summary accepts offset 0 and limit 1. MIDI backing and original bytes remain host-owned.',
   parameters: inspectSchema,
 } }, passageTool, instrumentTool, scoreTemplateTool] satisfies ModelTool[];
 
 export const externalScoreArtifactTools = scoreArtifactTools.filter(tool => tool.function.name !== instrumentTool.function.name && tool.function.name !== scoreTemplateTool.function.name).map(tool => {
   if (tool.function.name !== 'save_score_artifact') return tool;
-  const {create:_create,...properties} = saveSchema.properties;
-  return {...tool,function:{...tool.function,description:'Save a Session score from complete MusicXML or revise an exact score version with a batch of edits. ' + scoreEditGuide,parameters:{
-    ...saveSchema,properties:{...properties,edits:SCORE_PUBLIC_EDITS_SCHEMA},oneOf:saveSchema.oneOf.slice(1),
-  }}};
+  return { ...tool, function: { ...tool.function, parameters: scoreSaveSchema(false),
+    description: 'Save a Session score from complete MusicXML or revise an exact score version with a batch of edits. ' + scoreEditGuide,
+  } };
 });
 const externalSaveValidator = new Validator(externalScoreArtifactTools[0]!.function.parameters);
 
@@ -112,6 +132,29 @@ export function createScoreArtifactToolset(input: {
 }): Toolset {
   const sourceSessionId = input.actor.kind === 'mcp' ? input.sessionId : undefined;
   function current() { throwIfAborted(input.signal); input.assertLiveSetCurrent(); }
+  async function movementDocument(request: ArtifactMovement, title: string) {
+    async function read(ref: MovementSource, owner?: ScoreOwnerDocument) {
+      if (!isSafeStorageId(ref.artifactRef) || ref.sourceId !== undefined && !isSafeStorageId(ref.sourceId))
+        throw new ScoreError('invalid-edit', 'Choose a valid label and exact Session score reference.');
+      if (!owner) {
+        try { ({ document: owner } = await readScoreArtifact(input.storageDirectory, input.sessionId, ref.artifactRef, input.signal)); }
+        catch (error) {
+          if (error instanceof ScoreArtifactStorageError) throw new ScoreError('invalid-edit', 'Saved score artifact data is unavailable or invalid.');
+          throw error;
+        }
+        current();
+      }
+      if (owner.revision !== ref.expectedRevision) throw new ScoreError('revision-conflict', 'The score revision changed. Reload before editing.');
+      return { owner, score: movementScore(owner, ref.sourceId) };
+    }
+    const left = await read(request);
+    if (!('append' in request)) return extractMovement(left.score, request.first, request.last, title);
+    const sameArtifact = request.append.artifactRef === request.artifactRef;
+    if (sameArtifact && request.append.sourceId === request.sourceId)
+      throw new ScoreError('invalid-edit', 'Choose two different score sources to join.');
+    const right = await read(request.append, sameArtifact ? left.owner : undefined);
+    return joinMovements(left.score, right.score, title);
+  }
   return { id: 'live-smith.score-authoring', tools: () => input.actor.kind === 'model' ? scoreArtifactTools : externalScoreArtifactTools,
     async callTool(call) {
       let args: Record<string, unknown>;
@@ -127,7 +170,7 @@ export function createScoreArtifactToolset(input: {
         if (call.name === 'score_passage_library' && input.revisionOf && args.artifactRef !== undefined && args.artifactRef !== input.revisionOf)
           throw new ScoreError('invalid-edit', 'Choose the score source selected by the user.');
         if (call.name === 'save_score_artifact') {
-          if (input.revisionOf && (args.xml !== undefined || args.create !== undefined || args.revisionOf !== undefined && args.revisionOf !== input.revisionOf)) {
+          if (input.revisionOf && (args.edits === undefined || args.revisionOf !== undefined && args.revisionOf !== input.revisionOf)) {
             throw new ScoreError('invalid-edit', 'Apply edits to the score source selected by the user; omit revisionOf or use that exact reference.');
           }
           if (args.edits !== undefined && !isSafeStorageId(input.revisionOf ?? args.revisionOf)) {
@@ -220,6 +263,9 @@ export function createScoreArtifactToolset(input: {
           }
           label = args.label as string ?? source.artifact.label;
           revisionSource = source.artifact;
+        } else if (args.movement !== undefined) {
+          label = (args.label as string).trim();
+          document = await movementDocument(args.movement as ArtifactMovement, label);
         } else {
           let initial:ScoreOwnerDocument;
           if (args.create !== undefined) {
@@ -366,6 +412,13 @@ function inspectPage(artifact: ScoreArtifact, owner: ScoreOwnerDocument, args: R
       ...(offset + limit < total ? { nextOffset: offset + limit } : {}) };
   }
   if (limit > 256) throw new ScoreError('invalid-edit', 'Score item pages accept a limit of at most 256 items.');
+  if (section === 'movement-bars') {
+    const scope = sourceId ? { sourceId } : {};
+    const { bars } = measureExcerptChoices(editableScoreSource(owner, sourceId).xml, []);
+    const { entries, total, nextOffset } = boundedScoreItems(bars.map((label, index) => ({ index, label })), offset, limit, artifact.id, scope);
+    return { ...scoreArtifactView(artifact), ...scope, section, offset, limit, total, bars: entries, paginationUnit: 'items',
+      ...(nextOffset !== undefined && { nextOffset }) };
+  }
   if (section==='review-comments') {
     const layout=sourceId===undefined?scoreLayoutContext(owner,layoutId,pitchView):undefined;
     const view=layout?.view??scoreOwnerView(owner,sourceId,pitchView);
