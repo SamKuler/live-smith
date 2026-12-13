@@ -98,6 +98,10 @@ export function* printedLineRanges(bars:readonly IndexedScoreMeasure[]) {
 /** Keep the full lifetime of a printed line visible, including direction types outside the editable annotation catalog. */
 function protectedBars(index:Index,clock:ReturnType<typeof measureTimeline>) {
   const blocked=new Set<IndexedScoreMeasure>();
+  // Printed declarations follow score time, including changes in rewound voices.
+  const staffTimes=new Map<string,boolean>();
+  for (const {view} of index.declarations) if (view.kind==='time-signature')
+    staffTimes.set(measureKey(view.partId,view.measureIndex),view.staff!==null);
   const byPart=new Map<string,IndexedScoreMeasure[]>();
   for (const bar of index.measures) {const bars=byPart.get(bar.partId)??[];bars.push(bar);byPart.set(bar.partId,bars);}
   for (const bars of byPart.values()) {
@@ -110,10 +114,10 @@ function protectedBars(index:Index,clock:ReturnType<typeof measureTimeline>) {
     let localStaffTime=false;
     for (const bar of bars) {
       const i=bar.measureIndex;
+      localStaffTime=staffTimes.get(key(bar))??localStaffTime;
       for (const entry of bar.entries) {
         if (entry.node.nodeType!==1) continue;
         const el=entry.node as Element;
-        if (el.localName==='attributes') for (const time of childElements(el,'time')) localStaffTime=time.hasAttribute('number');
         if (['direction','harmony','sound','listening','figured-bass'].includes(el.localName!)) {
           const offsets=[el,...childElements(el,'sound'),...childElements(el,'listening')].flatMap(node=>childElements(node,'offset'));
           for (const offset of offsets) {

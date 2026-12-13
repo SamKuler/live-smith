@@ -540,3 +540,45 @@ test('deleting a final played make-time ignores controls beyond an unreachable e
   assert.deepEqual(events(await exportScoreMidi(result)), events(before).filter(value => value.kind === 'tempo' || value.value === 60));
   assert.equal((await editor.undo(1)).xml, original.xml);
 });
+
+const staffMeter = (partId: string, measureIndex = 0, beats = 5) => ({
+  type: 'set-time-signature' as const, scope: 'staff' as const, staff: 1, partId, measureIndex,
+  offset: '0', groups: [{ beats, beatType: 8 }],
+});
+
+test('deleting a part removes its staff meters even when the next part uses the same signature', async () => {
+  const editor = await createScoreEditor(importScoreDocument(xml));
+  const written = await editor.apply([staffMeter('P', 0, 7), staffMeter('P', 1), staffMeter('Q')], 0);
+  const { document } = await editor.apply([deleteP], 1);
+  const retained = inspectScoreDocument(written.document).declarations.filter(d => d.partId === 'Q');
+  assert.deepEqual(inspectScoreDocument(document).declarations, retained);
+});
+
+test('migrated meter events preserve the surviving staff signature and the original clock', async () => {
+  const numbered = reviewAttrs.replace('<time>', '<time number="1">');
+  const original = importScoreDocument(reviewScore(
+    reviewMeasure(reviewAttrs + reviewForward(4)) + reviewMeasure(reviewForward(1) + reviewAttrs + reviewForward(3), 2) +
+      reviewMeasure(numbered + reviewForward(4), 3),
+    reviewMeasure(numbered) + reviewMeasure('', 2) + reviewMeasure('', 3),
+  ));
+  const editor = await createScoreEditor(original);
+  const written = await editor.apply([staffMeter('P', 2), staffMeter('Q', 0, 7)], 0);
+  const { document } = await editor.apply([deleteP], 1);
+  const remaining = inspectScoreDocument(importScoreDocument(document.xml));
+  assert.deepEqual(remaining.declarations, inspectScoreDocument(written.document).declarations.filter(d => d.partId === 'Q'));
+  const midi = parseMidi(await exportScoreMidi(document));
+  let tick = 0;
+  assert.deepEqual(midi.tracks[0]!.flatMap(event => {
+    tick += event.deltaTime;
+    return event.type === 'timeSignature' ? [[tick / midi.header.ticksPerBeat!, event.numerator, event.denominator]] : [];
+  }), [[0, 4, 4], [5, 4, 4], [8, 4, 4]]);
+});
+
+test('a link from another part to a deleted staff meter blocks the edit instead of moving its target', async () => {
+  const source = withAuthorReferences('', '<x:link l:href="#linked-meter"/>')
+    .replace('<time>', '<time number="1" id="linked-meter">');
+  const editor = await createScoreEditor(importScoreDocument(source));
+  const { document } = await editor.apply([staffMeter('P'), staffMeter('Q')], 0);
+  await assert.rejects(editor.apply([deleteP], 1), /still referenced by link/);
+  assert.deepEqual(editor.snapshot(), document);
+});

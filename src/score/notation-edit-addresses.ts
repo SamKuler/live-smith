@@ -24,9 +24,11 @@ export function mapNotationEdit(edit:ScoreEdit,local:(id:string)=>string,positio
     case 'flow-lyrics': return {...edit,target:edit.target.kind==='voice'?{...edit.target,position:position(edit.target.position)}:
       {...edit.target,noteIds:edit.target.noteIds.map(id=>local(id))}};
     case 'set-part-range': case 'set-part-name': case 'set-part-abbreviation': return position(edit);
-    case 'set-time-signature':
-      return { ...declaration(edit), ...(typeof edit.pickup==='string'?{pickup:rational(edit.pickup).toFraction()}:{}), ...(edit.declarationId ? { declarationId:local(edit.declarationId) } : {}) };
-    case 'set-clef': case 'set-key-signature': return { ...declaration(edit), ...(edit.declarationId ? { declarationId:local(edit.declarationId) } : {}) };
+    case 'set-time-signature': case 'set-clef': case 'set-key-signature': {
+      const positioned = edit.type === 'set-time-signature' && edit.scope !== 'staff' && typeof edit.pickup === 'string'
+        ? { ...edit, pickup: rational(edit.pickup).toFraction() } : edit;
+      return { ...declaration(positioned), ...(edit.declarationId ? { declarationId: local(edit.declarationId) } : {}) };
+    }
     case 'delete-declaration': return { ...edit, declarationId:local(edit.declarationId) };
     case 'move-declaration': return { ...edit, declarationId:local(edit.declarationId), position:declaration(edit.position) };
     case 'set-beaming': return { ...edit, noteIds: edit.noteIds.map(id => local(id)), change: 'beforeNoteId' in edit.change

@@ -144,10 +144,9 @@ test('removing a cross-staff chord leader retains an intervening direction and a
   assert(mid.tracks.flat().some(e=>e.type==='setTempo' && e.microsecondsPerBeat===833333));
 });
 
-test('a surviving explicit XML reference and incompatible first-staff meters reject atomically', async () => {
+test('a surviving explicit XML reference and removing the only staff reject atomically', async () => {
   for (const [original,pattern] of [
     [score(count(2)+note('old',1)+note('new',2)+'<v:target v:ref="old"/>'),/reference.*old/],
-    [score(attrs('<staves>2</staves>'+meter(3,'1')+meter(5,'2'))+note('old',1)+note('new',2)),/time signature/],
     [score(note('solo',1)),/Delete part/],
   ] as const) {
     const editor = await createScoreEditor(original);
@@ -155,6 +154,39 @@ test('a surviving explicit XML reference and incompatible first-staff meters rej
     assert.deepEqual(editor.snapshot(),original);
     assert.equal(editor.canUndo,false);
   }
+});
+
+test('removing a clock-bearing first staff keeps the lower meter and the original changes through empty bars',async()=>{
+  const original=score(attrs(meter(3,'1')+'<staves>2</staves>')+note('old',1,3)+backup(3)+attrs(meter(5,'2'))+note('new',2,3),
+    attrs(meter(2,'1')),'',note('last',2,2));
+  const editor=await createScoreEditor(original),after=(await editor.apply([del(1)],0)).document;
+  const view=indexScoreView(after).view;
+  assert.deepEqual(view.parts,indexScoreView(original).view.parts);
+  assert.deepEqual(view.declarations.flatMap(d=>d.kind==='time-signature'?[[d.staff,d.value?.groups]]:[]),[[1,[{beats:5,beatType:4}]]]);
+  assert.deepEqual(view.notes.map(n=>[n.id,n.at,n.staff]),[['new','0',1],['last','7',1]]);
+  assert.deepEqual((await editor.undo(1)).xml,original.xml);
+});
+
+test('adding a top staff inherits the initial signature and leaves later local changes on the original staff',async()=>{
+  const original=score(attrs(meter(4)+'<staves>2</staves>')+note('a',1,4),'',note('b',1,4));
+  const editor=await createScoreEditor(original);
+  const local={type:'set-time-signature' as const,partId:'P1',scope:'staff' as const,staff:1,measureIndex:0,offset:'0',groups:[{beats:5,beatType:8}]};
+  const edited=await editor.apply([local,{...local,measureIndex:1,groups:[{beats:7,beatType:8}]}],0);
+  const added=await editor.apply([add(1,'above')],1), view=indexScoreView(added.document).view;
+  const times=view.declarations.filter(d=>d.kind==='time-signature');
+  assert.deepEqual(times.filter(d=>d.measureIndex===0).map(d=>[d.staff,d.value?.groups[0]?.beats]),[[null,4],[2,5],[1,5]]);
+  assert.deepEqual(times.filter(d=>d.measureIndex===1).map(d=>[d.id,d.staff]),[[edited.declarationSelection,2]]);
+  assert.deepEqual(view.parts,indexScoreView(original).view.parts);
+});
+
+test('adding a staff retains the clock order of opening declarations in rewound voices',async()=>{
+  const original=score(count(2)+note('a',1,4)+backup(4)+attrs(meter(3,'1')+
+    meter(4,'1').replace('<time ','<time id="second" '))+note('b',2,4),'',note('c',2,4));
+  const editor=await createScoreEditor(original);
+  await editor.apply([{type:'delete-declaration',declarationId:'second'}],0);
+  const added=await editor.apply([add(1,'above')],1);
+  assert.deepEqual(indexScoreView(added.document).view.parts,indexScoreView(original).view.parts);
+  assert.deepEqual(events(await exportScoreMidi(added.document)),events(await exportScoreMidi(original)));
 });
 
 test('Clip and MIDI groups keep the exact surviving events, routes, source IDs and capture residuals',async () => {

@@ -1,3 +1,4 @@
+import { MAX_METER_BEATS, MAX_METER_GROUPS, METER_BEAT_UNITS } from './meter-scope.js';
 import { instrumentRangeSchema, normalizeInstrumentRange, validateInstrumentRange, writtenPitchSchema as pitch } from './instrument-range.js';
 import { instrumentReferenceSchema } from './instrument-definition.js';
 import { INSTRUMENT_CHANGE_PRESETS } from './instrument-change-read.js';
@@ -104,7 +105,10 @@ const notePlaybackEdit: Schema = {
   },
 };
 const actual: Schema={type:'integer',minimum:2,maximum:32}, normal: Schema={type:'integer',minimum:1,maximum:32};
-const meterGroups: Schema = {type:'array',minItems:1,maxItems:128,items:{type:'object',additionalProperties:false,required:['beats','beatType'],properties:{beats:{type:'integer',minimum:1,maximum:255},beatType:{enum:[1,2,4,8,16,32,64,128]}}}};
+const meterGroups: Schema = {type:'array',minItems:1,maxItems:MAX_METER_GROUPS,items:{
+  type:'object',additionalProperties:false,required:['beats','beatType'],
+  properties:{beats:{type:'integer',minimum:1,maximum:MAX_METER_BEATS},beatType:{enum:METER_BEAT_UNITS}},
+}};
 const bpm: Schema = { type:'number',exclusiveMinimum:0 };
 const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type'] | ScoreMidiControlEdit['type'] | 'set-staff-role' | 'set-instrument-change' | ScoreDistribution['type'] | 'set-staff-tuning' | 'add-part' | 'set-note-playback'>, Record<string, Schema>> = {
   'add-review-comment': {text:reviewText,target:reviewTarget},
@@ -132,7 +136,8 @@ const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type'] | Sc
   'set-part-name': { partId: noteId, name: { type: 'string' }, resetDisplay: { const: true } },
   'set-part-abbreviation': { partId: noteId, abbreviation: { type: ['string', 'null'] }, resetDisplay: { const: true } },
   'set-clef': { ...declarationPosition, staff: string, ...scoreClefSettingProperties, declarationId: noteId },
-  'set-time-signature': { partId:noteId, measureIndex:declarationPosition.measureIndex, offset:rational, scope:{enum:['part','score']},
+  'set-time-signature': { partId:noteId, measureIndex:declarationPosition.measureIndex, offset:rational, scope:{enum:['part','score','staff']},
+    staff:{...string, description:'One-based staff for a local written meter. Bar boundaries and playback stay with the part.'},
     groups:meterGroups,
     symbol:{enum:['normal','common','cut']},pickup:{anyOf:[rational,{type:'null'}]},declarationId:noteId },
   'set-key-signature': { ...declarationPosition, fifths: { type: 'integer', minimum: -7, maximum: 7 }, mode: { enum: ['major','minor'] }, declarationId: noteId },
@@ -210,9 +215,12 @@ function scoreEditsSchema(includePrivatePresets:boolean): Schema {
     properties: { type: { const: 'add-part' }, partId: noteId, presetId: { enum: [...SCORE_INSTRUMENT_PRESET_IDS] },
       name: { type: 'string' }, referencePartId: noteId, referenceStaff: { type: 'integer', minimum: 1 } },
   }, ...Object.entries(fields).map(([type, properties]) => ({
-    type: 'object' as const, additionalProperties: false, required: ['type', ...Object.keys(properties).filter(name => name !== 'insertion' && !((type === 'set-pitch' || type === 'set-tab') && name === 'instrumentId') && !(type === 'add-staff' && name === 'clef') && !(type==='update-review-comment' && name!=='commentId') && !(type === 'flow-lyrics' && name === 'conflicts') && !(['set-project-tempo','set-project-meter'].includes(type) && (['eventId','ramp','pickup','firstBarLength','symbol'].includes(name))) && !(type === 'insert-event' && name === 'placement') && !(type === 'set-time-signature' && ['declarationId','pickup','symbol'].includes(name)) && !(type === 'set-clef' && ['octaveChange','declarationId'].includes(name)) && !(type === 'set-key-signature' && name === 'declarationId') && !(type === 'place-occurrence' && ['laneId', 'sourceStart', 'sourceEnd', 'repeatFrom', 'playLength'].includes(name)) && !(type === 'insert-measures' && ['count', 'durationBeats', 'voice', 'beforeMeasureIndex'].includes(name)) && !(['transform-events', 'set-part-name', 'set-part-abbreviation'].includes(type) && ['lanes', 'pitch', 'resetDisplay'].includes(name)))],
+    type: 'object' as const, additionalProperties: false, required: ['type', ...Object.keys(properties).filter(name => name !== 'insertion' && !((type === 'set-pitch' || type === 'set-tab') && name === 'instrumentId') && !(type === 'add-staff' && name === 'clef') && !(type==='update-review-comment' && name!=='commentId') && !(type === 'flow-lyrics' && name === 'conflicts') && !(['set-project-tempo','set-project-meter'].includes(type) && (['eventId','ramp','pickup','firstBarLength','symbol'].includes(name))) && !(type === 'insert-event' && name === 'placement') && !(type === 'set-time-signature' && ['declarationId','pickup','symbol','staff'].includes(name)) && !(type === 'set-clef' && ['octaveChange','declarationId'].includes(name)) && !(type === 'set-key-signature' && name === 'declarationId') && !(type === 'place-occurrence' && ['laneId', 'sourceStart', 'sourceEnd', 'repeatFrom', 'playLength'].includes(name)) && !(type === 'insert-measures' && ['count', 'durationBeats', 'voice', 'beforeMeasureIndex'].includes(name)) && !(['transform-events', 'set-part-name', 'set-part-abbreviation'].includes(type) && ['lanes', 'pitch', 'resetDisplay'].includes(name)))],
     properties: { type: { const: type }, ...properties },
     ...(type === 'update-review-comment' ? {anyOf:[{required:['text']},{required:['target']},{required:['resolution']}]} : {}),
+    ...(type === 'set-time-signature' ? {
+      if: {properties:{scope:{const:'staff'}}}, then: {required:['staff'],not:{required:['pickup']}}, else: {not:{required:['staff']}},
+    } : {}),
     ...(type === 'set-project-meter' ? { not: {required:['pickup','firstBarLength']} } : {}),
     ...(type === 'place-occurrence' ? { dependentRequired: { sourceStart:['sourceEnd'],sourceEnd:['sourceStart'] } } : {}),
   }))] },

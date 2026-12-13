@@ -16,6 +16,7 @@ import { rational } from './rhythm-time.js';
 import { isRhythmEdit } from './rhythm-edit.js';
 import { matchesDeclarationPosition } from './declaration-index.js';
 import { isDeclarationEdit } from './declaration-edit.js';
+import { staffMeterPosition } from './meter-scope.js';
 import { isAnnotationEdit } from './annotations.js';
 import type { ScoreDeclarationEdit, ScoreDeclarationPosition } from './declaration-types.js';
 import { editSoundingPitch } from './operations.js';
@@ -214,9 +215,10 @@ function pairedTabStrings(projection: ProjectNotation, edits: readonly ScoreEdit
   for (const [order,edit] of edits.entries()) {
     const {routed,refs,entrySpan} = addresses[order]!, first = refs[0]!;
     if (edit.type !== 'set-pitch' && edit.type !== 'set-tab') {
-      const meter = routed.type === 'set-time-signature' || (routed.type === 'move-declaration' || routed.type === 'delete-declaration') &&
-        projection.sourceDeclarations(first.sourceId).some(d => d.view.id === routed.declarationId && d.view.kind === 'time-signature');
-      if (edit.type === 'set-staff-tuning' || meter) sources.delete(first.sourceId);
+      const rebar = routed.type === 'set-time-signature' ? routed.scope !== 'staff' :
+        (routed.type === 'move-declaration' || routed.type === 'delete-declaration') &&
+        projection.sourceDeclarations(first.sourceId).some(d => d.view.id === routed.declarationId && d.view.kind === 'time-signature' && d.view.staff === null);
+      if (edit.type === 'set-staff-tuning' || rebar) sources.delete(first.sourceId);
       else if (edit.type === 'retrograde-events' || edit.type === 'scale-rhythm' || edit.type === 'set-duration' || edit.type === 'transform-events' || edit.type === 'split-event' || edit.type === 'delete-note') {
         for (const ref of refs) if (ref.sustainId) sources.get(ref.sourceId)?.delete(ref.sustainId);
       } else if (routed.type === 'insert-event' && routed.placement === 'overwrite') {
@@ -406,8 +408,18 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly P
     }
     return coordinated === initial ? command : {...command,change:coordinated};
   }
-  function meterPosition<T extends {partId:string;measureIndex:number;offset:string}>(sourceId:string,position:T):T {
-    const clock=projection.sourceClock(sourceId), bar=clock.measureMap.get(measureKey(position.partId,position.measureIndex))!;
+  function meterPosition<T extends {partId:string;measureIndex:number;offset:string;staff?:number|null}>(node:ProjectNode,position:T):T {
+    const clock=projection.sourceClock(node.sourceId);
+    if (position.staff != null) {
+      const target = staffMeterPosition(clock,position);
+      const part = projection.displayId(node.occurrenceId,target.partId,node.traversal)!;
+      const bar = clock.measureMap.get(measureKey(target.partId,target.measureIndex))!;
+      // The normalized downbeat must still belong to this visit, including an unpadded Clip tail.
+      if (!projection.measures.display(node.occurrenceId,part,target.measureIndex,target.offset,node.traversal,bar.span.equals(0)))
+        throw new ScoreError('invalid-edit','Choose a declaration position within the measure.');
+      return target;
+    }
+    const bar=clock.measureMap.get(measureKey(position.partId,position.measureIndex))!;
     if(!bar.span.equals(position.offset) && position.offset!=='0')return position;
     const at=clock.start(bar).add(position.offset), location=clock.locate(position.partId,at);
     return location.kind==='measure' ? {...position,measureIndex:location.measure.measureIndex,offset:location.offset.toFraction()} : position;
@@ -429,15 +441,16 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly P
         assign(primary,declarationSlot(byId.view.kind,position),[['occupant',declarationKey]]);
       }
     } else {
-      const position = { partId:command.partId, staff:command.type === 'set-time-signature' ? null : command.staff, measureIndex:command.measureIndex, offset:command.offset };
+      const position = { partId:command.partId, staff:command.staff ?? null, measureIndex:command.measureIndex, offset:command.offset };
       const kind = command.type === 'set-time-signature' ? 'time-signature' : command.type === 'set-clef' ? 'clef' : 'key-signature', slot = declarationSlot(kind,position);
       let existing=byId;
       if(!existing && command.declarationId)throw new ScoreError('invalid-edit','Choose a declaration in the current score.');
       if(!existing && kind==='time-signature') {
         const clock=projection.sourceClock(primary.sourceId);
         const beat=(p:ScoreDeclarationPosition)=>clock.start(clock.measureMap.get(measureKey(p.partId,p.measureIndex))!).add(p.offset);
-        const at=beat(position);
-        existing=declarations.findLast(d=>d.view.kind===kind && d.view.staff===null && d.view.partId===position.partId && beat(d.view).equals(at));
+        const at=position.staff===null ? beat(position) : undefined;
+        existing=declarations.findLast(({view})=>view.kind===kind && view.staff===position.staff && view.partId===position.partId &&
+          (at ? beat(view).equals(at) : matchesDeclarationPosition(staffMeterPosition(clock,view),kind,position)));
       } else existing??=declarations.findLast(d=>matchesDeclarationPosition(d.view,kind,position));
       declarationKey = existing?.view.id ?? slot;
       if (!existing) assign(primary,slot,[['occupant',declarationKey]]);
@@ -479,9 +492,9 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly P
     }
     const memberId = (ref: ProjectNode) => members.get(ref)?.id ?? ref.localId;
     let command = relocated && bindMembers ? bindMembers(members) : routed;
-    if(routed.type==='set-time-signature')command=meterPosition(primary.sourceId,routed);
+    if(routed.type==='set-time-signature')command=meterPosition(primary,routed);
     else if(routed.type==='move-declaration' && projection.sourceDeclarations(primary.sourceId).some(d=>d.view.id===routed.declarationId && d.view.kind==='time-signature'))
-      command={...routed,position:meterPosition(primary.sourceId,routed.position)};
+      command={...routed,position:meterPosition(primary,routed.position)};
     if (command.type === 'insert-event' && edit.type === 'insert-event') {
       const { start, end, sustains } = entrySpan!;
       if (command.placement === 'overwrite') {

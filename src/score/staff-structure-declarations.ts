@@ -1,15 +1,14 @@
-import { readMeterGroups } from './declaration-index.js';
 import type { Element } from '@xmldom/xmldom';
 import { staffRoleAfter, type IndexedScoreMeasure } from './index.js';
 import type { ScoreStaffRole } from './staff-role-types.js';
 import { InheritedPartDeclarations } from './inherited-part-declarations.js';
 import { measureDeclarations, placeDeclaration, writeMeasureSetup } from './measure-declarations.js';
+import { isLocalMeter } from './meter-scope.js';
+import { promotedStaffMeters } from './staff-meter-projection.js';
 import { ensureInitialAttributes } from './rhythm-xml.js';
 import { writeClef } from './set-clef.js';
 import { mapStaffNumber, type ScoreStaffChange, type ScoreStaffStructureEdit } from './staff-structure-types.js';
-import { ScoreError } from './types.js';
 import { appendElement, child, childElements, directText, replaceText } from './xml.js';
-import { uiMessage } from '../i18n/ui-message.js';
 
 export function changeStaffDeclarations(measures: IndexedScoreMeasure[], edit: ScoreStaffStructureEdit, change: ScoreStaffChange) {
   const opening = measures[0]!, setup = measureDeclarations(measures, 0, true);
@@ -31,7 +30,7 @@ export function changeStaffDeclarations(measures: IndexedScoreMeasure[], edit: S
     }
     for (const name of ['key','time','clef','transpose','for-part']) {
       const source = setup.values.get(name + ':' + edit.referenceStaff);
-      if (!source) continue;
+      if (!source || name === 'time' && change.staff === 1 && !isLocalMeter(source)) continue;
       const copy = copies.copy(source);
       copy.setAttribute('number', String(change.staff));
       newSettings.push(copy);
@@ -46,7 +45,7 @@ export function changeStaffDeclarations(measures: IndexedScoreMeasure[], edit: S
       writeClef(clef,edit.clef.clef,edit.clef.octaveChange);
     }
   }
-  let meter1: Element | undefined, meter2: Element | undefined;
+  const promoted = change.type === 'delete' && change.staff === 1 ? promotedStaffMeters(2,'delete') : undefined;
   let lastOpening: Element | undefined;
   const root = opening.element.ownerDocument!.documentElement!;
   const defaults = child(root,'defaults');
@@ -81,12 +80,10 @@ export function changeStaffDeclarations(measures: IndexedScoreMeasure[], edit: S
         if (!localDefault && !['key','time','transpose','for-part','measure-style'].includes(name)) continue;
         const number = Number(field.getAttribute('number') ?? (localDefault ? 1 : 0));
         if (name === 'time' && change.staff === 1) {
-          if (number === 0 || number === 1) meter1 = field;
-          if (number === 0 || number === 2) meter2 = field;
-          // Staff 1 carries the common clock. Preserve later changes on an empty new top staff.
-          if (number === 1 && change.type === 'add' && !(measure === opening && patch.before.equals(0))) {
+          if (promoted?.retainClock(field,number)) continue;
+          // Keep each native clock in its original block, including the order of rewound opening voices.
+          if (number === 1 && change.type === 'add' && !isLocalMeter(field)) {
             const copy = copies.copy(field);
-            copy.setAttribute('number','1');
             placeCopies.push(() => attrs.insertBefore(copy,field));
           }
         }
@@ -95,16 +92,7 @@ export function changeStaffDeclarations(measures: IndexedScoreMeasure[], edit: S
         if (mapped === undefined) attrs.removeChild(field);
         else if (mapped !== number) field.setAttribute('number',String(mapped));
       }
-      if (change.type === 'delete' && change.staff === 1 && !patches[i+1]?.before.equals(patch.before)) {
-        // Without a staff-2 declaration the deleted primary still owns every clock
-        // transition, including a transition from a measured bar to senza-misura.
-        if (!meter2 && meter1 && !meter1.parentNode) {
-          meter1.setAttribute('number','1');
-          placeDeclaration(attrs,meter1);
-        } else if (meter2 && JSON.stringify(meter1 ? readMeterGroups(meter1) : null) !== JSON.stringify(readMeterGroups(meter2))) {
-          throw new ScoreError('invalid-edit',uiMessage('Part {part}, measure {measure}, beat {beat}: the surviving first staff has a different time signature.',{part:change.partId,measure:measure.measureIndex+1,beat:patch.before.toFraction()}));
-        }
-      }
+      if (!patches[i+1]?.before.equals(patch.before)) promoted?.finishBeat();
     }
     for (const print of childElements(measure.element,'print')) {
       for (const layout of childElements(print,'staff-layout')) {

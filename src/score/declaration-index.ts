@@ -1,6 +1,7 @@
 import Fraction from 'fraction.js';
 import type { Element } from '@xmldom/xmldom';
 import type { IndexedScoreMeasure } from './index.js';
+import { isClockMeter, matchesMeterSymbol, MAX_METER_BEATS, MAX_METER_GROUPS, METER_BEAT_UNITS } from './meter-scope.js';
 import { readClefNotation, scoreClefFor, scoreClefOctaveFor } from './clefs.js';
 import type { ScoreDeclaration, ScoreDeclarationPosition } from './declaration-types.js';
 import type { ScoreMeter } from './types.js';
@@ -53,7 +54,11 @@ function declaration(element: Element, position: ScoreDeclarationPosition, ordin
     default: {
       const groups = child(element,'senza-misura') || child(element,'interchangeable') ? null : readMeterGroups(element);
       const symbol=element.getAttribute('symbol');
-      const pickup=groups && measure.measureIndex===0 && position.offset==='0' && measure.element.getAttribute('implicit')==='yes' &&
+      if (position.staff !== null && groups && (
+        groups.length > MAX_METER_GROUPS || groups.some(g => g.beats > MAX_METER_BEATS || !METER_BEAT_UNITS.includes(g.beatType)) ||
+        !matchesMeterSymbol(groups, symbol) || symbol && !['normal', 'common', 'cut'].includes(symbol)
+      )) return { ...base, kind: 'time-signature', value: null };
+      const pickup=groups && position.staff===null && measure.measureIndex===0 && position.offset==='0' && measure.element.getAttribute('implicit')==='yes' &&
         measure.span.compare(groups.reduce((sum,g)=>sum.add(new Fraction(g.beats*4,g.beatType)),new Fraction(0)))<0;
       return { ...base, kind: 'time-signature', value: groups && { groups,
         ...(symbol==='common'||symbol==='cut'||symbol==='normal'?{symbol}:{}),...(pickup?{pickup:measure.span.toFraction()}:{}) } };
@@ -75,6 +80,7 @@ export function indexDeclarations(measures: readonly IndexedScoreMeasure[]): Ind
     for (const entry of attributes.sort((a,b) => a.before.compare(b.before))) {
       for (const element of childElements(entry.node)) {
         if (element.namespaceURI !== measure.element.namespaceURI || !['clef','key','time'].includes(element.localName!)) continue;
+        if (element.localName === 'time' && isClockMeter(element)) continue;
         const scope = element.getAttribute('number'), staff = scope !== null ? Number(scope) : element.localName === 'clef' ? 1 : null;
         result.push({ element, view: declaration(element, { partId: measure.partId, measureIndex: measure.measureIndex, offset: entry.before.toFraction(), staff },ordinal++,measure) });
       }

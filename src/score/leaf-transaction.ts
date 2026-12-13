@@ -26,6 +26,7 @@ import { captureOverwriteMarks } from './event-transform-xml.js';
 import { preserveOverwriteReferences, inspectEntryWindow, retireOverwriteTremolos, reconcileOverwriteSpans } from './overwrite-entry.js';
 import { validateRestoredSoundTies, validateTiePlaybackRoute } from './tie-playback-routes.js';
 import { measureMemberChanges, type RetainedNotesObserver } from './retained-note-segments.js';
+import { applyStaffMeter } from './staff-meter.js';
 import { applyMeterEdit } from './meter-edit.js';
 import { applyDeclarationEdit, isDeclarationEdit } from './declaration-edit.js';
 import { mixedXmlParts } from './mixed-parts.js';
@@ -124,7 +125,7 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
     return members;
   }
   function applyNotation(visible: ScoreEdit, edit: Exclude<ScoreEdit, ScoreNotePerformanceEdit>, feedback?: (value: LeafEditFeedback) => void) {
-    const beforeEdit = indexed;
+    let beforeEdit = indexed;
     velocityTargets = undefined;
     releaseTargets = undefined;
     indexed = undefined;
@@ -172,9 +173,12 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
       }
       if (isDeclarationEdit(edit)) {
         let result: import('./types.js').ScoreEditFeedback | undefined;
-        if (edit.type === 'set-time-signature' || (edit.type === 'move-declaration' || edit.type === 'delete-declaration') &&
-          indexMusicXml(next).declarations.some(d=>d.view.id===edit.declarationId&&d.view.kind==='time-signature')) {
-          sourceTransaction.structure(next,()=>{
+        const target = edit.type === 'move-declaration' || edit.type === 'delete-declaration'
+          ? (beforeEdit ??= indexMusicXml(next)).declarations.find(d => d.view.id === edit.declarationId)?.view : undefined;
+        if (edit.type === 'set-time-signature' || (edit.type === 'move-declaration' || edit.type === 'delete-declaration') && target?.kind === 'time-signature') {
+          const local = edit.type === 'set-time-signature' ? edit.scope === 'staff' : target!.staff !== null;
+          if (local) result = applyStaffMeter(beforeEdit ?? indexMusicXml(next), edit);
+          else sourceTransaction.structure(next,()=>{
             const changed=applyMeterEdit(next,edit);
             working.meterPlayback='primary-part';
             result=changed.feedback;

@@ -7,6 +7,7 @@ import { indexMusicXml } from './index.js';
 import { nativePitchView } from './layout-pitch-interval.js';
 import { FULL_SCORE_LAYOUT_ID, layoutPartMeasures, snapshotLayouts } from './layouts.js';
 import { measureDeclarations, writeMeasureSetup } from './measure-declarations.js';
+import { isLocalMeter } from './meter-scope.js';
 import { groups } from './part-groups.js';
 import { readPartRange, writePartRange } from './part-range.js';
 import type { ScoreOwnerDocument } from './project.js';
@@ -160,9 +161,10 @@ function appendGroups(target: Element, boundaries: GroupBoundary[] | undefined, 
 
 function openingMeter(open: ReturnType<typeof measureDeclarations>): ScoreMeter | null {
   if (open.staves > MAX_SCORE_XML_ELEMENTS) throw invalid('MusicXML exceeds the document structure limit.');
-  if (!open.time(1)) return null;
+  if (!open.clockTime) return null;
   const meters = Array.from({length: open.staves}, (_,index) => {
-    const time = open.time(index + 1);
+    const written = open.time(index + 1);
+    const time = index === 0 || (written && isLocalMeter(written)) ? open.clockTime : written;
     if (!time || child(time,'senza-misura') || childElements(time, 'beats').length !== 1 || childElements(time, 'beat-type').length !== 1 ||
         child(time, 'interchangeable')) return null;
     const beatsText = childText(time,'beats')?.trim() ?? '';

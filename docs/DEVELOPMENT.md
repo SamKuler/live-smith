@@ -257,7 +257,9 @@ await editor.saveVersion(state.workspace.document.revision);
 提交 `pitchView` 时，`transform-events.pitch.basis: "written"` 按该表示的记谱音程解释；`sounding` 与保持实音的移动继续按发声处理。各持续音根据自身和目标谱表的有效上下文换算，预览与提交使用同一规则。
 `add-part` 要求唯一的 `partId`、`referencePartId` 和一基 `referenceStaff`，并指定内建 `presetId`。`name` 可选。可信工作区及本地模型还可用私有乐器的 `instrumentId` 与 `instrumentRevision` 代替 `presetId`。新分部沿用参考分部的小节和拍号，参照谱表确定初始调号。多谱表有效拍号不一致时拒绝。新增分部不自动绑定来源，回执提供首个输入位置。名称和顺序操作不产生反馈，混合批次返回最后一个有意义的选择或游标。
 `insert-event.placement` 可取 `empty` 或 `overwrite`；缺省 `empty`，界面输入使用 `overwrite`。覆盖限于目标谱表和声部的输入时段，延续片段与未覆盖来源保持可追踪。
-`set-clef` 要求 `partId`、一基 `staff`、零基 `measureIndex`、精确四分音符偏移 `offset` 和 `clef`，可选 `octaveChange` 和 `declarationId`。编辑初始谱号时显式提交目标分部的首小节与 `offset: "0"`。`set-key-signature` 指定升降号数、调式和谱表作用域。`set-time-signature` 指定分组拍号与分部或来源全谱范围。`move-declaration`、`delete-declaration` 使用 `inspect_score_artifact` 的 `declarations` 段返回的稳定 ID。
+`set-clef` 要求 `partId`、一基 `staff`、零基 `measureIndex`、精确四分音符偏移 `offset` 和 `clef`，可选 `octaveChange` 和 `declarationId`。编辑初始谱号时显式提交目标分部的首小节与 `offset: "0"`。`set-key-signature` 指定升降号数、调式和谱表作用域。`set-time-signature` 用 `scope: 'part' | 'score'` 调整分部或来源全谱的小节划分。`move-declaration`、`delete-declaration` 使用 `inspect_score_artifact` 的 `declarations` 段返回的稳定 ID。
+
+为下谱表指定 6/8，可提交 `{ type: 'set-time-signature', scope: 'staff', partId: 'P1', measureIndex: 0, offset: '0', staff: 2, groups: [{ beats: 6, beatType: 8 }] }`。新建时省略 `declarationId`，修改时沿用目标谱表拍号的 ID。局部范围要求一基 `staff`，弱起 `pickup` 由分部或全谱设置。移动时在 `position.staff` 指定目标行。分谱使用当前显示的谱表编号，宿主将其映射回来源。工程拍号生效期间，从来源视图编辑局部拍号。
 音符标记、泛音、倚音、延音及演奏线条、小节线、反复与跳转共用 `insert-annotation`、`update-annotation`、`delete-annotation`。具体判别联合由 `src/score/symbol-types.ts` 定义，字段接纳由共享 Schema 提供。修改 imported 对象时先读取 `editableFields` 和诊断，再提交对应字段。
 `set-project-meter` 使用 `at`、`groups`、可选 `eventId` 与 `symbol`；零拍的 `pickup` 和后续位置的 `firstBarLength` 表示首个短小节长度，传 `null` 清除。`set-project-tempo` 使用 `at`、`bpm` 及可选 `ramp: {endAt,endBpm}`；省略 ramp 即普通速度点。`remove-project-timing` 使用 `eventId`。这些工程命令单独成批，在完整工程视图提交，可将独立文档升级为工程。模型以 `inspect_score_artifact` 的 `timing` 分页读取相同事件，组件从 `state.workspace.timing` 取得状态。
 

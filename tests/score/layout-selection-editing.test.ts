@@ -5,7 +5,10 @@ import { readFileSync } from 'node:fs';
 import { createScoreDocument, importScoreDocument } from '../../src/score/document.js';
 import { createScoreOwnerEditor } from '../../src/score/editor.js';
 import { indexScoreView } from '../../src/score/index.js';
-import { exportScoreOwnerXml, importPortableScore } from '../../src/score/project.js';
+import { exportScoreExcerptView, exportScoreOwnerXml, importPortableScore } from '../../src/score/project.js';
+import { exportScoreMidi } from '../../src/score/midi-export.js';
+import { importScoreFile } from '../../src/score/files.js';
+import { compressMusicXml } from '../../src/score/mxl-export.js';
 
 const piano = () => importScoreDocument(readFileSync(new URL('./support/midi-export/piano-grandstaff.musicxml',import.meta.url),'utf8'));
 const selection = {partId:'P1',staves:[{staff:2,voices:['2']}]};
@@ -58,6 +61,56 @@ test('full portable score retains the staff selection and its standalone export 
   assert.deepEqual([...new Set(indexScoreView(alone).view.notes.filter(n=>n.kind!=='rest').map(n=>n.voice))],['2']);
 });
 
+test('a bass layout inherits a read-only clock and writes its own meter through the displayed row',async()=>{
+  const original=importScoreDocument(piano().xml.replace('<time ','<time number="1" '));
+  const editor=await createScoreOwnerEditor(original);
+  await editor.apply([{type:'set-layout',layout}],0);
+  const shown=()=>indexScoreView(editor.documentView(undefined,undefined,layout.id),true).view;
+  const times=()=>shown().declarations.filter(d=>d.kind==='time-signature');
+  const native=()=>indexScoreView(editor.leaf()).view.declarations.filter(d=>d.kind==='time-signature');
+  const initial=editor.snapshot(), upper=native()[0]!, inherited=times()[0]!;
+  assert.deepEqual([inherited.staff,inherited.generated,inherited.value?.groups], [1,true,[{beats:4,beatType:4}]]);
+  const position={partId:'P1',measureIndex:0,offset:'0',staff:1};
+  const set={type:'set-time-signature' as const,scope:'staff' as const,...position,groups:[{beats:5,beatType:8}]};
+  for (const edit of [
+    {type:'delete-declaration' as const,declarationId:upper.id},
+    {type:'move-declaration' as const,declarationId:upper.id,position},
+    {...set,declarationId:upper.id}, {...set,staff:2},
+  ]) await assert.rejects(editor.apply([edit],1,scope));
+  assert.deepEqual(editor.snapshot(),initial);
+
+  const inserted=await editor.apply([set],1,scope), id=inserted.declarationSelection!;
+  assert.deepEqual(native().map(d=>[d.id,d.staff,d.value?.groups]),[[upper.id,1,upper.value?.groups],[id,2,set.groups]]);
+  assert.deepEqual(times().map(d=>[d.id,d.staff,d.value?.groups]),[[id,1,set.groups]]);
+  await assert.rejects(editor.apply([{type:'delete-declaration',declarationId:upper.id}],2,scope));
+  assert.deepEqual(await exportScoreMidi(editor.leaf()),await exportScoreMidi(original));
+  const xml=exportScoreOwnerXml(inserted.document,layout.id);
+  const excerpt=exportScoreExcerptView(inserted.document,{partIds:['P1'],first:1,last:1},scope);
+  for (const score of [importPortableScore(importScoreDocument(xml)),
+    importPortableScore(importScoreFile(compressMusicXml(new TextEncoder().encode(xml)),'left.mxl')),excerpt]) {
+    assert.ok('xml' in score);
+    const view=indexScoreView(score,true).view;
+    assert.deepEqual(view.declarations.flatMap(d=>d.kind==='time-signature'?[[d.staff,d.value?.groups]]:[]),[[1,set.groups]]);
+    for (const bar of view.parts[0]!.measures) assert.deepEqual(bar.meter,{beats:4,beatType:4});
+    assert.ok(view.notes.every(n=>n.staff===1 && n.voice==='2'));
+  }
+  const moved=await editor.apply([{type:'move-declaration',declarationId:id,position:{...position,measureIndex:1}}],2,scope);
+  assert.equal(moved.declarationSelection,id);
+  assert.deepEqual(native().map(d=>[d.id,d.staff,d.measureIndex]),[[upper.id,1,0],[id,2,1]]);
+  await editor.apply([{type:'delete-declaration',declarationId:id}],3,scope);
+  assert.deepEqual(times(),[inherited]);
+  assert.deepEqual(native(),[upper]);
+
+  const copy=importPortableScore(importScoreDocument(exportScoreOwnerXml(editor.snapshot(),layout.id)));
+  assert.ok(copy.version===2);
+  const extracted=await createScoreOwnerEditor(copy);
+  const copiedMeter=indexScoreView(extracted.documentView(),true).view.declarations.find(d=>d.kind==='time-signature')!;
+  await extracted.apply([{...set,declarationId:copiedMeter.id}],0);
+  const view=indexScoreView(extracted.leaf()).view;
+  assert.deepEqual(view.parts[0]!.measures,shown().parts[0]!.measures);
+  assert.deepEqual(view.declarations.flatMap(d=>d.kind==='time-signature'?[d.value?.groups]:[]),[set.groups]);
+});
+
 test('copy and cut keep a logical tie within the selected staves',async()=>{
   const leaf=linkedStaffScore();
   const editor=await createScoreOwnerEditor(leaf);
@@ -99,7 +152,12 @@ test('a dynamic absent native staff and an alternate with its primary filtered b
   await editor.apply([{type:'set-layout',layout}],0);
   const position={partId:'P1',measureIndex:0,offset:'0',staff:1,voice:'2'};
   await assert.rejects(editor.apply([{type:'insert-event',content:{kind:'rest'},duration:{value:'quarter',dots:0},position}],1,scope),/existing staff/);
+  const meter={type:'set-time-signature' as const,scope:'staff' as const,partId:'P1',staff:1,measureIndex:0,offset:'0',groups:[{beats:6,beatType:8}]};
+  await assert.rejects(editor.apply([meter],1,scope),/existing.*staff/);
   assert.equal(editor.snapshot().revision,1);
+  const start=await editor.apply([{...meter,offset:'4'}],1,scope);
+  const change=indexScoreView(editor.leaf()).view.declarations.find(d=>d.id===start.declarationSelection)!;
+  assert.deepEqual([change.measureIndex,change.offset,change.staff],[1,'0',2]);
   const alternate=await createScoreOwnerEditor(importScoreDocument(xml.replace('<staves>2</staves>','<staves>2</staves><staff-details number="2"><staff-type>alternate</staff-type></staff-details>')));
   await assert.rejects(alternate.apply([{type:'set-layout',layout}],0),/preceding staff/);
   assert.deepEqual([alternate.snapshot().revision,alternate.canUndo],[0,false]);

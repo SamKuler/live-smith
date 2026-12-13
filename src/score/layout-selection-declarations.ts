@@ -1,17 +1,16 @@
 import type { Element } from '@xmldom/xmldom';
-import { uiMessage } from '../i18n/ui-message.js';
-import { readMeterGroups } from './declaration-index.js';
 import type { IndexedScoreMeasure } from './index.js';
 import { bindInheritedSetup, placeDeclaration } from './measure-declarations.js';
 import { ensureInitialAttributes } from './rhythm-xml.js';
 import { writeClef } from './set-clef.js';
+import { promotedStaffMeters } from './staff-meter-projection.js';
 import { layoutDisplayStaff } from './layout-selection.js';
-import { ScoreError, type ScoreLayoutPartSelection } from './types.js';
+import type { ScoreLayoutPartSelection } from './types.js';
 import { appendElement, child, childElements, replaceText } from './xml.js';
 
 export function projectStaffDeclarations(measures:IndexedScoreMeasure[], rows:readonly number[]) {
   const display=new Map(rows.map((staff,i)=>[staff,i+1])), primary=rows[0]!;
-  let clockMeter:Element|undefined, selectedMeter:Element|undefined;
+  const promoted=primary===1 ? undefined : promotedStaffMeters(primary,'layout');
   const opening=measures[0]!, clefs:Element[]=[];
   for (const measure of measures) {
     const patches=measure.entries.filter(entry=>entry.node.namespaceURI===measure.element.namespaceURI &&
@@ -34,10 +33,7 @@ export function projectStaffDeclarations(measures:IndexedScoreMeasure[], rows:re
           }
         } else if (['clef','staff-details','time','key','transpose','for-part','measure-style'].includes(name)) {
           const n=Number(field.getAttribute('number')??(['clef','staff-details'].includes(name)?1:0));
-          if (name==='time') {
-            if (!n || n===1) clockMeter=field;
-            if (!n || n===primary) selectedMeter=field;
-          }
+          if (name==='time' && promoted?.retainClock(field,n)) continue;
           if (n) {
             const mapped=display.get(n);
             if (mapped===undefined) attributes.removeChild(field);
@@ -46,15 +42,7 @@ export function projectStaffDeclarations(measures:IndexedScoreMeasure[], rows:re
           if (name==='clef' && field.parentNode && measure===opening && patch.before.equals(0)) clefs.push(field);
         }
       }
-      if (primary!==1 && !patches[i+1]?.before.equals(patch.before)) {
-        if (!selectedMeter && clockMeter && !clockMeter.parentNode) {
-          clockMeter.setAttribute('number','1');
-          placeDeclaration(attributes,clockMeter);
-        } else if (selectedMeter && JSON.stringify(clockMeter ? readMeterGroups(clockMeter) : null)!==JSON.stringify(readMeterGroups(selectedMeter))) {
-          throw new ScoreError('invalid-edit',uiMessage('Part {part}, measure {measure}, beat {beat}: the surviving first staff has a different time signature.',
-            {part:measure.partId,measure:measure.measureIndex+1,beat:patch.before.toFraction()}));
-        }
-      }
+      if (!patches[i+1]?.before.equals(patch.before)) promoted?.finishBeat();
     }
     for (const print of childElements(measure.element,'print')) {
       for (const layout of childElements(print,'staff-layout')) {

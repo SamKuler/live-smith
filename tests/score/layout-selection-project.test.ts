@@ -104,6 +104,35 @@ test('an explicitly requested concert layout addresses a native clef hidden from
   assert.equal(indexScoreView(editor.leaf('piano')).view.declarations.some(d=>d.id==='mid'),false);
 });
 
+test('one bass meter can be written through different visible row numbers on two project lanes',async()=>{
+  const owner=projectFromLeaf(source(),{currentSourceId:'piano'});
+  owner.occurrences.push({id:'other',sourceId:'piano'});
+  const projection=projectNotation(owner), [left,both]=owner.occurrences.map(o=>projection.displayId(o.id,'P')!);
+  const editor=await createScoreOwnerEditor(owner),scope={layoutId:layout.id};
+  await editor.apply([{type:'set-layout',layout:{...layout,partSelections:[
+    {partId:left!,staves:[{staff:2,voices:['2']}]},{partId:both!,staves:[{staff:1},{staff:2}]},
+  ]}}],0);
+  const target={type:'set-time-signature' as const,scope:'staff' as const,partId:left!,staff:1,
+    measureIndex:1,offset:'0',groups:[{beats:7,beatType:8}]};
+  const other={...target,partId:both!,staff:2};
+  const upper={...target,partId:both!,groups:[{beats:5,beatType:8}]};
+  const inserted=await editor.apply([upper,other,target],1,scope);
+  const written=()=>indexScoreView(editor.leaf('piano')).view.declarations.filter(d=>d.kind==='time-signature'&&d.staff!==null);
+  const visible=()=>indexScoreView(editor.documentView(undefined,undefined,layout.id),true).view.declarations.filter(d=>d.kind==='time-signature'&&d.staff!==null);
+  assert.deepEqual(written().map(d=>[d.staff,d.measureIndex]),[[1,1],[2,1]]);
+  assert.deepEqual(visible().map(d=>[d.partId,d.staff]),[[left,1],[both,1],[both,2]]);
+  assert.equal(inserted.declarationSelection,visible()[0]!.id);
+  const hidden=indexScoreView(editor.documentView(),true).view.declarations.find(d=>d.kind==='time-signature'&&d.staff===1&&d.partId===left)!;
+  await assert.rejects(editor.apply([{type:'delete-declaration',declarationId:hidden.id}],2,scope));
+  await assert.rejects(editor.apply([{...other,groups:[{beats:3,beatType:8}]},target],2,scope));
+  await assert.rejects(editor.apply([{type:'move-declaration',declarationId:visible()[0]!.id,
+    position:{partId:left!,measureIndex:0,offset:'0',staff:2}}],2,scope));
+  assert.deepEqual(editor.snapshot(),inserted.document);
+  await editor.apply([{type:'delete-declaration',declarationId:visible()[0]!.id}],2,scope);
+  assert.deepEqual(written().map(d=>d.staff),[1]);
+  assert.deepEqual(visible().map(d=>[d.partId,d.staff]),[[both,1]]);
+});
+
 test('a linked source cannot copy its hidden release through a project lane or passage ticket',async()=>{
   const owner=projectFromLeaf(linkedStaffScore(),{currentSourceId:'piano'}),occ=owner.occurrences[0]!.id;
   const projection=projectNotation(owner),partId=projection.displayId(occ,'P1')!,head=projection.displayId(occ,'attack')!;

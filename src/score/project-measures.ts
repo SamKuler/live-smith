@@ -5,6 +5,7 @@ import Fraction from 'fraction.js';
 import type { Element } from '@xmldom/xmldom';
 import type { IndexedScoreMeasure } from './index.js';
 import { isInstrumentChangeElement } from './instrument-change-read.js';
+import { isClockMeter } from './meter-scope.js';
 import { declarationCopy, measureDeclarations, completeMeterDuration, bindInheritedSetup, projectXmlReferences, restoreMeasureDefaults, restoreStaffEntry, writtenStaffDetails, writeMeasureSetup } from './measure-declarations.js';
 import { measureKey, type MeasureTimeline } from './measure-timeline.js';
 import { decimalText } from './rhythm-time.js';
@@ -55,7 +56,7 @@ function gapBarlines(reference: { measures: IndexedScoreMeasure[]; clock: Measur
   const firstPart = reference.measures[0]?.partId, measures = reference.measures.filter(m => m.partId === firstPart);
   if (!measures.length) return [];
   const meters = new Set(parts.flatMap(part => part.measures.map(m => JSON.stringify(m.meterGroups))));
-  const final = measureDeclarations(measures, measures.length, false).time(1), period = completeMeterDuration(final);
+  const final = measureDeclarations(measures, measures.length, false).clockTime, period = completeMeterDuration(final);
   if (meters.size !== 1 || !period || period.compare(0) <= 0) return [];
   const times = new Map<string, Fraction>();
   for (const measure of measures) {
@@ -68,12 +69,16 @@ function gapBarlines(reference: { measures: IndexedScoreMeasure[]; clock: Measur
 }
 
 function suppressRepeatedMeter(measure: Element, initial: ReturnType<typeof measureDeclarations>, previous: ReturnType<typeof measureDeclarations>) {
+  // A repeated shared signature still needs printing when it ends a staff override.
+  const restoresStaff = [...previous.values].some(([key, value]) => value.localName === 'time' && value.hasAttribute('number') &&
+    Number(value.getAttribute('number')) <= initial.staves && !initial.values.has(key));
   for (const entry of childElements(measure)) {
     if (['note', 'forward', 'backup'].includes(entry.localName!)) break;
     if (entry.localName !== 'attributes') continue;
     for (const time of childElements(entry, 'time')) {
-      const staff = Number(time.getAttribute('number') ?? 1), from = previous.time(staff), to = initial.time(staff);
-      if (from && to && declarationCopy(from).isEqualNode(declarationCopy(to))) time.setAttribute('print-object', 'no');
+      if (isClockMeter(time) || restoresStaff && !time.hasAttribute('number')) continue;
+      const from = previous.values.get('time:' + Number(time.getAttribute('number') ?? 0));
+      if (from && declarationCopy(from).isEqualNode(declarationCopy(time))) time.setAttribute('print-object', 'no');
     }
   }
 }

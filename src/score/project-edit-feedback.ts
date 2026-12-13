@@ -11,10 +11,17 @@ export interface RoutedEdit {
   feedback?: LeafEditFeedback;
 }
 
-/** Validate dependent annotation writes against every initiating visit's original half-open source window. */
+/** Validate native writes against every initiating visit's original half-open source window. */
 export function acceptProjectFeedback(projection: ProjectNotation, sourceId: string, operation: RoutedEdit, feedback: LeafEditFeedback) {
   for (const view of operation.views) {
     if (view.traversal === undefined) continue;
+    // Removing an opening meter earlier in this batch can expose a previous bar's closing declaration.
+    const id = feedback.declarationSelection;
+    if (id && operation.edit.type === 'set-time-signature' && operation.edit.scope === 'staff') {
+      const display = projection.displayId(view.occurrence,id,view.traversal,true);
+      if ((!display || projection.sourceNode(display)?.localId !== id) && projection.sourceDeclarations(sourceId).some(d => d.view.id === id))
+        throw new ScoreError('invalid-edit','Open the score source to edit this projected symbol.');
+    }
     for (const position of feedback.overwriteMarkPositions ?? []) {
       const part = projection.displayId(view.occurrence,position.partId,view.traversal);
       const source = projection.sourceClock(sourceId).locate(position.partId,new Fraction(position.at));

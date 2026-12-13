@@ -32,6 +32,7 @@ import { onWrittenGrid, spellDuration } from './rhythm-time.js';
 import { appendElement, child, childElements, childText } from './xml.js';
 import { ScoreError, type ScoreInsertion, type ScorePosition } from './types.js';
 import { uiMessage } from '../i18n/ui-message.js';
+import { isClockMeter, measureTimes } from './meter-scope.js';
 import { attributesAt, placeDeclaration } from './declaration-edit.js';
 import { captureOffsets, restoreOffsets } from './insert-measures.js';
 
@@ -111,15 +112,11 @@ export function mapScoreTime(document: Document, change: TimeChange, layoutScope
   const marks = offsets.filter((m) => moveMark(m.owner, m.partId));
   const meters =
     change.scope === 'score'
-      ? index.declarations
-          .filter((d) => d.view.kind === 'time-signature' && !d.view.generated)
-          .flatMap((d) => {
-            const m = clock.measureMap.get(measureKey(d.view.partId, d.view.measureIndex))!,
-              at = clock.start(m).add(d.view.offset);
-            return !at.equals(0) && !mappedBeat(change, at).equals(at)
-              ? [{ partId: m.partId, node: d.element, at: mappedBeat(change, at) }]
-              : [];
-          })
+      ? index.measures.flatMap(m => measureTimes(m).flatMap(({element,offset}) => {
+          if (!element.hasAttribute('id') && !isClockMeter(element)) return [];
+          const at = clock.start(m).add(offset), moved = mappedBeat(change, at);
+          return !at.equals(0) && !moved.equals(at) ? [{ partId: m.partId, node: element, at: moved }] : [];
+        }))
       : [];
   const ties = indexScoreTies(index.notes.values());
   // A tie junction belongs to both segments. The unselected staff fixes its position.

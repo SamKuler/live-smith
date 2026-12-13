@@ -3,6 +3,7 @@ import { voiceDirectionContext } from './voice-exchange-directions.js';
 import { pitchPosition } from './layout-pitch-edits.js';
 import type { ProjectNotation } from './project-notation.js';
 import { indexMusicXml } from './index.js';
+import { isClockMeter } from './meter-scope.js';
 import { layoutDisplayStaff, layoutNativeStaff, layoutNoteSelected } from './layout-selection.js';
 import { mapNotationEdit } from './notation-edit-addresses.js';
 import { ScoreError, type ScoreEdit, type ScoreEditFeedback } from './types.js';
@@ -42,7 +43,12 @@ export function checkLayoutDirection(scope:EditScope,index:ReturnType<typeof ind
 
 function identities(xml:string) {
   const doc=parseMusicXml(xml,true);
-  return {doc,ids:new Set(Array.from(doc.getElementsByTagName('*'),el=>el.getAttribute('id')).filter(Boolean))};
+  const ids=new Set<string>();
+  for (const el of Array.from(doc.getElementsByTagName('*'))) {
+    const id=el.getAttribute('id');
+    if (id && !(el.localName==='time' && isClockMeter(el))) ids.add(id);
+  }
+  return {doc,ids};
 }
 
 export function layoutEditAddresses(layout:LayoutScope,visibleXml:string,ownerXml:string,project?:ProjectNotation) {
@@ -63,9 +69,13 @@ export function layoutEditAddresses(layout:LayoutScope,visibleXml:string,ownerXm
     return result;
   }
   function edit(e:ScoreEdit) {
+    const staffMeter=e.type==='set-time-signature' && e.scope==='staff' ||
+      e.type==='move-declaration' && e.position.staff!==null && visible.doc.getElementById(e.declarationId)?.localName==='time';
     if (e.type==='swap-voices') for (const point of e.range.staves) for (const voice of e.voices) position({...point,voice});
     let voiceOnly=false;
     const mapped=mapNotationEdit(e,identity,p=>{
+      // Staff meters validate the native staff after resolving a closing beat to the next downbeat.
+      if (staffMeter) return nativeLayoutPosition(layout,p);
       if ('staff' in p && p.staff===null && 'voice' in p && typeof p.voice==='string') voiceOnly=true;
       return position(p,e.type==='insert-event'||e.type==='create-tuplet');
     });

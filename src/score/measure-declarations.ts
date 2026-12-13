@@ -1,6 +1,8 @@
 import { isStaffTuningReset, resetsStaffTuning, writeStaffTuningReset } from './staff-tuning.js';
 import { DEFAULT_OSSIA_SIZE } from './staff-role-types.js';
 import { instrumentChangeMarker, isInstrumentChangeElement } from './instrument-change-read.js';
+import { carriesMeterClock, isClockMeter, isLocalMeter, markClockMeter, markLocalMeter } from './meter-scope.js';
+export { isClockMeter, isLocalMeter, markClockMeter, markLocalMeter, primaryTime } from './meter-scope.js';
 import { readMeterGroups } from './declaration-index.js';
 import type { Element } from '@xmldom/xmldom';
 import Fraction from 'fraction.js';
@@ -63,11 +65,6 @@ export function prependMeasureSetup(measures:readonly IndexedScoreMeasure[], mea
   return inherited;
 }
 
-/** The first staff owns the part-wide meter consumed by the common playback clock. */
-export function primaryTime(attributes:Element):Element|undefined {
-  return childElements(attributes,'time').filter(time=>!time.hasAttribute('number')||Number(time.getAttribute('number'))===1).at(-1);
-}
-
 /** Effective native declarations, evaluated in musical time across voices. */
 export function measureDeclarations(measures: readonly IndexedScoreMeasure[], boundary: number, initial = false) {
   const values = new Map<string, Element>();
@@ -88,6 +85,18 @@ export function measureDeclarations(measures: readonly IndexedScoreMeasure[], bo
         if (name === 'staves') { staves = Number(element.textContent); values.set(name,element); }
         else if (['key','time','clef','transpose','for-part','staff-details'].includes(name)) {
           const scope = String(Number(element.getAttribute('number') ?? (['clef','staff-details'].includes(name) ? 1 : 0)));
+          if (name === 'time') {
+            if (isClockMeter(element)) { values.set('time:clock', element); continue; }
+            if (scope === '1') {
+              const upper = values.get('time:1');
+              if (!isLocalMeter(element)) values.delete('time:clock');
+              else if (upper && !isLocalMeter(upper) && !values.has('time:clock')) {
+                const retained = declarationCopy(upper);
+                markClockMeter(retained);
+                values.set('time:clock', retained);
+              }
+            }
+          }
           if (scope === '0') for (const key of values.keys()) if (key.startsWith(`${name}:`)) values.delete(key);
           const key=`${name}:${scope}`,prior=values.get(key);
           values.set(key,name==='staff-details'&&prior?mergeStaffDetails(prior,element):element);
@@ -108,7 +117,9 @@ export function measureDeclarations(measures: readonly IndexedScoreMeasure[], bo
     else if (setup.role === 'ossia') appendElement(copy, 'staff-size', String(DEFAULT_OSSIA_SIZE));
     values.set(key, copy);
   }
-  return { staves, values, time: (staff: number) => values.get(`time:${staff}`) ?? values.get('time:0') };
+  const upper = values.get('time:1');
+  const clockTime = values.get('time:clock') ?? (upper && !isLocalMeter(upper) ? upper : values.get('time:0'));
+  return { staves, values, clockTime, time: (staff: number) => values.get(`time:${staff}`) ?? values.get('time:0') };
 }
 
 /** An unfolded repeat or a new take can return to an implicit opening declaration. */
@@ -123,7 +134,11 @@ export function restoreMeasureDefaults(attrs:Element, previous:ReturnType<typeof
     if (before.hasAttribute('number')) reset.setAttribute('number',before.getAttribute('number')!);
     switch (kind) {
       case 'key': appendElement(reset, 'fifths', '0'); break;
-      case 'time': appendElement(reset, 'senza-misura'); break;
+      case 'time':
+        if (isLocalMeter(before)) markLocalMeter(reset);
+        if (isClockMeter(before)) markClockMeter(reset);
+        appendElement(reset, 'senza-misura');
+        break;
       case 'staves': reset.textContent = '1'; break;
       case 'clef': appendElement(reset, 'sign', 'G'); appendElement(reset, 'line', '2'); break;
       case 'for-part': appendElement(appendElement(reset,'part-transpose'),'chromatic','0'); break;
@@ -326,6 +341,7 @@ function timeSignature(time:Element|undefined):string {
 function applyTimes(inherited:readonly (Element|undefined)[],changes:readonly Element[]):(Element|undefined)[] {
   let values=[...inherited];
   for(const time of changes) {
+    if (isClockMeter(time)) continue;
     const staff=Number(time.getAttribute('number')??0);
     if(staff===0)values=values.map(()=>time);else values[staff-1]=time;
   }
@@ -343,10 +359,26 @@ function timeChanges(parent:Element,current:readonly (Element|undefined)[],desir
   const changes:Element[]=[];
   for(let staff=1;staff<=staffCount;staff++)if(timeSignature(current[staff-1])!==timeSignature(desired[staff-1])) {
     const time=desired[staff-1]?declarationCopy(desired[staff-1]!):parent.ownerDocument!.createElementNS(parent.namespaceURI,parent.prefix?`${parent.prefix}:time`:'time');
-    if(!desired[staff-1])appendElement(time,'senza-misura');
-    time.setAttribute('number',String(staff));changes.push(time);
+    time.setAttribute('number',String(staff));
+    if (!desired[staff-1]) {
+      appendElement(time,'senza-misura');
+      // Clearing an inherited display override must not create a new clock.
+      markLocalMeter(time);
+    }
+    changes.push(time);
   }
   return changes;
+}
+
+/** A printed staff override can continue across a boundary where the shared pulse changes. */
+function alignClock(parent: Element, before: Element | undefined, changes: Element[], desired: Element | undefined) {
+  const current = changes.findLast(node => node.localName === 'time' && carriesMeterClock(node)) ?? before;
+  const groups = (time?: Element) => time ? readMeterGroups(time) : null;
+  if (current === desired || JSON.stringify(groups(current)) === JSON.stringify(groups(desired))) return;
+  const time = desired ? declarationCopy(desired) : parent.ownerDocument!.createElementNS(parent.namespaceURI, 'time');
+  if (!desired) appendElement(time,'senza-misura');
+  markClockMeter(time);
+  changes.push(time);
 }
 
 /** Synthesize only changed meter scopes; initial authored setup moves with the document start. */
@@ -368,9 +400,11 @@ export function insertedMeasureDeclarations(measures:readonly IndexedScoreMeasur
   }
   const inherited=applyTimes(before,setup.filter(value=>value.localName==='time'));
   const generated=timeChanges(measures[0]!.element,inherited,desired,native.staves);setup.push(...generated);
+  alignClock(measures[0]!.element, position ? native.clockTime : undefined, setup, time);
   setup.sort((a,b)=>contextOrder.indexOf(a.localName!)-contextOrder.indexOf(b.localName!));
   const inserted=applyTimes(inherited,generated),effective=applyTimes(inserted,retainedTimes);
   const restore=next?timeChanges(next.element,effective,Array.from({length:staffCount},(_,i)=>restored.time(i+1)),restored.staves):[];
+  if (next) alignClock(next.element, retainedTimes.findLast(carriesMeterClock) ?? time, restore, restored.clockTime);
   return {setup,restore};
 }
 

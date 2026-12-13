@@ -14,17 +14,18 @@ export type ScoreDeclaration = ScoreDeclarationPosition & { id: string; generate
   | { kind: 'time-signature'; value: { groups: ScoreMeter[]; symbol?: 'normal' | 'common' | 'cut'; pickup?: string } | null }
 );
 
-export interface ScoreTimeEdit {
+export type ScoreTimeEdit = {
   type: 'set-time-signature';
   partId: string;
   measureIndex: number;
   offset: string;
-  scope: 'part' | 'score';
   groups: ScoreMeter[];
   symbol?: 'normal' | 'common' | 'cut';
-  pickup?: string | null;
   declarationId?: string;
-}
+} & (
+  | { scope: 'part' | 'score'; pickup?: string | null; staff?: never }
+  | { scope: 'staff'; staff: number; pickup?: never }
+);
 
 export type ScoreDeclarationEdit =
   | ScoreTimeEdit

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseScoreOwnerEdits } from '../../src/score/commands.js';
+import { effectiveScoreDeclaration } from '../../src/score/declaration-index.js';
 
 import { indexScoreView } from '../../src/score/index.js';
 import { layoutXml, projectScoreLayout } from '../../src/score/layout-xml.js';
@@ -116,10 +117,37 @@ test('layout selection keeps authored split times and compresses newly silent me
   assert.equal(parseMusicXml(common,true).getElementsByTagName('multiple-rest')[0]?.textContent,'4');
 });
 
-test('a same-beat staff-specific meter on the selected row must preserve the part clock',()=>{
-  const meters='<time number="1"><beats>3</beats><beat-type>4</beat-type></time><time number="2"><beats>2</beats><beat-type>4</beat-type></time>';
-  const xml=score(attributes(meters+'<staves>2</staves>')+note('a',2,'1',2));
-  assert.throws(()=>layoutXml(xml,layout({staff:2})),/P1.*measure 1.*beat 0/);
+test('an imported upper staff can supply the clock while the lower staff owns the displayed meter',()=>{
+  const meters='<time number="1" id="upper"><beats>3</beats><beat-type>4</beat-type></time><time number="2" id="lower"><beats>2</beats><beat-type>4</beat-type></time>';
+  const xml=score(attributes(meters+'<staves>2</staves>')+note('a',2,'1',2),'',note('b',2,'1',3));
+  const output=read(layoutXml(xml,layout({staff:2})));
+  assert.deepEqual(output.view.declarations.map(d=>[d.id,d.staff]),[['lower',1]]);
+  assert.deepEqual(output.view.parts,read(xml).view.parts);
+  assert.equal(output.notes.get('b')!.view.at,'5');
+});
+
+test('a clock-only change keeps local time visible across empty bars until a shared meter replaces it',()=>{
+  const xml=score(attributes('<time number="2"><beats>5</beats><beat-type>8</beat-type></time><staves>2</staves>'),
+    attributes('<time number="1"><beats>4</beats><beat-type>4</beat-type></time>'),'','',
+    attributes('<time><beats>3</beats><beat-type>4</beat-type></time>'),'','');
+  const result=read(layoutXml(xml,{...layout({staff:2}),multiMeasureRests:{splitBefore:[]}}));
+  assert.deepEqual(result.measures.map(m=>m.span.toFraction()),['0','4','4','4','3','3','3']);
+  assert.deepEqual(result.measures.flatMap(m=>Array.from(m.element.getElementsByTagName('multiple-rest'),r=>[m.measureIndex,r.textContent])),[[5,'2']]);
+});
+
+test('a staff selection keeps the shared clock and renumbers only the visible meters, including changes after a rewind',()=>{
+  const time=(id:string,beats:number,staff?:number)=>
+    `<time id="${id}"${staff?' number="'+staff+'"':''}><beats>${beats}</beats><beat-type>4</beat-type></time>`;
+  const xml=score(attributes(time('clock',4)+time('other',3,3)+time('middle',5,2)+'<staves>4</staves>')+
+    note('hidden',1,'a',4)+'<backup><duration>4</duration></backup>'+attributes(time('bottom',6,4))+note('bass',4,'b',4),
+    attributes(time('change',7,4)), '', note('later',4,'b',4), attributes(time('reset',2)));
+  const output=read(layoutXml(xml,layout({staff:4,voices:['b']},{staff:2})));
+  const times=output.view.declarations.filter(d=>d.kind==='time-signature');
+  assert.deepEqual(times.map(d=>[d.id,d.staff]),[['clock',null],['middle',1],['bottom',2],['change',2],['reset',null]]);
+  assert.deepEqual(output.measures.map(m=>m.span.toFraction()),['4','4','4','4','2']);
+  assert.deepEqual(output.view.notes.map(n=>[n.id,n.staff,n.at]),[['bass',2,'0'],['later',2,'12']]);
+  const shown=(measureIndex:number,staff:number)=>effectiveScoreDeclaration(times,'time-signature',{partId:'P1',measureIndex,staff,offset:'0'})?.id;
+  assert.deepEqual([shown(0,2),shown(2,1),shown(2,2),shown(4,2)],['bottom','middle','change','reset']);
 });
 
 test('filtered tuplet and beam use the surviving rhythmic members at their original onsets',()=>{

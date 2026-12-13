@@ -6,6 +6,8 @@ import type { ScoreDeclarationEdit, ScoreDeclarationPosition, ScoreTimeEdit } fr
 import { attributesAt, placeDeclaration } from './declaration-edit.js';
 import { indexMusicXml, type IndexedScoreMeasure } from './index.js';
 import { materializePartTime, splitMeasureAtCuts, type MeasureSegment } from './measure-structure.js';
+import { carriesMeterClock, isClockMeter, markLocalMeter, matchesMeterSymbol, measureTimes } from './meter-scope.js';
+import { readMeterGroups } from './declaration-index.js';
 import { midiMeter } from './meter-projection.js';
 import { measureKey,measureTimeline } from './measure-timeline.js';
 import { projectWrittenBeams } from './project-written-beams.js';
@@ -30,11 +32,9 @@ function fail(message: string): never {
 const length = (groups: ScoreMeter[]) =>
   groups.reduce((sum, g) => sum.add(new Fraction(g.beats * 4, g.beatType)), zero);
 
-function writeMeter(node: Element, edit: ScoreTimeEdit) {
+export function writeMeter(node: Element, edit: ScoreTimeEdit) {
   const symbol = edit.symbol ?? node.getAttribute('symbol');
-  const conventional = (beats: number, unit: number) =>
-    edit.groups.length === 1 && edit.groups[0]!.beats === beats && edit.groups[0]!.beatType === unit;
-  if ((symbol === 'common' && !conventional(4, 4)) || (symbol === 'cut' && !conventional(2, 2))) {
+  if (!matchesMeterSymbol(edit.groups, symbol)) {
     if (edit.symbol) fail('Choose 4/4 for common time or 2/2 for cut time.');
     node.removeAttribute('symbol');
   } else if (edit.symbol) node.setAttribute('symbol', edit.symbol);
@@ -59,7 +59,8 @@ function writeMeter(node: Element, edit: ScoreTimeEdit) {
       replaceText(field, value);
     }
   for (const extra of fields.slice(2 * pairs.length)) {
-    if (extra.attributes.length || childElements(extra).length) fail('This meter group carries additional notation.');
+    if (extra.attributes.length || Array.from(extra.childNodes).some(n => n.nodeType !== 3 && n.nodeType !== 4))
+      fail('This meter group carries additional notation.');
     node.removeChild(extra);
   }
 }
@@ -79,10 +80,13 @@ function closeStream(measure: IndexedScoreMeasure, next: IndexedScoreMeasure | u
 }
 
 function timed(index: Index, partId: string) {
-  const bars = index.measures.filter((m) => m.partId === partId);
-  return index.declarations
-    .filter((d) => d.view.kind === 'time-signature' && d.view.partId === partId)
-    .map((d) => ({ ...d, at: bars[d.view.measureIndex]!.start.add(d.view.offset) }));
+  return index.measures.filter(m => m.partId === partId).flatMap(m =>
+    measureTimes(m).map(({ element, offset, primary }) => ({ element, primary, at: m.start.add(offset) })));
+}
+
+function clockGroups(time: Element) {
+  const groups = !child(time, 'interchangeable') && !child(time, 'senza-misura') && readMeterGroups(time);
+  return groups || fail('This imported meter requires its original notation.');
 }
 
 export interface ProjectMeasurePiece { element:Element; start:Fraction; offset:Fraction; length:Fraction }
@@ -104,23 +108,11 @@ function rebar(
   const bars = index.measures.filter((m) => m.partId === partId);
   const changes = new Map(project?.meters);
   if (!project) {
-    const times = timed(index, partId);
-    const active = times.filter((d) => d.at.compare(start) <= 0);
-    const initial = active.findLast((d) => d.view.staff === null);
-    if (active.some((d) => d.view.staff !== null && (!initial || d.at.compare(initial.at) >= 0)))
-      fail('This staff-specific meter requires its original notation.');
-    if (initial && !initial.view.value) fail('This imported meter requires its original notation.');
-    changes.set(
-      start.toFraction(),
-      initial?.view.kind === 'time-signature' && initial.view.value
-        ? initial.view.value.groups
-        : [{ beats: 4, beatType: 4 }]
-    );
-    for (const d of times.filter((d) => d.at.compare(start) > 0 && d.at.compare(end) < 0)) {
-      if (d.view.staff !== null || d.view.kind !== 'time-signature' || !d.view.value)
-        return fail('This imported meter requires its original notation.');
-      changes.set(d.at.toFraction(), d.view.value.groups);
-    }
+    const times = timed(index, partId).filter(d => d.primary);
+    const initial = times.findLast(d => d.at.compare(start) <= 0);
+    changes.set(start.toFraction(), initial ? clockGroups(initial.element) : [{ beats: 4, beatType: 4 }]);
+    for (const d of times) if (d.at.compare(start) > 0 && d.at.compare(end) < 0)
+      changes.set(d.at.toFraction(), clockGroups(d.element));
   }
   // Bar-attached navigation, layout and opaque measure attributes retain their original boundary.
   const fixed = new Set<string>([...changes.keys(), end.toFraction()]);
@@ -261,7 +253,7 @@ export function applyMeterEdit(document: Document, edit: MeterEdit) {
   let selection: string | undefined;
   for (const partId of parts) {
     const bars = index.measures.filter((m) => m.partId === partId),
-      old = timed(index, partId);
+      old = timed(index, partId).filter(d => d.primary);
     const remove = selected?.view.partId === partId && edit.type !== 'set-time-signature';
     const insert =
       edit.type !== 'delete-declaration' && (edit.type === 'set-time-signature' || position.partId === partId);
@@ -300,19 +292,28 @@ export function applyMeterEdit(document: Document, edit: MeterEdit) {
       const bars = index.measures.filter((m) => m.partId === partId),
         old = timed(index, partId);
       const m = bars.find((m) => at.compare(m.start) >= 0 && at.compare(m.start.add(m.span)) < 0)!;
-      const matches = old.filter((d) => d.at.equals(at) && d.view.staff === null);
+      const sameBeat = old.filter(d => d.at.equals(at));
+      const matches = sameBeat.filter(d => !d.element.hasAttribute('number') && !isClockMeter(d.element));
       const existing =
         edit.type === 'set-time-signature' && selected?.view.partId === partId
           ? matches.find((d) => d.element === selected.element)
           : matches.at(-1);
-      if ((existing && !existing.view.value) || old.some((d) => d.at.equals(at) && d.view.staff !== null))
-        fail('This imported meter requires its original notation.');
+      if (existing) clockGroups(existing.element);
       if (edit.type === 'move-declaration' && existing && existing.element !== selected!.element)
         fail('A declaration already occupies this position and staff.');
-      const attrs = attributesAt(m, at.sub(m.start), bars[m.measureIndex + 1]);
-      const node =
-        edit.type === 'move-declaration' ? selected!.element : (existing?.element ?? appendElement(attrs, 'time'));
-      if (node.parentNode !== attrs || !existing) placeDeclaration(attrs, node);
+      // A shared change supplies the clock. Staff overrides at this beat still print on their own rows.
+      for (const { element } of sameBeat) {
+        if (isClockMeter(element)) element.parentNode!.removeChild(element);
+        else if (element.hasAttribute('number') && carriesMeterClock(element)) markLocalMeter(element);
+      }
+      let node = existing?.element;
+      if (!node) {
+        const local = sameBeat.find(d => d.element.hasAttribute('number'))?.element;
+        const attrs = local ? local.parentNode as Element : attributesAt(m, at.sub(m.start), bars[m.measureIndex + 1]);
+        node = edit.type === 'move-declaration' ? selected!.element : appendElement(attrs, 'time');
+        if (local) attrs.insertBefore(node, local);
+        else placeDeclaration(attrs, node);
+      }
       if (!node.hasAttribute('id')) node.setAttribute('id', 'ls-declaration-' + randomUUID());
       if (edit.type === 'set-time-signature') writeMeter(node, edit);
       if (partId === position.partId) selection = node.getAttribute('id')!;

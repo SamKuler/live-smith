@@ -1,10 +1,11 @@
 import Fraction from 'fraction.js';
-import { writeMeasureSetup } from './measure-declarations.js';
+import { readMeterGroups } from './declaration-index.js';
+import { midiMeter } from './meter-projection.js';
 import { randomUUID } from 'node:crypto';
 import type { Document, Element } from '@xmldom/xmldom';
 import { indexMusicXml, type IndexedScoreMeasure, type IndexedScoreNote } from './index.js';
 import { measureTimeline, type MeasureTimeline } from './measure-timeline.js';
-import { completeMeterDuration, declarationCopy, insertedMeasureDeclarations, measureDeclarations } from './measure-declarations.js';
+import { completeMeterDuration, declarationCopy, insertedMeasureDeclarations, measureDeclarations, writeMeasureSetup } from './measure-declarations.js';
 import { alignScoreBoundary, continuationPasses, continuesAcrossBoundary, continueSound } from './measure-structure.js';
 import { indexScoreTies, assertUnambiguousTie } from './ties.js';
 import { notationPosition, performancePosition } from './annotation-time.js';
@@ -30,7 +31,7 @@ const fail = (message: string | UiMessageDescriptor): never => { throw new Score
 const rightBarline = (measure: Element) => childElements(measure,'barline').find(node => (node.getAttribute('location') ?? 'right') === 'right') ?? null;
 
 /** Insert one shared score interval while retaining the original measures and event identities. */
-export function insertScoreMeasures(document: Document, edit: InsertMeasures, bound: ReadonlyMap<string,string>): InsertMeasuresEffect {
+export function insertScoreMeasures(document: Document, edit: InsertMeasures, bound: ReadonlyMap<string,string>, extensionSpan?: Fraction): InsertMeasuresEffect {
   let index = indexMusicXml(document), timeline = measureTimeline(index);
   const selected = index.measures.filter(measure => measure.partId === edit.partId), count = edit.count ?? 1;
   if (!selected.length || (edit.beforeMeasureIndex !== undefined && edit.beforeMeasureIndex > selected.length)) fail('Choose an existing measure boundary.');
@@ -38,8 +39,9 @@ export function insertScoreMeasures(document: Document, edit: InsertMeasures, bo
   const chosen = measureDeclarations(selected, position, position === 0);
   if (edit.staff > chosen.staves) fail('Choose an existing score staff.');
   const time = chosen.time(edit.staff), complete = completeMeterDuration(time);
+  if (!extensionSpan && time && complete && !midiMeter(readMeterGroups(time)!)) fail('MIDI export cannot represent this meter.');
   const supplied=edit.durationBeats===undefined?undefined:rational(edit.durationBeats);
-  const length=complete??supplied??new Fraction(0);
+  const length=extensionSpan??complete??supplied??new Fraction(0);
   if (length.compare(0) <= 0) fail('A free-meter insertion requires an exact positive duration.');
   if (complete && supplied && !supplied.equals(complete)) fail('The inserted duration must match the selected complete meter.');
   const boundary = edit.beforeMeasureIndex===undefined ? timeline.scoreEnd : selected[position] ? timeline.start(selected[position]!) : timeline.rightBoundary(selected.at(-1)!);
@@ -73,7 +75,10 @@ export function insertScoreMeasures(document: Document, edit: InsertMeasures, bo
     const position=aligned.positions.get(partId)!;
     const body = measures[0]!.element.parentNode as Element;
     const declarations = measureDeclarations(measures,position,position===0);
-    const declarationPlan = insertedMeasureDeclarations(indexMusicXml(document).measures.filter(measure=>measure.partId===partId),position,time);
+    // Automatic continuation inherits every staff and the shared clock. Only explicit
+    // bar insertion borrows the selected staff's signature for a temporary interval.
+    const declarationPlan = extensionSpan ? {setup:[],restore:[]} :
+      insertedMeasureDeclarations(indexMusicXml(document).measures.filter(measure=>measure.partId===partId),position,time);
     const next=successor.get(partId);
     if (next&&declarationPlan.restore.length) {
       const restore=appendElement(next.element,'attributes'), first=childElements(next.element).find(element=>element!==restore&&!['print','bookmark','link'].includes(element.localName!)&&!(element.localName==='barline'&&element.getAttribute('location')==='left'))??null;

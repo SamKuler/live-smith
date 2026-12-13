@@ -205,3 +205,30 @@ test('a native nontraditional key keeps its SMuFL glyph and authored octave thro
   assert.equal(childText(signature,'key-octave'),'5');
   assert.equal(child(signature,'key-octave')?.getAttribute('number'),'1');
 });
+
+const localOpening = {
+  type: 'set-time-signature' as const, scope: 'staff' as const, staff: 1, partId: 'P1',
+  measureIndex: 0, offset: '0', groups: [{ beats: 5, beatType: 8 }],
+};
+
+test('blank ensemble scores inherit the opening clock through local meter edits', async () => {
+  const piano = createScoreDocument({ ...opening, parts: [{ id: 'P1', presetId: 'piano' }] });
+  const solo = createScoreDocument({ ...opening, parts: [{ id: 'P1', presetId: 'treble-staff' }] });
+  const pianoEditor = await createScoreEditor(piano);
+  const { document: pianoScore } = await pianoEditor.apply([{ ...localOpening, staff: 2 }], 0);
+  const editor = await createScoreEditor(importScoreDocument(solo.xml.replace('<time', '<time number="1"')));
+  const changed = await editor.apply([localOpening], 0);
+  const deleted = await editor.apply([{ type: 'delete-declaration', declarationId: changed.declarationSelection! }], 1);
+  for (const source of [pianoScore, changed.document, deleted.document, appendScoreSource(pianoScore, changed.document)]) {
+    const fresh = createScoreFromEnsemble(captureScoreEnsemble(source), { title: 'Trio', measures: 1 });
+    for (const part of inspectScoreDocument(fresh).parts) assert.deepEqual(part.measures[0]!.meter, meter);
+  }
+});
+
+test('a local signature leaves free time without a template default', async () => {
+  const initial = createScoreDocument({ ...opening, parts: [{ id: 'P1', presetId: 'treble-staff' }] });
+  const free = importScoreDocument(initial.xml.replace('<beats>3</beats><beat-type>4</beat-type>', '<senza-misura/>'));
+  const editor = await createScoreEditor(free);
+  const { document } = await editor.apply([localOpening], 0);
+  assert.equal(captureScoreEnsemble(document).meter, null);
+});

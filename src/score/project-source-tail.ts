@@ -78,7 +78,7 @@ function measureSourceTail(score: ScoreDocument): PlacedSourceNotation {
         for (const [id,family] of candidates) {
           const native=expected.notes.get(id);
           if(!native || native.view.kind!=='rest')continue;
-          if(family.length===1 && native.view.at===family[0]!.view.at && native.element.isEqualNode(family[0]!.element)) {
+          if (family.length === 1 && sameProjectedRest(family[0]!, native)) {
             pads.add(id); continue;
           }
           if(!score.meterPlayback)continue;
@@ -128,6 +128,15 @@ function measureSourceTail(score: ScoreDocument): PlacedSourceNotation {
   return { ...complete, xml: serializeMusicXml(xml) };
 }
 
+
+// A declaration at a fractional beat can rescale divisions without changing the rest.
+function sameProjectedRest(actual: IndexedScoreNote, expected: IndexedScoreNote) {
+  if (actual.view.at !== expected.view.at || actual.view.duration !== expected.view.duration) return false;
+  if (actual.element.isEqualNode(expected.element)) return true;
+  const copy = actual.element.cloneNode(true) as Element;
+  child(copy, 'duration')!.textContent = child(expected.element, 'duration')!.textContent;
+  return copy.isEqualNode(expected.element);
+}
 
 /** Compare the musical payload after normalizing the fields rewritten by a rhythmic split. */
 function sameRest(actual:Element,expected:Element) {

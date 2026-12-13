@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { parseMidi } from 'midi-file';
+import { effectiveScoreDeclaration } from '../../src/score/declaration-index.js';
 import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../src/score/document.js';
 import { createScoreEditor } from '../../src/score/editor.js';
 import type { ScoreInstrumentPresetId } from '../../src/score/instrument-presets.js';
+import { exportScoreMidi } from '../../src/score/midi-export.js';
 import { child, childElements, childText, localReferenceId, parseMusicXml, xmlAddressOwners } from '../../src/score/xml.js';
 
 import { decodedProgramNotes, enterPresetNote } from './support/preset-notes.js';
@@ -43,9 +46,105 @@ test('rejects conflicting staff-specific meters', async () => {
   const editor = await createScoreEditor(importScoreDocument(xml)); await assert.rejects(async () => await editor.apply([add('N')], 0), /different effective meters/); assert.equal(editor.canUndo, false);
 });
 
+const localTime = (staff: number, beats: number, offset = '0') => ({
+  type: 'set-time-signature' as const, partId: 'P', scope: 'staff' as const, staff, measureIndex: 0, offset, groups: [{ beats, beatType: 8 }],
+});
+async function midiMeters(score: ReturnType<typeof importScoreDocument>) {
+  const midi = parseMidi(await exportScoreMidi(score));
+  return midi.tracks.flatMap(track => {
+    let tick = 0;
+    return track.flatMap(event => {
+      tick += event.deltaTime;
+      return event.type === 'timeSignature' ? [[tick / midi.header.ticksPerBeat!, event.numerator, event.denominator]] : [];
+    });
+  });
+}
+
+test('adding a part after a first-staff meter change preserves the shared MIDI clock and a separate editable signature', async () => {
+  const editor = await createScoreEditor(base());
+  const result = await editor.apply([localTime(1,3),add('Q')],0);
+  const reopened = importScoreDocument(result.document.xml), view = inspectScoreDocument(reopened);
+  assert.deepEqual(view.parts[1]!.measures,view.parts[0]!.measures);
+  const times = view.declarations.filter(d=>d.partId==='Q').filter(d=>d.kind==='time-signature');
+  assert.deepEqual(times.map(d=>[d.staff,d.value?.groups]),[[null,[{beats:4,beatType:4}]],[1,localTime(1,3).groups]]);
+  assert.deepEqual(await midiMeters(reopened),[[0,4,4]]);
+  const next = await createScoreEditor(reopened);
+  const removed = await next.apply([{type:'delete-declaration',declarationId:times[1]!.id}],0);
+  assert.deepEqual(await midiMeters(removed.document),[[0,4,4]]);
+  assert.equal(effectiveScoreDeclaration(inspectScoreDocument(removed.document).declarations,'time-signature',
+    {...localTime(1,3),partId:'Q'})?.id,times[0]!.id);
+});
+
+test('new parts follow the selected staff through a fractional meter change and a shared reset',async()=>{
+  const source = referenceScore('<time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves>',{
+    music:'<forward><duration>4</duration></forward><attributes><time><beats>4</beats><beat-type>4</beat-type></time></attributes><forward><duration>4</duration></forward>',
+  });
+  const editor = await createScoreEditor(source);
+  const result = await editor.apply([localTime(1,3),localTime(2,5),localTime(2,7,'1/3'),
+    add('Upper'),{...add('Lower','piano'),referenceStaff:2}],0);
+  const reopened = importScoreDocument(result.document.xml), view = inspectScoreDocument(reopened);
+  const groups = (partId:string,staff:number) => ['0','1/3','2'].map(offset=>effectiveScoreDeclaration(view.declarations,
+    'time-signature',{partId,staff,measureIndex:0,offset})?.value?.groups);
+  assert.deepEqual(groups('Upper',1),[localTime(1,3).groups,localTime(1,3).groups,[{beats:4,beatType:4}]]);
+  for (const staff of [1,2]) assert.deepEqual(groups('Lower',staff),[localTime(2,5).groups,localTime(2,7).groups,[{beats:4,beatType:4}]]);
+  assert.deepEqual(await midiMeters(reopened),await midiMeters(source));
+});
+
+test('a numbered return to the common pulse ends a local override on copied parts',async()=>{
+  const source = referenceScore('<time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves>', {
+    music:'<forward><duration>4</duration></forward><attributes><time number="2"><beats>4</beats><beat-type>4</beat-type></time></attributes><forward><duration>4</duration></forward>',
+  });
+  for (const first of [localTime(2,5),{...localTime(2,4),groups:[{beats:4,beatType:4}],symbol:'common' as const}]) {
+    const editor=await createScoreEditor(source);
+    const { document }=await editor.apply([first,{...add('Q','piano'),referenceStaff:2}],0);
+    const view=inspectScoreDocument(importScoreDocument(document.xml));
+    for (const staff of [1,2]) {
+      const value = (offset:string) => effectiveScoreDeclaration(view.declarations,'time-signature',
+        {partId:'Q',staff,measureIndex:0,offset})?.value;
+      assert.deepEqual(value('0'),{groups:first.groups,...('symbol' in first && {symbol:first.symbol})});
+      assert.deepEqual(value('2'),{groups:[{beats:4,beatType:4}]});
+    }
+    assert.deepEqual(await midiMeters(document),await midiMeters(source));
+  }
+});
+
+test('an imported upper meter keeps its original clock after local editing and repeated part inheritance',async()=>{
+  const source = referenceScore('<time id="upper" number="1"><beats>6</beats><beat-type>8</beat-type></time>');
+  const editor = await createScoreEditor(source);
+  const result = await editor.apply([{...localTime(1,5),declarationId:'upper'},add('Q'),{...add('R'),referencePartId:'Q'}],0);
+  const reopened = importScoreDocument(result.document.xml);
+  assert.deepEqual(await midiMeters(reopened),[[0,6,8]]);
+  const view = inspectScoreDocument(reopened);
+  for (const part of view.parts) {
+    assert.deepEqual(part.measures[0]!.meter,{beats:6,beatType:8});
+    assert.deepEqual(view.declarations.filter(d=>d.kind==='time-signature' && d.partId===part.id).map(d=>[d.staff,d.value]),
+      [[1,{groups:localTime(1,5).groups}]]);
+  }
+});
+
+test('a hidden upper clock and the printed lower meter survive deletion of the reference part',async()=>{
+  const source = referenceScore('<time><beats>4</beats><beat-type>4</beat-type></time>' +
+    '<time number="1"><beats>3</beats><beat-type>4</beat-type></time><staves>2</staves>');
+  const editor = await createScoreEditor(source);
+  await editor.apply([localTime(1,5),{...add('Q'),referenceStaff:2}],0);
+  const saved = await editor.apply([{type:'delete-part',partId:'P'}],1);
+  const reopened = importScoreDocument(saved.document.xml);
+  const view = inspectScoreDocument(reopened);
+  assert.deepEqual(view.parts.map(p=>p.measures[0]!.meter),[{beats:3,beatType:4}]);
+  assert.deepEqual(effectiveScoreDeclaration(view.declarations,'time-signature',{...localTime(1,5),partId:'Q'})?.value?.groups,
+    [{beats:4,beatType:4}]);
+  assert.deepEqual(await midiMeters(reopened),[[0,3,4]]);
+});
+
+test('a local override cannot conceal an unrelated conflicting native meter during part addition',async()=>{
+  const source = referenceScore('<time><beats>4</beats><beat-type>4</beat-type></time>' +
+    '<time number="2"><beats>3</beats><beat-type>4</beat-type></time><staves>2</staves>');
+  const editor = await createScoreEditor(source);
+  await assert.rejects(editor.apply([localTime(1,5),add('Q')],0),/different effective meters/);
+  assert.deepEqual(editor.snapshot(),source);
+});
+
 test('new XML-owned note is present in independently decoded MIDI', async () => {
-  const { exportScoreMidi } = await import('../../src/score/midi-export.js');
-  const { parseMidi } = await import('midi-file');
   const editor = await createScoreEditor(base());
   const result = await editor.apply([add('N'), { type: 'insert-event', position: { partId: 'N', measureIndex: 0, offset: '1', voice: '1', staff: 1 }, duration: { value: 'quarter', dots: 0 }, content: { kind: 'chord', notes: [{ kind: 'pitched', pitch: { step: 'D', octave: 4 } }] } }], 0);
   const midi = parseMidi(await exportScoreMidi(result.document));
@@ -99,8 +198,6 @@ test('adding retains unrelated foreign part-list content and checks actual group
 });
 
 test('adding a part preserves decoded repeat, tempo and existing note trajectories across unequal measures', async () => {
-  const { exportScoreMidi } = await import('../../src/score/midi-export.js');
-  const { parseMidi } = await import('midi-file');
   const xml = `<score-partwise><part-list><score-part id="P"><part-name>Lead</part-name><score-instrument id="I1"><instrument-name>Lead</instrument-name></score-instrument><midi-instrument id="I1"><midi-channel>1</midi-channel><midi-program>2</midi-program></midi-instrument></score-part><score-part id="Q"><part-name>Lower</part-name><score-instrument id="I2"><instrument-name>Lower</instrument-name></score-instrument><midi-instrument id="I2"><midi-channel>2</midi-channel><midi-program>3</midi-program></midi-instrument></score-part></part-list>
   <part id="P"><measure number="0" implicit="yes"><attributes><divisions>2</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes><direction><direction-type><words>tempo</words></direction-type><sound tempo="120"/></direction><note><pitch><step>C</step><octave>4</octave></pitch><duration>2</duration><voice>1</voice></note></measure><measure number="1"><barline location="left"><repeat direction="forward"/></barline><direction><direction-type><words>slow</words></direction-type><sound tempo="75"/></direction><note><pitch><step>D</step><octave>4</octave></pitch><duration>8</duration><voice>1</voice></note></measure><measure number="2"><note><pitch><step>E</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice></note><barline><repeat direction="backward"/></barline></measure></part>
   <part id="Q"><measure number="0" implicit="yes"><attributes><divisions>2</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes><note><pitch><step>G</step><octave>3</octave></pitch><duration>1</duration><voice>1</voice></note></measure><measure number="1"><note><pitch><step>A</step><octave>3</octave></pitch><duration>4</duration><voice>1</voice></note></measure><measure number="2"><note><pitch><step>B</step><octave>3</octave></pitch><duration>8</duration><voice>1</voice></note></measure></part></score-partwise>`;

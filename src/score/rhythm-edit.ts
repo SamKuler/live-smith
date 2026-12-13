@@ -1066,10 +1066,11 @@ export function extendScore(document:Document,partId:string,staff:number,end:Fra
   const segments=materializePartTime(newId,document,partId,end,true);
   if(end.compare(clock.scoreEnd)<=0)return segments;
   index=indexMusicXml(document);clock=measureTimeline(index);
-  const measures=index.measures.filter(value=>value.partId===partId),time=measureDeclarations(measures,measures.length).time(staff),span=completeMeterDuration(time)??freeMeterSpan;
+  const measures=index.measures.filter(value=>value.partId===partId), setup=measureDeclarations(measures,measures.length);
+  const span=completeMeterDuration(setup.clockTime)??freeMeterSpan;
   if(!span||span.compare(0)<=0)throw new ScoreError('unsupported-musicxml','Extending free meter requires an explicit measure duration.');
   const count=end.sub(clock.scoreEnd).div(span).ceil().valueOf();
   if(!Number.isSafeInteger(count)||count>4096)throw new ScoreError('invalid-edit','The edit creates too many measures.');
-  segments.push(...insertScoreMeasures(document,{type:'insert-measures',partId,staff,count,...(!completeMeterDuration(time)?{durationBeats:span.toFraction()}:{})},new Map()).sourceSegments);
+  segments.push(...insertScoreMeasures(document,{type:'insert-measures',partId,staff,count},new Map(),span).sourceSegments);
   return segments;
 }

@@ -11,7 +11,9 @@ import { globalControlsAt } from './global-controls.js';
 import { decimalText } from './rhythm-time.js';
 import { measureDivisions, movement, normalizeMeasureDivisions, restoreInheritedDivisions } from './rhythm-xml.js';
 import { groups } from './part-groups.js';
-import { declarationCopy } from './measure-declarations.js';
+import { declarationCopy, measureDeclarations } from './measure-declarations.js';
+import { readMeterGroups } from './declaration-index.js';
+import { carriesMeterClock, isClockMeter, isLocalMeter, markClockMeter, measureTimes } from './meter-scope.js';
 import { child, childElements, xmlReferenceTokens, xmlAddressOwners, XML_NAMESPACE } from './xml.js';
 import { ScoreError } from './types.js';
 
@@ -98,6 +100,11 @@ export function deleteScorePart(document: Document, partId: string, excluded: Re
     const end = current.entries.at(-1)?.after ?? new Fraction(0);
     movement(current.element, boundary, end, at, divisions);
     current.element.insertBefore(copy, boundary);
+    // The first cursor advance replaces an empty measure's inherited length.
+    if (!at.equals(0) && current.entries.every(entry => entry.after.equals(0))) {
+      movement(current.element, boundary, at, current.span, divisions);
+      at = current.span;
+    }
     movement(current.element, boundary, at, end, divisions);
   };
   const meterSignature = (time: Element) => {
@@ -105,26 +112,30 @@ export function deleteScorePart(document: Document, partId: string, excluded: Re
     copy.removeAttribute('number');
     return copy.toString();
   };
-  const acceptsMeter = (candidate: string, measureIndex: number, at: Fraction, time: Element) => {
-    const location=destinationAt(candidate,measureIndex,at);measureIndex=location.measure.measureIndex;at=location.offset;
-    const targetMeasure=location.measure;
-    if (!targetMeasure) return false;
-    const count = contextAt(targetMeasure, at, 1).staffCount;
+  const sameClock = (a: Element, b: Element) => JSON.stringify(readMeterGroups(a)) === JSON.stringify(readMeterGroups(b));
+  const survivingMeters = index.measures.filter(m => m.partId !== partId).flatMap(m =>
+    measureTimes(m).map(({element, offset, primary}) => ({element, primary, at: timeline.start(m).add(offset)})));
+  const meterDestination = (candidate: string, measureIndex: number, at: Fraction, time: Element) => {
+    const {measure, offset} = destinationAt(candidate, measureIndex, at);
+    const count = contextAt(measure, offset, 1).staffCount;
     const number = time.getAttribute('number'), staff = number === null ? undefined : Number(number);
-    if (staff !== undefined && (!Number.isSafeInteger(staff) || staff < 1 || staff > count)) return false;
-    let common: string | undefined; const specific = new Map<number, string>();
-    for (const measure of index.measures.filter(value => value.partId === candidate && value.measureIndex <= measureIndex)) {
-      for (const entry of measure.entries) {
-        if (measure.measureIndex === measureIndex && entry.before.compare(at) > 0 || entry.node.nodeType !== 1) continue;
-        const owner = entry.node as Element; if (owner.namespaceURI !== measure.element.namespaceURI || owner.localName !== 'attributes') continue;
-        for (const existing of childElements(owner, 'time')) {
-          const selected = existing.getAttribute('number'), signature = meterSignature(existing);
-          if (selected === null) { common = signature; specific.clear(); } else specific.set(Number(selected), signature);
-        }
+    if (staff !== undefined && (!Number.isSafeInteger(staff) || staff < 1 || staff > count)) return;
+    const bars = index.measures.filter(m => m.partId === candidate && m.measureIndex < measure.measureIndex);
+    bars.push({...measure, entries: measure.entries.filter(entry => entry.before.compare(offset) <= 0)});
+    const active = measureDeclarations(bars, measure.measureIndex + 1);
+    const affected = staff === undefined ? Array.from({length: count}, (_, i) => active.time(i + 1)) : [active.time(staff)];
+    // A printed part-wide restatement would cancel a surviving local signature.
+    const clockOnly = carriesMeterClock(time) && (isClockMeter(time) || (active.clockTime && isClockMeter(active.clockTime)) ||
+      affected.some(value => value && isLocalMeter(value)));
+    if (clockOnly && (!active.clockTime || !sameClock(time, active.clockTime))) return;
+    if (!isClockMeter(time)) {
+      const signature = meterSignature(time);
+      for (const value of affected) {
+        if (clockOnly && (!value || isLocalMeter(value))) continue;
+        if (!value || meterSignature(value) !== signature) return;
       }
     }
-    const signature = meterSignature(time), affected = staff === undefined ? Array.from({ length: count }, (_, n) => n + 1) : [staff];
-    return affected.every(value => (specific.get(value) ?? common) === signature);
+    return {id: candidate, clockOnly};
   };
   // Move unique global controls before removing their owning part.
   const allControls = index.measures.flatMap(measure => measure.entries.flatMap(entry => {
@@ -149,13 +160,25 @@ export function deleteScorePart(document: Document, partId: string, excluded: Re
     if (element.namespaceURI !== measure.element.namespaceURI) continue;
     const controls = controlsByOwner.get(element) ?? [];
     if (element.localName === 'attributes') for (const time of childElements(element, 'time')) {
+      if (isLocalMeter(time)) continue;
       const retainAddress = needed(time);
       if (projectedMeter && !retainAddress) continue;
-      const equivalent = index.measures.filter(value => value.partId !== partId).some(other => other.entries.some(anchor => anchor.node.nodeType === 1 && timeline.start(other).add(anchor.before).equals(timeline.start(measure).add(entry.before)) && childElements(anchor.node as Element, 'time').some(existing => existing.getAttribute('number') === time.getAttribute('number') && meterSignature(existing) === meterSignature(time))));
+      const beat = timeline.start(measure).add(entry.before);
+      const equivalent = survivingMeters.some(({element: existing, primary, at}) => {
+        if (!at.equals(beat) || isLocalMeter(existing)) return false;
+        if (isClockMeter(existing) || isClockMeter(time)) return primary && carriesMeterClock(time) && sameClock(time, existing);
+        return existing.getAttribute('number') === time.getAttribute('number') && meterSignature(existing) === meterSignature(time);
+      });
       if (equivalent && !retainAddress) continue;
-      const destination = index.view.parts.filter(value => value.id !== partId).find(value => acceptsMeter(value.id, measure.measureIndex, entry.before, time));
+      let destination;
+      for (const part of candidates) {
+        destination = meterDestination(part.id, measure.measureIndex, entry.before, time);
+        if (destination) break;
+      }
       if (!destination) fail(uiMessage('The meter in part {part}, measure {measure} needs a compatible destination.', { part: partId, measure: measure.measureIndex + 1 }));
-      const attributes = document.createElement('attributes'); attributes.appendChild(time.cloneNode(true));
+      const attributes = document.createElement('attributes'), copy = time.cloneNode(true) as Element;
+      if (destination!.clockOnly) markClockMeter(copy);
+      attributes.appendChild(copy);
       place(destination!.id, measure.measureIndex, entry.before, entry.divisions, attributes);
     }
     const tempos = controls.filter(value => value.key === 'tempo');
