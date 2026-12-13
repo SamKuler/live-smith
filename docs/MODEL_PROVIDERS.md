@@ -231,8 +231,8 @@ Subscription client identifiers are pinned protocol metadata:
 | Provider | Request identifier | Pinned version |
 | --- | --- | --- |
 | ChatGPT | Codex catalog `client_version` | [0.177.4](https://github.com/openai/codex/releases/tag/rust-v0.177.4) |
-| Claude | `claude-cli` User-Agent | [2.1.296](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md) |
-| Google | Antigravity CLI consumer User-Agent | [1.3.1](https://www.antigravity.google/docs/changelog?tab=cli#rel-cli-1.3.1) |
+| Claude | `claude-cli` User-Agent | [2.1.346](https://github.com/anthropics/claude-code/releases/tag/v2.1.346) |
+| Google | Antigravity CLI consumer User-Agent | [1.5.30](https://antigravity.google/docs/changelog/?tab=cli#rel-cli-1.5.30) |
 
 These identifiers are independent of locally installed CLIs and the Live Smith
 release version. Updates require request-contract checks and catalog validation.

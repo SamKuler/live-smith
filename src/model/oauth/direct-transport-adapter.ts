@@ -130,7 +130,7 @@ function requestHeaders(
   return {
     authorization: `Bearer ${credential.accessToken}`,
     "anthropic-beta": "claude-code-20250219,oauth-2025-04-20",
-    "user-agent": "claude-cli/2.1.296",
+    "user-agent": "claude-cli/2.1.346",
     "x-app": "cli",
   };
 }
