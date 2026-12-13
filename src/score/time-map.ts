@@ -1,3 +1,4 @@
+import { validateWrittenFigures } from './figured-bass-rhythm.js';
 import type { EditScope } from './layout-edit-scope.js';
 import { assertLayoutEventMembers } from './event-transform-plan.js';
 import { captureNotePlaybackReferences } from './note-playback.js';
@@ -16,7 +17,7 @@ import {
   setSplitDuration,
   type MeasureSegment,
 } from './measure-structure.js';
-import { extendScore, rewriteMeasure, type PlannedNote } from './rhythm-edit.js';
+import { extendScore, rewriteMeasures, type PlannedNote } from './rhythm-edit.js';
 import { setPitch, setTab } from './operations.js';
 import { resolveTransformPitch } from './event-transform-pitch.js';
 import {
@@ -28,8 +29,8 @@ import {
   appendOrderedNoteChild,
 } from './score-xml-structure.js';
 import { measureDivisions, normalizeMeasureDivisions } from './rhythm-xml.js';
-import { onWrittenGrid, spellDuration } from './rhythm-time.js';
-import { appendElement, child, childElements, childText } from './xml.js';
+import { decimalText, onWrittenGrid, spellDuration } from './rhythm-time.js';
+import { appendElement, child, childElements, childText, replaceText } from './xml.js';
 import { ScoreError, type ScoreInsertion, type ScorePosition } from './types.js';
 import { uiMessage } from '../i18n/ui-message.js';
 import { isClockMeter, measureTimes } from './meter-scope.js';
@@ -270,6 +271,7 @@ export function mapScoreTime(document: Document, change: TimeChange, layoutScope
         }
         plans.push({
           element,
+          writtenFrom: n.element,
           measure: m,
           at: m.start.add(value.at),
           duration: value.beats,
@@ -425,18 +427,28 @@ export function mapScoreTime(document: Document, change: TimeChange, layoutScope
       removed.add(n.view.id);
       touched.add(m);
     }
+  const changedFigures = new Set<Element>();
+  for (const { view, element, note } of index.annotations.annotations) {
+    if (view.kind !== 'figured-bass' || retired.has(view.noteId)) continue;
+    const {partId, staff, voice} = note!.view;
+    if (!lane(partId, staff, voice) || !ties.groups.get(view.noteId)?.some(n => n.view.measureIndex === note!.view.measureIndex && removed.has(n.view.id))) continue;
+    changedFigures.add(note!.element);
+    if (!view.duration) continue;
+    const {at, oldEnd, start, stop} = mappedInterval(note!);
+    const left = new Fraction(view.at), right = left.add(view.duration);
+    const from = left.equals(at) ? start : mappedBeat(change, left);
+    const to = right.equals(oldEnd) ? stop : mappedBeat(change, right);
+    if (to.compare(from) <= 0) throw new ScoreError('invalid-edit', 'Keep the figures within the duration of this note.');
+    replaceText(child(element, 'duration')!, decimalText(to.sub(from).mul(common)));
+  }
   const checkCarrier=layoutScope && ((_group:string,id:string)=>{
     if (index.notes.has(id)) assertLayoutEventMembers(layoutScope,index,[id]);
   });
-  for (const m of [...touched].sort((a, b) => a.measureIndex - b.measureIndex))
-    rewriteMeasure(
-      m,
-      plans.filter((p) => p.measure === m),
-      removed,
-      common,
-      notes,
-      checkCarrier
-    );
+  rewriteMeasures([...touched].sort((a, b) => a.measureIndex - b.measureIndex), plans, removed, common, notes, checkCarrier);
+  if (changedFigures.size) {
+    for (const plan of plans) changedFigures.add(plan.element);
+    validateWrittenFigures(indexMusicXml(document), changedFigures);
+  }
   if (change.scope === 'voice') {
     const writtenTies = plans.filter(plan => structuralTies(plan.element).length);
     if (writtenTies.length) {

@@ -4,7 +4,9 @@ import { beamLevel } from './rhythm-beams.js';
 import { hasBeamFlag, setBeamFlag } from './beam-flags.js';
 import type { IndexedScoreNote } from './index.js';
 import { ScoreError } from './types.js';
-import { appendElement, child, childElements } from './xml.js';
+import { appendElement, child, childElements, childText } from './xml.js';
+import { rescaleTimedElement } from './rhythm-xml.js';
+import { referenceMarkerPrefix } from './xml-bookmarks.js';
 
 function durationText(value: Fraction): string {
   let denominator = value.d, places = 0;
@@ -59,6 +61,24 @@ export function removeChordMember(source: IndexedScoreNote, group: readonly Elem
       const duration = child(successor, 'duration');
       if (duration) duration.textContent = durationText(new Fraction(promoted.view.duration).mul(destination.divisions));
       note.parentNode!.insertBefore(successor, group[1]!);
+    }
+    // Columns between two heads belong to the next attack, even after promotion.
+    if (!source.view.grace) {
+      let units = new Fraction(source.divisions);
+      const later: Element[] = [];
+      for (let node = note.nextSibling; node && node !== successor; node = node.nextSibling) {
+        if (node.nodeType !== 1 || node.namespaceURI !== note.namespaceURI) continue;
+        if (node.localName === 'attributes') {
+          const value = childText(node, 'divisions');
+          if (value) units = new Fraction(value.trim());
+        }
+        if (node.localName !== 'figured-bass') continue;
+        const column = node as Element;
+        rescaleTimedElement(column, units, new Fraction(remaining[0]!.divisions));
+        later.push(...referenceMarkerPrefix(column, note.namespaceURI), column);
+      }
+      const next = successor.nextSibling;
+      for (const column of later) note.parentNode!.insertBefore(column, next);
     }
     successor.removeChild(chord);
     transferRhythmMarks(note, successor, 'deleted');

@@ -1,3 +1,6 @@
+import { figuredBassGroups } from './figured-bass.js';
+import { splitFiguredBass, tiedFigureOwners, type FigurePiece } from './figured-bass-rhythm.js';
+import { captureReferenceTargets } from './xml-bookmarks.js';
 import { notationPosition, performancePosition } from './annotation-time.js';
 import Fraction from 'fraction.js';
 import type { Document, Element, Node } from '@xmldom/xmldom';
@@ -67,17 +70,30 @@ export function splitMeasureAtCuts(newId:(source?:Element)=>string,document:Docu
     const right=document.createElementNS(measure.element.namespaceURI,measure.element.tagName); body.insertBefore(right,targets.at(-1)!.nextSibling);
     right.setAttribute('number',label);if(!aligned)right.setAttribute('non-controlling','yes');setInitialDivisions(right,divisions);targets.push(right);
   }
-  const retained=[...measure.entries],retainedNodes=new Set(retained.map(entry=>entry.node));
-  const added=childElements(measure.element).filter(node=>!retainedNodes.has(node));
+  const figures = figuredBassGroups(measure.element);
+  const tied = tiedFigureOwners(figures, childElements(measure.element, 'note').map(node => notes.get(node)!));
+  const figurePieces = new Map([...figures.keys()].map(note => [note, [] as FigurePiece[]]));
+  const references = figures.size ? captureReferenceTargets(document.documentElement!, {subtrees: [measure.element]}) : undefined;
+  const columns = new Set<Node>([...figures.values()].flat());
+  const retained=measure.entries.filter(entry => !columns.has(entry.node)),retainedNodes=new Set(retained.map(entry=>entry.node));
+  const added=childElements(measure.element).filter(node=>!retainedNodes.has(node) && !columns.has(node));
   while(measure.element.firstChild)measure.element.removeChild(measure.element.firstChild);
   for(const node of added)measure.element.appendChild(node);
-  const cursors=targets.map(()=>new Fraction(0)),lastNotes:(Fraction|undefined)[]=targets.map(()=>undefined);
+  const cursors = targets.map(() => new Fraction(0));
+  const lastNotes: ({at: Fraction; element: Element} | undefined)[] = [];
   function sideFor(at:Fraction) { let left=0,right=cuts.length;while(left<right){const mid=(left+right)>>>1;if(cuts[mid]!.compare(at)<=0)left=mid+1;else right=mid;}return left; }
-  function emit(node:Node,at:Fraction,side:number,span=new Fraction(0),chord=false) {
+  function emit(node:Node,at:Fraction,side:number,span=new Fraction(0),chord=false,pieces?: FigurePiece[]) {
     const target=targets[side]!,local=at.sub(offsets[side]!);
-    const isNote=node.nodeType===1&&(node as Element).namespaceURI===measure.element.namespaceURI && (node as Element).localName==='note',joined=isNote&&chord&&lastNotes[side]?.equals(local);
-    if(!joined)movement(target,null,cursors[side]!,local,divisions);
-    if(isNote) {const element=node as Element;for(const mark of childElements(element,'chord'))element.removeChild(mark);if(joined)appendOrderedNoteChild(element,'chord');lastNotes[side]=local;}
+    const isNote = node.nodeType === 1 && node.namespaceURI === measure.element.namespaceURI && node.localName === 'note';
+    const joined = isNote && chord && lastNotes[side]?.at.equals(local);
+    if (!joined) movement(target,null,cursors[side]!,local,divisions);
+    if (isNote) {
+      const element = node as Element;
+      for (const mark of childElements(element, 'chord')) element.removeChild(mark);
+      if (joined) appendOrderedNoteChild(element, 'chord');
+      else lastNotes[side] = { at: local, element };
+      pieces?.push({ element: lastNotes[side]!.element, at, barEnd: cuts[side] ?? measure.span });
+    }
     target.appendChild(node);if(!joined)cursors[side]=local.add(span);
   }
   for(const entry of retained) {
@@ -104,14 +120,15 @@ export function splitMeasureAtCuts(newId:(source?:Element)=>string,document:Docu
     if(note) {
       const at=new Fraction(note.view.at).sub(measure.start),end=at.add(note.view.duration), first=sideFor(at);
       let current=element!,cursor=at,side=first;
+      const pieces = figurePieces.get(tied.get(current) ?? current);
       while(!note.view.grace&&side<cuts.length&&end.compare(cuts[side]!)>0) {
         const boundary=cuts[side]!,tail=continuation(current,()=>newId(current));
         for(const attribute of ['time-only','dynamics','end-dynamics','pizzicato'])if(current.hasAttribute(attribute))tail.setAttribute(attribute,current.getAttribute(attribute)!);
         migrateEnd(current,tail);connectSplitNote(current,tail);setSplitDuration(current,boundary.sub(cursor),divisions);setSplitDuration(tail,end.sub(boundary),divisions);
-        emit(current,cursor,side,boundary.sub(cursor),note.view.chord);
+        emit(current,cursor,side,boundary.sub(cursor),note.view.chord,pieces);
         segments.push({noteId:tail.getAttribute('id')!,originalId:current.getAttribute('id')!});current=tail;cursor=boundary;side++;
       }
-      emit(current,cursor,side,note.view.grace?new Fraction(0):end.sub(cursor),note.view.chord);
+      emit(current,cursor,side,note.view.grace?new Fraction(0):end.sub(cursor),note.view.chord,pieces);
     }else {
       let at = entry.before;
       const offset = element && child(element,'offset');
@@ -132,6 +149,9 @@ export function splitMeasureAtCuts(newId:(source?:Element)=>string,document:Docu
       emit(node,at,side);
     }
   }
+  for (const [note, pieces] of figurePieces) splitFiguredBass(figures, note, divisions, pieces);
+  for (const [note, group] of figures) for (const column of group) note.parentNode!.insertBefore(column, note);
+  references?.restore();
   for(const [side,target]of targets.entries()) {
     const bar=childElements(target,'barline').find(value=>(value.getAttribute('location')??'right')==='right');
     const end=side<cuts.length?cuts[side]!:measure.span;movement(target,bar??null,cursors[side]!,end.sub(offsets[side]!),divisions);

@@ -101,7 +101,8 @@ function captureSelection({ source, xml, index, selection, bound }: ReturnType<t
         if (defaults.length === 1) appendOrderedNoteChild(clone, 'instrument').setAttribute('id', defaults[0]!.getAttribute('id')!);
         else if (defaults.length > 1) throw new ScoreError('invalid-edit', 'Choose an explicitly assigned percussion instrument before copying.');
       }
-      for (const element of walk(clone)) {
+      const columns = prepared.figuredBassCopies.get(clone) ?? [];
+      for (const element of [clone, ...columns.map(c => c.element)].flatMap(walk)) {
         for (const attr of Array.from(element.attributes)) if ((attr.namespaceURI || element.namespaceURI) && /(?:ref|refs|href)$/iu.test(attr.localName ?? attr.name)) throw new ScoreError('unsupported-musicxml', 'This selection contains an opaque XML reference.');
         if (!element.namespaceURI && ['instrument', 'play'].includes(element.localName!) && element.hasAttribute('id')) element.setAttribute('id', instrument(element.getAttribute('id')!,note));
         if (!element.namespaceURI && ['assess', 'wait', 'other-listen'].includes(element.localName!) && element.hasAttribute('player')) element.setAttribute('player', player(element.getAttribute('player')!));
@@ -183,7 +184,10 @@ function captureSelection({ source, xml, index, selection, bound }: ReturnType<t
     const tupletLast=tuplet?members.find(note=>new Fraction(note.view.at).add(note.view.duration).equals(tuplet.end))!:undefined;
     const segments = notes.map(note => {
       const clone = prepared.noteCopies.get(note.view.id)!;
-      return { id: clone.getAttribute('id')!, lane: lane(note.view.partId, note.view.voice, note.view.staff), at: sharedAt(note).sub(anchor).toFraction(), duration: new Fraction(note.view.duration).toFraction(), divisions: note.divisions, xml: serializer.serializeToString(clone), context: { transpose: note.transpose, ...(note.transposeDiatonic !== undefined ? { transposeDiatonic: note.transposeDiatonic } : {}), ...(note.clef !== undefined ? { clef: note.clef } : {}), ...(note.tuning ? { tuning: note.tuning.map(value => value ?? null) } : {}) } };
+      const figuredBass = prepared.figuredBassCopies.get(clone)?.map(({element, divisions}) => ({
+        xml: serializer.serializeToString(element), divisions: divisions.toFraction(),
+      }));
+      return { ...(figuredBass && { figuredBass }), id: clone.getAttribute('id')!, lane: lane(note.view.partId, note.view.voice, note.view.staff), at: sharedAt(note).sub(anchor).toFraction(), duration: new Fraction(note.view.duration).toFraction(), divisions: note.divisions, xml: serializer.serializeToString(clone), context: { transpose: note.transpose, ...(note.transposeDiatonic !== undefined ? { transposeDiatonic: note.transposeDiatonic } : {}), ...(note.clef !== undefined ? { clef: note.clef } : {}), ...(note.tuning ? { tuning: note.tuning.map(value => value ?? null) } : {}) } };
     });
     return { id: `event-${i + 1}`, kind: root.view.kind, chord, structural: root.view.kind === 'rest' && !noteIds.includes(root.view.id), segments, ...(tuplet ? { tuplet: { ...(tupletFirst ? {staff:tupletFirst.view.staff} : {}), start: sharedAt(tupletFirst!).sub(anchor).toFraction(), end: sharedAt(tupletLast!).add(tupletLast!.view.duration).sub(anchor).toFraction(), complete: members.every(note => selection.selected.has(note.view.id)), template: serializer.serializeToString(tuplet.template) } } : {}), ...(binding ? { source: sourceFor(binding.groupId, binding.sourceId) } : {}) };
   });

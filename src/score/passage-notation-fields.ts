@@ -11,7 +11,9 @@ const children: Record<string, string> = {
   'score-part': 'part-name score-instrument',
   'score-instrument': 'instrument-name',
   part: 'measure',
-  measure: 'attributes forward backup note barline',
+  measure: 'attributes forward backup figured-bass note barline',
+  'figured-bass': 'figure duration',
+  figure: 'prefix figure-number suffix extend',
   attributes: 'divisions key time staves part-symbol clef staff-details transpose for-part',
   key: 'cancel fifths mode key-step key-alter key-accidental key-octave',
   time: 'beats beat-type interchangeable senza-misura',
@@ -67,7 +69,7 @@ const owners = new Map(
     'print-lyric': 'note',
     'print-dot': 'note',
     'print-leger': 'note',
-    id: 'note part score-part score-instrument instrument tuplet',
+    id: 'note part score-part score-instrument instrument tuplet figured-bass',
     number:
       'measure key key-octave time clef staff-details transpose for-part beam tied slur tuplet glissando slide wavy-line tremolo arpeggiate non-arpeggiate hammer-on pull-off lyric',
     line: 'staff-tuning line-detail',
@@ -92,7 +94,7 @@ const textFields = new Set(
     'part-name instrument-name divisions cancel fifths mode key-step key-alter key-accidental key-octave beats beat-type time-relation senza-misura ' +
     'staves part-symbol sign line clef-octave-change staff-type staff-lines tuning-step tuning-alter tuning-octave capo staff-size diatonic chromatic octave-change ' +
     'step alter octave display-step display-octave duration voice type accidental actual-notes normal-notes normal-type stem notehead display-text accidental-text staff beam ' +
-    'tuplet-number tuplet-type glissando slide tremolo accidental-mark fingering pluck fret string hammer-on pull-off bend-alter with-bar tap hole-type hole-closed hole-shape ' +
+    'prefix figure-number suffix tuplet-number tuplet-type glissando slide tremolo accidental-mark fingering pluck fret string hammer-on pull-off bend-alter with-bar tap hole-type hole-closed hole-shape ' +
     'arrow-direction arrow-style circular-arrow handbell harmon-closed breath-mark caesura fermata syllabic text elision'
   ).split(' ')
 );

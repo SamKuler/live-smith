@@ -27,7 +27,7 @@ export interface MeasureExcerpt { first: number; last: number; partIds: string[]
 export function checkExcerptRange(from: number, to: number, range: MeasureExcerpt, kind: string) {
   if (to < range.first || from > range.last || from >= range.first && to <= range.last) return;
   throw new ScoreError('invalid-edit', uiMessage('Include bars {first}–{last} in score order to retain {kind}.',
-    { first: from + 1, last: to + 1, kind }));
+    { first: from + 1, last: to + 1, kind: uiMessage(kind) }));
 }
 
 export function excerptRelations(index: Index, clock: MeasureTimeline, range: MeasureExcerpt, kept: Set<IndexedScoreMeasure>) {

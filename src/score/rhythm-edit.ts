@@ -1,3 +1,6 @@
+import { figuredBassGroups } from './figured-bass.js';
+import { protectRetiredFigures, splitFiguredBass, tiedFigureOwners, validateWrittenFigures, type FigurePiece } from './figured-bass-rhythm.js';
+import { captureReferenceTargets } from './xml-bookmarks.js';
 import { captureNoteSpans } from './annotation-spans.js';
 import { captureNotePlaybackReferences, hasUnsupportedNotePlay } from './note-playback.js';
 import { removeOverwrittenGraces, discardOverwrittenAttack, overwriteIntervals, preserveOverwriteReferences, retireOverwriteTremolos, reconcileOverwriteSpans } from './overwrite-entry.js';
@@ -31,7 +34,7 @@ import { cloneStructure, transferRhythmMarks } from './note-structure.js';
 import { captureStructuralDrumTies, finishGeneratedTies } from './tie-playback-routes.js';
 import { assertCompleteSourceTies, tiedNotes } from './ties.js';
 import { decimalText, durationBeats, onWrittenGrid, rational, spellDuration } from './rhythm-time.js';
-import { movement, measureDivisions, normalizeMeasureDivisions, restoreInheritedDivisions } from './rhythm-xml.js';
+import { movement, measureDivisions, normalizeMeasureDivisions, rescaleTimedElement, restoreInheritedDivisions } from './rhythm-xml.js';
 import { resolveEventTransform, transformedSource, writeTransformTarget, transformError, assignTransformTabs } from './event-transform.js';
 import type { EditScope, DurationMemberScopes } from './layout-edit-scope.js';
 import { assertLayoutEventMembers, planEventTransform, transformTargetTime, type RoutedTransform } from './event-transform-plan.js';
@@ -429,12 +432,24 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit & {layoutSc
   for (const span of clearEnvelope) required.push(span.start, span.end);
   for (const change of changes) if (change.transform && !change.retime) for (const note of change.originals)
     required.push(new Fraction(note.view.at).sub(change.before!.start).add(change.after.start));
+  const figureDurations = new Map<Element, Fraction>();
+  if (passage || reshape || edit.type === 'transform-events' && edit.mode === 'copy') {
+    const retiming = new Map(changes.flatMap(change => change.originals.map(note => [note.view.id, change.retime] as const)));
+    for (const { view, element } of (externalSource?.index ?? index).annotations.annotations) {
+      if (view.kind !== 'figured-bass' || !selected.has(view.noteId) || !view.duration) continue;
+      const retime = retiming.get(view.noteId), at = new Fraction(view.at);
+      const length = retime ? retime(at.add(view.duration)).sub(retime(at)) : new Fraction(view.duration);
+      if (retime) figureDurations.set(child(element, 'duration')!, length);
+      required.push(length);
+    }
+  }
   const common = affectedMeasures.reduce((divisions, measure) => {
     const value = divisions.lcm(measureDivisions(measure, required));
     if (value.n.toString().length > 128) throw new ScoreError('invalid-edit', 'The edit exceeds the exact rhythm arithmetic budget.');
     return value;
   }, new Fraction(1));
   for (const measure of affectedMeasures) normalizeMeasureDivisions(measure, common);
+  for (const [field, length] of figureDurations) replaceText(field, decimalText(length.mul(common)));
   for (const measure of affectedMeasures) {
     const next = index.measures.find(value => value.partId === measure.partId && value.measureIndex === measure.measureIndex + 1);
     if (next && !affectedMeasures.includes(next)) restoreInheritedDivisions(next);
@@ -448,8 +463,14 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit & {layoutSc
   const checkPassageMarks = passage ? captureOverwriteMarks(index) : undefined;
   const referencedRestData = retrograde ? new Set<Element>() : undefined;
   const checkPassageReferences = passage ? preserveOverwriteReferences(document, referencedRestData) : undefined;
+  const figures = new Map(affectedMeasures.flatMap(measure => [...figuredBassGroups(measure.element)]));
+  const tiedFigures = tiedFigureOwners(figures, notes);
   const transformXml = edit.type === 'transform-events' ? prepareTransformXml(externalSource?.document ?? document, externalSource?.index ?? index, selected, edit.mode, document) : undefined;
   if (edit.type === 'transform-events' && edit.mode === 'copy') {
+    for (const [note, columns] of transformXml!.figuredBassCopies) {
+      for (const { element, divisions } of columns) rescaleTimedElement(element, divisions, common);
+      figures.set(note, columns.map(c => c.element));
+    }
     const chordIds = new Map<string, string>();
     for (const change of changes) change.originals = change.originals.map(note => {
       const element = transformXml!.noteCopies.get(note.view.id)!;
@@ -457,6 +478,10 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit & {layoutSc
       chordIds.set(note.chordLeaderId, chordLeaderId);
       return { ...note, element, chordLeaderId };
     });
+    if (transformXml!.figuredBassCopies.size) {
+      const copied = tiedFigureOwners(figures, changes.flatMap(change => change.originals));
+      for (const [segment, owner] of copied) tiedFigures.set(segment, owner);
+    }
   }
   const discarded = new Map<Element, Element | undefined>(reshape?.retired.map(note => [note.element, undefined]));
   const tupletMarks = [...(externalSource ? [...externalSource.index.notes.values()].map(note => ({ note, source: true })) : []), ...notes.map(note => ({ note, source: !externalSource }))].flatMap(({ note, source }) => childElements(note.element, 'notations').flatMap(container => childElements(container, 'tuplet').map(mark => ({ note, source, mark, at: mark.getAttribute('type') === 'stop' ? endOf(note) : new Fraction(note.view.at) }))));
@@ -956,7 +981,11 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit & {layoutSc
     discarded.set(attack, undefined);
   }
   for (const layer of targetLayers) if (discarded.has(layer.parentElement!)) checkDiscardedTupletLayer(layer);
-  for (const [element, survivingEnd] of discarded) checkRemovable(element, survivingEnd);
+  for (const [element, survivingEnd] of discarded) {
+    if (figures.has(element) && !overwrite && !externalSource)
+      throw new ScoreError('unsupported-musicxml', 'An ending segment carries annotations that need an explicit destination before shortening.');
+    checkRemovable(element, survivingEnd);
+  }
   playbackReferences.protectDeletion([...discarded.keys()].flatMap(note => childElements(note, 'play')));
   if(edit.type === 'scale-rhythm') for (const plan of written) scaleTupletUnits(plan.element, edit.factor);
   const destinationScope=externalSource ? externalSource.destinationScope : edit.layoutScope;
@@ -965,12 +994,17 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit & {layoutSc
     assertLayoutEventMembers(destinationScope,index,[id]);
     for (const scope of chordScopes?.get(group) ?? []) assertLayoutEventMembers(scope,index,[id]);
   });
-  for (const measure of touched) rewriteMeasure(measure, plans.filter(plan => plan.measure === measure), removed, common, notes,checkCarrier);
+  rewriteMeasures(touched, plans, removed, common, notes, checkCarrier, { figures, tiedFigures });
   playbackReferences.restore();
   if (externalSource) reconcileOverwriteSpans(document, noteSpans);
   transformXml?.finish(fixedAddresses);
   checkBeamReferences?.();
   const after = indexMusicXml(document);
+  if (figures.size) {
+    const changed = new Set(plans.map(plan => plan.element));
+    for (const [member, owner] of tiedFigures) if (removed.has(member.getAttribute('id')!)) changed.add(owner);
+    validateWrittenFigures(after, changed);
+  }
   fixedBeams?.(after.notes, written);
   if (reverseGroups && reflectedMarks) retainReflectedTupletValues(reverseGroups, reflectedMarks, after.notes);
   checkPassageMarks?.(after);
@@ -1016,7 +1050,47 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit & {layoutSc
     cursor, ...(checkPassagePlayback ? {verifyPlayback:()=>checkPassagePlayback(after,written)} : {}), ...(tupletSelection ? {tupletSelection} : {}), ...(byOriginalNote.size ? { byOriginalNote } : {}) };
 }
 
-export function rewriteMeasure(measure: IndexedScoreMeasure, plans: PlannedNote[], removed: Set<string>, divisions: Fraction, originals: IndexedScoreNote[], checkCarrier?:(group:string,id:string)=>void): void {
+/** Snapshot the sibling marks before any attack can leave its source measure. */
+export function rewriteMeasures(touched: Iterable<IndexedScoreMeasure>, plans: PlannedNote[], removed: Set<string>, divisions: Fraction,
+  originals: IndexedScoreNote[], checkCarrier?: (group: string, id: string) => void,
+  captured?: { figures: Map<Element, Element[]>; tiedFigures: Map<Element, Element> }): void {
+  const measures = [...touched];
+  const figures = captured?.figures ?? new Map(measures.flatMap(measure => [...figuredBassGroups(measure.element)]));
+  const columns = new Set<Node>([...figures.values()].flat());
+  const references = columns.size && measures.length ? captureReferenceTargets(measures[0]!.element.ownerDocument!.documentElement!,
+    {subtrees: measures.map(m => m.element)}) : undefined;
+  if (figures.size) {
+    const tied = captured?.tiedFigures ?? tiedFigureOwners(figures, originals);
+    const pieces = new Map<Element, FigurePiece[]>();
+    for (const plan of plans) {
+      const source = plan.writtenFrom ?? plan.element, owner = tied.get(source) ?? source;
+      if (!figures.has(owner)) continue;
+      const group = pieces.get(owner) ?? [];
+      group.push({ element: plan.element, at: plan.at, barEnd: plan.measure.start.add(plan.measure.span) });
+      pieces.set(owner, group);
+    }
+    // A time edit can start midway through a sustain and leave the original figured head untouched.
+    if (tied.size) for (const note of originals) {
+      const written = pieces.get(note.element);
+      if (!written || removed.has(note.view.id)) continue;
+      const bar = measures.find(m => m.element === note.element.parentElement)!;
+      written.push({element: note.element, at: new Fraction(note.view.at), barEnd: bar.start.add(bar.span)});
+    }
+    const retired: Element[] = [];
+    for (const [note, group] of [...figures]) {
+      const written = pieces.get(note);
+      if (written?.some(p => p.element === note)) splitFiguredBass(figures, note, divisions, written);
+      else if (removed.has(note.getAttribute('id')!)) retired.push(...group);
+    }
+    protectRetiredFigures(retired, references?.targets);
+  }
+  for (const measure of measures)
+    rewriteMeasure(measure, plans.filter(plan => plan.measure === measure), removed, divisions, originals, figures, columns, checkCarrier);
+  references?.restore();
+}
+
+function rewriteMeasure(measure: IndexedScoreMeasure, plans: PlannedNote[], removed: Set<string>, divisions: Fraction, originals: IndexedScoreNote[],
+  figures: Map<Element, Element[]>, columns: ReadonlySet<Node>, checkCarrier?: (group: string, id: string) => void): void {
   const buckets = new Map<string, PlannedNote[]>();
   for (const plan of plans) { const key = `${plan.voice}:${plan.group}:${plan.at.toFraction()}`; const values = buckets.get(key) ?? []; values.push(plan); buckets.set(key, values); }
   const anchored = new Map<Node, PlannedNote[][]>(), trailing: PlannedNote[][] = [];
@@ -1029,6 +1103,9 @@ export function rewriteMeasure(measure: IndexedScoreMeasure, plans: PlannedNote[
     const following = originals.filter(note => note.view.partId === measure.partId && note.view.measureIndex === measure.measureIndex && note.view.voice === group[0]!.voice && !note.view.chord && new Fraction(note.view.at).compare(group[0]!.at) >= 0).sort((a, b) => new Fraction(a.view.at).compare(b.view.at))[0]?.element;
     const anchor = carrier?.anchor ?? following;
     if (anchor) { const list = anchored.get(anchor) ?? []; list.push(ordered); anchored.set(anchor, list); } else trailing.push(ordered);
+    const figured = group.filter(plan => figures.has(plan.element));
+    if (figured.length > 1) throw new ScoreError('invalid-edit', 'Keep independent figured bass lines in separate voices.');
+    if (figured.length) figures.set(ordered[0]!.element, figures.get(figured[0]!.element)!);
     const priorLeader = group.find(plan => plan.leader);
     if (priorLeader && priorLeader !== ordered[0]) transferRhythmMarks(priorLeader.element, ordered[0]!.element, 'retained');
   }
@@ -1040,6 +1117,7 @@ export function rewriteMeasure(measure: IndexedScoreMeasure, plans: PlannedNote[
   let cursor = new Fraction(0);
   const emit = (group: PlannedNote[]) => {
     const at = group[0]!.at.sub(measure.start); movement(measure.element, null, cursor, at, divisions);
+    for (const column of figures.get(group[0]!.element) ?? []) measure.element.appendChild(column);
     for (const [i, plan] of group.entries()) {
       replaceText(child(plan.element, 'voice') ?? appendOrderedNoteChild(plan.element, 'voice'),plan.voice);
       replaceText(child(plan.element, 'staff') ?? appendOrderedNoteChild(plan.element, 'staff'),String(plan.staff));
@@ -1049,12 +1127,17 @@ export function rewriteMeasure(measure: IndexedScoreMeasure, plans: PlannedNote[
   };
   let appended = false;
   for (const entry of retained) {
-    if (entry.node.nodeType === 1 && (entry.node as Element).localName === 'barline' && (entry.node as Element).getAttribute('location') !== 'left' && !appended) {
+    // An unassigned trailing column must stay beyond the last written attack.
+    if (!appended && entry.node.nodeType === 1 && entry.node.namespaceURI === measure.element.namespaceURI &&
+      (entry.node.localName === 'barline' && (entry.node as Element).getAttribute('location') !== 'left' ||
+       entry.node.localName === 'figured-bass' && !columns.has(entry.node))) {
       trailing.sort((a, b) => a[0]!.at.compare(b[0]!.at)).forEach(emit); appended = true;
     }
     for (const group of (anchored.get(entry.node) ?? []).sort((a, b) => a[0]!.at.compare(b[0]!.at))) emit(group);
-    if (entry.node.nodeType === 1 && (entry.node as Element).localName === 'note' && removed.has((entry.node as Element).getAttribute('id')!)) continue;
-    movement(measure.element, null, cursor, entry.before, divisions); measure.element.appendChild(entry.node); cursor = entry.after;
+    if (columns.has(entry.node) || entry.node.nodeType === 1 && (entry.node as Element).localName === 'note' && removed.has((entry.node as Element).getAttribute('id')!)) continue;
+    movement(measure.element, null, cursor, entry.before, divisions);
+    for (const column of figures.get(entry.node as Element) ?? []) measure.element.appendChild(column);
+    measure.element.appendChild(entry.node); cursor = entry.after;
   }
   if (!appended) trailing.sort((a, b) => a[0]!.at.compare(b[0]!.at)).forEach(emit);
   const right = childElements(measure.element, 'barline').find(node => (node.getAttribute('location') ?? 'right') === 'right');

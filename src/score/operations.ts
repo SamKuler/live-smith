@@ -1,3 +1,4 @@
+import { validateWrittenFigures } from './figured-bass-rhythm.js';
 import { assertLayoutEventMembers } from './event-transform-plan.js';
 import type { EditScope } from './layout-edit-scope.js';
 import { instrumentPartAtNote, percussionAtNote } from './percussion-position.js';
@@ -170,8 +171,13 @@ export function applyScoreEdit(document: Document, edit: Exclude<Extract<ScoreSo
       const measures = new Set(removed.map(peer => peer.element.parentElement!));
       const references = captureNotePlaybackReferences(entry.element.ownerDocument!.documentElement!, measures);
       references.protectDeletion(removed.flatMap(peer => childElements(peer.element, 'play')));
-      const onPromote=edit.layoutScope && ((note:IndexedScoreNote)=>assertLayoutEventMembers(edit.layoutScope,index,[note.view.id]));
-      for (const peer of removed) deleteNote(peer, index.notes.values(),onPromote);
+      const promoted = new Set<Element>();
+      const figured = new Set(index.view.annotations.flatMap(a => a.kind === 'figured-bass' ? [a.noteId] : []));
+      for (const peer of removed) deleteNote(peer, index.notes.values(), note => {
+        if (edit.layoutScope) assertLayoutEventMembers(edit.layoutScope,index,[note.view.id]);
+        if (figured.has(peer.view.id)) promoted.add(note.element);
+      });
+      if (promoted.size) validateWrittenFigures(indexMusicXml(document), promoted);
       references.restore();
       return { removedNoteIds: removed.filter(peer => !peer.element.parentNode).map(peer => peer.view.id), insertedNoteIds: [] };
     }

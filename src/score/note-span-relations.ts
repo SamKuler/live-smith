@@ -4,6 +4,7 @@ import type { indexMusicXml, IndexedScoreNote } from './index.js';
 import type { AnnotationEndpoint } from './annotation-types.js';
 import { childElements } from './xml.js';
 import { isNoteSpanMark } from './symbol-span-index.js';
+import { figuredBassLines } from './figured-bass.js';
 import { lyricExtensions } from './lyric-relations.js';
 
 export interface Endpoint { element: Element; note: IndexedScoreNote; type: string; order: number }
@@ -32,6 +33,12 @@ export function spansIn(index: ReturnType<typeof indexMusicXml>): { spans: Span[
     return [{kind:endpoints[0]!.element.localName!,endpoints}];
   });
   const unresolved:Endpoint[]=native.filter(e=>!(e.view as AnnotationEndpoint).spanId).map(e=>indexedEndpoint(e.view.id));
+  for (const line of figuredBassLines(index.measures)) {
+    const endpoints = line.map(({ note, element }, order) => ({
+      element, order, type: element.getAttribute('type')!, note: index.notes.get(note.getAttribute('id')!)!,
+    }));
+    spans.push({ kind: 'figured-bass', endpoints });
+  }
   const lyrics = lyricExtensions(index);
   spans.push(...lyrics.spans.map(endpoints => ({kind:'extend',endpoints}))); unresolved.push(...lyrics.unresolved);
   for (const group of groups.values()) {

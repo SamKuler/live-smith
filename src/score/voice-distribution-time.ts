@@ -5,7 +5,7 @@ import { contextAt, type indexMusicXml, type IndexedScoreMeasure, type IndexedSc
 import { isEmptyScoreMark } from './note-ties.js';
 import { preserveOverwriteReferences } from './overwrite-entry.js';
 import { survivingSpans, type OverwriteSpan } from './overwrite-intervals.js';
-import { rewriteMeasure, type PlannedNote } from './rhythm-edit.js';
+import { rewriteMeasures, type PlannedNote } from './rhythm-edit.js';
 import { decimalText, onWrittenGrid, spellDuration } from './rhythm-time.js';
 import { measureDivisions, normalizeMeasureDivisions, restoreInheritedDivisions } from './rhythm-xml.js';
 import { appendOrderedNoteChild } from './score-xml-structure.js';
@@ -185,7 +185,7 @@ function writeMeasure(measure: IndexedScoreMeasure, notes: IndexedScoreNote[], a
     }
   }
   // Prefer written grace principals and beamed stems as the stream anchor among equal-length heads.
-  rewriteMeasure(measure, [...carriers, ...plans], replaced, divisions, notes);
+  rewriteMeasures([measure], [...carriers, ...plans], replaced, divisions, notes);
 }
 
 export function writeDistributedMeasures(document: Document, index: Index, assignments: ReadonlyMap<string, DistributionLane>,

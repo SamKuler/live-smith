@@ -176,6 +176,13 @@ export function capturePassageNotation(
           if (written.has(leader)) continue;
           move(new Fraction(source.view.at).sub(bar.start));
           const members = chords.get(leader)!.sort((a, b) => new Fraction(b.view.duration).compare(a.view.duration));
+          for (const member of members) {
+            const copied = copies.noteCopies.get(member.view.id)!;
+            for (const column of copies.figuredBassCopies.get(copied) ?? []) {
+              const figure = copyPassageField(measure, column.element, true)!;
+              rescaleTimedElement(figure, column.divisions, divisions);
+            }
+          }
           for (const [j, member] of members.entries()) {
             const note = copyPassageField(measure, copies.noteCopies.get(member.view.id)!, true, brackets.retained)!,
               chord = child(note, 'chord');

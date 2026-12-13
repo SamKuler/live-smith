@@ -1,3 +1,4 @@
+import { figuredBassGroups, figuredBassLines } from './figured-bass.js';
 import { lyricExtensions, plainLyricEndpoint } from './lyric-relations.js';
 import Fraction from 'fraction.js';
 import { randomUUID } from 'node:crypto';
@@ -23,6 +24,16 @@ export interface OverwriteMarkPosition { partId: string; at: string }
 function markOwners(index: ReturnType<typeof indexMusicXml>) {
   let clock: ReturnType<typeof measureTimeline> | undefined;
   const owners = new Map<Element, { noteId: string; position: OverwriteMarkPosition; value: string }>();
+  for (const { view, element } of index.annotations.annotations) {
+    if (view.kind !== 'figured-bass') continue;
+    clock ??= measureTimeline(index);
+    const { partId, measureIndex } = view.position;
+    const measure = clock.measureMap.get(measureKey(partId, measureIndex))!;
+    const position = { partId, at: clock.at(measure, new Fraction(view.at)).toFraction() };
+    const owner = {noteId: view.noteId, position, value: view.duration ?? ''};
+    owners.set(element, owner);
+    for (const extend of Array.from(element.getElementsByTagNameNS(element.namespaceURI, 'extend'))) owners.set(extend, owner);
+  }
   for (const { view, element } of index.notes.values()) {
     const marks = childElements(element).flatMap(child => {
       if (child.namespaceURI !== element.namespaceURI) return [];
@@ -81,10 +92,25 @@ export function prepareTransformXml(document: Document, index: ReturnType<typeof
   const selectedEndpoint = (endpoint: Endpoint) => selected.has(endpoint.note.view.id);
   const unresolved = relations.unresolved.filter(selectedEndpoint);
   if (unresolved.length) transformError('Select notes with complete, paired marking endpoints.');
-  if (mode === 'copy') for (const id of selected) {
-    const source = index.notes.get(id)!.element, clone = source.cloneNode(true) as Element;
-    const sourceElements = walk(source), cloneElements = walk(clone);
-    sourceElements.forEach((e, i) => copies.set(e, cloneElements[i]!)); noteCopies.set(id, clone);
+  const cloneRoots: Element[] = [];
+  const figuredBassCopies = new Map<Element, { element: Element; divisions: Fraction }[]>();
+  function copyTree(source: Element) {
+    const clone = source.cloneNode(true) as Element, cloneElements = walk(clone);
+    walk(source).forEach((e, i) => copies.set(e, cloneElements[i]!));
+    cloneRoots.push(clone);
+    return clone;
+  }
+  if (mode === 'copy') {
+    for (const id of selected) noteCopies.set(id, copyTree(index.notes.get(id)!.element));
+    for (const measure of index.measures) {
+      const groups = figuredBassGroups(measure.element);
+      if (!groups.size) continue;
+      const divisions = new Map(measure.entries.map(e => [e.node, e.divisions]));
+      for (const [owner, columns] of groups) {
+        const note = copies.get(owner);
+        if (note) figuredBassCopies.set(note, columns.map(column => ({element: copyTree(column), divisions: divisions.get(column)!})));
+      }
+    }
   }
   const complete: Span[] = [];
   for (const span of relations.spans) {
@@ -93,20 +119,19 @@ export function prepareTransformXml(document: Document, index: ReturnType<typeof
     if (mode === 'copy' && involved.length !== span.endpoints.length) {
       for (const endpoint of involved) {
         const copy = copies.get(endpoint.element)!, parent = copy.parentNode as Element;
-        if (span.kind === 'extend' && !childElements(parent,'text').length) {
+        if (span.kind === 'figured-bass') {
+          // A partial copy retains its local line without taking another column's endpoint.
+          copy.removeAttribute('type');
+        } else if (span.kind === 'extend' && !childElements(parent,'text').length) {
           if (!plainLyricEndpoint(parent,copy)) transformError('Copy the complete lyric extension to retain its engraving and annotation data.');
           parent.parentNode!.removeChild(parent);
         } else parent.removeChild(copy);
       }
     } else {
       complete.push(span);
-      if (mode === 'copy') for (const fixed of span.fixed ?? []) {
-        const clone = fixed.element.cloneNode(true) as Element;
-        walk(fixed.element).forEach((element, i) => copies.set(element, walk(clone)[i]!));
-      }
+      if (mode === 'copy') for (const fixed of span.fixed ?? []) copyTree(fixed.element);
     }
   }
-  const cloneRoots = [...noteCopies.values(), ...complete.flatMap(span => (span.fixed ?? []).map(fixed => copies.get(fixed.element)!))];
   const references: { origin: Element; attr: Attr; id: string; target: Element | null | undefined }[] = [];
   if (mode === 'copy') {
     const originalDefinitions = xmlAddressOwners(walk(document.documentElement!)), newIds = new Map<string, string>();
@@ -144,7 +169,7 @@ export function prepareTransformXml(document: Document, index: ReturnType<typeof
     }
   }
   return {
-    noteCopies, elementCopies: copies,
+    noteCopies, figuredBassCopies, elementCopies: copies,
     writeFragmentReferences() { if (references.length) writeCopyReferences(new Set(cloneRoots.flatMap(walk)), false); },
     fixedRelations: mode === 'copy' ? complete.filter(span => span.fixed?.length).map(span => ({
       endpoints: span.endpoints.map(endpoint => endpoint.note.view.id),
@@ -153,6 +178,27 @@ export function prepareTransformXml(document: Document, index: ReturnType<typeof
     finish(fixedAddresses?: ReadonlyMap<string, Element | null>) {
       const after = indexMusicXml(destination), owning = new Map<Element, IndexedScoreNote>();
       for (const note of after.notes.values()) for (const element of walk(note.element)) owning.set(element, note);
+      const bassLines = destinationRelations.spans.filter(span => span.kind === 'figured-bass');
+      if (bassLines.length || complete.some(span => span.kind === 'figured-bass')) {
+        const actual = new Map(Array.from(figuredBassLines(after.measures), line => [line[0]!.element, line]));
+        function verifyLine(elements: Element[]) {
+          const current = actual.get(elements[0]!);
+          // A new barline can add continuation strokes between the original endpoints.
+          let matched = 0;
+          for (const point of current ?? []) {
+            if (point.element === elements[matched]) matched++;
+            else if (point.element.getAttribute('type') !== 'continue') break;
+          }
+          if (matched !== elements.length || current?.at(-1)?.element !== elements.at(-1))
+            transformError('Keep the figured bass extension together in one voice.');
+        }
+        for (const span of bassLines) {
+          const elements = span.endpoints.map(e => e.element);
+          if (elements.some(e => destination.documentElement!.contains(e))) verifyLine(elements);
+        }
+        if (mode === 'copy') for (const span of complete) if (span.kind === 'figured-bass')
+          verifyLine(span.endpoints.map(e => copies.get(e.element)!));
+      }
       const lyricEnds = complete.some(span => span.kind === 'extend') ? new Map(lyricExtensions(after).spans.map(span => [span[0]!.element,span])) : undefined;
       const copiedFixed = new Map<Span, Element[]>();
       if (mode === 'copy') for (const span of complete) if (span.fixed?.length) {
@@ -186,6 +232,7 @@ export function prepareTransformXml(document: Document, index: ReturnType<typeof
         if (elements.length) register(span.kind, elements, Number(elements[0]!.getAttribute('number') ?? 1));
       }
       for (const span of complete) {
+        if (span.kind === 'figured-bass') continue;
         const elements = span.endpoints.map(e => mode === 'copy' ? copies.get(e.element)! : e.element);
         const owners = elements.map(e => owning.get(e));
         if (owners.some(n => !n)) transformError('Keep each marking endpoint on a selected note.');

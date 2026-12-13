@@ -58,6 +58,14 @@ export function clipboardSourceDocument(fragment: ScoreClipboardFragment) {
           tuningSnapshots.set(details, Object.freeze(tuning.map(open => open ?? undefined)));
         }
       }
+      for (const { segment } of ordered) for (const column of segment.figuredBass ?? []) {
+        const units = rational(column.divisions);
+        if (!units.equals(divisions)) {
+          appendElement(appendElement(measure, 'attributes'), 'divisions', decimalText(units));
+          divisions = units;
+        }
+        measure.appendChild(importElement(column.xml));
+      }
       for (const [i, { segment }] of ordered.entries()) {
         const sourceDivisions = rational(segment.divisions);
         const attr = appendElement(measure, 'attributes'); appendElement(attr, 'divisions', decimalText(sourceDivisions)); divisions = sourceDivisions;

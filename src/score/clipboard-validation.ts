@@ -1,3 +1,4 @@
+import { assertFigureDurations, readFiguredBass } from './figured-bass.js';
 import { DOMParser, XMLSerializer, type Element } from '@xmldom/xmldom';
 import { Validator, type Schema } from '@cfworker/json-schema';
 import Fraction from 'fraction.js';
@@ -19,7 +20,8 @@ const number = { type: 'number' } as const;
 const object = (properties: Record<string, Schema>, required = Object.keys(properties)): Schema => ({ type: 'object', additionalProperties: false, properties, required });
 const list = (items: Schema, minItems = 0): Schema => ({ type: 'array', minItems, maxItems: 4096, items });
 const context = object({ transpose: number, transposeDiatonic: number, clef: string, tuning: list({ anyOf: [{ type: 'number' }, { type: 'null' }] }) }, ['transpose']);
-const segment = object({ id: string, lane: string, at: fraction, duration: fraction, divisions: fraction, xml, context });
+const segment = object({ id: string, lane: string, at: fraction, duration: fraction, divisions: fraction, xml, context,
+  figuredBass: list(object({ xml, divisions: fraction }), 1) }, ['id', 'lane', 'at', 'duration', 'divisions', 'xml', 'context']);
 const tuplet = object({ start: fraction, end: fraction, complete: { type: 'boolean' }, template: xml, staff:{type:'integer',minimum:1,maximum:128} },['start','end','complete','template']);
 const event = object({ id: string, kind: { enum: ['pitched', 'unpitched', 'rest'] }, chord: string, structural: { type: 'boolean' }, segments: list(segment, 1), tuplet, source: object({ group: string, note: string }) }, ['id', 'kind', 'chord', 'structural', 'segments']);
 const midiNote = object({ id: string, velocity: { type: 'integer', minimum: 1, maximum: 127 }, releaseVelocity: { type: 'integer', minimum: 0, maximum: 127 }, off: { enum: ['note-off', 'note-on-zero'] }, startResidualTicks: fraction, endResidualTicks: fraction, route: string });
@@ -99,7 +101,9 @@ export function parseScoreClipboard(text: string): ScoreClipboardFragment {
     }
     if (event.structural && !event.tuplet?.complete) invalid();
     const tieNotes: ReturnType<typeof indexMusicXml>['notes'] extends Map<string, infer T> ? T[] : never = [];
-    for (const segment of event.segments) {
+    const last = event.segments.at(-1)!;
+    const end = rational(last.at).add(last.duration);
+    for (const [i, segment] of event.segments.entries()) {
       segmentIds.push(segment.id);
       const lane = lanes.get(segment.lane); if (!lane) invalid();
       const at = rational(segment.at), duration = rational(segment.duration), divisions = rational(segment.divisions);
@@ -107,12 +111,26 @@ export function parseScoreClipboard(text: string): ScoreClipboardFragment {
       previous = at.add(duration);
       const node = element(segment.xml, 'note');
       if (node.getAttribute('id') !== segment.id) invalid();
+      const columns: Element[] = [];
+      if (segment.figuredBass) {
+        if (child(node, 'chord')) invalid();
+        const lengths = segment.figuredBass.map(column => {
+          const figure = element(column.xml, 'figured-bass'), units = rational(column.divisions);
+          if (units.compare(0) <= 0 || !child(figure, 'figure')) invalid();
+          const { duration } = readFiguredBass(figure, units);
+          if (!duration && child(figure, 'duration')) invalid();
+          columns.push(figure);
+          return duration ? new Fraction(duration) : undefined;
+        });
+        const next = event.segments.slice(i + 1).find(s => s.figuredBass);
+        assertFigureDurations((next ? rational(next.at) : end).sub(at), lengths);
+      }
       child(node, 'chord')?.parentNode?.removeChild(child(node, 'chord')!);
       const definition = fragment.parts.find(part => part.id === lane!.part)!;
       const score = `<score-partwise><part-list><score-part id="p"><part-name>P</part-name>${definition.instruments.join('')}</score-part></part-list><part id="p"><measure><attributes><divisions>${decimalText(divisions)}</divisions></attributes>${serializer.serializeToString(node)}</measure></part></score-partwise>`;
       const indexed = indexMusicXml(parseMusicXml(score)).notes.get(segment.id);
       if (!indexed || indexed.view.kind !== event.kind || !new Fraction(indexed.view.duration).equals(duration) || indexed.view.voice !== lane!.voice || indexed.view.staff !== lane!.staff) invalid();
-      for (const nested of walk(node)) {
+      for (const nested of [node, ...columns].flatMap(walk)) {
         const ownIds = [(!nested.namespaceURI && !['instrument', 'play'].includes(nested.localName!)) ? nested.getAttribute('id') : null, nested.getAttributeNS('http://www.w3.org/XML/1998/namespace', 'id')].filter((id): id is string => !!id);
         for (const id of ownIds) { if (xmlIds.has(id)) invalid(); xmlIds.add(id); }
         for (const attr of Array.from(nested.attributes)) if ((attr.namespaceURI || nested.namespaceURI) && /(?:ref|refs|href)$/iu.test(attr.localName ?? attr.name)) invalid();

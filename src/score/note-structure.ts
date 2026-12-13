@@ -1,3 +1,4 @@
+import { retireNoteFigures } from './figured-bass-rhythm.js';
 import { removeChordMember } from './chord-member.js';
 export { removeChordMember, transferRhythmMarks } from './chord-member.js';
 import { setBeamFlag } from './beam-flags.js';
@@ -122,8 +123,9 @@ function replaceWithRest(note: Element): void {
 }
 
 export function deleteNote(source: IndexedScoreNote, notes: Iterable<IndexedScoreNote>, onPromote?: (note:IndexedScoreNote)=>void): void {
+  const note = source.element, group = chordGroup(note);
+  if (group.length === 1) retireNoteFigures(note);
   if (source.view.kind === 'rest') {
-    const note = source.element;
     for (const element of childElements(note)) {
       if (element.namespaceURI || !['rest', 'duration', 'voice', 'type', 'dot', 'time-modification', 'staff', 'beam', 'notations'].includes(element.localName!)) note.removeChild(element);
       else if (element.localName === 'notations') {
@@ -133,7 +135,6 @@ export function deleteNote(source: IndexedScoreNote, notes: Iterable<IndexedScor
     }
     return;
   }
-  const note = source.element, group = chordGroup(note);
   if (group.length === 1) { replaceWithRest(note); return; }
   removeChordMember(source,group,notes,onPromote);
 }

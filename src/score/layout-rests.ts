@@ -1,5 +1,6 @@
 import { ensureInitialAttributes, measureDivisions, normalizeMeasureDivisions, restoreInheritedDivisions } from './rhythm-xml.js';
 import { isTupletMark } from './rhythm-tuplets.js';
+import { figuredBassLines } from './figured-bass.js';
 import { isNoteSpanMark, spanKind } from './symbol-span-index.js';
 import Fraction from 'fraction.js';
 import type { Element } from '@xmldom/xmldom';
@@ -69,25 +70,31 @@ function silentBar(measure:IndexedScoreMeasure) {
 
 const otherPrintedLines=new Set(['bracket','dashes','tie','principal-voice','grouping','slash','measure-repeat','beat-repeat']);
 export function* printedLineRanges(bars:readonly IndexedScoreMeasure[]) {
+  for (const line of figuredBassLines(bars)) {
+    yield { kind:'figured-bass', first:line[0]!.bar, last:line.at(-1)!.bar, paired:true, supplementary:false };
+  }
   const spans=new Map<string,{kind:string; opens:{bar:IndexedScoreMeasure;explicit:boolean}[]}>();
-  for(const bar of bars) for(const entry of bar.entries) {
-    if(entry.node.nodeType!==1) continue;
-    const el=entry.node as Element;
-    for(const node of [el,...Array.from(el.getElementsByTagName('*'))]) {
-      const kind=node.localName!;
-      const supplementary=otherPrintedLines.has(kind) && kind!=='tie' && node.namespaceURI===bar.element.namespaceURI;
-      if (!spanKind(node) && !isNoteSpanMark(node) && !isTupletMark(node) && !otherPrintedLines.has(kind)) continue;
-      const type=node.getAttribute('type');
-      if (!type || !['start','stop','continue','discontinue','resume','up','down','crescendo','diminuendo','sostenuto','change'].includes(type)) continue;
-      const key=JSON.stringify([node.namespaceURI,kind,node.getAttribute('number')??'1']);
-      const stack=spans.get(key)??{kind,opens:[]};
-      if (type==='stop' || type==='discontinue') {
-        const opening=stack.opens.pop();
-        yield {kind, first:opening?.bar??bars[0]!, last:bar, paired:opening?.explicit===true, supplementary};
-      } else {
-        if (type!=='change'&&type!=='continue') stack.opens.push({bar,explicit:true});
-        else if (!stack.opens.length) stack.opens.push({bar:bars[0]!,explicit:false});
-        spans.set(key,stack);
+  for(const bar of bars) {
+    for(const entry of bar.entries) {
+      if(entry.node.nodeType!==1) continue;
+      const el=entry.node as Element;
+      if (el.localName==='figured-bass') continue;
+      for(const node of [el,...Array.from(el.getElementsByTagName('*'))]) {
+        const kind=node.localName!;
+        if (!spanKind(node) && !isNoteSpanMark(node) && !isTupletMark(node) && !otherPrintedLines.has(kind)) continue;
+        const type=node.getAttribute('type');
+        if (!type || !['start','stop','continue','discontinue','resume','up','down','crescendo','diminuendo','sostenuto','change'].includes(type)) continue;
+        const supplementary=otherPrintedLines.has(kind) && kind!=='tie' && node.namespaceURI===bar.element.namespaceURI;
+        const key=JSON.stringify([node.namespaceURI,kind,node.getAttribute('number')??'1']);
+        const stack=spans.get(key)??{kind,opens:[]};
+        if (type==='stop' || type==='discontinue') {
+          const opening=stack.opens.pop();
+          yield {kind:stack.kind, first:opening?.bar??bars[0]!, last:bar, paired:opening?.explicit===true, supplementary};
+        } else {
+          if (type!=='change'&&type!=='continue') stack.opens.push({bar,explicit:true});
+          else if (!stack.opens.length) stack.opens.push({bar:bars[0]!,explicit:false});
+          spans.set(key,stack);
+        }
       }
     }
   }
