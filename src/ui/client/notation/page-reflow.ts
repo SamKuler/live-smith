@@ -60,7 +60,7 @@ function pageCredits(engine: OpenSheetMusicDisplay, library: typeof import('open
   };
 }
 
-export function sectionBreaks(engine: OpenSheetMusicDisplay, source: ScoreEngravingSource, library: typeof import('opensheetmusicdisplay')) {
+function sectionBreaks(engine: OpenSheetMusicDisplay, source: ScoreEngravingSource, library: typeof import('opensheetmusicdisplay')) {
   const starts = new Set<SourceMeasure>(), endClefs = new Map<SourceStaffEntry, SourceStaffEntry | null>();
   const { SourceMeasures, Staves } = engine.Sheet;
   for (const [column, measure] of SourceMeasures.entries()) {
@@ -88,16 +88,66 @@ export function sectionBreaks(engine: OpenSheetMusicDisplay, source: ScoreEngrav
   return { starts, endClefs };
 }
 
+/** OSMD greedily fills each system and caps the final stretch. Share the spare
+ * space backwards only until the measured music can fill those systems at the
+ * same stretch limit. Preserve the page turn unless the final system stands alone. */
+function endingBreaks(engine: OpenSheetMusicDisplay, source: ScoreEngravingSource, widths: number[]) {
+  const pages = engine.GraphicSheet.MusicPages, last = pages.at(-1)!;
+  const systems = last.MusicSystems.slice();
+  if (systems.length === 1 && pages.length > 1) systems.unshift(pages.at(-2)!.MusicSystems.at(-1)!);
+  const limit = engine.EngravingRules.LastSystemMaxScalingFactor;
+  if (systems.length < 2 || systems.at(-1)!.GraphicalMeasures[0]![0]!.staffEntriesScaleFactor !== limit) return [];
+
+  const spaces: number[] = [];
+  let total = 0, minimum = 0;
+  for (let i = systems.length - 1; i >= 0; i--) {
+    const system = systems[i]!, line = system.StaffLines[0]!;
+    const first = system.GraphicalMeasures[0]![0]!.parentSourceMeasure;
+    let space = widths[widths.length - systems.length + i]! - line.PositionAndShape.RelativePosition.x;
+    for (const bar of line.Measures) {
+      space -= bar.beginInstructionsWidth + bar.endInstructionsWidth;
+      minimum += bar.minimumStaffEntriesWidth;
+    }
+    spaces.unshift(space);
+    total += space;
+    if (first.printNewSystemXml || first.printNewPageXml || minimum * limit >= total) break;
+  }
+  if (spaces.length < 2) return [];
+
+  // A written measure can span several OSMD columns after a meter or staff-size change.
+  const inside = new Set<number>();
+  if (source.sliced) for (const { left, right } of source.measureColumns.values()) {
+    for (let i = left + 1; i <= right; i++) inside.add(i);
+  }
+  const bars: { start: SourceMeasure; width: number }[] = [];
+  for (const system of systems.slice(-spaces.length)) for (const column of system.GraphicalMeasures) {
+    const { parentSourceMeasure: start, minimumStaffEntriesWidth: width } = column[0]!;
+    if (bars.length && inside.has(start.measureListIndex)) bars.at(-1)!.width += width;
+    else bars.push({ start, width });
+  }
+  const breaks: SourceMeasure[] = [];
+  let target = 0, consumed = 0, next = 0;
+  for (const space of spaces.slice(0, -1)) {
+    target += minimum * space / total;
+    while (next < bars.length && consumed + bars[next]!.width / 2 <= target) consumed += bars[next++]!.width;
+    const start = bars[next]?.start;
+    if (!start || !next || start === breaks.at(-1)) return [];
+    breaks.push(start);
+  }
+  return breaks.at(-1)!.measureListIndex < firstColumn(systems.at(-1)!) ? breaks : [];
+}
+
 /** OSMD packs measures into systems before it paginates the measured skylines. A width
  * change at an automatic page turn therefore becomes known after that first layout.
  * Keep the first such turn, reflow from there, and draw once, with the final bindings. */
 export function renderReflowedPages(engine: OpenSheetMusicDisplay, library: typeof import('opensheetmusicdisplay'),
-  geometry: (musicPage: number, firstColumn: number) => ScorePageGeometry, localFirstPage: boolean, sections: ReturnType<typeof sectionBreaks>) {
+  geometry: (musicPage: number, firstColumn: number) => ScorePageGeometry, localFirstPage: boolean, source: ScoreEngravingSource) {
+  const sections = sectionBreaks(engine, source, library);
   const sheet = engine.GraphicSheet, builder = library.MusicSystemBuilder.prototype;
   const build = builder.buildMusicSystems, calculate = sheet.reCalculate;
   const first = geometry(1, 0), turns = new Map<number, { number: number; column: number }>();
-  const pages: ScorePageGeometry[] = [];
-  let changed = false, credits: ReturnType<typeof pageCredits> | undefined;
+  const pages: ScorePageGeometry[] = [], widths: number[] = [];
+  let changed = false, balancing = false, credits: ReturnType<typeof pageCredits> | undefined;
 
   builder.buildMusicSystems = function() {
     if (this['graphicalMusicSheet'] !== sheet) return build.call(this);
@@ -120,7 +170,6 @@ export function renderReflowedPages(engine: OpenSheetMusicDisplay, library: type
     if (localFirstPage) credits = pageCredits(engine, library);
     const start = this['initMusicSystem'], create = this['createMusicPage'], layout = this.calculateSystemYLayout;
     const width = () => this['getFullPageSystemWidth'](), initial = width();
-    const widths: number[] = [];
     let pageNumber = 1, placed = 0;
 
     this['initMusicSystem'] = function() {
@@ -148,7 +197,7 @@ export function renderReflowedPages(engine: OpenSheetMusicDisplay, library: type
       if (number === 1 && credits) engine.EngravingRules.PageTopMargin += credits.extra;
       pages.push(paper);
       if (!changed && widths[placed] !== width()) {
-        turns.set(placed, { number, column });
+        if (!balancing) turns.set(placed, { number, column });
         changed = true;
       }
       return create.call(this);
@@ -160,12 +209,31 @@ export function renderReflowedPages(engine: OpenSheetMusicDisplay, library: type
     return build.call(this);
   };
   sheet.reCalculate = function() {
-    do {
-      pages.length = 0;
+    const layout = () => {
+      pages.length = widths.length = 0;
       changed = false;
       applyPageGeometry(engine, first);
       calculate.call(this);
-    } while (changed);
+    };
+    do { layout(); } while (changed);
+    const breaks = endingBreaks(engine, source, widths);
+    if (breaks.length) {
+      const counts = sheet.MusicPages.map(page => page.MusicSystems.length);
+      balancing = true;
+      try {
+        for (const start of breaks) start.printNewSystemXml = true;
+        layout();
+      } finally {
+        for (const start of breaks) start.printNewSystemXml = false;
+        balancing = false;
+      }
+      // Opening instructions and staff skylines depend on the new neighbours.
+      // Use the native fit and pagination if the proposed breaks need more room.
+      if (changed || pages.length !== counts.length || sheet.MusicPages.some((page, i) =>
+        page.MusicSystems.length !== counts[i] || overflowsPage(page, pages[i]!, library.unitInPixels) ||
+        page.MusicSystems.some(system => firstColumn(system) >= breaks[0]!.measureListIndex &&
+          system.GraphicalMeasures[0]![0]!.staffEntriesScaleFactor < 1))) layout();
+    }
     credits?.place();
   };
   try { engine.render(); }
@@ -176,18 +244,21 @@ export function renderReflowedPages(engine: OpenSheetMusicDisplay, library: type
   return pages;
 }
 
+function overflowsPage(page: GraphicalMusicPage, paper: ScorePageGeometry, unit: number) {
+  const bottom = scorePageTenths(paper.height - paper.margins.bottom, paper.staffSize) / unit;
+  const last = page.MusicSystems.at(-1)!.PositionAndShape;
+  return [last, ...page.Labels.map(label => label.PositionAndShape)]
+    .some(box => box.RelativePosition.y + box.BorderBottom > bottom + 1 / unit);
+}
+
 /** The native formatter always places the first measure and first system, even
  * when the remaining paper is smaller than their ink. Check the settled layout. */
 export function checkPageFit(page: GraphicalMusicPage, paper: ScorePageGeometry, number: number, unit: number) {
-  const bottom = scorePageTenths(paper.height - paper.margins.bottom, paper.staffSize) / unit;
-  const last = page.MusicSystems.at(-1)!.PositionAndShape;
-  const overflow = [last, ...page.Labels.map(label => label.PositionAndShape)]
-    .some(box => box.RelativePosition.y + box.BorderBottom > bottom + 1 / unit);
   const crowded = page.MusicSystems.some(system => system.GraphicalMeasures.some(column => {
     const bar = column[0]!;
     const available = bar.PositionAndShape.Size.width - bar.beginInstructionsWidth - bar.endInstructionsWidth;
     return available < bar.minimumStaffEntriesWidth && available < minimumInkWidth(column as VexFlowMeasure[], unit);
   }));
-  if (overflow || crowded) throw new ScoreError('invalid-edit', uiMessage(
+  if (overflowsPage(page, paper, unit) || crowded) throw new ScoreError('invalid-edit', uiMessage(
     'The music does not fit on page {page}. Choose larger paper, smaller margins or a smaller staff size.', { page: number }));
 }

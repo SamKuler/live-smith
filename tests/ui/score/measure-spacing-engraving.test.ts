@@ -18,6 +18,19 @@ function widths(page: ParentNode) {
   }));
 }
 
+async function pdfWidths({ window, api }: ReturnType<typeof beamRenderer>, view: Parameters<typeof api.createMusicXmlScoreFile>[0]) {
+  Object.defineProperty(window.SVGElement.prototype, 'getBBox', { value(this: SVGElement) {
+    return { x: 0, y: 0, width: (this.textContent ?? '').length * 8, height: 12 };
+  } });
+  let printed: number[][] | undefined;
+  Object.defineProperty(window.document, 'fonts', { value: { get ready() {
+    printed = widths(window.document.querySelector('body > div[aria-hidden=true]')!);
+    return Promise.resolve();
+  } } });
+  await api.createMusicXmlScoreFile(view, 'pdf', 'Violin');
+  return printed;
+}
+
 test('sibling parts share the widest explicit spacing and the same revision can tighten or clear a bar', async t => {
   const { canvas, resize } = beamRenderer(t);
   for (const pageView of [false, true]) {
@@ -77,7 +90,7 @@ test('a folded rest takes its widest member and expansion restores the individua
 });
 
 test('an internal ossia cut preserves spacing across both fragments in the editor, SVG and PDF', async t => {
-  const { canvas, api, window, hits } = beamRenderer(t);
+  const renderer = beamRenderer(t), { canvas, api, window, hits } = renderer;
   const bars = Array.from({ length: 3 }, (_, i) => {
     const attributes = i ? '' : '<attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>';
     const notes = ['C','D','E','F'].map((step, j) => {
@@ -107,16 +120,7 @@ test('an internal ossia cut preserves spacing across both fragments in the edito
     assert.deepEqual(widths(svg), printed);
     assert.deepEqual(heads(svg), positions);
   }
-  Object.defineProperty(window.SVGElement.prototype, 'getBBox', { value(this: SVGElement) {
-    return { x: 0, y: 0, width: (this.textContent ?? '').length * 8, height: 12 };
-  } });
-  let pdfWidths: number[][] | undefined;
-  Object.defineProperty(window.document, 'fonts', { value: { get ready() {
-    pdfWidths = widths(window.document.querySelector('body > div[aria-hidden=true]')!);
-    return Promise.resolve();
-  } } });
-  await api.createMusicXmlScoreFile(view, 'pdf', 'Violin');
-  assert.deepEqual(pdfWidths, printed);
+  assert.deepEqual(await pdfWidths(renderer, view), printed);
   const xml = await api.createMusicXmlScoreFile(view, 'musicxml', 'Violin');
   assert.equal(new TextDecoder().decode(xml.bytes), score.xml);
 });
@@ -134,6 +138,42 @@ test('the spacing factor participates in automatic system breaks and survives a 
     const wide = widths(canvas.element);
     assert.ok(wide.length > normal.length && wide[0]!.length < normal[0]!.length);
     assert.equal(wide.flat().length, 20);
+  }
+});
+
+test('automatic endings share measured space in preview and print while written breaks retain their bars', async t => {
+  const renderer = beamRenderer(t), { canvas, hits, api, window } = renderer;
+  const bars = Array.from({ length: 16 }, (_, i) => {
+    const attributes = i ? '' : '<attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>';
+    const notes = ['C', 'D', 'E', 'F'].map((step, j) => `<note id="m${i}n${j}"><pitch><step>${step}</step><octave>4</octave></pitch>
+      <duration>1</duration><voice>1</voice><type>quarter</type></note>`).join('');
+    return `<measure number="${i + 1}">${attributes}${notes}</measure>`;
+  }).join('');
+  const score = importScoreDocument(`<score-partwise><part-list><score-part id="P"><part-name>Violin</part-name></score-part></part-list><part id="P">${bars}</part></score-partwise>`);
+  await canvas.update(score, [], { pageView: true });
+  const lines = widths(canvas.element);
+  assert.equal(lines.length, 3);
+  assert.ok(lines.every(line => line.length >= 4), JSON.stringify(lines.map(line => line.length)));
+  const heads = Array.from(canvas.element.querySelectorAll('.vf-notehead[data-note-id]'));
+  assert.deepEqual(heads.map(head => head.getAttribute('data-note-id')), Array.from({ length: 64 }, (_, i) => `m${Math.floor(i / 4)}n${i % 4}`));
+  heads[52]!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  assert.deepEqual(hits.at(-1), { noteId: 'm13n0', additive: false, range: false });
+  const svg = await api.createMusicXmlScoreFile(score, 'svg', 'Violin');
+  assert.deepEqual(widths(new window.DOMParser().parseFromString(new TextDecoder().decode(svg.bytes), 'image/svg+xml')), lines);
+  assert.deepEqual(await pdfWidths(renderer, score), lines);
+
+  await canvas.update({ ...score, measureSpacing: [row('P', 12, 300)] }, [], { pageView: true });
+  const spread = widths(canvas.element), final = spread.at(-1)!;
+  assert.ok(final.length < lines.at(-1)!.length && final.length > 1);
+  assert.ok(spread.flat()[12]! > 2 * spread.flat()[13]!);
+  await canvas.update(score, [], { pageView: true });
+  assert.deepEqual(widths(canvas.element), lines);
+
+  for (const kind of ['system', 'page'] as const) {
+    const xml = layoutXml(score.xml, { id: 'full-score', name: 'Violin', breaks: [{ partId: 'P', measureIndex: 15, kind }] });
+    await canvas.update({ ...score, xml }, [], { pageView: true });
+    assert.equal(widths(canvas.element).at(-1)!.length, 1);
+    assert.equal(canvas.element.querySelectorAll('svg').length, kind === 'page' ? 2 : 1);
   }
 });
 

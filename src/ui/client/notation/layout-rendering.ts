@@ -4,7 +4,7 @@ import type { OpenSheetMusicDisplay, SvgVexFlowBackend } from 'opensheetmusicdis
 import { DEFAULT_SCORE_PAGE, scoreMillimetersPerTenth, scorePageDimensions, scorePageTenths, validateScorePageGeometry, type ScorePageGeometry } from '../../../score/layouts.js';
 import { firstPrintPageFields, partsInScoreOrder } from '../../../score/layout-xml.js';
 import { measureKey } from '../../../score/measure-timeline.js';
-import { applyPageGeometry, checkPageFit, firstColumn, renderReflowedPages, sectionBreaks } from './page-reflow.js';
+import { applyPageGeometry, checkPageFit, firstColumn, renderReflowedPages } from './page-reflow.js';
 import { ScoreError, type ScoreDocumentInfo, type ScoreDocumentView, type ScoreFrontMatter, type ScorePageOverride } from '../../../score/types.js';
 import { child, childElements, childText, parseMusicXml } from '../../../score/xml.js';
 
@@ -65,7 +65,7 @@ function pageGeometry(root: Element, columns?: ScoreEngravingSource['measureColu
   }
   const alternating = !!page && childElements(page, 'page-margins').some(row => ['odd','even'].includes(row.getAttribute('type') ?? ''));
   const localPaper = (number: number, column: number) => authored.has(number) || native.has(column) || alternating;
-  return { at, localPaper, variable: Boolean(native.size || authored.size || alternating) };
+  return { at, localPaper };
 }
 
 export function resolveScorePageGeometry(xml: string): ScorePageGeometry {
@@ -139,17 +139,10 @@ export function renderScorePages(engine: OpenSheetMusicDisplay, host: HTMLElemen
   const geometry = (number: number, column: number) => plan.at(offset + number, column);
   const first = geometry(1, 0);
   configureScorePage(engine, host, first, source.documentInfo, frontMatter);
-  let music: ScorePageGeometry[];
-  const sections = sectionBreaks(engine, source, library);
-  if (plan.variable || sections.starts.size) {
-    music = renderReflowedPages(engine, library, geometry, plan.localPaper(offset + 1, 0), sections);
-    for (const [index, page] of engine.GraphicSheet.MusicPages.entries()) {
-      const number = offset + page.PageNumber;
-      if (plan.localPaper(number, firstColumn(page.MusicSystems[0]!))) checkPageFit(page, music[index]!, number, library.unitInPixels);
-    }
-  } else {
-    engine.render();
-    music = engine.GraphicSheet.MusicPages.map(() => first);
+  const music = renderReflowedPages(engine, library, geometry, plan.localPaper(offset + 1, 0), source);
+  for (const [index, page] of engine.GraphicSheet.MusicPages.entries()) {
+    const number = offset + page.PageNumber;
+    if (plan.localPaper(number, firstColumn(page.MusicSystems[0]!))) checkPageFit(page, music[index]!, number, library.unitInPixels);
   }
   const pages = [...leading, ...music];
   host.style.width = Math.max(...pages.map(item => item.width)) * pixelsPerMm + 'px';
