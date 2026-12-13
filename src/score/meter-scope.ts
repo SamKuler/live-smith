@@ -1,3 +1,4 @@
+import Fraction from 'fraction.js';
 import type { Element } from '@xmldom/xmldom';
 import type { IndexedScoreMeasure } from './index.js';
 import { measureKey, type MeasureTimeline } from './measure-timeline.js';
@@ -33,6 +34,34 @@ export function isClockMeter(time: Element): boolean {
   return !time.hasAttribute('number') && time.getAttribute('print-object') === 'no' && hasRole(time, 'clock');
 }
 
+// Keep the local role intact for readers that only distinguish printed and playback meters.
+const barlinesMarker = 'live-smith-barlines';
+
+function barlinesInstruction(time: Element) {
+  return Array.from(time.childNodes).find(node => node.nodeType === 7 && node.nodeName === barlinesMarker);
+}
+
+/** Elapsed quarter notes in the opening local bar, including a partial bar inherited by an excerpt. */
+export function independentMeterPhase(time: Element): Fraction | undefined {
+  if (!isLocalMeter(time)) return;
+  const data = barlinesInstruction(time)?.nodeValue;
+  if (data === 'independent') return new Fraction(0);
+  const phase = data?.match(/^independent (\d+(?:\/[1-9]\d*)?)$/u)?.[1];
+  if (phase && phase.length <= 128) return new Fraction(phase);
+}
+
+export function isIndependentMeter(time: Element): boolean {
+  return independentMeterPhase(time) !== undefined;
+}
+
+export function setIndependentBarlines(time: Element, independent: boolean, phase?: Fraction) {
+  const previous = barlinesInstruction(time);
+  if (previous) time.removeChild(previous);
+  if (!independent) return;
+  const data = phase && !phase.equals(0) ? 'independent ' + phase.toFraction() : 'independent';
+  time.appendChild(time.ownerDocument!.createProcessingInstruction(barlinesMarker, data));
+}
+
 function setRole(time: Element, role: 'local' | 'clock') {
   for (const node of Array.from(time.childNodes))
     if (node.nodeType === 7 && node.nodeName === marker) time.removeChild(node);
@@ -44,6 +73,7 @@ export function markLocalMeter(time: Element) {
 }
 
 export function markClockMeter(time: Element) {
+  setIndependentBarlines(time, false);
   time.removeAttribute('number');
   time.setAttribute('print-object', 'no');
   setRole(time, 'clock');

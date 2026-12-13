@@ -9,6 +9,7 @@ import { exportScoreMidi } from '../../src/score/midi-export.js';
 import { compressMusicXml } from '../../src/score/mxl-export.js';
 import { exportScoreOwnerXml, importPortableScore, projectFromLeaf } from '../../src/score/project.js';
 import { projectNotation } from '../../src/score/project-notation.js';
+import { staffBarlines } from '../../src/score/staff-barlines.js';
 import { annotatedScore } from './support/musicxml.js';
 
 function piano(end = '', second = '') {
@@ -222,4 +223,82 @@ test('staff-local meter changes leave project gap bars and the next visit’s op
   const declarations = times(editor.documentView());
   for (const staff of [1,2]) assert.equal(effectiveScoreDeclaration(declarations,'time-signature',pos(part,staff,5))?.staff,null);
   assert.deepEqual(await exportScoreMidi(changed.document),await exportScoreMidi(owner));
+});
+
+test('independent staff bars survive project rebar and stay editable without changing the MIDI clock', async () => {
+  const project = projectFromLeaf(piano(), {currentSourceId:'piano'});
+  const editor = await createScoreOwnerEditor(project);
+  const timing = await editor.apply([{type:'set-project-meter',at:'0',groups:[{beats:2,beatType:4}]}],0);
+  const part = read(editor.documentView()).parts[0]!.id;
+  const reference = await exportScoreMidi(timing.document);
+  const added = await editor.apply([{...meter(pos(part,2),6), independentBarlines:true}],1);
+  const doc = editor.documentView();
+  const first = times(doc).find(m=>m.staff===2)!;
+  assert.equal(first.id,added.declarationSelection);
+  assert.deepEqual(first.value,{groups:[{beats:6,beatType:8}],independentBarlines:true});
+  assert.deepEqual(read(doc).parts[0]!.measures.map(m=>m.duration),['2','2','2','2']);
+  const cuts = () => [...staffBarlines(indexScoreView(editor.documentView(),true)).values()]
+    .map(bar=>[bar.get(2)?.offsets.map(n=>n.toFraction()),bar.get(2)?.hideRight]);
+  assert.deepEqual(cuts(),[[[],true],[['1'],true],[[],false],[[],false]]);
+  assert.deepEqual(await exportScoreMidi(added.document),reference);
+  const saved = await createScoreOwnerEditor(importPortableScore(importScoreDocument(exportScoreOwnerXml(added.document))));
+  assert.deepEqual(times(saved.documentView()),times(doc));
+  const changed = await editor.apply([meter(pos(part,2),5)],2);
+  assert.deepEqual(times(editor.leaf('piano')).find(d=>d.staff===2)?.value,{groups:[{beats:5,beatType:8}],independentBarlines:true});
+  assert.deepEqual(await exportScoreMidi(changed.document),reference);
+  await editor.apply([{...meter(pos(part,2),5),independentBarlines:false}],3);
+  assert.equal(cuts().length,0);
+  await editor.undo(4);
+  assert.equal(times(editor.documentView()).find(d=>d.staff===2)?.value?.independentBarlines,true);
+});
+
+test('a native staff reset restores project bars without leaking an independent line into the next visit',async()=>{
+  const project=projectFromLeaf(piano(),{currentSourceId:'piano'});
+  project.occurrences.push({id:'again',sourceId:'piano',laneId:project.occurrences[0]!.id,at:'8'});
+  const editor=await createScoreOwnerEditor(project);
+  await editor.apply([{...meter(pos('P',2),6),independentBarlines:true},meter(pos('P',2,1),7)],0,{sourceId:'piano'});
+  await editor.apply([{type:'set-project-meter',at:'0',groups:[{beats:2,beatType:4}]}],1);
+  const local = times(editor.documentView()).filter(m=>m.staff===2);
+  assert.deepEqual(local.map(d=>[d.measureIndex,d.value?.groups[0]?.beats,!!d.value?.independentBarlines]),
+    [[0,6,true],[2,2,false],[4,6,true],[6,2,false]]);
+  assert.deepEqual(times(editor.leaf('piano')).filter(m=>m.staff===2).map(d=>d.value?.groups[0]?.beats),[6,7]);
+});
+
+test('two views of one staff cannot request different barline modes in one gesture',async()=>{
+  const project=projectFromLeaf(piano(),{currentSourceId:'piano'});
+  project.occurrences.push({id:'again',sourceId:'piano'});
+  const editor=await createScoreOwnerEditor(project);
+  const [a,b]=read(editor.documentView()).parts;
+  const before=editor.snapshot();
+  await assert.rejects(editor.apply([{...meter(pos(a!.id,2),6),independentBarlines:true},
+    {...meter(pos(b!.id,2),6),independentBarlines:false}],0));
+  assert.deepEqual(editor.snapshot(),before);
+});
+
+test('a separate clef block at the downbeat leaves the staff override after the project clock', async () => {
+  const xml = piano().xml.replace('<staves>', '<time id="bass" number="2"><beats>3</beats><beat-type>4</beat-type></time><staves>')
+    .replace('</attributes>', '</attributes><attributes><clef number="2"><sign>F</sign><line>4</line></clef></attributes>');
+  const owner = projectFromLeaf(importScoreDocument(xml),{currentSourceId:'keys'});
+  const editor = await createScoreOwnerEditor(owner);
+  await editor.apply([{...meter(pos('P',2),6),declarationId:'bass',independentBarlines:true}],0,{sourceId:'keys'});
+  await editor.apply([{type:'set-project-meter',at:'0',groups:[{beats:2,beatType:4}]}],1);
+  const written=indexScoreView(editor.documentView(),true);
+  assert.deepEqual([...staffBarlines(written).values()].map(m=>m.get(2)?.hideRight),[true,true,false,false]);
+});
+
+test('independent declarations on different zero-time bars at the same beat retain separate edit addresses under a project meter',async()=>{
+  const leaf=importScoreDocument('<score-partwise><part-list><score-part id="P"><part-name>Piano</part-name></score-part></part-list><part id="P">'+
+    '<measure number="a"><attributes><divisions>1</divisions><time><senza-misura/></time><staves>2</staves></attributes></measure>'+
+    '<measure number="b"><attributes><time><senza-misura/></time></attributes></measure>'+
+    '<measure number="1"><attributes><time><beats>4</beats><beat-type>4</beat-type></time></attributes><note><rest/><duration>4</duration></note></measure></part></score-partwise>');
+  const editor=await createScoreOwnerEditor(projectFromLeaf(leaf,{currentSourceId:'keys'}));
+  await editor.apply([0,1].map(i=>({...meter(pos('P',2,i),6-i),independentBarlines:true})),0,{sourceId:'keys'});
+  const locals=()=>times(editor.documentView()).filter(t=>t.value?.independentBarlines);
+  const initial=locals();
+  assert.equal(initial.length,2);
+  await editor.apply([{type:'set-project-meter',at:'0',groups:[{beats:2,beatType:4}]}],1);
+  assert.deepEqual(locals(),initial);
+  for(const [i,t] of initial.entries())
+    await editor.apply([{...meter(pos(t.partId,t.staff!,t.measureIndex),i+3),declarationId:t.id}],i+2);
+  assert.deepEqual(locals().map(t=>t.value?.groups[0]?.beats),[3,4]);
 });

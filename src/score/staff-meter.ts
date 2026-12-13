@@ -5,7 +5,7 @@ import { matchesDeclarationPosition } from './declaration-index.js';
 import { attributesAt, placeDeclaration } from './declaration-edit.js';
 import { contextAt, type indexMusicXml } from './index.js';
 import { declarationCopy, isLocalMeter, markClockMeter, markLocalMeter, primaryTime } from './measure-declarations.js';
-import { staffMeterPosition } from './meter-scope.js';
+import { isIndependentMeter, setIndependentBarlines, staffMeterPosition } from './meter-scope.js';
 import { measureKey, measureTimeline } from './measure-timeline.js';
 import { writeMeter } from './meter-edit.js';
 import { rational } from './rhythm-time.js';
@@ -63,6 +63,10 @@ export function applyStaffMeter(index: ReturnType<typeof indexMusicXml>, edit: M
   }
   if (!time.hasAttribute('id')) time.setAttribute('id', 'ls-declaration-' + randomUUID());
   if (!isLocalMeter(time)) markLocalMeter(time);
-  if (edit.type === 'set-time-signature') writeMeter(time, edit);
+  if (edit.type === 'set-time-signature') {
+    writeMeter(time, edit);
+    if (edit.independentBarlines !== undefined && edit.independentBarlines !== isIndependentMeter(time))
+      setIndependentBarlines(time, edit.independentBarlines);
+  }
   return { selection: [], declarationSelection: time.getAttribute('id')! };
 }

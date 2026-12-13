@@ -88,7 +88,7 @@ export function measureExcerptView(xml:string, range:MeasureExcerpt, layout?:Sco
   for (const part of parts) {
     const id=part.getAttribute('id')!,bars=index.measures.filter(bar=>bar.partId===id),kept=bars.filter(keep);
     if (partial && kept.length) {
-      if (range.first>0) copies.push(...prependMeasureSetup(bars,kept[0]!,decimalText(kept[0]!.divisions)));
+      if (range.first>0) copies.push(...prependMeasureSetup(bars,kept[0]!,decimalText(kept[0]!.divisions),clock));
       if (chosen.has(id)) excerptPartControls(bars,kept,clock,range.first,range.last);
       for (const print of childElements(kept[0]!.element,'print')) {
         print.removeAttribute('new-page'); print.removeAttribute('new-system');

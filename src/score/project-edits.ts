@@ -158,7 +158,8 @@ interface ProjectEditAddress {
 }
 function addressEdit(projection: ProjectNotation, edit: ProjectedEdit, readOnlySymbols?: ReadonlySet<string>): ProjectEditAddress {
   if (edit.type === 'set-duration') return {routed:edit, refs:edit.noteIds.map(id => projection.resolve(id))};
-  if (projection.timing?.meter && edit.type==='set-time-signature' || projection.timing?.tempo && edit.type==='insert-annotation' && edit.annotation.kind==='tempo')
+  if (projection.timing?.meter && edit.type==='set-time-signature' && edit.scope!=='staff' ||
+      projection.timing?.tempo && edit.type==='insert-annotation' && edit.annotation.kind==='tempo')
     throw new ScoreError('invalid-edit','Open the source to edit its local timing or choose a project timing event.');
   const refs: ProjectNode[] = [];
   const anchor = edit.type === 'transform-events' ? projection.resolve(edit.anchorNoteId) : edit.type === 'split-event' ? projection.resolve(edit.noteId) : undefined;
@@ -454,6 +455,11 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly P
         existing=declarations.findLast(({view})=>view.kind===kind && view.staff===position.staff && view.partId===position.partId &&
           (at ? beat(view).equals(at) : matchesDeclarationPosition(staffMeterPosition(clock,view),kind,position)));
       } else existing??=declarations.findLast(d=>matchesDeclarationPosition(d.view,kind,position));
+      if (projection.timing?.meter && command.type==='set-time-signature') {
+        const local = existing ? existing.view.kind==='time-signature' && existing.view.value?.independentBarlines &&
+          projection.displayId(primary.occurrenceId,existing.view.id,primary.traversal,true) : command.independentBarlines;
+        if (!local) throw new ScoreError('invalid-edit','Open the source to edit its local timing or choose a project timing event.');
+      }
       declarationKey = existing?.view.id ?? slot;
       if (!existing) assign(primary,slot,[['occupant',declarationKey]]);
       assign(primary,declarationKey,[['present',true],['position',position]]);
@@ -462,6 +468,7 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly P
         if (command.octaveChange !== undefined) assign(primary,declarationKey,[['octaveChange',command.octaveChange]]);
       } else if (command.type === 'set-time-signature') {
         assign(primary,declarationKey,[['groups',command.groups]]);
+        if(command.independentBarlines!==undefined)assign(primary,declarationKey,[['independentBarlines',command.independentBarlines]]);
         if(command.pickup!==undefined)assign(primary,declarationKey,[['pickup',command.pickup]]);
         if(command.symbol!==undefined)assign(primary,declarationKey,[['symbol',command.symbol]]);
       } else assign(primary,declarationKey,[['fifths',command.fifths],['mode',command.mode]]);

@@ -56,6 +56,7 @@ test('model and MCP exchange stable staff meter IDs across insert, revision, mov
   assert.equal((await save(mcp, initial, { ...meter, staff: undefined })).failed, true);
   assert.equal((await save(model, initial, { ...meter, staff: 0 })).failed, true);
   assert.equal((await save(model, initial, { ...meter, scope: 'part' })).failed, true);
+  assert.equal((await save(mcp, initial, { ...meter, scope: 'part', staff: undefined, independentBarlines: true })).failed, true);
   assert.deepEqual(await versions(), before);
 
   const created = await save(model, initial, meter);
@@ -66,12 +67,21 @@ test('model and MCP exchange stable staff meter IDs across insert, revision, mov
 
   const cut = { groups: [{ beats: 2, beatType: 2 }], symbol: 'cut' };
   const destination = { partId, staff: 1, measureIndex: 1, offset: '3/2' };
-  const changed = await save(mcp, written, { ...meter, declarationId, ...cut },
+  const changed = await save(mcp, written, { ...meter, declarationId, ...cut, independentBarlines: true },
     { type: 'move-declaration', declarationId, position: destination });
   assert.ok(!changed.failed, changed.content);
   const moved = await read(model, changed.artifacts![0]!.id);
-  assert.deepEqual(moved.meters, [...initial.meters, { ...destination, id: declarationId, kind: 'time-signature', value: cut }]);
-  const removed = await save(model, moved, { type: 'delete-declaration', declarationId });
+  const local = { ...destination, id: declarationId, kind: 'time-signature' };
+  assert.deepEqual(moved.meters, [...initial.meters, { ...local, value: { ...cut, independentBarlines: true } }]);
+  const revised = await save(model, moved, { ...meter, ...destination, declarationId });
+  assert.ok(!revised.failed, revised.content);
+  const retained = await read(mcp, revised.artifacts![0]!.id);
+  assert.deepEqual(retained.meters, [...initial.meters, { ...local, value: { groups, independentBarlines: true } }]);
+  const shared = await save(mcp, retained, { ...meter, ...destination, declarationId, independentBarlines: false });
+  assert.ok(!shared.failed, shared.content);
+  const cleared = await read(model, shared.artifacts![0]!.id);
+  assert.deepEqual(cleared.meters, [...initial.meters, { ...local, value: { groups } }]);
+  const removed = await save(model, cleared, { type: 'delete-declaration', declarationId });
   assert.ok(!removed.failed, removed.content);
   assert.deepEqual((await read(mcp, removed.artifacts![0]!.id)).meters, initial.meters);
   assert.deepEqual(await read(model, created.artifacts![0]!.id), written);

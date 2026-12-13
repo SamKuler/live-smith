@@ -414,7 +414,7 @@ function cutWrittenSlice(xml: string, source: WrittenIndex, sourceClock: Clock, 
       }
       let inherited: Element[] = [];
       if (opening) {
-        inherited=prependMeasureSetup(measures,measure,decimalText(uniform??measure.divisions));
+        inherited=prependMeasureSetup(measures,measure,decimalText(uniform??measure.divisions),layout);
         measure.element.removeAttribute('non-controlling');
       }
       if (graceOnly && !zero) {

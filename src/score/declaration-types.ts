@@ -11,7 +11,7 @@ export interface ScoreDeclarationPosition {
 export type ScoreDeclaration = ScoreDeclarationPosition & { id: string; generated?: true } & (
   | { kind: 'clef'; additional?: true; value: Required<ScoreClefSetting> | null }
   | { kind: 'key-signature'; value: { fifths: number; mode: 'major' | 'minor' | null } | null }
-  | { kind: 'time-signature'; value: { groups: ScoreMeter[]; symbol?: 'normal' | 'common' | 'cut'; pickup?: string } | null }
+  | { kind: 'time-signature'; value: { groups: ScoreMeter[]; symbol?: 'normal' | 'common' | 'cut'; pickup?: string; independentBarlines?: true } | null }
 );
 
 export type ScoreTimeEdit = {
@@ -23,8 +23,8 @@ export type ScoreTimeEdit = {
   symbol?: 'normal' | 'common' | 'cut';
   declarationId?: string;
 } & (
-  | { scope: 'part' | 'score'; pickup?: string | null; staff?: never }
-  | { scope: 'staff'; staff: number; pickup?: never }
+  | { scope: 'part' | 'score'; pickup?: string | null; staff?: never; independentBarlines?: never }
+  | { scope: 'staff'; staff: number; pickup?: never; independentBarlines?: boolean }
 );
 
 export type ScoreDeclarationEdit =

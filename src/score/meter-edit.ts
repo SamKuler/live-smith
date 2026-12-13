@@ -6,7 +6,7 @@ import type { ScoreDeclarationEdit, ScoreDeclarationPosition, ScoreTimeEdit } fr
 import { attributesAt, placeDeclaration } from './declaration-edit.js';
 import { indexMusicXml, type IndexedScoreMeasure } from './index.js';
 import { materializePartTime, splitMeasureAtCuts, type MeasureSegment } from './measure-structure.js';
-import { carriesMeterClock, isClockMeter, markLocalMeter, matchesMeterSymbol, measureTimes } from './meter-scope.js';
+import { carriesMeterClock, isClockMeter, isIndependentMeter, markLocalMeter, matchesMeterSymbol, measureTimes } from './meter-scope.js';
 import { readMeterGroups } from './declaration-index.js';
 import { midiMeter } from './meter-projection.js';
 import { measureKey,measureTimeline } from './measure-timeline.js';
@@ -81,7 +81,7 @@ function closeStream(measure: IndexedScoreMeasure, next: IndexedScoreMeasure | u
 
 function timed(index: Index, partId: string) {
   return index.measures.filter(m => m.partId === partId).flatMap(m =>
-    measureTimes(m).map(({ element, offset, primary }) => ({ element, primary, at: m.start.add(offset) })));
+    measureTimes(m).map(({ element, offset, primary }) => ({ element, primary, at: m.start.add(offset), measure:m })));
 }
 
 function clockGroups(time: Element) {
@@ -333,6 +333,47 @@ export function applyMeterEdit(document: Document, edit: MeterEdit) {
   return { segments, feedback: { selection: [], ...(selection ? { declarationSelection: selection } : {}) } };
 }
 
+/** The project owns shared bars. Keep independent staves and show the project signature when they rejoin. */
+function projectStaffTimes(index: Index, partId: string, events: ProjectMeterEvent[]) {
+  const active = new Set<number>();
+  const overlays = new Map<ProjectMeterEvent,Map<number,Element>>();
+  let event = 0;
+  for (const {element, at, measure} of timed(index, partId)) {
+    while (events[event+1] && at.compare(events[event+1]!.at) >= 0) {
+      event++;
+      active.clear();
+    }
+    const staff = Number(element.getAttribute('number') ?? 0);
+    const current = events[event]!, parent = element.parentNode as Element;
+    if (isIndependentMeter(element)) {
+      active.add(staff);
+      // Reunite declarations on a common downbeat, even across attributes blocks or a bar-end alias.
+      if (!measure.span.equals(0) && at.equals(current.at)) {
+        const locals = overlays.get(current) ?? new Map<number,Element>();
+        locals.set(staff,element);
+        overlays.set(current,locals);
+        parent.removeChild(element);
+      }
+      continue;
+    }
+    if (active.size && !isClockMeter(element)) {
+      for (const row of active) {
+        if (staff && staff !== row) continue;
+        active.delete(row);
+        if (at.equals(current.at)) { overlays.get(current)?.delete(row); continue; }
+        const reset = appendElement(parent, 'time');
+        reset.setAttribute('number',String(row));
+        markLocalMeter(reset);
+        writeMeter(reset, {type:'set-time-signature', scope:'staff', staff:row, partId, measureIndex:0, offset:'0',
+          groups:current.groups, ...(current.symbol && {symbol:current.symbol})});
+        parent.insertBefore(reset,element);
+      }
+    }
+    parent.removeChild(element);
+  }
+  return overlays;
+}
+
 /** Replace the projected meter stream in one pass. Source measures and their native declarations stay in source documents. */
 export function projectMeterBars(document: Document, events: ProjectMeterEvent[], glyphs: Record<string, string>) {
   const before = indexMusicXml(document),
@@ -349,10 +390,11 @@ export function projectMeterBars(document: Document, events: ProjectMeterEvent[]
   const index = indexMusicXml(document);
   const geometry=measureTimeline(index);
   const zeroBars=index.measures.filter(m=>m.span.equals(0));
+  const overlays = new Map<string,ReturnType<typeof projectStaffTimes>>();
   for (const p of index.view.parts) {
     const bars = index.measures.filter((m) => m.partId === p.id);
     for (const [i, m] of bars.entries()) if (m.entries.every((e) => e.after.equals(0))) closeStream(m, bars[i + 1]);
-    for (const { element } of timed(index, p.id)) element.parentNode!.removeChild(element);
+    overlays.set(p.id, projectStaffTimes(index,p.id,events));
     bars[0]!.element.removeAttribute('implicit');
   }
   const shortBars=new Map(events.flatMap(e=>{
@@ -361,6 +403,7 @@ export function projectMeterBars(document: Document, events: ProjectMeterEvent[]
   }));
   function projectTime(attrs:Element,bar:IndexedScoreMeasure,offset:Fraction,event:ProjectMeterEvent,id?:string) {
     const time=appendElement(attrs,'time');placeDeclaration(attrs,time);
+    if (id) for (const local of overlays.get(bar.partId)!.get(event)?.values() ?? []) placeDeclaration(attrs,local);
     if (id) time.setAttribute('id',id);
     if (id && event.id) glyphs[id]=event.id;
     else time.setAttribute('print-object','no');

@@ -1,7 +1,7 @@
 import Fraction from 'fraction.js';
 import type { Element } from '@xmldom/xmldom';
 import type { IndexedScoreMeasure } from './index.js';
-import { isClockMeter, matchesMeterSymbol, MAX_METER_BEATS, MAX_METER_GROUPS, METER_BEAT_UNITS } from './meter-scope.js';
+import { isClockMeter, isIndependentMeter, matchesMeterSymbol, MAX_METER_BEATS, MAX_METER_GROUPS, METER_BEAT_UNITS } from './meter-scope.js';
 import { readClefNotation, scoreClefFor, scoreClefOctaveFor } from './clefs.js';
 import type { ScoreDeclaration, ScoreDeclarationPosition } from './declaration-types.js';
 import type { ScoreMeter } from './types.js';
@@ -61,6 +61,7 @@ function declaration(element: Element, position: ScoreDeclarationPosition, ordin
       const pickup=groups && position.staff===null && measure.measureIndex===0 && position.offset==='0' && measure.element.getAttribute('implicit')==='yes' &&
         measure.span.compare(groups.reduce((sum,g)=>sum.add(new Fraction(g.beats*4,g.beatType)),new Fraction(0)))<0;
       return { ...base, kind: 'time-signature', value: groups && { groups,
+        ...(isIndependentMeter(element) && { independentBarlines: true as const }),
         ...(symbol==='common'||symbol==='cut'||symbol==='normal'?{symbol}:{}),...(pickup?{pickup:measure.span.toFraction()}:{}) } };
     }
   }

@@ -26,7 +26,7 @@ test('linked Clip keeps its original timing and expression through staff meter e
   await channel.call('live_enable', params());
   const edit = {
     type: 'set-time-signature', scope: 'staff', staff: 1, partId: capture.targetPartId,
-    measureIndex: 1, offset: '0', groups: [{ beats: 7, beatType: 8 }],
+    measureIndex: 1, offset: '0', groups: [{ beats: 7, beatType: 8 }], independentBarlines: true,
   };
   await channel.call('edit', { ...params(), edits: [edit] });
   await synced();
@@ -36,7 +36,8 @@ test('linked Clip keeps its original timing and expression through staff meter e
     await synced();
   }
   const restored = inspectScoreDocument(state.snapshot().workspace.document);
-  assert.deepEqual(restored.declarations.find(d => d.kind === 'time-signature' && d.staff === edit.staff)?.value, { groups: edit.groups });
+  assert.deepEqual(restored.declarations.find(d => d.kind === 'time-signature' && d.staff === edit.staff)?.value,
+    { groups: edit.groups, independentBarlines: true });
   assert.equal(host.writes(), 0);
   await channel.call('edit', { ...params(), edits: [{ type: 'set-note-velocity', noteId, velocity: 104 }] });
   await synced();

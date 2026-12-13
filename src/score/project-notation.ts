@@ -460,6 +460,11 @@ export function projectNotation(owner: ScoreProjectV3, requested?: ScorePitchVie
     const offset = p.location === 'right' ? source?.span : rational(p.offset ?? '0');
     if (!source || !offset || offset.compare(0) < 0 || offset.compare(source.span) > 0)
       throw new ScoreError('invalid-edit', 'Choose a position within the written measure.');
+    if (source.span.equals(0)) {
+      // Several cadenza measures can share a beat. Rebar retains their individual elements.
+      const original = [...bars.before.measureMap.values()].find(measure => measure.element === source.element);
+      if (original) return { ...p, measureIndex:original.measureIndex };
+    }
     const at = bars.after.start(source).add(offset),
       target = bars.before.locate(p.partId, at, offset.equals(source.span) ? 'end' : 'start');
     if (target.kind !== 'measure') throw new ScoreError('invalid-edit', 'Choose a beat inside a source occurrence.');
@@ -481,6 +486,10 @@ export function projectNotation(owner: ScoreProjectV3, requested?: ScorePitchVie
       const part = args[1],
         measure = bars.before.measureMap.get(JSON.stringify([part, old.measureIndex]))!,
         at = bars.before.start(measure).add(old.offset);
+      if (measure.span.equals(0)) {
+        const retained = [...bars.after.measureMap.values()].find(candidate => candidate.element === measure.element);
+        if (retained) return { ...old, measureIndex:retained.measureIndex };
+      }
       const target = bars.after.locate(part, at, at.equals(bars.after.scoreEnd) ? 'end' : 'start');
       return target.kind === 'measure'
         ? { measureIndex: target.measure.measureIndex, offset: target.offset.toFraction() }

@@ -1,7 +1,8 @@
 import { isStaffTuningReset, resetsStaffTuning, writeStaffTuningReset } from './staff-tuning.js';
 import { DEFAULT_OSSIA_SIZE } from './staff-role-types.js';
 import { instrumentChangeMarker, isInstrumentChangeElement } from './instrument-change-read.js';
-import { carriesMeterClock, isClockMeter, isLocalMeter, markClockMeter, markLocalMeter } from './meter-scope.js';
+import { carriesMeterClock, independentMeterPhase, isClockMeter, isLocalMeter, markClockMeter, markLocalMeter, setIndependentBarlines } from './meter-scope.js';
+import type { MeasureTimeline } from './measure-timeline.js';
 export { isClockMeter, isLocalMeter, markClockMeter, markLocalMeter, primaryTime } from './meter-scope.js';
 import { readMeterGroups } from './declaration-index.js';
 import type { Element } from '@xmldom/xmldom';
@@ -38,7 +39,7 @@ export function writeMeasureSetup(attributes:Element,elements:Iterable<Element>)
 }
 
 /** Establish a self-contained opening attributes block before any authored music. */
-export function prependMeasureSetup(measures:readonly IndexedScoreMeasure[], measure:IndexedScoreMeasure, divisions:string):Element[] {
+export function prependMeasureSetup(measures:readonly IndexedScoreMeasure[], measure:IndexedScoreMeasure, divisions:string, clock:MeasureTimeline):Element[] {
   const declarations=measureDeclarations(measures,measure.measureIndex);
   const attrs=measure.element.ownerDocument!.createElementNS(measure.element.namespaceURI,'attributes');
   appendElement(attrs,'divisions',divisions);
@@ -59,7 +60,18 @@ export function prependMeasureSetup(measures:readonly IndexedScoreMeasure[], mea
         inherited.push(base);
       }
     }
-    inherited.push(value.cloneNode(true) as Element);
+    const copy = value.cloneNode(true) as Element;
+    if (value.localName === 'time') {
+      const phase = independentMeterPhase(value);
+      const period = phase && completeMeterDuration(value);
+      if (period) {
+        const origin = measures.find(bar => bar.element === value.parentNode!.parentNode)!;
+        const offset = origin.entries.find(entry => entry.node === value.parentNode)!.before;
+        const elapsed = clock.start(measure).sub(clock.start(origin)).sub(offset);
+        setIndependentBarlines(copy, true, phase.add(elapsed).mod(period));
+      }
+    }
+    inherited.push(copy);
   }
   writeMeasureSetup(attrs,inherited);
   return inherited;
@@ -336,7 +348,7 @@ function timeSignature(time:Element|undefined):string {
     const text=(element.textContent??'').trim().split('+').map(value=>/^\d+$/u.test(value.trim())?BigInt(value.trim()).toString():value.trim()).join('+');
     return [element.localName,attributes,children.length?children.map(tree):text];
   };
-  return JSON.stringify(time?tree(time):['time',[],[['senza-misura',[],'']]]);
+  return JSON.stringify([time?tree(time):['time',[],[['senza-misura',[],'']]],time && independentMeterPhase(time)?.toFraction()]);
 }
 function applyTimes(inherited:readonly (Element|undefined)[],changes:readonly Element[]):(Element|undefined)[] {
   let values=[...inherited];
