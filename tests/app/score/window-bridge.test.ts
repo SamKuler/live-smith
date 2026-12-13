@@ -12,7 +12,7 @@ import { request } from 'node:http';
 import { StatementSync } from 'node:sqlite';
 import { setImmediate } from 'node:timers/promises';
 import { URL } from 'node:url';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { WebSocket } from 'ws';
 import { parseMidi, writeMidi } from 'midi-file';
 import { createScoreWindowState } from '../../../src/app/score/window-state.js';
@@ -608,6 +608,19 @@ test('bridge close drains a mutation admitted to saving and closes its socket an
   await assert.rejects(fetch(h.bridge.url));
 });
 
+// The client close event can precede the server's disconnect handler. Advance
+// the fake clock only after the server has retired the connection.
+async function disconnectEditor(t: TestContext, state: Awaited<ReturnType<typeof createScoreWindowState>>, socket: WebSocket) {
+  const retired = Promise.withResolvers<void>();
+  const revoke = state.revokeLive.bind(state);
+  const observed = t.mock.method(state, 'revokeLive', () => { revoke(); retired.resolve(); });
+  try {
+    const closed = once(socket, 'close');
+    socket.terminate();
+    await Promise.all([closed, retired.promise]);
+  } finally { observed.mock.restore(); }
+}
+
 test('unadmitted startup and disconnected editor release their listener at their deadlines', async t => {
   const h = await scoreWindowFixture(t);
   const unopened = await createScoreWindowState({ ...h.options, changed() {} });
@@ -620,8 +633,7 @@ test('unadmitted startup and disconnected editor release their listener at their
   t.mock.timers.reset();
   const channel = await connectScoreWindow(h.bridge.url, h.configuration.instanceId); await channel.call('state');
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const disconnected = once(channel.socket, 'close'); channel.socket.terminate(); await disconnected;
-  await setImmediate(); await setImmediate();
+  await disconnectEditor(t, h.state, channel.socket);
   let editorClosed = false; void h.bridge.closed.then(() => { editorClosed = true; });
   t.mock.timers.tick(14_999); await Promise.resolve(); assert.equal(editorClosed, false);
   t.mock.timers.tick(1); await h.bridge.closed;
@@ -645,8 +657,7 @@ test('failed idle cleanup retains a dirty owner for same-URL reconnect and save 
     assert.ok(failed.error); assert.equal(failed.state!.saveState, 'unsaved');
     assert.equal((await readScoreDraft(h.directory, h.session.id, initial.draft.id)).document.revision, 0);
     t.mock.timers.enable({ apis: ['setTimeout'] });
-    const disconnected = once(channel.socket, 'close'); channel.socket.terminate(); await disconnected;
-    await setImmediate(); await setImmediate();
+    await disconnectEditor(t, h.state, channel.socket);
     t.mock.timers.tick(15_000); await cleanupAttempt.promise;
     await assert.rejects(h.bridge.close(), /Fixture score save failed/);
     assert.equal(closed, false);
@@ -679,8 +690,7 @@ test('a delayed state result from a disconnected client preserves its idle clean
     const result = channel.call('state'); const rejected = assert.rejects(result, /socket closed/);
     await entered.promise;
     t.mock.timers.enable({ apis: ['setTimeout'] });
-    const disconnected = once(channel.socket, 'close'); channel.socket.terminate(); await disconnected; await rejected;
-    await setImmediate(); await setImmediate();
+    await disconnectEditor(t, h.state, channel.socket); await rejected;
     release.resolve(); await storage; await completed.promise; await setImmediate();
     t.mock.timers.tick(15_000); t.mock.timers.reset();
     await waitForScore(() => closed, 'Late disconnected state reply cancelled the idle cleanup deadline');
