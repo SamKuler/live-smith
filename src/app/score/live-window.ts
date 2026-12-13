@@ -665,14 +665,16 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
       const scope = createToolScope({ storageDirectory, projectKey, session: currentSession, signal: controller.signal }); scope.subscribe();
       try {
         const batch = await prepareProjectClipPlan(context, projectKey, document, ledger, owned, assertCurrent, controller.signal);
-        if (batch.plan) {
+        if (batch.stages.length) {
           const previews: AgentActionPreview[] = [];
           // Each source is a distinct pre-bound Clip. A target's preview does not depend on another target's write.
-          await preflightAgentPlan(context, input.interaction, batch.plan, controller.signal, undefined, async (api, action, target, audio, _include, states, bound) => {
-            const capture = await captureLiveActionPreflightObservation(api, action, target, audio, true, states, bound);
-            if (capture.preview) previews.push({ ...capture.preview, actionIndex: previews.length });
-            return capture;
-          }, { refresh: () => scope.readEditScopes(), assert: (plan, bindings) => assertEditScopesAllow(requiredEditScopesForPlan(context, plan, bindings), scope.currentEditScopes()) }, undefined, batch.resolver);
+          for (const {plan} of batch.stages) {
+            await preflightAgentPlan(context, input.interaction, plan, controller.signal, undefined, async (api, action, target, audio, _include, states, bound) => {
+              const capture = await captureLiveActionPreflightObservation(api, action, target, audio, true, states, bound);
+              if (capture.preview) previews.push({ ...capture.preview, actionIndex: previews.length });
+              return capture;
+            }, { refresh: () => scope.readEditScopes(), assert: (plan, bindings) => assertEditScopesAllow(requiredEditScopesForPlan(context, plan, bindings), scope.currentEditScopes()) }, undefined, batch.resolver);
+          }
           throwIfAborted(controller.signal); assertCurrent(); batch.assertBaselines(); assertEditScopesAllow(['midi'], scope.currentEditScopes());
           preview = { token: createStorageId('score-preview'), revision: current.revision, previews, assertCurrent: authority };
           status = 'review';

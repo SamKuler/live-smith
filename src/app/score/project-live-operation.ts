@@ -1,7 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { ExtensionContext } from '@ableton-extensions/sdk';
-import { validateAgentPlan } from '../../agent/actions.js';
+import { MAX_AGENT_PLAN_ACTIONS, validateAgentPlan } from '../../agent/actions.js';
 import { assertEditScopesAllow } from '../../agent/edit-scopes.js';
+import type { AgentPlanBindings } from '../../live/action-bindings.js';
 import { requiredEditScopesForAction, requiredEditScopesForPlan } from '../../live/action-permissions.js';
 import type { LiveInteractionContext } from '../../live/context.js';
 import { readBoundScoreClip, type ScoreClipBinding } from '../../live/score-binding.js';
@@ -25,6 +26,7 @@ export type ProjectBindings = ReadonlyMap<string, ScoreClipBinding>;
 export async function prepareProjectClipPlan(context: Api, projectKey: string, document: ScoreOwnerDocument, ledger: ProjectClipLedger, bindings: ProjectBindings, assertCurrent: () => void, signal?: AbortSignal) {
   if (unresolvedProjectOperation(ledger) || scorePublicationPending(ledger)) throw new ScoreDraftRevisionError();
   const entries = new Map<string, ScoreClipEditContext>();
+  const changedClips = new Set<bigint>();
   const actions = [];
   const activeTargets=activeProjectClipTargets(document,ledger).filter(target => target.baseline.projectKey === projectKey);
   for (const target of activeTargets) {
@@ -40,11 +42,22 @@ export async function prepareProjectClipPlan(context: Api, projectKey: string, d
     const observed = readBoundScoreClip(context, binding);
     if (!scoreClipSnapshotMatches(observed, before.snapshot, before.sources)) throw new ScoreClipEditError('source-conflict', false, observed);
     const action = deriveScoreClipEditAction(targetId, before.sourceRevision, before.sources, candidateSources);
-    if (action.changes.length) actions.push(action);
+    if (action.changes.length) {
+      // Keep the plan binder's one-edit-per-Clip rule across plan boundaries.
+      const id = binding.clip.handle.id;
+      if (changedClips.has(id)) throw new ScoreClipEditError('binding-unavailable');
+      changedClips.add(id);
+      actions.push(action);
+    }
     entries.set(targetId, { binding, baseline: before.snapshot, sources: before.sources, candidateSources, sourceRevision: before.sourceRevision, assertCurrent });
   }
   if (!entries.size) throw new ScoreClipEditError('binding-unavailable');
-  return { actions, resolver: (id: string) => entries.get(id), plan: actions.length ? validateAgentPlan({ message: 'Edit linked score', actions }) : undefined,
+  const stages = [];
+  for (let offset = 0; offset < actions.length; offset += MAX_AGENT_PLAN_ACTIONS) {
+    const edits = actions.slice(offset, offset + MAX_AGENT_PLAN_ACTIONS);
+    stages.push({offset, edits, plan: validateAgentPlan({message: 'Edit linked score', actions: edits})});
+  }
+  return { actions, stages, resolver: (id: string) => entries.get(id),
     assertBaselines() {
       assertCurrent();
       for (const entry of entries.values()) {
@@ -106,20 +119,23 @@ export async function applyProjectClipGesture(owner: Owner, input: { context: Ap
     if (head.revision === document.revision ? !isDeepStrictEqual(head, document) : head.revision < document.revision || !await ownsHead(head, tx)) throw new ScoreDraftRevisionError();
     if (!isDeepStrictEqual(ledger.targets, saved!.targets)) throw new ScoreDraftRevisionError();
   }
-  const plan = batch.plan;
-  if (!plan) {
+  if (!batch.stages.length) {
     await withProjectClipLedger(dir, sessionId, draftId, options, async (ledger, head, tx) => {
       await check(head, ledger, tx); if (unresolvedProjectOperation(ledger) || scorePublicationPending(ledger)) throw new ScoreDraftRevisionError(); batch.assertBaselines();
     }); return;
   }
   const scope = createToolScope({ storageDirectory: dir, projectKey, session, signal }); scope.subscribe();
   try {
-    const guard = await preflightAgentPlan(context, input.interaction, plan, signal, undefined, undefined, {
-      refresh: async () => { assertCurrent(); await scope.readEditScopes(); },
-      assert: (plan, bindings) => assertEditScopesAllow(requiredEditScopesForPlan(context, plan, bindings), scope.currentEditScopes()),
-    }, undefined, batch.resolver);
+    const guards: Awaited<ReturnType<typeof preflightAgentPlan>>[] = [];
+    for (const {plan} of batch.stages) {
+      guards.push(await preflightAgentPlan(context, input.interaction, plan, signal, undefined, undefined, {
+        refresh: async () => { assertCurrent(); await scope.readEditScopes(); },
+        assert: (plan, bindings) => assertEditScopesAllow(requiredEditScopesForPlan(context, plan, bindings), scope.currentEditScopes()),
+      }, undefined, batch.resolver));
+    }
     return await input.mutationQueue.run(signal, async () => {
-      const locked = await guard();
+      const stages: (typeof batch.stages[number] & {locked: AgentPlanBindings})[] = [];
+      for (const [i, guard] of guards.entries()) stages.push({...batch.stages[i]!, locked: await guard()});
       const request = { id: createStorageId('score-apply'), revision: document.revision,
         changes: batch.actions.map(action => ({ targetId: action.bindingId, write: 'unknown' as const, before: saved.targets.find(t => t.targetId === action.bindingId)!.baseline,
           after: [...batch.resolver(action.bindingId)!.candidateSources] })) };
@@ -138,10 +154,11 @@ export async function applyProjectClipGesture(owner: Owner, input: { context: Ap
         for (const change of op.changes) change.write = 'unattempted';
         try {
           await check(head, ledger, tx); await scope.readEditScopes(tx); batch.assertBaselines();
-          assertEditScopesAllow(requiredEditScopesForPlan(context, plan, locked), scope.currentEditScopes());
+          for (const {plan, locked} of stages)
+            assertEditScopesAllow(requiredEditScopesForPlan(context, plan, locked), scope.currentEditScopes());
           context.withinTransaction(() => {
-            for (const [index, action] of batch.actions.entries()) {
-              const change = op.changes[index]!;
+            for (const {offset, edits, locked} of stages) for (const [index, action] of edits.entries()) {
+              const change = op.changes[offset + index]!;
               try {
                 const result = executeScoreClipEdit(context, action, locked.actionObjects.get(index)?.scoreEdit, signal, () => {
                   assertCurrent(); assertEditScopesAllow(requiredEditScopesForAction(context, action, index, locked), scope.currentEditScopes());
