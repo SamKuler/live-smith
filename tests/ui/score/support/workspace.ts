@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { Script } from 'node:vm';
 import type test from 'node:test';
 import { JSDOM } from 'jsdom';
 import { build } from 'esbuild';
@@ -15,6 +16,9 @@ import { UiMessageError } from '../../../../src/i18n/ui-message.js';
 import { workspaceWire } from './workspace-wire.js';
 
 const bundle = (await build({ entryPoints: ['src/ui/client/score/workspace.ts'], bundle: true, platform: 'browser', format: 'iife', globalName: 'ScoreWorkspace', write: false })).outputFiles[0]!.text;
+// Compile once and run in a fresh browser realm for each workspace.
+const workspaceScript = new Script(bundle + '\nglobalThis.createWorkspace = ScoreWorkspace.createScoreWorkspace;', {filename: 'score-workspace.js'});
+
 export async function scoreWorkspaceHarness(t: test.TestContext, initial: ScoreDocument = importScoreDocument(annotatedScore), existingEditor?: Awaited<ReturnType<typeof createScoreEditor>>, options?: ({ locale?: 'en' | 'zh-CN' } | { workspace: ScoreWorkspaceState; actions: ScoreWorkspaceActions; pitchPreferences?: ScoreWorkspacePitchPreferences }) & {liveLinked?(): boolean}) {
   const dom = new JSDOM('<!doctype html><html lang="en"><body></body></html>', { runScripts: 'outside-only' });
   if (options && 'locale' in options && options.locale) {
@@ -33,7 +37,7 @@ export async function scoreWorkspaceHarness(t: test.TestContext, initial: ScoreD
   let unfoldGate: Promise<void> | undefined, onUnfold: (() => void) | undefined;
   const reveals: ScorePosition[] = [];
   let previewRefreshes = 0, renderedXml = '';
-  dom.window.eval(bundle + '\nglobalThis.createWorkspace = ScoreWorkspace.createScoreWorkspace;');
+  workspaceScript.runInContext(dom.getInternalVMContext());
   const factory = workspaceWire(dom.window, (dom.window as unknown as { createWorkspace: typeof createScoreWorkspace }).createWorkspace);
   const workspace = options && 'workspace' in options ? options : undefined;
   const view = factory({ initial: workspace ? workspace.workspace : snapshot(), ...(workspace?.pitchPreferences ? {pitchPreferences:workspace.pitchPreferences} : {}), ...(options?.liveLinked ? {liveLinked: options.liveLinked} : {}), actions: workspace?.actions ?? {
