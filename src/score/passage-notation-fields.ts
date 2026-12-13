@@ -1,7 +1,10 @@
+import { readTempo } from './annotation-index.js';
+import { DYNAMIC_SYMBOLS } from './annotation-types.js';
+import { directionOrder } from './annotation-xml.js';
 import { hasBeamFlag, setBeamFlag } from './beam-flags.js';
 import { ScoreError } from './types.js';
 import type { Element } from '@xmldom/xmldom';
-import { appendElement, childElements, directText } from './xml.js';
+import { appendElement, childElements, childText, directText, orderedChild } from './xml.js';
 
 /** Display-only MusicXML child vocabulary. Container text, external addresses and playback data stay with the source. */
 const children: Record<string, string> = {
@@ -11,7 +14,7 @@ const children: Record<string, string> = {
   'score-part': 'part-name score-instrument',
   'score-instrument': 'instrument-name',
   part: 'measure',
-  measure: 'attributes forward backup figured-bass note barline',
+  measure: 'attributes forward backup direction figured-bass note barline',
   'figured-bass': 'figure duration',
   figure: 'prefix figure-number suffix extend',
   attributes: 'divisions key time staves part-symbol clef staff-details transpose for-part',
@@ -47,7 +50,7 @@ const children: Record<string, string> = {
   'harmon-mute': 'harmon-closed',
   articulations:
     'accent strong-accent staccato tenuto detached-legato staccatissimo spiccato scoop plop doit falloff breath-mark caesura stress unstress soft-accent',
-  dynamics: 'p pp ppp pppp ppppp pppppp f ff fff ffff fffff ffffff mp mf sf sfp sfpp fp rf rfz sfz sffz fz n pf sfzp',
+  dynamics: [...DYNAMIC_SYMBOLS, 'other-dynamics'].join(' '),
   lyric: 'syllabic text elision extend end-line end-paragraph',
   barline: 'wavy-line',
   forward: 'duration',
@@ -95,9 +98,90 @@ const textFields = new Set(
     'staves part-symbol sign line clef-octave-change staff-type staff-lines tuning-step tuning-alter tuning-octave capo staff-size diatonic chromatic octave-change ' +
     'step alter octave display-step display-octave duration voice type accidental actual-notes normal-notes normal-type stem notehead display-text accidental-text staff beam ' +
     'prefix figure-number suffix tuplet-number tuplet-type glissando slide tremolo accidental-mark fingering pluck fret string hammer-on pull-off bend-alter with-bar tap hole-type hole-closed hole-shape ' +
-    'arrow-direction arrow-style circular-arrow handbell harmon-closed breath-mark caesura fermata syllabic text elision'
+    'arrow-direction arrow-style circular-arrow handbell harmon-closed breath-mark caesura fermata syllabic text elision other-dynamics'
   ).split(' ')
 );
+
+const yesNo = /^(?:yes|no)$/u;
+const tenths = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/u;
+const horizontal = /^(?:left|center|right)$/u;
+const position = {
+  'default-x': tenths, 'default-y': tenths, 'relative-x': tenths, 'relative-y': tenths,
+  color: /^#[\da-f]{6}(?:[\da-f]{2})?$/iu,
+};
+const font = {
+  'font-style': /^(?:normal|italic)$/u,
+  'font-weight': /^(?:normal|bold)$/u,
+  'font-size': /^(?:(?:xx?-)?(?:small|large)|medium|\d+(?:\.\d*)?|\.\d+)$/u,
+  'font-family': /^[\p{L}\p{M}\p{N} ,_-]+$/u,
+};
+const style = { ...position, ...font, halign: horizontal, valign: /^(?:top|middle|bottom|baseline)$/u, justify: horizontal };
+const textStyle = {
+  ...style,
+  enclosure: /^(?:none|rectangle|square|oval|circle|bracket|inverted-bracket|triangle|diamond|pentagon|hexagon|heptagon|octagon|nonagon|decagon)$/u,
+  underline: /^[0-3]$/u, overline: /^[0-3]$/u, 'line-through': /^[0-3]$/u, dir: /^(?:ltr|rtl|lro|rlo)$/u,
+};
+const directionStyle = { placement: /^(?:above|below)$/u, system: /^(?:none|only-top|also-top)$/u, directive: yesNo };
+const markStyles = new Map<string, Record<string, RegExp>>([
+  ['words', textStyle], ['rehearsal', textStyle],
+  ['dynamics', { ...style, placement: directionStyle.placement }],
+  ['metronome', { ...style, parentheses: yesNo }],
+  ['wedge', { ...position, type: /^(?:crescendo|diminuendo|stop|continue)$/u, number: /^\d+$/u,
+    'line-type': /^(?:solid|dashed|dotted|wavy)$/u, spread: tenths, niente: yesNo }],
+]);
+
+function copyStyle(source: Element, copy: Element, rules: Record<string, RegExp>) {
+  for (const [name, pattern] of Object.entries(rules)) {
+    const value = source.getAttribute(name);
+    if (value && pattern.test(value) && (pattern !== tenths || Number.isFinite(Number(value)))) copy.setAttribute(name, value);
+  }
+}
+
+/** Retain only the printed contents and scope. The caller owns timing and playback. */
+export function copyPassageDirection(parent: Element, source: Element, keep?: (mark: Element) => boolean): Element {
+  const direction = appendElement(parent, 'direction');
+  if (source.namespaceURI || source.getAttribute('print-object') === 'no') return direction;
+  copyStyle(source, direction, directionStyle);
+  for (const type of childElements(source, 'direction-type')) {
+    if (type.getAttribute('print-object') === 'no') continue;
+    const group = appendElement(direction, 'direction-type');
+    for (const mark of childElements(type)) {
+      const name = mark.localName!, styles = markStyles.get(name);
+      if (mark.namespaceURI || !styles || mark.getAttribute('print-object') === 'no' || (keep && !keep(mark))) continue;
+      const copy = appendElement(group, name);
+      copyStyle(mark, copy, styles);
+      if (name === 'words' || name === 'rehearsal') copy.textContent = directText(mark);
+      else if (name === 'metronome') {
+        const tempo = readTempo(mark);
+        if (!tempo) { group.removeChild(copy); continue; }
+        appendElement(copy, 'beat-unit', tempo.beat.value);
+        for (let i = 0; i < tempo.beat.dots; i++) appendElement(copy, 'beat-unit-dot');
+        const rate = appendElement(copy, 'per-minute', tempo.perMinute);
+        copyStyle(childElements(mark, 'per-minute')[0]!, rate, font);
+      } else if (name === 'dynamics') {
+        for (const symbol of childElements(mark)) {
+          if (symbol.namespaceURI || symbol.getAttribute('print-object') === 'no' || !fields.get('dynamics')!.has(symbol.localName!)) continue;
+          if (symbol.localName === 'other-dynamics') copyStyle(symbol, appendElement(copy, 'other-dynamics', directText(symbol)), font);
+          else appendElement(copy, symbol.localName!);
+        }
+        if (!copy.firstChild) group.removeChild(copy);
+      } else if (!copy.hasAttribute('type')) group.removeChild(copy);
+    }
+    if (!group.firstChild) direction.removeChild(group);
+  }
+  for (const name of ['voice', 'staff']) {
+    const scope = childText(source, name);
+    if (scope !== undefined) appendElement(direction, name, scope);
+  }
+  return direction;
+}
+
+/** The display places all marks at the bar origin. OSMD reads wedge stops relative to the previous onset. */
+export function copyDisplayDirection(parent: Element, source: Element, units = childText(source, 'offset')) {
+  const direction = copyPassageDirection(parent, source);
+  if (units && /^[1-9]\d*$/u.test(units)) orderedChild(direction, 'offset', directionOrder).textContent = units;
+  return direction;
+}
 
 export function copyPassageField(
   parent: Element,
@@ -112,6 +196,7 @@ export function copyPassageField(
       throw new ScoreError('unsupported-musicxml', 'This passage contains an unsupported notation field.');
     return;
   }
+  if (name === 'direction') return copyDisplayDirection(parent, source);
   const copy = appendElement(parent, name);
   for (const attr of Array.from(source.attributes))
     if (!attr.namespaceURI && (owners.get(attr.name)?.has(name) ?? attributes.has(attr.name)))

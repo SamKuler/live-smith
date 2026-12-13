@@ -24,6 +24,87 @@ const attrs =
   '<attributes><divisions>1</divisions><key><fifths>-3</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>C</sign><line>4</line><clef-octave-change>-1</clef-octave-change></clef><transpose><diatonic>-1</diatonic><chromatic>-2</chromatic></transpose></attributes>';
 const forward = (n: number) => `<forward><duration>${n}</duration></forward>`;
 
+test('passage engraving follows the written beat, selected voice and visible, native runs of a compound direction', () => {
+  const printed =
+    '<direction id="source-mark" placement="above" directive="yes">' +
+    '<direction-type><words font-style="italic" color="url(#private)" x:address="hidden">dol<![CDATA[ce]]><x:data>hidden</x:data></words>' +
+    '<words id="excluded">desk only</words><words print-object="no">hidden</words></direction-type>' +
+    '<direction-type><rehearsal relative-x="-5" relative-y="12.5" enclosure="circle" color="#334455">A</rehearsal>' +
+    '<rehearsal font-weight="normal">2</rehearsal></direction-type>' +
+    '<direction-type><metronome parentheses="yes"><beat-unit>eighth</beat-unit><beat-unit-dot/><per-minute>90.5<x:data>hidden</x:data></per-minute></metronome></direction-type>' +
+    '<direction-type><metronome><beat-unit>half</beat-unit><beat-unit>quarter</beat-unit></metronome></direction-type>' +
+    '<direction-type><dynamics><sfzp/><other-dynamics>sub.<x:data>hidden</x:data></other-dynamics><x:f/></dynamics></direction-type>' +
+    '<direction-type><pedal type="start"/></direction-type>' +
+    '<offset>1</offset><voice>upper</voice><staff>1</staff>' +
+    '<sound tempo="75" dynamics="98"><offset>2</offset></sound><listening><offset>1</offset></listening></direction>';
+  const source = importScoreDocument(score(
+    bar('1', attrs + forward(4)) +
+    bar('2', forward(1) + '<attributes><divisions>3</divisions></attributes>' + printed +
+      '<direction><direction-type><words>other line</words></direction-type><voice>lower</voice></direction>' +
+      pitch('keep', 'D').replace('<duration>1', '<duration>3') + forward(6))
+  ));
+  const xml = captureScorePassage(source, ['keep'], 'keep', { hiddenWords: [{ annotationId: 'excluded' }] }).notation()!;
+  assert.ok(validatePassageNotation(xml));
+  const engraving = prepareScoreEngraving(xml, false, true);
+  const [direction] = engraving.index.directions;
+  assert.equal(engraving.index.directions.length, 1);
+  assert.deepEqual(direction!.position, { partId: 'part-1', measureIndex: 0, offset: '4/3', staff: 1, voice: 'upper' });
+  assert.deepEqual([direction!.placement, direction!.hasSound, direction!.hasListening, direction!.otherTypes], ['above', false, false, []]);
+  const display = engraving.renderIndex.annotations;
+  assert.deepEqual(display.map(a => [a.kind, a.at]), ['words','rehearsal','rehearsal','tempo','dynamics'].map(kind => [kind,'4/3']));
+  assert.deepEqual(display.flatMap(a => a.kind === 'words' ? [a.text] : []), ['dolce']);
+  assert.deepEqual(display.find(a => a.kind === 'tempo')?.value, { beat: { value: 'eighth', dots: 1 }, perMinute: '90.5' });
+  assert.deepEqual(display.find(a => a.kind === 'dynamics')?.marks, [{ symbol: 'sfzp' }, { text: 'sub.' }]);
+  const mark = engraving.rehearsalMarks.get(0)![0]!;
+  assert.deepEqual([mark.dx, mark.dy, mark.runs.map(r => [r.text, r.weight, r.enclosure, r.color])], [
+    -0.5, 1.25, [['A', 'bold', 'circle', '#334455'], ['2', 'normal', 'circle', '#334455']]
+  ]);
+  const doc = parseMusicXml(xml, true), words = doc.getElementsByTagName('words')[0]!;
+  assert.equal(words.getAttribute('font-style'), 'italic');
+  assert.equal(words.hasAttribute('color'), false);
+  assert.equal(doc.getElementsByTagNameNS('urn:private', '*').length, 0);
+  assert.equal(doc.getElementById('source-mark'), null);
+  assert.deepEqual(engraving.renderIndex.notes.map(n => [n.at, n.duration]), [['1', '1']]);
+});
+
+test('an ending hairpin survives a cut at the next downbeat without adding an extra measure', () => {
+  const wedge = (kind: string) => '<direction placement="below"><direction-type><wedge number="3" type="' + kind +
+    '" line-type="dashed"/></direction-type><voice>upper</voice></direction>';
+  const source = importScoreDocument(score(
+    bar('5', attrs + forward(2) + wedge('crescendo') + pitch('left', 'E') + wedge('continue') + pitch('right', 'F')) +
+    bar('6', wedge('stop') + pitch('other', 'G'))
+  ));
+  const shown = (ids: string[]) => {
+    const xml = captureScorePassage(source, ids, ids[0]!).notation()!;
+    assert.ok(validatePassageNotation(xml));
+    return prepareScoreEngraving(xml, false, true).renderIndex;
+  };
+  const full = shown(['left', 'right']), span = full.annotations.find(a => a.kind === 'wedge');
+  assert.ok(span?.kind === 'wedge');
+  assert.equal(full.parts[0]!.measures.length, 1);
+  assert.deepEqual([span.number, span.shape, span.placement], [3, 'crescendo', 'below']);
+  assert.deepEqual(span.endpoints.map(e => [e.type, e.at]), [['crescendo','2'],['continue','3'],['stop','4']]);
+  assert.equal(shown(['right']).directions.length, 0);
+});
+
+test('a filtered part receives the common tempo and rehearsal while the original staff keeps its private directions', () => {
+  const mark = (body: string) => `<direction><direction-type>${body}</direction-type><offset>1</offset></direction>`;
+  const source = importScoreDocument(
+    '<score-partwise><part-list><score-part id="A"><part-name>A</part-name></score-part><score-part id="B"><part-name>B</part-name></score-part></part-list>' +
+    '<part id="A">' + bar('1', attrs.replace('<divisions>1', '<divisions>2') +
+      mark('<words>bow</words>') + mark('<dynamics><f/></dynamics>') + mark('<rehearsal>R</rehearsal>') +
+      mark('<metronome><beat-unit>quarter</beat-unit><per-minute>112</per-minute></metronome>') +
+      pitch('a', 'D').replace('<duration>1', '<duration>2')) + '</part>' +
+    '<part id="B">' + bar('1', attrs + '<direction><direction-type><words>breath</words></direction-type></direction>' +
+      pitch('b', 'E')) + '</part></score-partwise>'
+  );
+  const xml = captureScorePassage(source, ['a', 'b'], 'a').notation()!;
+  const index = prepareScoreEngraving(passagePartXml(xml, 'part-2')!, false, true).renderIndex;
+  assert.deepEqual(index.annotations.map(a => [a.kind, a.at, 'text' in a ? a.text : a.kind === 'tempo' && a.value?.perMinute]).sort(),
+    [['rehearsal', '1/2', 'R'], ['tempo', '1/2', '112'], ['words', '0', 'breath']]);
+  assert.deepEqual(index.notes.map(n => [n.pitch?.step, n.at, n.duration]), [['E', '0', '1']]);
+});
+
 test('a native passage retains the selected chord members and their real bar positions across a silent bar', () => {
   const source = importScoreDocument(
     score(
@@ -375,6 +456,15 @@ test('pickup spans remain native and a standalone part must preserve the followi
   const pickup = saved(['a', 'x']).notation()!,
     narrow = passagePartXml(pickup, 'part-1')!;
   assert.equal(indexMusicXml(parseMusicXml(narrow, true)).measures[0]!.span.toFraction(), '1');
+  const shortPart = (mark: string) => {
+    const delayed = '<direction><direction-type>' + mark + '</direction-type><offset>2</offset></direction>';
+    const marked = importScoreDocument(source.xml.replace(pitch('x', 'E') + forward(3), delayed +
+      pitch('x', 'E').replace('<duration>1</duration>', '<duration>4</duration>')));
+    const whole = captureScorePassage(marked, ['a', 'x'], 'a').notation()!;
+    return passagePartXml(whole, 'part-1');
+  };
+  assert.equal(shortPart('<rehearsal>B</rehearsal>'), undefined);
+  assert.ok(shortPart('<words>solo</words>'));
 });
 
 test('concert pitch defaults and independent transposition declarations survive opening and later bar starts', () => {

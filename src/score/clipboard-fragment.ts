@@ -1,4 +1,5 @@
 import type { ScoreLayout } from './types.js';
+import { capturePassageDirections, passageDirectionIndex, type PassageDirection } from './passage-directions.js';
 import { capturePassageNotation } from './passage-notation.js';
 import Fraction from 'fraction.js';
 import { measureTimeline } from './measure-timeline.js';
@@ -38,14 +39,21 @@ export function captureScoreClipboardFragment(document: ScoreDocument, noteIds: 
   return captureSelection(selectScoreClipboard(document, noteIds, anchorNoteId), noteIds, anchorNoteId).fragment;
 }
 
-export function captureScorePassage(document: ScoreDocument, noteIds: readonly string[], anchorNoteId: string, layout?:Pick<ScoreLayout,'partIds'|'partSelections'>) {
+export function captureScorePassage(document: ScoreDocument, noteIds: readonly string[], anchorNoteId: string, layout?:Pick<ScoreLayout,'partIds'|'partSelections'|'hiddenWords'>) {
   const selected = selectScoreClipboard(document, noteIds, anchorNoteId,layout);
-  const { fragment, notation } = captureSelection(selected, noteIds, anchorNoteId);
+  const { fragment, clock, anchor, partIds, notation } = captureSelection(selected, noteIds, anchorNoteId);
+  const index = passageDirectionIndex(selected.index, layout);
+  const { directions, display } = capturePassageDirections(index, clock, anchor, partIds, fragment);
   const explicit = new Set(noteIds);
-  const identity = [...selected.selection.selected].sort().map(id => [id, selected.index.notes.get(id)!.view.kind === 'rest' && !explicit.has(id)]);
+  const notes = [...selected.selection.selected].sort().map(id => [id, selected.index.notes.get(id)!.view.kind === 'rest' && !explicit.has(id)]);
   const parts = new Set(selected.selection.events.map(notes => notes[0]!.view.partId));
   const sourceTitle = scoreSourceTitle(selected.index.view.title, selected.index.view.parts.filter(part => parts.has(part.id)));
-  return { text: encodeScoreClipboard(fragment).text, identity, sourceTitle, notation };
+  // Layouts can hide individual words while retaining exactly the same notes.
+  const nativeParts = new Map([...partIds].map(([native, local]) => [local, native]));
+  const nativeLanes = new Map(fragment.lanes.map(lane => [lane.id, [nativeParts.get(lane.part), lane.staff, lane.voice]]));
+  const identity = { notes, directions: directions.map(({lane, ...mark}) => ({ lane: nativeLanes.get(lane), ...mark })) };
+  return { text: encodeScoreClipboard(directions.length ? { ...fragment, directions } : fragment).text,
+    identity, sourceTitle, notation: () => notation(index, display) };
 }
 
 function captureSelection({ source, xml, index, selection, bound }: ReturnType<typeof selectScoreClipboard>, noteIds: readonly string[], anchorNoteId: string) {
@@ -198,14 +206,14 @@ function captureSelection({ source, xml, index, selection, bound }: ReturnType<t
   });
   const anchorClone = prepared.noteCopies.get(anchorNoteId)!;
   const fixedRelations = prepared.fixedRelations.map(relation => ({ endpoints: relation.endpoints.map(id => prepared.noteCopies.get(id)!.getAttribute('id')!), fixed: relation.fixed.map(value => ({ at: (value.rightBoundary?clock.rightBoundary(clock.measureMap.get(JSON.stringify([value.partId,value.measureIndex]))!):clock.at(clock.measureMap.get(JSON.stringify([value.partId,value.measureIndex]))!,value.at)).sub(anchor).toFraction(), xml: serializer.serializeToString(value.element) })) }));
-  return { fragment: { version: 1 as const, anchor: anchorClone.getAttribute('id')!, parts, lanes, events, groups, fixedRelations },
-    notation: () => {
-      try { return capturePassageNotation(index, clock, prepared, partIds, parts); }
+  return { clock, anchor, partIds, fragment: { version: 1 as const, anchor: anchorClone.getAttribute('id')!, parts, lanes, events, groups, fixedRelations },
+    notation: (marked: ReturnType<typeof indexMusicXml>, display: ReadonlyMap<Element, Element>) => {
+      try { return capturePassageNotation(marked, clock, prepared, partIds, parts, display); }
       catch(error) { if(error instanceof ScoreError) return undefined; throw error; }
     } };
 }
 
-export type ScoreClipboardFragment = ReturnType<typeof captureScoreClipboardFragment>;
+export type ScoreClipboardFragment = ReturnType<typeof captureScoreClipboardFragment> & { directions?: PassageDirection[] };
 export function prepareScoreClipboard(document: ScoreDocument, noteIds: readonly string[], anchorNoteId: string, layout?:Pick<ScoreLayout,'partSelections'|'partIds'>) {
   const selected=selectScoreClipboard(document,noteIds,anchorNoteId,layout);
   return encodeScoreClipboard(captureSelection(selected,noteIds,anchorNoteId).fragment);

@@ -11,7 +11,8 @@ import { measureTimeline } from './measure-timeline.js';
 import { randomUUID } from 'node:crypto';
 import type { Document } from '@xmldom/xmldom';
 import { prepareClipboardLanes } from './clipboard-declarations.js';
-import { parseScoreClipboard } from './clipboard-validation.js';
+import { pastePassageDirections } from './passage-directions.js';
+import { readScoreClipboard } from './clipboard-validation.js';
 import { clipboardSourceDocument } from './clipboard-source.js';
 import { applyRhythmEdit, type ClipboardClearEnvelope } from './rhythm-edit.js';
 import { indexMusicXml } from './index.js';
@@ -26,7 +27,7 @@ const fresh = (kind: string) => `ls-${kind}-${randomUUID()}`;
 
 /** Apply the entire fragment to a private document and working source snapshot. */
 export function pasteScoreFragment(document: Document, working: ScoreDocument, text: string, target: ScorePasteTarget, lanes?: readonly ClipboardLaneMapping[], cue?: ScorePasteCue, review?:import('./review-comments.js').NativeReviewChange,layoutTime?:import('./layout-time.js').LayoutTimeChange,layout?:LayoutScope) {
-  const fragment = parseScoreClipboard(text), source = clipboardSourceDocument(fragment);
+  const { fragment, directions } = readScoreClipboard(text, document), source = clipboardSourceDocument(fragment);
   const sourceLanes = new Map(fragment.lanes.map(lane => [lane.id, lane]));
   let mappings: ClipboardLaneMapping[];
   const cuePlan = cue !== undefined ? prepareCuePaste(document, fragment, source, target, cue, lanes !== undefined) : undefined;
@@ -123,6 +124,7 @@ export function pasteScoreFragment(document: Document, working: ScoreDocument, t
   const anchor = after.notes.get(effect.selection[0]!)!.view;
   const sharedAt = (note: typeof anchor) => clock.at(clock.measureMap.get(JSON.stringify([note.partId, note.measureIndex]))!, new Fraction(note.at));
   const anchorAt = sharedAt(anchor);
+  if (directions && !cuePlan) pastePassageDirections(document, clock, anchorAt, mappings, directions);
   const structural = fragment.events.filter(event => event.structural).flatMap(event => event.segments.map(segment => {
     const lane = mappings.find(value => value.lane === segment.lane)!;
     return { ...lane.to, start: anchorAt.add(segment.at), end: anchorAt.add(segment.at).add(segment.duration) };

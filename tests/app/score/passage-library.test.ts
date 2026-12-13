@@ -38,7 +38,10 @@ test('a saved selection crosses Sessions, survives removal of its source and bec
     const tools = createScoreArtifactToolset({ ...setup(sessionId), ...(revisionOf ? { revisionOf } : {}), signal, actor: external ? {kind:'mcp',clientId:'external',clientName:'Client'} : { kind: 'model', profileId: 'p', model: 'composer' }, assertLiveSetCurrent() {} });
     return async (args: Record<string, unknown>) => tools.callTool({ id: 'passage', name: 'score_passage_library', arguments: JSON.stringify(args) });
   };
-  await createScoreDraft(directory, first, { id: 'source', document: importScoreDocument(xml) });
+  const marks = '<direction><direction-type><words relative-y="12">dolce</words></direction-type></direction>' +
+    '<direction><direction-type><dynamics><p/></dynamics></direction-type><sound dynamics="40"/></direction>';
+  const marked = xml.replace('<note id="a">', marks + '<note id="a">');
+  await createScoreDraft(directory, first, { id: 'source', document: importScoreDocument(marked) });
   const source = await createScoreWindowState({ ...setup(first), source: { kind: 'draft', id: 'source' } });
   const save = { draftId: 'source', expectedRevision: 0, label: 'Downbeat', noteIds: ['a'], anchorNoteId: 'a' };
   const { favoriteId: id } = await source.trustedOperate('passage_save', save);
@@ -72,6 +75,12 @@ test('a saved selection crosses Sessions, survives removal of its source and bec
   const notes = inspectScoreDocument(changed.workspace.document).notes.filter(n => n.kind === 'pitched');
   assert.deepEqual(notes.map(n => [n.pitch?.step, n.at]), [['C', '1']]);
   assert.notEqual(notes[0]!.id, 'a');
+  const annotations = inspectScoreDocument(changed.workspace.document).annotations;
+  const word = annotations.find(a => a.kind === 'words');
+  assert.ok(word && word.text === 'dolce');
+  assert.deepEqual([word.at, word.relativeY], ['1', 12]);
+  const dynamics = annotations.find(a => a.kind === 'dynamics');
+  assert.deepEqual(dynamics?.marks, [{ symbol: 'p' }]);
   assert.match(changed.workspace.document.xml, /pearl/);
   assert.equal(await readLibraryPassage(directory,id,signal),retainedText);
   assert.deepEqual(notes.map(n=>[n.midiPitch,Number(n.at)-1,Number(n.duration)]),preview.passagePreview.events.map(n=>[n.pitch,n.startTime,n.duration]));
@@ -97,6 +106,7 @@ test('a saved selection crosses Sessions, survives removal of its source and bec
   assert.equal(result.artifact.version.derivedFromId, artifact.id);
   assert.deepEqual(new Uint8Array((await readScoreArtifactOriginal(directory,second,result.artifact.id))!.bytes),original);
   assert.ok(result.document.version !== 3);
+  assert.deepEqual(inspectScoreDocument(result.document).annotations.map(a => a.kind).sort(), annotations.map(a => a.kind).sort());
   const copiedNote = inspectScoreDocument(result.document).notes.find(n => n.kind === 'pitched')!.id;
   const stored = await call({ action: 'save', artifactRef: result.artifact.id, expectedRevision: 1, label: 'Answer', noteIds: [copiedNote], anchorNoteId: copiedNote });
   assert.equal(stored.failed, undefined, stored.content);

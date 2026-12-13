@@ -411,16 +411,21 @@
 .score-property-group { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--spacing-2); min-width: 0; }
 .score-property-group + .score-property-group { margin-inline-start: var(--spacing-2); }
 .score-velocity-actions { flex-wrap: nowrap; align-self: flex-end; }
-.score-passage-properties { width: 100%; }
-.score-passage-preview-slot { flex-basis: 100%; min-width: 0; }
+.score-passage-properties { width: 100%; align-items: flex-start; }
+.score-passage-picker { flex: 1 1 19rem; }
+.score-passage-preview-slot { flex: 3 1 24rem; min-width: 0; }
+.score-passage-preview-slot:empty { display: none; }
+.score-passage-preview-slot .score-passage-preview { margin-block: 0; }
 .score-passage-properties label { min-width: 0; max-width: 100%; }
-.score-passage-properties > label > input, .score-passage-properties > label > select { width: 16em; }
+.score-passage-properties input { width: 16em; }
+.score-passage-picker > label:first-child { flex: 1 1 100%; }
+.score-passage-picker input[name='passage-query'] { width: 100%; }
 .score-passage-results { flex: 1 1 18em; }
 .score-passage-properties select[name='passage-results'] {
   width: 100%; height: auto; background-image: none; padding: var(--spacing-1) var(--spacing-2);
 }
-.score-passage-properties > output { flex-basis: 100%; overflow-wrap: anywhere; color: var(--color-muted); font-size: var(--text-label); }
-.score-passage-properties > output:empty { display: none; }
+.score-passage-picker > output { flex-basis: 100%; overflow-wrap: anywhere; color: var(--color-muted); font-size: var(--text-label); }
+.score-passage-picker > output:empty { display: none; }
 .score-note-find { border-bottom: 1px solid var(--color-divider); }
 .score-note-find .score-property-group { max-width: 100%; margin-inline-start: 0; }
 .score-note-find label { min-width: 0; max-width: 100%; }

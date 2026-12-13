@@ -3352,7 +3352,10 @@ export function createScoreWorkspace(options: {
     previous.hidden = next.hidden = true;
     const status = document.createElement('output'); status.setAttribute('role','status');
     const resultField = field('Passages',results); resultField.className = 'score-passage-results';
-    form.append(field('Search passages',search),resultField,previous,next,status,retry,insert,cueButton,cancel,preview);
+    const picker = document.createElement('div');
+    picker.className = 'score-property-group score-passage-picker';
+    picker.append(field('Search passages',search),resultField,previous,next,status,retry,insert,cueButton,cancel);
+    form.append(picker, preview);
     let intent = { query: '', offset: 0, previous: [] as number[] };
     let catalog: { intent: typeof intent; page: Awaited<ReturnType<typeof api.list>> } | undefined;
     const clearPreview = () => { passagePreview?.dispose(); passagePreview=undefined; preview.replaceChildren(); };

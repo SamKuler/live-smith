@@ -3094,6 +3094,35 @@ test('closing passage notation during an OSMD load leaves the roll selection and
   assert.deepEqual(h.selections,[]);
 });
 
+test('a saved passage draws its rehearsal, tempo, words, dynamic and full hairpin in the read-only engraver', async t => {
+  const h = harness(t);
+  const mark = (body: string, beat: number) =>
+    `<direction><direction-type>${body}</direction-type><offset sound="yes">${4 * beat}</offset><staff>1</staff></direction>`;
+  const source = score(mark('<rehearsal enclosure="circle">C3</rehearsal>', 0) +
+    mark('<metronome><beat-unit>quarter</beat-unit><per-minute>118</per-minute></metronome>', 3) +
+    mark('<dynamics><mf/></dynamics>', 1) + mark('<words>legato</words>', 2) +
+    mark('<wedge type="crescendo" number="2"/>', 2) + mark('<wedge type="stop" number="2"/>', 3) +
+    ['a', 'b', 'c', 'd'].map(id => note(id)).join(''));
+  const xml = captureScorePassage(source, ['a', 'b', 'c', 'd'], 'c').notation()!;
+  const canvas = h.globals.ScoreCanvas.createScoreCanvas(undefined, { preserveGaps: true });
+  h.dom.window.document.body.append(canvas.element);
+  h.beforeClose(() => canvas.dispose());
+  await canvas.update({ xml, revision: 0 }, []);
+  const svg = canvas.element.querySelector('svg')!;
+  const labels = Array.from(svg.querySelectorAll('text'), el => el.textContent?.trim());
+  assert.deepEqual(labels.sort(), ['= 118', 'C3', 'legato', 'mf']);
+  const engine = h.globals.scoreEngines.at(-1)!;
+  assert.equal(engine.Sheet.SourceMeasures[0]!.TempoExpressions[0]!.Timestamp.RealValue, 3 / 4);
+  const groups = engine.Sheet.SourceMeasures[0]!.StaffLinkedExpressions[0]!;
+  assert.equal(groups.find(g => g.InstantaneousDynamic)?.AbsoluteTimestamp.RealValue, 1 / 4);
+  const marks = engine.GraphicSheet.MusicPages[0]!.MusicSystems[0]!.StaffLines[0]!.AbstractExpressions;
+  const { GraphicalContinuousDynamicExpression } = h.globals.ScoreCanvas.TestLib;
+  const wedge = marks.find(m => m instanceof GraphicalContinuousDynamicExpression);
+  assert.ok(wedge && wedge.Lines.length === 2 && wedge.Lines.every(line => svg.contains(line.SVGElement)));
+  const { StartMultiExpression: start, EndMultiExpression: end } = wedge.ContinuousDynamic;
+  assert.deepEqual([start.AbsoluteTimestamp.RealValue, end.AbsoluteTimestamp.RealValue + end.EndOffsetFraction.RealValue], [2 / 4, 3 / 4]);
+});
+
 test('passage flags and hidden heads retain the native engraving through the shared disclosure',async t=>{
   const h=harness(t), marks='<?live-smith-beaming flag?><?private-test route?>';
   const doc=score(['a','b','c','d'].map((id,i)=>note(id,'C',{type:'eighth',duration:2,hidden:i===1,extra:marks})).join(''));

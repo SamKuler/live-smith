@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { Buffer } from 'node:buffer';
 import { importScoreDocument } from '../../src/score/document.js';
+import { parseMusicXml } from '../../src/score/xml.js';
 import { createHostAbortController } from '../../src/runtime/host.js';
 import { createSession } from '../../src/storage/sessions.js';
 import { createScoreDraft } from '../../src/storage/score-drafts.js';
@@ -27,7 +28,9 @@ test('the host rejects private fields and unresolved instrument references on re
     projectKey: 'set',
     scope: { kind: 'selection', identity: 'set', label: 'Set' }
   });
-  await createScoreDraft(directory, session.id, { id: 'score', document: importScoreDocument(passagePreviewXml) });
+  const cue = '<direction><direction-type><words>Solo</words></direction-type><sound tempo="86"/></direction>';
+  const source = passagePreviewXml.replace('<note id="r">', cue + '<note id="r">');
+  await createScoreDraft(directory, session.id, { id: 'score', document: importScoreDocument(source) });
   const signal = createHostAbortController().signal;
   const item = await saveLibraryPassage(directory, {
     sessionId: session.id,
@@ -47,8 +50,17 @@ test('the host rejects private fields and unresolved instrument references on re
     record = JSON.parse(await readStoredText(directory, meta.key));
   const valid = await readLibraryPassageView(directory, item.id, signal, 'notation');
   assert.equal(valid.view, 'notation');
+  const printed = parseMusicXml(valid.xml);
+  assert.equal(printed.getElementsByTagName('words')[0]?.textContent, 'Solo');
+  assert.equal(printed.getElementsByTagName('sound').length, 0);
   const ref = /<instrument id="([^"]+)"\/>/u.exec(original)!;
   for (const changed of [
+    original.replace('</direction>', '<sound tempo="86"/></direction>'),
+    original.replace('<words>', '<words color="url(https://example.org/paint)">'),
+    original.replace('</words>', '<secret xmlns="urn:source">private</secret></words>'),
+    original.replace('</direction>', '<staff>12</staff></direction>'),
+    original.replace('</direction>', '<offset>120</offset></direction>'),
+    original.replace('</direction>', '<direction-type><wedge type="crescendo"/></direction-type></direction>'),
     original.replace('</part>', '<direction><direction-type><words>private</words></direction-type></direction></part>'),
     original.replace(ref[0], '<instrument id="missing"/>'),
     original.replace(ref[0], '<instrument id="part-2"/>'),

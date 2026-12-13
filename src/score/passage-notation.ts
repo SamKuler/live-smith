@@ -3,13 +3,13 @@ import { Buffer } from 'node:buffer';
 import Fraction from 'fraction.js';
 import { DOMParser, type Element } from '@xmldom/xmldom';
 import type { prepareTransformXml } from './event-transform-xml.js';
-import { indexMusicXml, type IndexedScoreMeasure } from './index.js';
+import { contextAt, indexMusicXml, type IndexedScoreMeasure } from './index.js';
 import { nativePitchView } from './layout-pitch-interval.js';
 import { retainedPassageTuplets, writePassageBeams, type PassageChordCarrier } from './passage-notation-rhythm.js';
 import { measureDeclarations, writeMeasureSetup } from './measure-declarations.js';
 import { measureKey, measureTimeline, type MeasureTimeline } from './measure-timeline.js';
 import { measureDivisions, movement, rescaleTimedElement } from './rhythm-xml.js';
-import { copyPassageField } from './passage-notation-fields.js';
+import { copyDisplayDirection, copyPassageField } from './passage-notation-fields.js';
 import { appendElement, child, childElements, parseMusicXml, serializeMusicXml, xmlAddressOwners } from './xml.js';
 import { appendOrderedNoteChild } from './score-xml-structure.js';
 import { PASSAGE_NOTATION_BYTES } from './passage-preview-limits.js';
@@ -57,7 +57,8 @@ export function capturePassageNotation(
   clock: MeasureTimeline,
   copies: ReturnType<typeof prepareTransformXml>,
   parts: ReadonlyMap<string, string>,
-  declarations: readonly { id: string; instruments: string[] }[]
+  declarations: readonly { id: string; instruments: string[] }[],
+  marks: ReadonlyMap<Element, Element>
 ): string | undefined {
   if (copies.noteCopies.size > maxSegments) return;
   const selected = [...copies.noteCopies.keys()].map((id) => index.notes.get(id)!);
@@ -86,6 +87,7 @@ export function capturePassageNotation(
   }
   const written = new Map<string, PassageChordCarrier>();
   const nativeBars = new Map<Element, IndexedScoreMeasure>();
+  const directions = index.annotations.directions.filter(({ element }) => marks.has(element));
   let staffBars = 0;
   let barBoundaries: string[] | undefined;
   for (const def of index.view.parts) {
@@ -114,6 +116,18 @@ export function capturePassageNotation(
     if (barBoundaries && (barBoundaries.length !== boundaries.length || boundaries.some((at, i) => at !== barBoundaries![i])))
       return;
     barBoundaries = boundaries;
+    // A mark at the cut can belong to the adjoining measure, e.g. a wedge ending on the next downbeat.
+    const printed = new Map<number, { offset: Fraction; mark: Element }[]>();
+    for (const { element, measure, view } of directions) {
+      if (measure.partId !== def.id) continue;
+      const group = clock.groupIndex(measure);
+      const bar = group < first ? kept[0]! : group > last ? kept.at(-1)! : measure;
+      const offset = clock.start(measure).add(view.position.offset).sub(clock.start(bar));
+      if (offset.compare(0) < 0 || offset.compare(bar.span) > 0) return;
+      const entries = printed.get(bar.measureIndex) ?? [];
+      entries.push({ offset, mark: marks.get(element)! });
+      printed.set(bar.measureIndex, entries);
+    }
     for (const [i, bar] of kept.entries()) {
       staffBars += staffCount(bar);
       if (staffBars > maxStaffMeasures) return;
@@ -124,7 +138,8 @@ export function capturePassageNotation(
       const setup = appendElement(measure, 'attributes');
       let cursor = new Fraction(0);
       const span = bar.span;
-      const divisions = measureDivisions(bar, [span]);
+      const marksInBar = printed.get(bar.measureIndex) ?? [];
+      const divisions = measureDivisions(bar, marksInBar.map(({ offset }) => offset));
       if (divisions.compare(Number.MAX_SAFE_INTEGER) > 0) return;
       appendElement(setup, 'divisions', divisions.toFraction());
       const opening = out.createElement('attributes');
@@ -136,6 +151,7 @@ export function capturePassageNotation(
         movement(measure, null, cursor, at, divisions);
         cursor = at;
       };
+      for (const { offset, mark } of marksInBar) copyDisplayDirection(measure, mark, offset.mul(divisions).toFraction());
       for (const entry of bar.entries) {
         if (entry.node.nodeType !== 1) continue;
         const node = entry.node as Element;
@@ -208,7 +224,7 @@ export function capturePassageNotation(
   const projectedClock = measureTimeline(projected);
   if (
     !withinDisplayBudget(projected, projectedClock) ||
-    !validDisplaySetup(root) ||
+    !validDisplaySetup(root, projected) ||
     !brackets.matches(projected.notes.values()) ||
     !matchesBeams([...projected.notes.values()])
   )
@@ -243,7 +259,17 @@ export function capturePassageNotation(
   return xml;
 }
 
-function validDisplaySetup(root: Element) {
+function validDisplaySetup(root: Element, index: ReturnType<typeof indexMusicXml>) {
+  for (const { measure, view, before } of index.annotations.directions) {
+    const { staff, voice, offset } = view.position;
+    const at = new Fraction(offset);
+    if (!before.equals(0) || at.compare(measure.span) > 0) return false;
+    if (!view.childIds.length || (voice !== null && !voice.trim())) return false;
+    if (staff !== null && (!Number.isSafeInteger(staff) || staff < 1 || staff > contextAt(measure, at, staff).staffCount)) return false;
+  }
+  if (index.annotations.endpoints.some(({ view }) =>
+    view.kind === 'endpoint' && view.spanKind === 'wedge' && view.diagnostics.some(({ code }) => code === 'unresolved-span')
+  )) return false;
   const concert = nativePitchView(root) === 'concert';
   return Array.from(root.getElementsByTagName('attributes')).every(
     (a) => !child(a, 'for-part') || (concert && !child(a, 'transpose'))
@@ -269,7 +295,7 @@ export function validatePassageNotation(xml: string): boolean {
     if (serializeMusicXml(clean) !== xml) return false;
     const index = indexMusicXml(clean);
     return (
-      validDisplaySetup(clean.documentElement!) &&
+      validDisplaySetup(clean.documentElement!, index) &&
       validInstrumentReferences(clean.documentElement!, index) &&
       withinDisplayBudget(index, measureTimeline(index))
     );

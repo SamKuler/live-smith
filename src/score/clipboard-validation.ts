@@ -1,7 +1,8 @@
 import { assertFigureDurations, readFiguredBass } from './figured-bass.js';
-import { DOMParser, XMLSerializer, type Element } from '@xmldom/xmldom';
+import { DOMParser, XMLSerializer, type Document, type Element } from '@xmldom/xmldom';
 import { Validator, type Schema } from '@cfworker/json-schema';
 import Fraction from 'fraction.js';
+import { readPassageDirections } from './passage-directions.js';
 import { decodeScoreClipboard } from './clipboard-codec.js';
 import type { ScoreClipboardFragment } from './clipboard-fragment.js';
 import { decimalText, durationBeats, rational } from './rhythm-time.js';
@@ -27,7 +28,10 @@ const event = object({ id: string, kind: { enum: ['pitched', 'unpitched', 'rest'
 const midiNote = object({ id: string, velocity: { type: 'integer', minimum: 1, maximum: 127 }, releaseVelocity: { type: 'integer', minimum: 0, maximum: 127 }, off: { enum: ['note-off', 'note-on-zero'] }, startResidualTicks: fraction, endResidualTicks: fraction, route: string });
 const clipNote = object({ id: string, velocity: number, releaseVelocity: number, muted: { type: 'boolean' }, probability: number, velocityDeviation: number, startResidualBeats: fraction, endResidualBeats: fraction }, ['id', 'startResidualBeats', 'endResidualBeats']);
 const group = { anyOf: [object({ id: string, kind: { const: 'midi' }, ppq: { type: 'integer', minimum: 1, maximum: 32767 }, notes: list(midiNote, 1), routes: list(object({ id: string, channel: { type: 'integer', minimum: 1, maximum: 16 } }), 1) }), object({ id: string, kind: { const: 'clip' }, notes: list(clipNote, 1) })] };
-const schema = object({ version: { const: 1 }, anchor: string, parts: list(object({ id: string, name: { type: 'string', maxLength: 4096 }, instruments: list(xml), players: list(xml), appearances:list(object({id:string,...drumAppearanceProperties})) }, ['id','name','instruments','players']), 1), lanes: list(object({ id: string, part: string, voice: string, staff: { type: 'integer', minimum: 1, maximum: 128 } }), 1), events: list(event, 1), groups: list(group), fixedRelations: list(object({ endpoints: list(string, 2), fixed: list(object({ at: fraction, xml }), 1) })) });
+const direction = object({ lane: string, at: fraction, xml,
+  sound: object({ at: fraction, tempo: string, dynamics: string, passes: list({ type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER }, 1) }, ['at'])
+}, ['lane', 'at', 'xml']);
+const schema = object({ directions: list(direction, 1), version: { const: 1 }, anchor: string, parts: list(object({ id: string, name: { type: 'string', maxLength: 4096 }, instruments: list(xml), players: list(xml), appearances:list(object({id:string,...drumAppearanceProperties})) }, ['id','name','instruments','players']), 1), lanes: list(object({ id: string, part: string, voice: string, staff: { type: 'integer', minimum: 1, maximum: 128 } }), 1), events: list(event, 1), groups: list(group), fixedRelations: list(object({ endpoints: list(string, 2), fixed: list(object({ at: fraction, xml }), 1) })) }, ['version', 'anchor', 'parts', 'lanes', 'events', 'groups', 'fixedRelations']);
 const validator = new Validator(schema);
 const invalid = (): never => { throw new ScoreError('invalid-edit', 'The score clipboard fragment is invalid.'); };
 const unique = (ids: string[]) => { if (new Set(ids).size !== ids.length) invalid(); };
@@ -41,6 +45,10 @@ function element(source: string, name: string): Element {
 
 /** Decode and validate all structural references before a fragment enters an editor. */
 export function parseScoreClipboard(text: string): ScoreClipboardFragment {
+  return readScoreClipboard(text).fragment;
+}
+
+export function readScoreClipboard(text: string, destination?: Document) {
   const value = decodeScoreClipboard(text).value;
   if (!validator.validate(value).valid) return invalid();
   const fragment = value as ScoreClipboardFragment;
@@ -211,5 +219,7 @@ export function parseScoreClipboard(text: string): ScoreClipboardFragment {
       });
     }
   }
-  return fragment;
+  const directions = fragment.directions && readPassageDirections(fragment, fragment.directions,
+    xml => element(xml, 'direction'), destination);
+  return { fragment, directions };
 }
