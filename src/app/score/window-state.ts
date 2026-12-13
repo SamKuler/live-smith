@@ -47,7 +47,7 @@ import { isProjectTimelineEdit, isScorePitchView, ScoreError, type ScorePitchVie
 import { createStorageId, isSafeStorageId } from '../../storage/id.js';
 import { AttachmentProcessingError } from '../../attachments/contracts.js';
 import { StaffScoreError } from '../../score/projection/score.js';
-import { draftOriginalFiles, createScoreDraft, listScoreDrafts, readScoreDraft, readScoreDraftInTransaction, readScoreOriginal, saveScoreDraftLiveBaseline, saveScoreDraft, ScoreDraftPublicationPendingError, ScoreDraftRevisionError, type CreateScoreDraftInput, type ScoreDraftSummary } from '../../storage/score-drafts.js';
+import { draftOriginalFiles, createScoreDraft, listScoreDrafts, readScoreDraft, readScoreDraftInTransaction, readScoreOriginal, rememberScoreDraftView, resumeScoreDraft, saveScoreDraftLiveBaseline, saveScoreDraft, ScoreDraftPublicationPendingError, ScoreDraftRevisionError, type CreateScoreDraftInput, type ScoreDraftSummary } from '../../storage/score-drafts.js';
 import { openScoreArtifactDraft, publishScoreDraftVersion, reconcileScoreDraftPublication } from '../../storage/score-artifacts.js';
 import { listPassages, readPassagePreview } from './passage-library.js';
 import { MAX_SEARCH_QUERY_LENGTH } from '../session/search-contracts.js';
@@ -192,7 +192,8 @@ export async function createScoreWindowState(options: {
   let preparation = createHostAbortController(), closeWork: Promise<void> | undefined;
   const publicationSource = Symbol('score-publication');
   await ensureOwner();
-  let drafts = await listScoreDrafts(storageDirectory, sessionId);
+  const resume = !options.source && !options.initialClip ? await resumeScoreDraft(storageDirectory, sessionId) : undefined;
+  let drafts = resume?.drafts ?? await listScoreDrafts(storageDirectory, sessionId);
   let sourceId = options.source?.kind === 'draft' ? options.source.id : undefined;
   if (options.initialClip && !sourceId) {
     for (const draft of drafts) {
@@ -206,17 +207,14 @@ export async function createScoreWindowState(options: {
       }
     }
   }
-  let id = sourceId ?? (options.initialClip ? undefined : drafts[0]?.id);
   const initial = options.source?.kind === 'artifact'
     ? await openScoreArtifactDraft(storageDirectory, sessionId, options.source.id,
       { projectKey, validateDocument: scoreLayoutPitchView, ...(initializationSignal ? { signal: initializationSignal } : {}), ...(options.assertCurrent ? { assertCurrent: options.assertCurrent } : {}) })
-    : id ? await readScoreDraft(storageDirectory, sessionId, id) : undefined;
-  if (initial) id = initial.summary.id;
+    : sourceId ? await readScoreDraft(storageDirectory, sessionId, sourceId) : resume?.draft;
   if (options.source?.kind === 'artifact') drafts = await listScoreDrafts(storageDirectory, sessionId);
   let editor = await createScoreOwnerEditor(initial?.document ?? options.initialClip?.document ?? createWindowScoreDocument({ title: '', parts: ['piano'], measures: 4, meter: { beats: 4, beatType: 4 } }, language), { ...editorWork(), signal: initializationSignal ?? preparation.signal });
   throwIfAborted(initializationSignal);
-  id ??= createStorageId('score');
-  let summary: ScoreDraftSummary = initial?.summary ?? provisionalSummary(id);
+  let summary: ScoreDraftSummary = initial?.summary ?? provisionalSummary(createStorageId('score'));
   let importNotice:{draftId:string;message:UiMessage}|undefined;
   let opening: { draftId: string; pitchView: ScorePitchView; layoutId?: string } | undefined;
   let savedRevision = initial?.document.revision;
@@ -268,6 +266,13 @@ export async function createScoreWindowState(options: {
   function remember(value: ScoreDraftSummary) {
     summary = value; savedRevision = value.revision;
     drafts = [value, ...drafts.filter(draft => draft.id !== value.id)].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
+  }
+  async function rememberView(signal?: AbortSignal) {
+    try {
+      await rememberScoreDraftView(storageDirectory, sessionId, summary.id, {
+        projectKey, ...(signal ? { signal } : {}), ...(options.assertCurrent ? { assertCurrent: options.assertCurrent } : {}),
+      });
+    } catch { /* The draft remains available if its window preference cannot be saved. */ }
   }
   function rememberPublication(value: ScoreDraftSummary) {
     if (value.id !== summary.id || value.revision !== savedRevision) throw new ScoreDraftRevisionError();
@@ -348,7 +353,12 @@ export async function createScoreWindowState(options: {
     const task = tail.then(async () => {
       if (closing) throw new UiMessageError(uiMessage('This score window has closed. Reopen it to continue.'));
       const previous = summary;
-      try { return await operation(); }
+      const previousId = pendingCreation ? undefined : previous.id;
+      try {
+        const result = await operation();
+        if (!pendingCreation && summary.id !== previousId) await rememberView();
+        return result;
+      }
       finally { if (notify || summary !== previous) { sequence++; options.changed?.(); } }
     });
     tail = task.then(() => {}, () => {});
@@ -410,9 +420,10 @@ export async function createScoreWindowState(options: {
   }
   async function loadDraft(loaded: { document: ScoreOwnerDocument; summary: ScoreDraftSummary }, work: ScoreEditorWork) {
     const ready = await createScoreOwnerEditor(loaded.document, work);
+    const originals = await draftOriginalFiles(storageDirectory, loaded.summary);
     work.assertCurrent?.(); throwIfAborted(work.signal);
     if (opening?.draftId !== loaded.summary.id) opening = undefined;
-    editor = ready; pendingCreation = undefined; pendingSave = undefined; unsavedGesture = undefined; remember(loaded.summary); files = await draftOriginalFiles(storageDirectory, summary);
+    editor = ready; pendingCreation = undefined; pendingSave = undefined; unsavedGesture = undefined; remember(loaded.summary); files = originals;
   }
   async function attachDraft(capture?: ScoreClipCapture) {
     if (!live) return;
@@ -759,6 +770,8 @@ export async function createScoreWindowState(options: {
       throw error;
     }
   }
+  // Embedded tool editors open a fixed draft independently of the Session's score window.
+  if (options.source?.kind !== 'draft' && !resume?.resumed) await rememberView(initializationSignal);
   function trustedAuthority(assertConnection?: () => void) {
     const generation = liveGeneration;
     return () => {

@@ -14,6 +14,7 @@ import { createScoreActionMenu } from './score/action-menu.js';
 import { createPublicationTrackPicker } from './score/publication-tracks.js';
 import { createPublicationLanePicker } from './score/publication-lanes.js';
 import { createPublicationScenePicker } from './score/publication-scene.js';
+import { disambiguateScoreLabels } from './score/labels.js';
 import { createScoreLiveContext, liveClipStatus } from './score/live-context.js';
 import { actionDiffGroups } from '../action-diff.js';
 import { readScoreClipboard, writeScoreClipboard } from './score/clipboard-adapter.js';
@@ -353,6 +354,18 @@ function translate() {
   if (panelMode) panel.setAttribute('aria-label', panelTitle.textContent ?? '');
   actionPreview.refreshLocale(previewContent); renderSetPreview(); liveContext.translate(); workspace?.translate(); exportMenu.update(Boolean(exportController));
 }
+function savedScoreLabels(items: ScoreWindowSnapshot['drafts']) {
+  const names = items.map(item => scoreTitle(item.title));
+  const seen = new Set<string>(), repeated = new Set<string>();
+  for (const name of names) { if (seen.has(name)) repeated.add(name); seen.add(name); }
+  if (!repeated.size) return names;
+  const date = new Intl.DateTimeFormat(localization.locale, { dateStyle: 'short', timeStyle: 'medium' });
+  return disambiguateScoreLabels(names.map((name, i) => {
+    if (!repeated.has(name)) return name;
+    const item = items[i]!;
+    return [name, item.original?.name, date.format(new Date(item.updatedAt))].filter(Boolean).join(' · ');
+  }));
+}
 function apply(next: ScoreWindowSnapshot) {
   if (snapshot && next.sequence <= snapshot.sequence) return;
   const sameDraft = next.draft.id === snapshot?.draft.id;
@@ -435,7 +448,8 @@ function apply(next: ScoreWindowSnapshot) {
     workspace!.update(next.workspace);
     workspace!.updateShortcutPreferences(next.shortcutPreferences);
   }
-  drafts.replaceChildren(...next.drafts.map(draft => { const option = document.createElement('option'); option.value = draft.id; option.textContent = scoreTitle(draft.title); return option; }));
+  const names = savedScoreLabels(next.drafts);
+  drafts.replaceChildren(...next.drafts.map((draft, index) => option(draft.id, names[index]!)));
   drafts.value = next.draft.id;
   translate(); updateControls();
 }

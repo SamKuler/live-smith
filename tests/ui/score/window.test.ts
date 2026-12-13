@@ -382,7 +382,10 @@ test('empty score titles follow locale in window, picker and exported filename w
   await exportXml('未命名乐谱.musicxml');
   h.socket.receive({ state: h.state({ draft: blank.draft, drafts: blank.drafts, workspace: blank.workspace, uiLanguage: 'en' }) });
   assert.equal(h.dom.window.document.title, 'Untitled score — Live Smith');
-  assert.equal(picker.options[0]!.textContent, 'Untitled score'); assert.equal(picker.options[1]!.textContent, 'Untitled score');
+  const options = [...picker.options];
+  assert.ok(options.every(item => item.label.includes('Untitled score')));
+  assert.notEqual(options[0]!.label, options[1]!.label);
+  assert.deepEqual(options.map(item => item.value), blank.drafts.map(draft => draft.id));
   assert.equal(h.native.filter(message => message.method === 'update_document_title').at(-1)!.params[0], 'Untitled score');
   await exportXml('Untitled score.musicxml');
   const authored = { ...blank.draft, title: 'Untitled score' };

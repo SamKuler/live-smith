@@ -28,7 +28,7 @@ import { createSession, deleteSession, setSessionArchived } from '../../src/stor
 import { listStoredEntries, readStoredBytes, writeStoredBytes, withStorageDatabase } from '../../src/storage/sqlite.js';
 import {
   createScoreDraft, deleteScoreDraft, listScoreDrafts, readScoreDraft, readScoreOriginal,
-  saveScoreDraft, SCORE_DRAFT_ROOT,
+  rememberScoreDraftView, resumeScoreDraft, saveScoreDraft, SCORE_DRAFT_ROOT,
 } from '../../src/storage/score-drafts.js';
 import { midiBytes, noteTrack } from '../attachments/support/midi-test-helpers.js';
 import { interceptStoredMutationSetup, interceptStoredWrites } from './support/sqlite-fault-test-helpers.js';
@@ -225,6 +225,18 @@ test('failed record publication preserves the previous complete document and ori
     assert.deepEqual(await readScoreDraft(h.directory, h.session.id, summary.id), { summary, document });
     assert.deepEqual((await readScoreOriginal(h.directory, h.session.id, summary.id))!.bytes, Buffer.from(document.xml));
   } finally { restore(); }
+});
+
+test('a queued window switch to a deleted draft leaves the previous selection intact', async t => {
+  const { directory, session } = await setup(t);
+  const document = emptyScore();
+  for (const id of ['viewed', 'deleted', 'newest']) await createScoreDraft(directory, session.id, { id, document });
+  const select = (id: string) => rememberScoreDraftView(directory, session.id, id, { projectKey: 'set' });
+  await select('viewed');
+  await Promise.all([deleteScoreDraft(directory, session.id, 'deleted'), select('deleted')]);
+  const { draft, drafts } = await resumeScoreDraft(directory, session.id);
+  assert.equal(drafts[0]?.id, 'newest');
+  assert.equal(draft?.summary.id, 'viewed');
 });
 
 test('interrupted draft deletion retains the original until the same deletion is retried', async t => {

@@ -16,7 +16,7 @@ import { matchesMaterialContent, retainMaterialReference } from './material-refe
 import { isStorageCommitOutcomeUnknownError, requireActiveStorageTransaction, withStorageTransaction, type StorageTransactionContext } from './persistence.js';
 import { listSessions, persistTransientSessionInTransaction } from './sessions.js';
 import {
-  listStoredChildren, openStoredRangeReader, readStoredBytes, removeStoredEntry, removeStoredTree,
+  listStoredChildren, openStoredRangeReader, readInlineTexts, readStoredBytes, removeStoredEntry, removeStoredTree,
   storedEntry, storedTreeExists, writeStoredBytes,
 } from './sqlite.js';
 
@@ -239,6 +239,32 @@ export async function listScoreDraftsInTransaction(transaction: StorageTransacti
   return summaries.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt) || left.id.localeCompare(right.id));
 }
 
+function lastViewedKey(sessionId: string) { return `${sessionRoot(sessionId)}/last-viewed`; }
+async function lastViewedId(directory: string, sessionId: string) {
+  const [entry] = await readInlineTexts(directory, { keys: [lastViewedKey(sessionId)] }, maximumHeaderBytes);
+  return entry?.text;
+}
+
+export function resumeScoreDraft(directory: string, sessionId: string) {
+  requireDirectory(directory);
+  return withStorageTransaction(directory, async transaction => {
+    const drafts = await listScoreDraftsInTransaction(transaction, directory, sessionId);
+    const id = await lastViewedId(directory, sessionId);
+    const viewed = drafts.find(draft => draft.id === id);
+    const selected = viewed ?? drafts[0];
+    return { drafts, draft: selected && await readDraftRecord(directory, sessionId, selected.id), resumed: !!viewed };
+  });
+}
+
+export function rememberScoreDraftView(directory: string, sessionId: string, id: string, options: ScoreDraftMutation) {
+  requireDirectory(directory);
+  return withStorageTransaction(directory, async () => {
+    await requireSession(directory, sessionId, true, options.projectKey);
+    if (!await storedEntry(directory, draftKey(sessionId, id))) return;
+    await writeStoredBytes(directory, lastViewedKey(sessionId), Buffer.from(id), { assertCurrent: publicationGuard(options) });
+  });
+}
+
 export async function readScoreDraft(directory: string | undefined, sessionId: string, id: string): Promise<{ summary: ScoreDraftSummary; document: ScoreOwnerDocument }> {
   requireDirectory(directory);
   return withStorageTransaction(directory, async () => {
@@ -338,11 +364,12 @@ export async function deleteScoreDraft(directory: string | undefined, sessionId:
     await requireSession(directory, sessionId, true, projectKey);
     current();
     const removed = await removeStoredEntry(directory, key, current);
+    const viewRemoved = await lastViewedId(directory, sessionId) === id && await removeStoredEntry(directory, lastViewedKey(sessionId), current);
     await removeStoredTree(directory, sourceKey + '.files', current);
     const originalRemoved = await removeStoredEntry(directory, sourceKey, current);
     const liveRemoved = await removeStoredEntry(directory, `${sessionRoot(sessionId)}/live/${id}.json`, current);
     const projectRemoved = await removeStoredEntry(directory, `${sessionRoot(sessionId)}/live-project/${id}.json`, current);
-    return removed || originalRemoved || liveRemoved || projectRemoved;
+    return removed || viewRemoved || originalRemoved || liveRemoved || projectRemoved;
   });
 }
 

@@ -205,8 +205,9 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
       ...(record ? { source: sourceView(record.baseline.snapshot), canLink: readable && targetAvailable(current), canReadSource: readable, canCaptureSource:readable } : {}),
       ...(error ? { error } : {}) };
   }
+  // The owner publishes after the draft, bindings and any project targets have all been restored.
   async function attach(id: string, saved: ScoreLiveRecord | undefined, capture?: ScoreClipCapture, ledger?: ProjectClipLedger) {
-    stop(); project = undefined; lastResult = undefined; projectAvailability = undefined; projectBindings = new Map(); draftId = id; record = saved; binding = undefined; error = undefined; targetAvailability = undefined;
+    revokeWork(); project = undefined; lastResult = undefined; projectAvailability = undefined; projectBindings = new Map(); draftId = id; record = saved; binding = undefined; error = undefined; targetAvailability = undefined;
     setLedger = ledger?.set; publicationState = ledger;
     await restoreLedgerResult(ledger);
     if (!setRetired && !capture && saved && saved.baseline.projectKey === projectKey) {
@@ -221,7 +222,6 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
     if (saved?.pending?.observed) error = scoreClipSnapshotMatches(saved.pending.observed, saved.pending.baseline.snapshot, saved.pending.sources)
       ? uiMessage('The Live score operation needs checking. Your score is saved locally.')
       : new ScoreClipEditError('readback-mismatch', true, saved.pending.observed).displayMessage;
-    notify();
   }
   async function restoreLedgerResult(ledger: ProjectClipLedger | undefined) {
     if (!ledger) return;
@@ -258,7 +258,8 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
     publicationState=ledger;
     if (!project.targets.length && !pending && !publicationPending(ledger)) { project = undefined; return false; }
     if (!setRetired) refreshBindings(project.targets, projectBindings);
-    status = setLedger?.operation || pending || publicationPending(ledger) ? 'unconfirmed' : 'offline'; notify(); return true;
+    status = setLedger?.operation || pending || publicationPending(ledger) ? 'unconfirmed' : 'offline';
+    return true;
   }
   function currentClips() {
     assertSet();

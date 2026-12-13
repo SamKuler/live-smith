@@ -9,7 +9,9 @@ import { StatementSync } from 'node:sqlite';
 import { runInNewContext } from 'node:vm';
 import test from 'node:test';
 import Fraction from 'fraction.js';
+import { captureWindowScoreClip } from '../../../src/app/score/live-window.js';
 import { createScoreWindowState } from '../../../src/app/score/window-state.js';
+import { scoreClipFixture } from '../../live/support/score-clip.test-harness.js';
 import { importScoreFile } from '../../../src/score/files.js';
 import { importPortableScore,exportScoreOwnerXml, projectFromLeaf } from '../../../src/score/project.js';
 import { importScoreDocument,inspectScoreDocument } from '../../../src/score/document.js';
@@ -17,7 +19,7 @@ import { contextAt, indexScoreView } from '../../../src/score/index.js';
 import { parseMidiPerformance, performanceNotes } from '../../../src/score/midi-performance.js';
 import { writeStandardMidi } from '../../../src/attachments/midi-writer.js';
 import { createSession, setSessionArchived } from '../../../src/storage/sessions.js';
-import { readScoreDraft as readOwnerDraft, readScoreOriginal, listScoreDrafts, SCORE_DRAFT_ROOT } from '../../../src/storage/score-drafts.js';
+import { deleteScoreDraft, hasSessionScoreContent, readScoreDraft as readOwnerDraft, readScoreOriginal, listScoreDrafts, SCORE_DRAFT_ROOT } from '../../../src/storage/score-drafts.js';
 import { StorageCommitOutcomeUnknownError } from '../../../src/storage/persistence.js';
 import { withStorageTransaction } from '../../../src/storage/persistence.js';
 import { readScoreArtifact as readOwnerArtifact, listScoreArtifacts, publishScoreDraftVersion } from '../../../src/storage/score-artifacts.js';
@@ -160,6 +162,81 @@ test('creation rejects a score above the XML element budget and preserves the ac
 });
 
 const newTrioRequest = { title: 'Trio', parts: ['clarinet-bb', 'horn-f', 'clarinet-bb'], measures: 2, meter: { beats: 3, beatType: 8 } };
+
+async function reopenedDraft(options: Parameters<typeof createScoreWindowState>[0]) {
+  const state = await createScoreWindowState(options);
+  try { return state.snapshot().draft; }
+  finally { await state.close(); }
+}
+
+function captureClip() {
+  const { context, clip, clipData } = scoreClipFixture();
+  clipData.notes = [{ pitch: 60, startTime: 0, duration: 1, velocity: 86 }];
+  return captureWindowScoreClip(context, clip);
+}
+
+test('default opening restores the last viewed draft per Session without changing revision or edit order', async t => {
+  const h = await harness(t);
+  const first = h.state.snapshot().draft;
+  const second = (await h.state.operate('create', newTrioRequest)).draft;
+  const saved = await listScoreDrafts(h.directory, h.session.id);
+  assert.deepEqual(saved.map(draft => draft.id), [second.id, first.id]);
+  await h.state.operate('open', { draftId: first.id });
+  await assert.rejects(h.state.operate('open', { draftId: 'missing' }));
+  await h.state.close();
+
+  const otherSession = await createSession(h.directory, { title: 'Other', projectKey: 'project', scope: { kind: 'selection', identity: 'set', label: 'Set' } });
+  await reopenedDraft({ ...h.options, sessionId: otherSession.id });
+  assert.deepEqual(await reopenedDraft(h.options), first);
+  assert.deepEqual(await listScoreDrafts(h.directory, h.session.id), saved);
+
+  await deleteScoreDraft(h.directory, h.session.id, first.id);
+  assert.deepEqual(await reopenedDraft(h.options), second);
+  await deleteScoreDraft(h.directory, h.session.id, second.id);
+  assert.equal(await hasSessionScoreContent(h.directory, h.session.id), false);
+});
+
+test('an explicit artifact opens its exact working copy and a later save in another window preserves that choice', async t => {
+  const h = await harness(t);
+  const first = (await h.state.operate('publish', h.input())).draft;
+  const second = (await h.state.operate('create', newTrioRequest)).draft;
+  const target = await reopenedDraft({ ...h.options, source: { kind: 'artifact', id: first.published!.id } });
+  assert.equal(target.id, first.id);
+  const edited = await h.state.operate('edit', { ...h.input(), edits: [{ type: 'set-document-info', changes: { title: 'Revised' } }] });
+  assert.equal(edited.draft.id, second.id);
+  await h.state.close();
+  assert.equal((await reopenedDraft(h.options)).id, first.id);
+  assert.deepEqual(await reopenedDraft({ ...h.options, source: { kind: 'draft', id: second.id } }), edited.draft);
+  assert.equal((await reopenedDraft(h.options)).id, first.id);
+});
+
+test('opening a specific Clip takes precedence over a newer draft and becomes the next default', async t => {
+  const h = await harness(t);
+  const blank = h.input().draftId;
+  await h.state.close();
+  const options = { ...h.options, initialClip: await captureClip() };
+  const captured = await createScoreWindowState(options);
+  const first = captured.snapshot().draft;
+  assert.notEqual(first.id, blank);
+  const second = (await captured.operate('create', newTrioRequest)).draft;
+  await captured.close();
+  assert.deepEqual(await reopenedDraft(h.options), second);
+  assert.deepEqual(await reopenedDraft(options), first);
+  assert.deepEqual(await reopenedDraft(h.options), first);
+});
+
+test('a failed Clip capture leaves the last successfully opened draft selected', async t => {
+  const h = await harness(t);
+  const previous = h.input().draftId;
+  await h.state.close();
+  const initialClip = await captureClip();
+  const restore = interceptStoredWrites(t, { beforeWrite({ key }) {
+    if (key.includes('/live/')) throw new Error('capture storage unavailable');
+  } });
+  try { await assert.rejects(createScoreWindowState({ ...h.options, initialClip }), /capture storage unavailable/); }
+  finally { restore(); }
+  assert.equal((await reopenedDraft(h.options)).id, previous);
+});
 
 test('a rejected create write leaves the previous score and history available for retry', async t => {
   const h = await harness(t);
@@ -449,6 +526,8 @@ test('an unknown import publication can accept another edit and reconcile under 
   assert.equal(h.state.snapshot().draft.id, id); assert.equal(h.state.snapshot().saveState, 'saved');
   assert.equal((await listScoreDrafts(h.directory, h.session.id)).length, 2);
   assert.equal(inspectScoreDocument((await readScoreDraft(h.directory, h.session.id, id)).document).notes.find(note => note.kind === 'pitched')!.midiPitch, 62);
+  await h.state.close();
+  assert.equal((await reopenedDraft(h.options)).id, id);
 });
 
 test('queued stale edits fail without changing the accepted score and closed windows reject further work', async t => {
