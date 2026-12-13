@@ -38,6 +38,15 @@ function isContent(value: unknown) {
       return hasOnlyWireKeys(value, ["kind", "marks"]) && Array.isArray(value.marks) && value.marks.every(mark =>
         isWireRecord(mark) && (hasOnlyWireKeys(mark, ["symbol"]) && includes(DYNAMIC_SYMBOLS, mark.symbol) ||
           hasOnlyWireKeys(mark, ["text"]) && text(mark.text)));
+    case "figured-bass":
+      return hasOnlyWireKeys(value, ["kind", "figures", "duration", "parentheses", "visible"]) &&
+        (value.duration === undefined || signature(value.duration) && !value.duration.startsWith("0")) &&
+        (value.parentheses === undefined || typeof value.parentheses === "boolean") &&
+        (value.visible === undefined || typeof value.visible === "boolean") &&
+        Array.isArray(value.figures) && value.figures.length > 0 && value.figures.every(figure =>
+          isWireRecord(figure) && hasOnlyWireKeys(figure, ["prefix", "number", "suffix", "extend"]) &&
+          ["prefix", "number", "suffix"].every(key => figure[key] === undefined || text(figure[key])) &&
+          (figure.extend === undefined || figure.extend === true || includes(["start", "continue", "stop"], figure.extend)));
     case "tempo":
       return hasOnlyWireKeys(value, ["kind", "beat", "perMinute"]) && isWireRecord(value.beat) && hasOnlyWireKeys(value.beat, ["value", "dots"]) &&
         includes(NOTE_VALUES, value.beat.value) && natural(value.beat.dots) && value.beat.dots <= 3 &&
@@ -62,9 +71,10 @@ function isAnnotation(value: unknown) {
       !isContent(value.content) || value.placement !== null && !includes(["above", "below"], value.placement) ||
       !isWireRecord(value.attachment)) return false;
   const attached = value.attachment;
-  if (attached.kind === "note") return includes(["lyric", "dynamics"], value.content.kind) &&
+  const noteOnly = value.content.kind === "lyric" || value.content.kind === "figured-bass";
+  if (attached.kind === "note") return (noteOnly || value.content.kind === "dynamics") &&
     hasOnlyWireKeys(attached, ["kind", "noteId"]) && address(attached.noteId);
-  return attached.kind === "direction" && value.content.kind !== "lyric" && hasOnlyWireKeys(attached, ["kind"]);
+  return attached.kind === "direction" && !noteOnly && hasOnlyWireKeys(attached, ["kind"]);
 }
 
 function isProjectTempo(value: unknown) {

@@ -1,5 +1,5 @@
 import type { LayoutScope } from './layout-edit-scope.js';
-import { checkLayoutDirection, type LayoutRoutedEdit } from './layout-selection-edits.js';
+import { checkLayoutAnnotation, type LayoutRoutedEdit } from './layout-selection-edits.js';
 import { migrateLayoutStaves } from './layout-selection-state.js';
 import { retainStaffRecordings } from './staff-structure-recordings.js';
 import { changeScoreStaff } from './staff-structure.js';
@@ -262,7 +262,7 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
       const touched = tieEditNotes(next,edit);
       const marking = touched.length ? sourceTransaction.ties(next,touched,()=>applyAnnotationEdit(next,edit,recordNumeral)) : applyAnnotationEdit(next,edit,recordNumeral); annotationSelection = marking.annotationSelection;
       const layout=(edit as LayoutRoutedEdit).layoutScope;
-      if (layout && marking.annotationSelection) checkLayoutDirection(layout,indexMusicXml(next),marking.annotationSelection);
+      if (layout && marking.annotationSelection) checkLayoutAnnotation(layout,indexMusicXml(next),marking.annotationSelection);
       if(touched.length && marking.annotationSelection) validateTiePlaybackRoute(next,marking.annotationSelection,working.groups);
       feedback?.(marking);
       effect = { removedNoteIds: [], sustains: [], selection: marking.selection }; return;

@@ -1248,6 +1248,31 @@ for (const change of ['scope', 'baseline', 'collapse', 'version'] as const) {
   });
 }
 
+test('a saved figured bass row opens the version containing its attached note', async t => {
+  const { before } = scoreVersionDiffLeafFixture();
+  const after = importScoreDocument(before.xml.replace('<note id="melody">', `<figured-bass id="continuo" parentheses="yes" print-object="no">
+    <figure><prefix>sharp</prefix><figure-number>6</figure-number></figure><figure/><figure><figure-number>4</figure-number></figure>
+    <duration>1</duration></figured-bass><note id="melody">`));
+  const s = await setup(), { h } = s;
+  const read = await installNotationDifferences(t, s, { before, after });
+  try {
+    s.open(); const canvas = await waitForPreview(h);
+    h.click('.artifact-diff > summary'); h.select(notationScope, notationScopeValue);
+    await waitForCondition(() => !!notationRow(h, /Figured bass/u), 'Expected a figured bass comparison');
+    const row = notationRow(h, /Figured bass/u)!;
+    assert.match(row.textContent!, /\(#6 — 4\) · Length 1\/3 beats · Hidden · Note melody/u);
+    assert.equal(row.querySelector('button[aria-label="View baseline version v1"]'), null);
+    row.querySelector<HTMLButtonElement>('button[aria-label="View current version v2"]')!.click();
+    await waitForCondition(() => read.locations.length === 1, 'Expected the saved marking location');
+    const { request, finish } = read.locations[0]!;
+    assert.equal(request.side, 'after');
+    assert.deepEqual(request.target, { kind: 'annotation', annotationKind: 'figured-bass', ordinal: 0 });
+    finish();
+    await waitForCondition(() => !!canvas.querySelector('[data-note-id="melody"]'), 'Expected the attached note in the saved measure');
+    assert.deepEqual(h.errors, []);
+  } finally { read.locations.forEach(location => location.finish()); h.close(); }
+});
+
 test('measure spacing previews open the saved side and its exact measure in the selected same-name part', async t => {
   const source = scoreVersionDiffLeafFixture().before;
   const editor = await createScoreOwnerEditor(source);

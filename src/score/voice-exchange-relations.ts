@@ -162,6 +162,7 @@ export function captureVoiceRelations(original:Index, originalDirections:ReturnT
     const lyricStreams=new Map<string,{note:IndexedScoreNote;element:Element;syllable:number;value:string|null}[]>();
     for(const annotation of index.annotations.annotations) {
       const view=annotation.view;
+      if(view.kind==='figured-bass') add(view.kind,[annotation.element],[annotation.note!]);
       if(view.kind==='grace') {
         // Cue-sized and alternate grace notes still have a written owner even when silent.
         const members=[index.notes.get(view.graceNoteId)!];

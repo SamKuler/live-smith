@@ -21,9 +21,17 @@ export function nativeLayoutPosition<T extends Position>(layout:LayoutScope,poin
 
 export type LayoutRoutedEdit=ScoreEdit & {layoutScope?:EditScope};
 
-/** Read voice-only carrier ownership from the candidate, including both ends of newly authored spans. */
-export function checkLayoutDirection(scope:EditScope,index:ReturnType<typeof indexMusicXml>,id:string) {
+/** Resolve the actual carrier after a chord or voice has been projected onto fewer staves. */
+export function checkLayoutAnnotation(scope:EditScope,index:ReturnType<typeof indexMusicXml>,id:string) {
   const mark=index.annotations.annotations.find(e=>e.view.id===id)?.view;
+  if (mark?.kind==='figured-bass') {
+    const {partId,staff,voice}=index.notes.get(mark.noteId)!.view;
+    checkEditScope(scope,layout=>{
+      if (!layoutNoteSelected(layout,partId,staff,voice))
+        throw new ScoreError('invalid-edit','Choose a visible staff and voice in this layout.');
+    });
+    return;
+  }
   const ids=new Set([id]);
   if (mark && 'endpoints' in mark) for (const end of mark.endpoints) if (end.directionId) ids.add(end.directionId);
   if (mark && 'directionId' in mark) ids.add(mark.directionId);

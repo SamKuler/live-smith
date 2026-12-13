@@ -44,7 +44,7 @@ function restSlot(bar: IndexedScoreMeasure) {
     const el = entry.node as Element;
     if (el.nodeType !== 1 || el.namespaceURI !== bar.element.namespaceURI) continue;
     if (el.localName === 'attributes' && child(el,'divisions')) divisions = new Fraction(childText(el,'divisions')!);
-    if (['note','backup','forward'].includes(el.localName!) || el.localName === 'barline' && (el.getAttribute('location') ?? 'right') === 'right')
+    if (['note','backup','forward','figured-bass'].includes(el.localName!) || el.localName === 'barline' && (el.getAttribute('location') ?? 'right') === 'right')
       return { divisions, before: referenceMarkerPrefix(el,el.namespaceURI)[0] ?? el };
   }
   return { divisions, before: null };

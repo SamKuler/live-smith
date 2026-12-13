@@ -99,6 +99,8 @@ DOM 变更由宿主的 `annotation-xml.ts`、`annotations.ts` 和 `annotation-sp
 批量歌词命令 `flow-lyrics` 以谱表、声部、起音和明确来源定位，`lyric-flow.ts` 为窗口预览和宿主事务规划同一批原生歌词。各节按相同起点独立分配，替换检查既有整词和延长关系。`lyric-relations.ts` 为音符变换与刻谱配对显式端点。OSMD 实例按歌词宽度与终止音头的间距为起音预留横向空间，再按实际谱行绘制延长线；画布与图形导出使用同一实现。
 纯标注批次保留 MIDI/Clip 演奏来源，来源事务在实际音符操作时创建。
 
+`figured-bass.ts` 按 MusicXML 文档顺序将每列数字低音归入下一个普通起音。列内各行自上而下，列间时值按各自的 divisions 换算为精确拍数。延续线按实际起音时间、分部、谱表、声部、位置和行号配对。节选范围、音符变换与 `figured-bass-engraving.ts` 共用这组关系。跨小节时，`figured-bass-rhythm.ts` 把剩余时值分配给后续片段，保留延续线或用隐藏列定位下一次换数字的拍点。工程视图自动生成的延续列只读，编辑通过原列 ID 写回来源。
+
 `harmony-symbol.ts` 用固定 English 语法的 `chord-symbol` 解析和弦文本。`commands.ts` 校验并保留公共 symbol 形状，`layout-pitch-edits.ts` 在音高转换前通过 `resolveHarmonyWrite` 展开为 root、kind、bass、degrees 和 kindText。内部 `replaceSpelling` 意图随投影、来源字段归并和最终写入传递，公共编辑 schema 仅接受原文本或结构输入。该适配器读取固定 4.0.0 包的内部修饰符字典，沿用解析器的 token 边界恢复显式低音级；检查其余修饰符的独立贡献时，通过各 token 的括号保留固定根音及角色边界，继续使用同一解析器。内部字典适配集中在此模块，Node 与浏览器构建共同验证。`harmony-kinds.ts` 定义 MusicXML kind 基底；alter/subtract 相对既有音级，add 相对 dominant 基准。输入的根音、低音拼写和后缀各自保存，完整后缀通过 kind@text 与 degree@print-object 配合显示。`none` 的占位根音在接纳与视图投影中保持原样。
 
 `harmony-display.ts` 为检查结果和结构属性提供同一标签。numeral 的根音、变音与局部调号分别读取；原生转位文字、音级符号、括号和变音号参与标签拼写。已有和弦的属性草稿在该节点的副本上调用 `harmony-write.ts`，按与保存相同的字段归属读回显示值。文本提交按音乐结构和显示值共同判定变化，并将根音和低音的变音号置于输入拼写对应的默认右侧。结构性 kind/degree 修改清理过时后缀；根音、低音分别拥有各自的显示拼写，结构字段编辑保留原排印位置。音级更新先匹配保留音级的音乐值，再更新其原节点，保留该节点的属性、注释与扩展。其他和弦组、原生 ID 和 frame 继续保留。

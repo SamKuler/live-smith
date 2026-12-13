@@ -7,6 +7,7 @@ import { DEFAULT_SCORE_PAGE, FULL_SCORE_LAYOUT_ID } from '../../src/score/layout
 import { compareScoreVersions } from '../../src/score/note-version-diff.js';
 import { compareScoreNotationVersions, readNativeScoreDiffAnnotation } from '../../src/score/notation-version-diff.js';
 import { appendScoreSource, arrangeScore, projectFromLeaf } from '../../src/score/project.js';
+import { isScoreNotationDiffRow } from '../../src/ui/client/wire-contracts/score-notation-diff.js';
 import { scoreNotationDiffLeafFixture, scoreNotationDiffProjectFixture, scoreVersionDiffLeafFixture } from './support/score-version-diff.js';
 
 test('native marks compare authored text, placement, precise moves, lyric settings and tempo without affecting notes', async () => {
@@ -27,6 +28,41 @@ test('native marks compare authored text, placement, precise moves, lyric settin
   assert.deepEqual([tempo.after.content.beat, tempo.after.content.perMinute], [{ value: 'quarter', dots: 1 }, '96']);
   assert.equal((await compareScoreVersions(before, after)).total, 0);
   assert.equal((await compareScoreNotationVersions(before, importScoreDocument(before.xml.replace('120.0', '120')))).total, 0);
+});
+
+test('a figured bass duration edit moves the following stack on the same note in the saved comparison', async () => {
+  const before = importScoreDocument(`<score-partwise><part-list><score-part id="P1"><part-name>Continuo</part-name></score-part></part-list>
+    <part id="P1"><measure number="1"><attributes><divisions>3</divisions></attributes>
+    <figured-bass id="first"><figure><figure-number>6</figure-number></figure><duration>1</duration></figured-bass>
+    <figured-bass id="second"><figure><figure-number>5</figure-number></figure></figured-bass>
+    <note id="bass"><pitch><step>C</step><octave>3</octave></pitch><duration>3</duration><voice>2</voice></note>
+    </measure></part></score-partwise>`);
+  const editor = await createScoreOwnerEditor(before);
+  const { document: after } = await editor.apply([{ type: 'update-annotation', annotationId: 'first', change: {
+    kind: 'figured-bass', duration: '2/3', figures: [{ prefix: 'sharp', number: '6', extend: 'start' }, { number: '4', suffix: 'plus' }],
+    parentheses: true, visible: false,
+  } }], before.revision);
+  const diff = await compareScoreNotationVersions(before, after);
+  assert.deepEqual(diff.counts, { added: 0, removed: 0, modified: 2 });
+  assert.ok(diff.rows.every(isScoreNotationDiffRow));
+  const [first, second] = diff.rows;
+  assert.ok(first?.category === 'annotation' && first.kind === 'modified');
+  assert.deepEqual(first.changed, ['content']);
+  assert.deepEqual(first.before.content, { kind: 'figured-bass', figures: [{ number: '6' }], duration: '1/3' });
+  assert.deepEqual(first.after.content, { kind: 'figured-bass', figures: [
+    { prefix: 'sharp', number: '6', extend: 'start' }, { number: '4', suffix: 'plus' },
+  ], duration: '2/3', parentheses: true, visible: false });
+  assert.ok(second?.category === 'annotation' && second.kind === 'modified');
+  assert.deepEqual(second.changed, ['position']);
+  assert.deepEqual(second.after.attachment, { kind: 'note', noteId: 'bass' });
+  for (const [owner, mark, offset] of [[before, second.before, '1/3'], [after, second.after, '2/3']] as const) {
+    assert.deepEqual(readNativeScoreDiffAnnotation(owner, mark.target), { partId: 'P1', measureIndex: 0, offset, staff: 1, voice: '2' });
+  }
+  assert.equal((await compareScoreVersions(before, after)).total, 0);
+  for (const invalid of [{ attachment: { kind: 'direction' } }, { content: { ...first.after.content, figures: [{ extend: 'invalid' }] } },
+    { content: { ...first.after.content, duration: '1/0' } }]) {
+    assert.equal(isScoreNotationDiffRow({ ...first, after: { ...first.after, ...invalid } }), false);
+  }
 });
 
 test('even simultaneous marks distinguish note attachments and keep duplicate native addresses independently locatable', async () => {

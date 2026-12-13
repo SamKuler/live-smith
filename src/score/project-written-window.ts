@@ -1,4 +1,5 @@
 import { performancePosition } from './annotation-time.js';
+import { figuredBassGroups, removeFilteredFigures } from './figured-bass.js';
 import { restoreWindowControlRoles, prepareWrittenWindowControls, repeatWrittenControls, writtenControls, hasLocalSound, placeDisplacedSound, type WrittenControlsTail, type WrittenControl, type ControlPosition } from './project-written-controls.js';
 import { writeRoutedPedalBoundaries } from './project-written-pedals.js';
 import { playbackFine } from './playback-fine.js';
@@ -388,6 +389,14 @@ function cutWrittenSlice(xml: string, source: WrittenIndex, sourceClock: Clock, 
         const group = sustains.get(localId)!, groupNotes = real.get(group) ?? [];
         groupNotes.push({ note, at }); real.set(group,groupNotes);
       }
+      // An invisible carry at the opening positions the first surviving change on that note.
+      if (opening && start.equals(slice.start) && !start.equals(0)) {
+        for (const columns of figuredBassGroups(measure.element).values()) {
+          if (columns.every(c=>c.getAttribute('print-object')==='no' && !existingIds.has(c.getAttribute('id')!)))
+            for (const column of columns) measure.element.removeChild(column);
+        }
+      }
+      if (removed.size) removeFilteredFigures(measure.element,removed);
       retainChordMembers(ownNotes,removed,uniform);
       if (residuals.length) {
         const cursor = measure.entries.at(-1)?.after ?? new Fraction(0), units = uniform ?? measure.entries.at(-1)?.divisions ?? measure.divisions;

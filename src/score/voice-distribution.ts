@@ -91,6 +91,7 @@ export function applyVoiceDistribution(document: Document, edit: ScoreDistributi
     const verify = captureVoiceRelations(index, directions, new Set(notes.map(n => n.view.partId)), selected);
     const principals = new Set<string>();
     for (const { view } of index.annotations.annotations) {
+      if (view.kind === 'figured-bass') principals.add(view.noteId);
       if (view.kind !== 'grace' || !view.noteId) continue;
       principals.add(view.noteId);
       const lane = assignments.get(view.noteId);

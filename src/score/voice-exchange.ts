@@ -148,6 +148,7 @@ function applyExchange(context:ReturnType<typeof exchangeContext>,edit:ScoreVoic
   const verify=context.capture(parts);
   const referenced=new Set<string>(), ids=new Set<string>();
   if(splits.length) {
+    for (const {view} of index.annotations.annotations) if (view.kind==='figured-bass') referenced.add(view.noteId);
     const elements=Array.from(document.getElementsByTagName('*'));
     for(const id of xmlAddressOwners(elements).keys())ids.add(id);
     for(const node of elements)for(const attr of Array.from(node.attributes))for(const ref of xmlReferenceTokens(node,attr))referenced.add(ref.id);

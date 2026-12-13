@@ -135,7 +135,9 @@ function assignedFields(command: ScoreEdit, note: IndexedScoreNote|undefined): [
       const fields: [string, unknown][] = [];
       for (const [field, value] of Object.entries(patch)) {
         if (field === 'kind' || field === 'chordIndex') continue;
-        if (patch.kind === 'lyric' && field === 'runs') {
+        if (patch.kind === 'figured-bass' && field === 'duration' && patch.duration != null)
+          fields.push([field,rational(patch.duration).toFraction()]);
+        else if (patch.kind === 'lyric' && field === 'runs') {
           for (const run of patch.runs!) fields.push(['run:' + run.index, run.text]);
         } else if (patch.kind === 'lyric' && field === 'syllabics') {
           for (const syllable of patch.syllabics!) fields.push(['syllabic:' + syllable.syllableIndex, syllable.value]);
@@ -476,7 +478,17 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly P
     }
     const fragments=refs.flatMap(ref=>ref.fragmentId?[ref.fragmentId]:[]);
     const primary = refs[0]!;
-    const view = { occurrence: primary.occurrenceId, order, ...('noteId' in routed ? {noteTarget:primary} : {}),
+    const insertFigure = routed.type === 'insert-annotation' && routed.annotation.kind === 'figured-bass';
+    if (insertFigure) {
+      const target = projection.sourceNativeIndex(primary.sourceId).index.notes.get(primary.localId);
+      if (target?.view.chord) {
+        const head = projection.displayId(primary.occurrenceId,target.chordLeaderId,primary.traversal,true);
+        const source = head ? projection.sourceNode(head) : undefined;
+        if (!source?.sustainId) throw new ScoreError('invalid-edit','Open the score source to edit this projected symbol.');
+        claimSustain(primary,source.sustainId,'used');
+      }
+    }
+    const view = { occurrence: primary.occurrenceId, order, ...('noteId' in routed || insertFigure ? {noteTarget:primary} : {}),
       ...(fragments.length ? {fragments}:{}), ...(primary.traversal === undefined ? {} : { traversal:primary.traversal }) };
     const visit = edit.type === 'set-pitch' || edit.type === 'set-tab' || edit.type === 'set-unpitched' || edit.type === 'add-chord-note' ? edit.noteId : visitKey(primary);
     const batch = batchFor(primary.sourceId);
@@ -589,10 +601,16 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly P
     if (command.type==='update-annotation' || command.type==='delete-annotation') assign(primary,targets[0]!,[['present',command.type==='update-annotation']]);
     const fields = assignedFields(nativeCommand, nativeNote);
     if (fields) assign(primary, targets[0]!, fields, visit);
-    const harmonyKey = harmonyInsertKey(nativeCommand);
+    // Each visit appends a sequence to the same native chord, whichever tone was selected.
+    const figure = nativeCommand.type === 'insert-annotation' && nativeCommand.annotation.kind === 'figured-bass' ? nativeCommand.annotation : undefined;
+    const insertKey = figure?.kind ?? harmonyInsertKey(nativeCommand);
     let value: unknown = nativeCommand.type==='set-time-signature' ? {...nativeCommand,declarationId:declarationKey} : nativeCommand;
-    if (harmonyKey !== undefined && nativeCommand.type === 'insert-annotation' && nativeCommand.annotation.kind === 'harmony')
-      value = [harmonyKey, nativeCommand.annotation.frame ?? null, nativeCommand.annotation.printFrame ?? true];
+    if (figure && nativeNote) {
+      targets[0] = nativeNote.chordLeaderId;
+      value = [figure.figures, figure.duration == null ? null : rational(figure.duration).toFraction(),
+        figure.placement, figure.parentheses ?? false, figure.visible ?? true];
+    } else if (nativeCommand.type === 'insert-annotation' && nativeCommand.annotation.kind === 'harmony')
+      value = [insertKey, nativeCommand.annotation.frame ?? null, nativeCommand.annotation.printFrame ?? true];
     if (native.type === 'insert-event' && nativeCommand.type === 'insert-event') {
       if (native.content.kind === 'chord') {
         let context: ReturnType<typeof pitchPosition> | undefined;
@@ -623,15 +641,15 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly P
       if (input.kind === 'pitched') chordSpelling = [input.pitch.step, input.pitch.alter ?? 0, input.pitch.octave];
     }
     let insertOrdinal: number | undefined;
-    if (command.type === 'add-chord-note' || harmonyKey !== undefined) {
-      const sequence = JSON.stringify([primary.sourceId, targets, visit, harmonyKey]);
+    if (command.type === 'add-chord-note' || insertKey !== undefined) {
+      const sequence = JSON.stringify([primary.sourceId, targets, visit, insertKey]);
       insertOrdinal = insertCounts.get(sequence) ?? 0;
       insertCounts.set(sequence, insertOrdinal + 1);
     }
     const key = JSON.stringify([primary.sourceId, command.type, targets, insertOrdinal,
       originalCommand.type === 'set-lyric' ? originalCommand.verse : originalCommand.type === 'set-articulation' ? originalCommand.articulation : declarationKey ?? (
       originalCommand.type === 'insert-event' || originalCommand.type === 'create-tuplet' ? originalCommand.position :
-      originalCommand.type === 'insert-annotation' ? harmonyKey ?? originalCommand.annotation : null)]);
+      originalCommand.type === 'insert-annotation' ? insertKey ?? originalCommand.annotation : null)]);
     const prior = aliases.get(key);
     if (prior && (prior.visits.size > 1 || !prior.visits.has(visit)) && (!fields && declarationKey === undefined || isDeepStrictEqual(value, prior.value))) {
       if (!isDeepStrictEqual(value, prior.value)) conflict();

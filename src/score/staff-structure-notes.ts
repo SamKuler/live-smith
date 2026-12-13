@@ -1,4 +1,5 @@
 import Fraction from 'fraction.js';
+import { removeFilteredFigures } from './figured-bass.js';
 import type { Element, Node } from '@xmldom/xmldom';
 import type { IndexedScoreMeasure, IndexedScoreNote, indexMusicXml } from './index.js';
 import type { PlannedNote } from './rhythm-edit.js';
@@ -105,6 +106,7 @@ export function filterStaffNotes(index: ReturnType<typeof indexMusicXml>, measur
   notes: IndexedScoreNote[], removed: Set<string>, bindings: ReadonlyMap<string,object>) {
   if (removed.size) {
     cutTies(notes,removed,bindings);
+    for (const bar of measures) removeFilteredFigures(bar.element,removed);
     const beams = beamGroups(notes), repairGrace=planGraceBeams(notes,removed);
     const tuplets = markedTuplets(notes);
     const promoted = new Map<Element,PlannedNote[]>();

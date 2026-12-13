@@ -1,4 +1,5 @@
 import Fraction from "fraction.js";
+import { formatBassFigures } from "../../score/figured-bass-input.js";
 import { FULL_SCORE_LAYOUT_ID } from "../../score/layouts.js";
 import type { ScoreNotationDiffTarget } from "../../score/version-diff-target.js";
 import type { ScoreLayoutDiffMeasure, ScoreLayoutDiffPart, ScoreLayoutDiffPosition, ScoreLayoutDiffSide, ScoreLayoutDiffValue, ScoreNotationDiffAnnotation,
@@ -8,7 +9,9 @@ import type { ProjectTempoEvent } from "../../score/types.js";
 import { formatScoreMessage, noteValueLabel, staffSpacesFromTenths } from "./score/labels.js";
 import type { ScorePreviewHeading } from "./score/preview.js";
 
-const annotationLabels = { words: "Text marking", rehearsal: "Rehearsal mark", dynamics: "Dynamics", lyric: "Lyrics", tempo: "Notated tempo" };
+const annotationLabels = {
+  words: "Text marking", rehearsal: "Rehearsal mark", dynamics: "Dynamics", lyric: "Lyrics", "figured-bass": "Figured bass", tempo: "Notated tempo",
+};
 const layoutLabels: Record<keyof ScoreLayoutDiffValue, string> = {
   layout: "Named layout", name: "Layout name", "member-mode": "Visible parts", member: "Visible parts", "part-selection": "Visible staves and voices",
   cover: "Cover page", blankPages: "Blank pages before music", page: "Page settings", paper: "Paper", orientation: "Orientation", top: "Top margin (mm)", right: "Right margin (mm)",
@@ -66,6 +69,13 @@ export function notationDiffLabels(t: Translate) {
         ...(value.relativeY === undefined ? [] : [t("Up (staff spaces)") + " " + staffSpacesFromTenths(value.relativeY)]),
       ].join(" · ");
       case "dynamics": return value.marks.map(mark => "symbol" in mark ? mark.symbol : mark.text).join(" · ");
+      case "figured-bass": {
+        const figures = formatBassFigures(value.figures);
+        return [value.parentheses ? `(${figures})` : figures,
+          ...(value.duration === undefined ? [] : [t("Length {beats} beats", { beats: value.duration })]),
+          ...(value.visible === false ? [t("Hidden")] : []),
+        ].join(" · ");
+      }
       case "tempo": return `${t(noteValueLabel(value.beat.value))}${".".repeat(value.beat.dots)} = ${value.perMinute}`;
       case "lyric": {
         const syllabicLabels = { single: "Single syllable", begin: "First syllable", middle: "Middle syllable", end: "Last syllable" } as const;

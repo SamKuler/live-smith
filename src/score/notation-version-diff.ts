@@ -20,6 +20,7 @@ export type ScoreNotationDiffContent =
   | { kind: 'rehearsal'; text: string; relativeX?: number; relativeY?: number }
   | ({ kind: 'dynamics' } & Pick<Extract<NativeMark, { kind: 'dynamics' }>, 'marks'>)
   | ({ kind: 'lyric' } & Lyric)
+  | Pick<Extract<NativeMark, { kind: 'figured-bass' }>, 'kind' | 'figures' | 'duration' | 'parentheses' | 'visible'>
   | { kind: 'tempo'; beat: WrittenDuration; perMinute: string };
 
 export type { ScoreNotationDiffNativeAddress } from './version-diff-sources.js';
@@ -97,6 +98,10 @@ function content(mark: NativeMark): ScoreNotationDiffContent | undefined {
       ...(mark.relativeX !== undefined && { relativeX: mark.relativeX }),
       ...(mark.relativeY !== undefined && { relativeY: mark.relativeY }) };
     case 'dynamics': return { kind: mark.kind, marks: mark.marks };
+    case 'figured-bass': return mark.figures.length ? { kind: mark.kind, figures: mark.figures,
+      ...(mark.duration !== undefined && { duration: mark.duration }),
+      ...(mark.parentheses && { parentheses: true }),
+      ...(mark.visible === false && { visible: false }) } : undefined;
     case 'tempo': return mark.value ? { kind: mark.kind, ...mark.value } : undefined;
     case 'lyric': {
       const { kind, verse, name, contentKind, runs, syllabics, elisions, extend } = mark;
@@ -127,7 +132,7 @@ function annotationAt(index: VersionDiffSourceIndex, ordinal: number): Annotatio
   const entry = mark as NativeMark;
   const value = content(entry);
   if (!value) return;
-  const attachment: ScoreNotationDiffAttachment = entry.kind === 'lyric'
+  const attachment: ScoreNotationDiffAttachment = 'noteId' in entry
     ? { kind: 'note', noteId: entry.noteId }
     : entry.kind === 'dynamics' && entry.owner.kind === 'note' ? entry.owner : { kind: 'direction' };
   const measure = index.parts.get(entry.position.partId)!.measures[entry.position.measureIndex]!;
