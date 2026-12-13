@@ -2541,7 +2541,12 @@ saved.
 ### Batch publishing to Live
 
 Batch mapping to Arrangement and publishing to a new Scene share the track picker in
-`publication-mapping.ts`. The picker loads the default track for each source part.
+`publication-mapping.ts`. Each track has a window-scoped key for restoring the
+form and a separate authorization token for the current request. After complete
+readback, `lastPublication` records the destination kind, layout and receipt ID.
+`publication-history.ts` resolves parts, start beat and track identities from
+that receipt for the same project, Song and score view. Explicit track defaults
+take precedence. Partial or cancelled operations leave the previous receipt in use.
 Each track token binds the draft revision, view, optional part, and actual track.
 The review uses the same numbering as the list to distinguish parts with identical
 names. The host records each track's identity, index, and name in part order. Each part
@@ -2553,8 +2558,8 @@ calling the SDK.
 Batch mapping to Arrangement requires the `midi` scope. Each part's
 `existingArrangement` identifies a main track in the same project. All parts share a
 beat offset from the start of the project and a duration. The host preflights each
-track before review and rechecks all main tracks and empty ranges before the first
-write. During execution, it checks each target in turn and records the Clip identity
+track before review and rechecks all main tracks, empty ranges and overwrite
+targets before the first write. During execution, it checks each target in turn and records the Clip identity
 and initial snapshot returned by the SDK. After an interruption, recovery uses those
 identities to read back positions, range occupancy, names, and notes without writing
 to Live. After partial completion, only confirmed parts take over the link.
@@ -2637,13 +2642,22 @@ switch targets.
 
 For an existing Arrangement track, the operation digest fixes the project key,
 track identity, and start beat. One-time sends and saved track preferences use the
-same kind of selection token. If the initial preflight finds an occupied range, the
+same kind of selection token. If the initial preflight finds a partial overlap or
+several Clips in the target range, the
 window returns the selected beat and the intersecting Clips. The host rechecks the
 original draft revision, source preference, and exact track before issuing fresh
 standard options. The form keeps the track selected so the start beat can change.
-Preflight fixes the track and the empty half-open range. After creation, the host
+For creation, preflight fixes the track and the empty half-open range. After creation, the host
 rechecks the parent track, absolute start and end beats, playback markers, and range
 occupancy before each configuration step.
+
+`publication-overwrite.ts` binds an exact match to its existing Clip and parent.
+The publication digest includes the Clip ID and its pre-edit snapshot. A host-only
+`edit_midi_clip_notes` action rechecks the original notes, timing and identity
+before the setter. The preview marks unchanged parts separately. Overwrites
+require explicit approval even in Accept Everything. Already-synchronized linked
+targets keep their grant and skip the write. Recovery compares the exact Clip
+against the intended result and the original notes without repeating a setter.
 
 Recovery first verifies the original project and Song, then reads back the Clip
 using the identity the SDK actually returned. Intents for new tracks and Session
@@ -2679,11 +2693,13 @@ Reopening or rechecking still shows that result and retains the previous active
 target. A recheck reads from Live, reconciles the ledger, and fills in missing
 Session events under the same ID.
 
-Publishing to a Take Lane reuses the action for an empty Arrangement range, the
-single-output limit, and `existingClipCreation`. The window's Lane token binds the
+Take Lanes use the same single-output limit, empty-range creation and exact-match
+overwrite rules as the main Arrangement track. The window's Lane token binds the
 draft revision, source or layout, part, and actual Track and Lane handles. Saving a
 track preference preserves this observation. Listing tracks or lanes again replaces
-the previous candidates. To load candidates, the host checks the persisted revision
+the previous candidates. On a range conflict, the host rechecks the selected Lane's
+identity, row, name and parent before renewing both track and Lane choices.
+To load candidates, the host checks the persisted revision
 and the part in the view inside a draft storage transaction. It then synchronously
 rechecks the connection, Live Set, and track token before issuing candidates.
 Successful lookups and routine invalidations return compact responses. If the

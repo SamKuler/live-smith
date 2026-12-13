@@ -50,7 +50,8 @@ play them through your existing instruments.
 1. Download the `.ablx` file from the
    [latest release](https://github.com/SamKuler/live-smith/releases/latest).
 2. In Live, open **Settings → Extensions** and drag the `.ablx` file onto the
-   Extensions page. Enable Live Smith and restart Live if prompted.
+   Extensions page. Restart Live if prompted. If you previously ran a source
+   build, turn off **Developer Mode** to load the installed extensions.
 
 For notation, right-click a MIDI track or MIDI Clip and choose
 [**Score editor**](#score-editor). You can start writing immediately.
@@ -92,19 +93,22 @@ Choose **Live → Send to Live…** and pick a destination.
 
 | Live view | Destination | Result |
 | --- | --- | --- |
-| Arrangement | **Map parts to existing tracks** | Create aligned Clips on separate tracks using their existing instruments. |
+| Arrangement | **Map parts to existing tracks** | Send aligned parts to separate tracks using their existing instruments. |
 | Arrangement | **New MIDI tracks** | Live Smith creates tracks for the selected parts. |
-| Arrangement | **Existing Arrangement track** or **Existing Take Lane** | One part fills an empty range on the chosen track or lane. |
+| Arrangement | **Existing Arrangement track** or **Existing Take Lane** | Send a single part to the chosen track or lane. |
 | Session | **New Scene** | Each part gets a Clip in the same new Scene, ready to launch together. |
 | Session | **Empty Session slot** | One part fills the selected slot. |
 
 For example, map a melody and bass line to two existing MIDI tracks. In 4/4,
-set **Start offset (beats)** to `16` to start both at bar 5. If either track
-has a Clip in that range, adjust the offset or choose another track.
+set **Start offset (beats)** to `16` to start both at bar 5. The editor remembers
+the last successful destination and assignments for this score view in the active Set.
+
+If a part exactly fits an existing MIDI Clip, [review the overwrite](docs/USER_GUIDE.md#review-and-check-the-result)
+to replace its notes in place. Partial overlaps require another start beat or track.
 
 Turn on **Live → Linked editing** to apply note edits and undo operations to
-the linked Clips. Sending the same part again moves the link to the new Clip
-and keeps the previous take in Live.
+the linked Clips. To keep an alternate take, send the part to an empty range.
+The link moves to the new Clip.
 
 ### Save and export
 

@@ -1603,7 +1603,8 @@ export MIDI.
 1. Choose **Arrangement View → Map parts to existing tracks** or
    **Session View → New Scene**.
 2. Select the parts and assign a different MIDI track to each one. The editor
-   uses saved assignments first, then matches unique names. Numbers distinguish
+   uses explicit defaults first, then the last successful mapping, then unique
+   names. Numbers distinguish
    parts with the same name. Resolve any conflicts manually and check the
    assignments after refreshing.
 3. Set the destination and review the batch.
@@ -1613,18 +1614,21 @@ export MIDI.
 | Arrangement View | Set a shared start offset and click **Create Arrangement Clips**. | The Clips start and end together on the main lanes. |
 | Session View | Name the scene and click **Create Scene**. | Live adds a scene at the end of Session View. Each Clip starts at beat 0 and has the same length. |
 
-The editor checks the requested Arrangement range on every track before
-writing. If any range is occupied, the message below the offset field identifies
-the conflict. Keep the track assignments, adjust the offset and review again.
+Switching between **Map parts to existing tracks** and **New Scene** keeps the
+current assignments. When you reopen **Send to Live…** in the same draft and
+score view, the last successful send restores the destination, selected parts,
+track assignments and applicable start offset. Track identity follows renames
+and reordering within the active Live Set. Choose a replacement for a missing
+track. A cancelled or incomplete send leaves the last successful settings intact.
+
 Both destinations require **MIDI content** permission. Creating a scene also
 requires **Track and Set structure**.
 
 #### Send a single part
 
 - Use **Existing Arrangement track** for a single part. Choose a MIDI track, set the start
-  offset and click **Create Arrangement Clip** to write to an empty section of the main
-  lane.
-- Use **Existing Take Lane** to send one part to an empty section of a Take Lane
+  offset and click **Create Arrangement Clip** to write to the main lane.
+- Use **Existing Take Lane** to send one part to a Take Lane
   on the selected MIDI track. Choose the lane, set the start offset and click
   **Create Take Lane Clip**. Check the track and lane numbers and names during review.
   Adjacent Clips can meet at their boundaries. The main lane and other lanes can hold
@@ -1646,10 +1650,27 @@ pending reviews and linked Clips intact.
 
 #### Review and check the result
 
-In Manual and Low Risk modes, check the destination track and note count for each part.
+The editor checks the entire batch before writing. An empty range creates a
+Clip. If a single MIDI Clip on the main track or Take Lane matches both ends
+of the requested range, the review lists its name and the note counts before
+and after the edit. **Overwrite** replaces the notes in place and preserves
+the Clip’s name, position and playback settings. Identical notes stay untouched.
+
+One confirmation covers the whole batch, including any new Clips. Even with
+**Accept Everything**, the editor asks before overwriting an existing Clip.
+**Cancel** returns to the form with the track assignments intact. Choose a
+Take Lane or empty Session slot again when needed.
+
+For a partial overlap or multiple overlapping Clips, change the start beat or
+choose another track. The form keeps the track and Take Lane selected while
+they still match. If notes extend outside the requested range, use an empty
+range. For a Clip you originally opened
+as a score source, use **Linked editing** to update it.
+
+For new Clips in Manual and Low Risk modes, check the destination track and note count for each part.
 Then check the start and end offsets in Arrangement View or the position and length of
-the new scene. Choose **Apply to Live** to confirm the whole batch. Accept Everything
-applies the changes automatically.
+the new scene. Choose **Apply to Live** to confirm. **Accept Everything**
+can create new Clips automatically.
 
 The toolbar shows linked locations and how many are available. Hover over the status to
 see tracks, Clips and beat positions. If publishing stops partway through, check what Live
@@ -1659,9 +1680,9 @@ another Clip, resolve the overlap in Live and check again. If Live creates an ob
 returns no ID, the result stays unconfirmed.
 
 Once the Clips are ready, turn on **Linked editing** to sync note edits and undo actions
-to them. Changes to repeated passages apply to every pass. Sending the same part for the
-same range again moves the link to the new Clip once publishing succeeds. The previous
-tracks and Clips stay in Live.
+to them. Changes to repeated passages apply to every pass. Sending the same linked
+parts again after they are already in sync skips the review and the write. Sending
+to an empty range moves the link to the new Clip and keeps the previous take.
 
 When you reopen the draft with the same Live Set active, you can turn linked editing back
 on. If you continue the Session in another Live Set, the original Clips remain available

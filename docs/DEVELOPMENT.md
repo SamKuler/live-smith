@@ -28,6 +28,9 @@ when changing the CLI or these overrides.
 
 ## Install and run
 
+Enable **Settings → Extensions → Developer Mode** in Live to let the CLI run
+the Extension Host. Turn it off again to test the installed `.ablx`.
+
 From the repository root, use the path to your Extensions-enabled copy of Live.
 
 ```sh
@@ -914,7 +917,7 @@ return, check highlighting, focus and which version the export targets.
 
 1. In a separate test Live Set, create two MIDI tracks and load an instrument on each.
    Use manual approval and open a four-measure score in 4/4 with two parts.
-2. Place a Clip in the first four measures of the second track. Choose
+2. Place a two-measure Clip at the start of the second track. Choose
    **Live → Send to Live… → Arrangement View → Map parts to existing tracks**.
    Assign each part to a different track and set **Start offset (beats)** to `0`.
    Check that Live Smith flags the occupied range and the first track stays empty.
@@ -925,7 +928,12 @@ return, check highlighting, focus and which version the export targets.
 4. Turn on **Linked editing**, change a note in one part and undo the edit. Check
    the changes in the corresponding Clip, the contents of the other part and which
    instrument actually sounds.
-5. Reuse both tracks under **Session View → New Scene**. Check that the new scene
+5. Reopen the send form and check the selected tracks and offset. Send the same linked
+   parts again and verify that the existing Clips remain linked without another prompt.
+6. Turn off linked editing and change a note in one part. Send to the same interval.
+   Check the before and after counts, cancel, verify the original Clip, then confirm
+   once. Verify the changed notes, retained Clip name and untouched second part.
+7. Reuse both tracks under **Session View → New Scene**. Check that the new scene
    appears at the end of the list, both Clips start at their own beat 0 and the Clips
    you created in Arrangement View remain in place.
 
