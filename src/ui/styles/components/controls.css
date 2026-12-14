@@ -39,37 +39,9 @@
     padding: 0 26px 0 var(--spacing-2);
   }
 
-  textarea:focus,
-  input:focus {
-    @apply bg-surface-hover;
-    box-shadow: none;
-  }
-
-  select:focus {
-    @apply bg-surface-hover;
-    box-shadow: none;
-  }
-
-  select:not(.composer-select):focus-visible {
-    @apply bg-surface-hover;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='m3 4.5 3 3 3-3' fill='none' stroke='%23f2f2f2' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-  }
-
-  button:focus-visible,
-  summary:focus-visible {
-    @apply bg-surface-hover;
-    outline: 2px solid var(--color-focus);
-    outline-offset: 1px;
-  }
-
   a:focus-visible {
-    @apply bg-focus-soft text-text underline;
+    @apply text-text underline;
     text-decoration-thickness: 2px;
-    text-underline-offset: 3px;
-  }
-
-  label:has(> input:is([type="checkbox"], [type="radio"]):focus-visible) {
-    @apply bg-focus-soft underline;
     text-underline-offset: 3px;
   }
 
@@ -88,17 +60,15 @@
     @apply h-control min-w-[82px] self-end bg-accent px-3 py-0 text-accent-ink font-semibold;
   }
 
-  .primary:not(:disabled):hover,
-  .primary:not(:disabled):focus-visible {
+  .primary:not(:disabled):hover {
     @apply bg-accent-hover;
   }
 
   .primary.stop {
-    @apply bg-danger text-white;
+    @apply bg-danger text-accent-ink;
   }
 
-  .primary.stop:not(:disabled):hover,
-  .primary.stop:not(:disabled):focus-visible {
+  .primary.stop:not(:disabled):hover {
     @apply bg-danger-hover;
   }
 
@@ -121,8 +91,15 @@
     line-height: 1;
   }
 
+  .icon-button > svg {
+    @apply block size-4 fill-none stroke-current;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-width: 1.7;
+  }
+
   .floating-surface {
-    @apply rounded-panel border-0 bg-field text-text shadow-popover;
+    @apply rounded-panel border-0 bg-pane text-text shadow-popover;
   }
 
   .composer-control {
@@ -133,13 +110,8 @@
 
   button.composer-control:hover:not(:disabled),
   button.composer-control:active:not(:disabled),
-  select.composer-control:hover:not(:focus):not(:disabled),
-  .composer-control:focus {
+  select.composer-control:hover:not(:disabled) {
     @apply bg-composer-control;
-  }
-
-  .composer-control:focus {
-    box-shadow: none;
   }
 
   .composer-control:disabled {
@@ -152,10 +124,7 @@
 
   .composer-icon-control:not(:disabled):hover,
   .composer-icon-control:not(:disabled):active,
-  .composer-icon-control:focus-visible,
-  .composer-icon-control[aria-expanded="true"],
-  .composer-icon-control[aria-expanded="true"]:hover,
-  .composer-icon-control[aria-expanded="true"]:focus-visible {
+  .composer-icon-control[aria-expanded="true"] {
     @apply border-transparent bg-composer-control text-text;
   }
 }

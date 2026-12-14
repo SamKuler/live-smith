@@ -28,3 +28,35 @@ test('multiple editors share one help surface and detached controls cannot retai
     first.close(); assert.equal(tip.hidden, true);
   } finally { first.close(); clock.restore(); dom.window.close(); }
 });
+
+test('action help follows the active dialog and returns to the editor when it closes', async () => {
+  const dom = new JSDOM('<!doctype html><body><button class="action-tooltip" data-tooltip="Edit">Edit</button><dialog><button class="action-tooltip" data-tooltip="Close">Close</button><input></dialog></body>', { runScripts: 'outside-only' });
+  dom.window.eval(script + '\nglobalThis.createHelp = Help.createInlineHelp;');
+  const help = (dom.window as unknown as {createHelp: typeof createInlineHelp}).createHelp();
+  const {document} = dom.window;
+  const dialog = document.querySelector('dialog')!;
+  const close = dialog.querySelector('button')!;
+  try {
+    dialog.open = true;
+    close.focus();
+    assert.equal(document.querySelector('[role="tooltip"]:not([hidden])'), null);
+    dialog.querySelector('input')!.focus();
+    close.focus();
+    const tip = document.getElementById(close.getAttribute('aria-describedby')!)!;
+    assert.equal(tip.closest('dialog'), dialog);
+    const escape = new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    close.dispatchEvent(escape);
+    assert.equal(escape.defaultPrevented, false);
+    assert.equal(tip.hidden, true);
+    dialog.querySelector('input')!.focus();
+    close.focus();
+    assert.equal(tip.hidden, false);
+    dialog.open = false;
+    await Promise.resolve();
+    assert.equal(close.hasAttribute('aria-describedby'), false);
+    document.querySelector('button')!.focus();
+    assert.equal(tip.closest('dialog'), null);
+    assert.equal(tip.hidden, false);
+    assert.equal(tip.textContent, 'Edit');
+  } finally { help.close(); dom.window.close(); }
+});

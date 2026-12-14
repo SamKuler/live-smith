@@ -2,49 +2,31 @@
 @import "./tokens.css";
 @import "tailwindcss/utilities.css" layer(utilities) source(none);
 @import "./components/focus.css";
+@import "./components/controls.css";
 
 @layer base {
-* {
-  @apply box-border;
-}
+  * { @apply box-border; }
 
-body {
-  @apply m-0 min-h-screen bg-canvas font-ui text-body text-text;
-  color-scheme: dark;
-}
+  body {
+    @apply m-0 bg-canvas font-ui text-body text-text;
+    color-scheme: dark;
+  }
 }
 
 @layer components {
-main {
-  @apply grid h-screen gap-3 p-[14px];
-  grid-template-rows: auto 1fr auto;
-}
+  main {
+    @apply grid h-screen gap-3 p-3;
+    grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr);
+  }
 
-h1 {
-  @apply m-0 text-heading font-control;
-}
+  h1 { @apply m-0 text-heading font-semibold; }
 
-pre {
-  @apply m-0 overflow-auto overscroll-contain whitespace-pre-wrap rounded-panel border border-border bg-pane-raised p-[10px] text-text;
-  line-height: 1.45;
-  font-family: inherit;
-}
+  pre {
+    @apply m-0 overflow-auto overscroll-contain whitespace-pre-wrap rounded-panel border border-border bg-pane-raised p-3;
+    overflow-wrap: anywhere;
+    line-height: 1.5;
+    font-family: inherit;
+  }
 
-.actions {
-  @apply flex justify-end;
-}
-
-button {
-  font: inherit;
-  @apply cursor-pointer rounded-control bg-result-action px-3 py-[7px] text-accent-ink font-control;
-  border: 0;
-}
-
-button:hover {
-  @apply bg-result-action-hover;
-}
-
-button:focus-visible {
-  @apply bg-result-action-hover;
-}
+  .actions { @apply flex justify-end; }
 }

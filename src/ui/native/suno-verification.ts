@@ -33,7 +33,9 @@ const clientScript = String.raw`(function mountSunoVerification(config) {
   style.textContent = config.styles;
   root.appendChild(style);
   const main = document.createElement("main");
-  main.innerHTML = '<header><p id="origin"></p><h1 id="title"></h1></header><p id="status" role="status" aria-live="polite"></p><div id="widget"></div><div class="actions"><button type="button" id="start"></button><button type="button" id="cancel" class="secondary"></button></div><p id="note"></p>';
+  main.innerHTML = '<header><h1 id="title"></h1><p id="origin"></p></header>' +
+    '<div><p id="status" role="status" aria-live="polite"></p><div id="widget"></div></div><p id="note"></p>' +
+    '<div class="actions"><button type="button" id="cancel" class="secondary"></button><button type="button" id="start" class="primary"></button></div>';
   root.appendChild(main);
   const start = root.getElementById("start");
   const cancel = root.getElementById("cancel");

@@ -37,6 +37,7 @@ export function createInlineHelp(): InlineHelpSurface {
       if (ids.length) active.setAttribute("aria-describedby", ids.join(" ")); else active.removeAttribute("aria-describedby");
     }
     active = undefined; pinned = pointerInside = false; tip.hidden = true;
+    if (tip.parentElement instanceof HTMLDialogElement) tip.remove();
   }
   function position() {
     const button = active;
@@ -52,7 +53,7 @@ export function createInlineHelp(): InlineHelpSurface {
     });
   }
   function available(button: HelpControl) {
-    if (!button.isConnected || button.disabled || button.closest("[hidden], [inert]") || !button.dataset.tooltip) return false;
+    if (!button.isConnected || button.disabled || button.closest("[hidden], [inert], dialog:not([open])") || !button.dataset.tooltip) return false;
     for (let parent = button.parentElement; parent; parent = parent.parentElement) {
       if (parent instanceof HTMLDetailsElement && !parent.open && !parent.querySelector(":scope > summary")?.contains(button)) {
         return false;
@@ -72,7 +73,8 @@ export function createInlineHelp(): InlineHelpSurface {
     if (active === button) return;
     close();
     if (!available(button)) return;
-    document.body.append(tip);
+    // A modal dialog sits above the document and makes the rest of the page inert.
+    (button.closest("dialog[open]") ?? document.body).append(tip);
     active = button; tip.textContent = button.dataset.tooltip!; tip.hidden = false;
     if (button.classList.contains("inline-help")) button.setAttribute("aria-expanded", "true");
     const ids = new Set((button.getAttribute("aria-describedby") ?? "").split(/\s+/).filter(Boolean));
@@ -110,6 +112,9 @@ export function createInlineHelp(): InlineHelpSurface {
     pointerInside = false; leave();
   }
   function onFocusIn(event: FocusEvent) {
+    const dialog = event.target instanceof Element && event.target.closest("dialog[open]");
+    // Entering the dialog moves focus automatically. Show help on navigation within it.
+    if (dialog && !dialog.contains(event.relatedTarget as Node | null)) { close(); return; }
     const control = controlAt(event.target);
     // Native selects may match :focus-visible after a pointer press.
     if (control && !pointerInput && (!(control instanceof HTMLSelectElement) || control.matches(":focus-visible"))) open(control);
@@ -137,7 +142,12 @@ export function createInlineHelp(): InlineHelpSurface {
     pointerInput = false;
     cancelOpen();
     if (active instanceof HTMLSelectElement && event.key !== "Escape") { close(); return; }
-    if (event.key === "Escape" && active) { close(); event.preventDefault(); event.stopImmediatePropagation(); }
+    if (event.key === "Escape" && active) {
+      // A dialog may focus its close action on entry. Its label should not consume Escape.
+      const dialogAction = tip.parentElement instanceof HTMLDialogElement && active.classList.contains("action-tooltip");
+      close();
+      if (!dialogAction) { event.preventDefault(); event.stopImmediatePropagation(); }
+    }
   }
   document.addEventListener("pointerover", onPointerOver);
   document.addEventListener("pointerout", onPointerOut);

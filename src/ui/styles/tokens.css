@@ -20,6 +20,7 @@
   --color-chrome: #262626;
   --color-pane: #303030;
   --color-pane-raised: #393939;
+  --color-selected: #414141;
   --color-field: #202020;
   --color-border-strong: #1d1d1d;
   --color-border: #454545;
@@ -29,9 +30,9 @@
   --color-muted: #c6c6c6;
   --color-quiet: #a9a9a9;
   --color-accent: #ff9f1a;
-  --color-accent-soft: rgba(255, 159, 26, 0.12);
+  --color-accent-soft: color-mix(in srgb, var(--color-accent) 12%, transparent);
   --color-accent-ink: #211503;
-  --color-accent-hover: #ffb733;
+  --color-accent-hover: color-mix(in srgb, var(--color-accent), white 7%);
   --color-surface-hover: #454545;
   --color-surface-subtle: rgba(255, 255, 255, 0.025);
   --color-surface-hover-soft: rgba(255, 255, 255, 0.035);
@@ -46,8 +47,7 @@
   --color-danger-hover: #ff8570;
   --color-trace: #78b9e8;
   --color-scrollbar-thumb: rgba(198, 198, 198, 0.46);
-  --color-result-action: #8fd36a;
-  --color-result-action-hover: #a5df86;
+  --color-scrim: rgb(0 0 0 / 60%);
 
   --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-code: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;

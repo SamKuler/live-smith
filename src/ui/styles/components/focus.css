@@ -1,5 +1,30 @@
 @layer components {
-  :focus {
+  :root, :host {
+    --focus-width: 1px;
+    --focus-ring: var(--focus-width) solid var(--color-focus);
+  }
+
+  :where(:focus:not(:focus-visible)),
+  [tabindex="-1"]:not(button, input, select, textarea, summary, a[href], [role="button"], [role="option"]):focus-visible {
     outline: none;
+  }
+
+  :focus-visible,
+  :where(input:not([type="checkbox"], [type="radio"], [type="range"]), textarea, select:not(.composer-select)):focus {
+    outline: var(--focus-ring);
+    outline-offset: 0;
+  }
+
+  /* Scroll containers have no space outside their own viewport. */
+  :where([role="region"], [role="listbox"]):focus-visible {
+    outline-offset: -1px;
+  }
+
+  :where(input, select, textarea)[aria-invalid="true"]:focus {
+    outline-color: var(--color-danger);
+  }
+
+  @media (forced-colors: active) {
+    :focus-visible { outline-color: Highlight; }
   }
 }
