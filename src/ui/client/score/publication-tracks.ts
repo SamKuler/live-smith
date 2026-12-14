@@ -1,6 +1,12 @@
 import type { ScorePublicationTrackForm, ScorePublishTracks, ScoreTrackFormMethod, ScoreTrackFormReply, ScoreTrackRetry } from '../../score-state.js';
 import type { UiMessage } from '../../../i18n/ui-message.js';
-import { createScoreIconButton, removeScoreRowIcon } from './icon-button.js';
+import { createScoreIconButton } from './icon-button.js';
+
+export function createPublicationRefreshButton(label: string) {
+  const refresh = createScoreIconButton(label, 'M20 8a8 8 0 1 0 0 8M20 3v5h-5');
+  refresh.dataset.iconLabel = label;
+  return refresh;
+}
 
 export function rememberPublicationTrack(keys: Map<string, string>, partId: string, choices: ScorePublishTracks['choices'], token: string) {
   const choice = choices.find(item => item.token === token);
@@ -18,24 +24,20 @@ export function createPublicationTrackPicker(ui: {
   t(label: string): string; format(message: UiMessage): string;
   field(label: string, control: HTMLElement): HTMLLabelElement;
   request(method: ScoreTrackFormMethod, params: ScorePublicationTrackForm & { token?: string }): Promise<ScoreTrackFormReply>;
-  changed(): void; report(error: unknown): void;
+  changed(keepLanes?: boolean): void; report(error: unknown): void;
 }) {
   const element = document.createElement('div'); element.className = 'score-publication-tracks'; element.hidden = true;
   const select = document.createElement('select'); select.name = 'publish-track'; select.required = true;
   const line = document.createElement('div'); line.className = 'score-instrument-picker';
-  const refresh = createScoreIconButton('', 'M20 8a8 8 0 1 0 0 8M20 3v5h-5');
-  const save = createScoreIconButton('', 'M6 3h12v18l-6-4-6 4z'), clear = createScoreIconButton('', removeScoreRowIcon);
+  const refresh = createPublicationRefreshButton('Refresh MIDI tracks');
   const status = document.createElement('small'); status.setAttribute('role', 'status');
   const remember = document.createElement('input'); remember.type = 'checkbox'; remember.name = 'remember-publish-track';
-  line.append(ui.field('MIDI track', select), refresh, save, clear);
-  element.append(line, status, ui.field('Remember this part’s track', remember));
+  line.append(ui.field('MIDI track', select), refresh);
+  element.append(line, ui.field('Default track for this part', remember), status);
 
   let current: { form: ScorePublicationTrackForm; trackKeys: Map<string, string>; valid(): boolean } | undefined;
   let reply: ScorePublishTracks | undefined, pending: Promise<ScoreTrackFormReply> | undefined;
   function render(selected = select.value) {
-    for (const [button, label] of [[refresh, 'Refresh MIDI tracks'], [save, 'Set as default track'], [clear, 'Clear default track']] as const) {
-      button.dataset.tooltip = ui.t(label); button.setAttribute('aria-label', button.dataset.tooltip);
-    }
     const placeholder = document.createElement('option'); placeholder.value = ''; placeholder.disabled = true;
     placeholder.textContent = ui.t(pending && !reply ? 'Loading MIDI tracks…' : reply && !reply.choices.length ? 'No MIDI tracks' : 'Choose a current MIDI track.');
     select.replaceChildren(placeholder, ...(reply?.choices ?? []).map(choice => {
@@ -44,21 +46,28 @@ export function createPublicationTrackPicker(ui: {
       return option;
     }));
     select.value = reply?.choices.some(c => c.token === selected) ? selected : '';
+    renderPreference();
+  }
+  function renderPreference() {
     const saved = reply?.saved;
-    status.hidden = !saved; status.textContent = saved ? ui.format({
-      source: saved.choiceToken ? 'Default track: {name}' : 'Previous track: {name}. Choose a MIDI track.',
-      values: { name: saved.choiceToken ? reply?.choices.find(c => c.token === saved.choiceToken)?.trackName ?? saved.trackLabel : saved.trackLabel },
+    const matches = !!select.value && saved?.choiceToken === select.value;
+    if (!pending || !reply) remember.checked = matches || (!!saved && !select.value);
+    status.hidden = !saved || matches;
+    status.textContent = saved && !matches ? ui.format({
+      source: saved.choiceToken ? 'Default track: {name}' : 'Unavailable default track: {name}',
+      values: { name: [...select.options].find(option => option.value === saved.choiceToken)?.textContent ?? saved.trackLabel },
     }) : '';
-    clear.hidden = !saved;
   }
   async function read(target: NonNullable<typeof current>, action: 'read' | 'save' | 'clear') {
     if (!target.valid() || current !== target) return;
     const selected = select.value, token = action === 'save' ? selected : reply?.saved?.clearToken;
     if (action !== 'read' && !token) return;
-    if (action === 'read') { reply = undefined; remember.checked = false; }
+    if (action === 'read') reply = undefined;
     const work = ui.request(action === 'read' ? 'live_publish_tracks' : 'live_publish_binding',
       { ...target.form, ...(action === 'read' ? {} : { token: token! }) });
-    pending = work; render(selected); ui.changed();
+    pending = work;
+    if (action === 'read') render();
+    ui.changed(action !== 'read');
     try {
       const result = await work;
       if (pending !== work || current !== target || !target.valid()) return;
@@ -73,23 +82,25 @@ export function createPublicationTrackPicker(ui: {
         render(action === 'clear' ? selected : reply.saved?.choiceToken ?? '');
       }
       if (action === 'save' && !select.value) throw Error(ui.t('Choose a current MIDI track.'));
-      return select.value;
     } catch (error) {
       if (pending === work && current === target && target.valid()) throw error;
     } finally {
-      if (pending === work) { pending = undefined; render(); ui.changed(); }
+      if (pending === work) { pending = undefined; render(); ui.changed(action !== 'read' && !!select.value); }
     }
   }
-  for (const [button, action] of [[refresh, 'read'], [save, 'save'], [clear, 'clear']] as const)
-    button.addEventListener('click', () => { if (current && !button.disabled) void read(current, action).catch(ui.report); });
+  refresh.addEventListener('click', () => { if (current) void read(current, 'read').catch(ui.report); });
+  remember.addEventListener('change', () => {
+    if (current && !remember.disabled) void read(current, remember.checked ? 'save' : 'clear').catch(ui.report);
+  });
   select.addEventListener('change', () => {
     if (current && reply) rememberPublicationTrack(current.trackKeys, current.form.partId, reply.choices, select.value);
+    renderPreference();
     ui.changed();
   });
   return {
     element, render,
     selection() { return !pending && current?.valid() ? select.value : ''; },
-    reset() { current = reply = pending = undefined; select.value = ''; remember.checked = false; },
+    reset() { current = reply = pending = undefined; render(); },
     load(form: ScorePublicationTrackForm, trackKeys: Map<string, string>, valid: () => boolean) {
       current = { form, trackKeys, valid };
       void read(current, 'read').catch(ui.report);
@@ -99,18 +110,12 @@ export function createPublicationTrackPicker(ui: {
       const disabled = !active || busy || !!pending;
       select.disabled = disabled || !reply?.choices.length;
       refresh.disabled = disabled || !current;
-      clear.disabled = disabled || !reply?.saved;
-      save.disabled = disabled || !select.value || select.value === reply?.saved?.choiceToken;
-      remember.disabled = disabled || !select.value;
+      remember.disabled = disabled || (!select.value && !reply?.saved);
       return !select.disabled && !!select.value;
     },
     afterFailedPreparation(token: string, retry?: ScoreTrackRetry) {
       if (!current?.valid() || select.value !== token) return;
       reply = retry?.tracks; render(retry?.selectedToken ?? ''); ui.changed();
-    },
-    async submission() {
-      if (!current || !current.valid() || !select.value) return;
-      return remember.checked ? read(current, 'save') : select.value;
     },
   };
 }

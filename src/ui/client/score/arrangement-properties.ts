@@ -2,7 +2,7 @@ import { rational } from '../../../score/rhythm-time.js';
 import type { ScoreArrangementEdit } from '../../../score/types.js';
 import type { ScoreWorkspaceState } from '../../../score/workspace-state.js';
 import { isImeKeyboardEvent } from '../ime-keyboard.js';
-import { removeScoreRowIcon } from './icon-button.js';
+import { closeScoreIcon, removeScoreRowIcon } from './icon-button.js';
 
 function sameBeat(input: string, saved?: string) {
   if (saved === undefined) return input === '';
@@ -68,7 +68,7 @@ export function createArrangementProperties(options: {
   const destination = beat('project-range-at', 'Copy to beat', copy);
   action(copy, 'Copy linked range');
   projectEdits.append(split, copy);
-  const close = iconButton('Close', 'm6 6 12 12M6 18 18 6');
+  const close = iconButton('Close', closeScoreIcon);
   element.append(placement, projectEdits, close);
 
   const controls = element.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>('input,select,button');

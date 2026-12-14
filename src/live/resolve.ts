@@ -211,8 +211,11 @@ export function overlappingArrangementClips(
 export class ArrangementRangeOccupiedError extends UiMessageError {
   constructor(container: Track<"1.0.0"> | TakeLane<"1.0.0">, start: number, end: number, overlaps: Clip<"1.0.0">[]) {
     const location = uiMessage(container instanceof TakeLane ? 'Take Lane "{name}"' : 'Track "{name}"', { name: container.name });
-    const clips = overlaps.map(clip => `"${clip.name}"@${clip.startTime}-${clip.endTime}`).join(", ");
-    super(uiMessage("{location} is not empty from beat {start} to {end}. Overlapping Clips: {clips}. Choose an empty range.",
+    const clips = overlaps.map(clip => {
+      const range = `${clip.startTime}–${clip.endTime}`;
+      return clip.name ? `“${clip.name}” (${range})` : range;
+    }).join(" · ");
+    super(uiMessage("{location} is not empty at beats {start}–{end}. Choose a range outside {clips}.",
       { location, start, end, clips }));
   }
 }

@@ -5,7 +5,7 @@ import { midiToPitch, pitchFraction, shiftedPitch } from '../../../score/pitch-a
 import type { ScoreNote, ScoreNoteInput, WrittenPitch } from '../../../score/types.js';
 import { respellScorePitch } from '../../../score/event-transform-pitch.js';
 import { isMidiBlackKey, midiNoteName } from '../midi-piano-roll.js';
-import { createScoreIconButton } from './icon-button.js';
+import { closeScoreIcon, createScoreIconButton } from './icon-button.js';
 import { writtenPitchLabel } from './labels.js';
 
 export type ScreenNoteInputKind = 'piano' | 'fretboard';
@@ -62,7 +62,7 @@ export function createScreenNoteInput(options: {
   const range = document.createElement('span');
   range.className = 'score-screen-input-range';
   range.setAttribute('aria-live', 'polite');
-  const close = createScoreIconButton('', 'm6 6 12 12M6 18 18 6');
+  const close = createScoreIconButton('', closeScoreIcon);
   const diagnostic = document.createElement('p');
   diagnostic.setAttribute('role', 'status');
   const tuningButton = document.createElement('button');

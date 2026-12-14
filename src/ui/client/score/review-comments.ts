@@ -1,7 +1,7 @@
 import Fraction from 'fraction.js';
 import { watchScoreFocus } from './focus-ownership.js';
 import { isReviewResolution, type ReviewResolution } from '../../../score/types.js';
-import { createScoreIconButton, removeScoreRowIcon } from './icon-button.js';
+import { closeScoreIcon, createScoreIconButton, removeScoreRowIcon } from './icon-button.js';
 import { createScorePropertyFields } from './property-fields.js';
 import type { ReviewCommentEdit, ReviewCommentView, ReviewMarker, ReviewPosition, ReviewTarget, ScorePart } from '../../../score/types.js';
 
@@ -39,7 +39,7 @@ export function createReviewCommentPanel(options:{
   }
   const previous=icon('Previous comment','m15 18-6-6 6-6',()=>step(-1));
   const next=icon('Next comment','m9 6 6 6-6 6',()=>step(1));
-  const close=icon('Close','M6 6l12 12M18 6 6 18',()=>options.close());
+  const close=icon('Close',closeScoreIcon,()=>options.close());
   navigation.append(previous,list,next);
   header.append(heading,navigation,filter,close);
 

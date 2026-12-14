@@ -1,8 +1,7 @@
 import type { ScorePublishMappedTracks, ScoreMappedTrackForm, ScoreMappedTrackReply, ScoreMappedTrackRetry } from '../../score-state.js';
 import type { UiMessage } from '../../../i18n/ui-message.js';
-import { createScoreIconButton } from './icon-button.js';
 import { disambiguateScoreLabels } from './labels.js';
-import { manualPublicationTrack, rememberPublicationTrack } from './publication-tracks.js';
+import { createPublicationRefreshButton, manualPublicationTrack, rememberPublicationTrack } from './publication-tracks.js';
 
 type Part = { id: string; name: string };
 type Row = { label: string; check: HTMLInputElement; track: HTMLSelectElement };
@@ -39,8 +38,9 @@ export function createPublicationMappingPicker(ui: {
   const title = document.createElement('input'); title.name = 'publish-scene-name'; title.required = true; title.maxLength = 120;
   const parts = document.createElement('fieldset'), legend = document.createElement('legend');
   const caption = document.createElement('span'); caption.dataset.text = 'Visible parts';
-  const refresh = createScoreIconButton('', 'M20 8a8 8 0 1 0 0 8M20 3v5h-5');
+  const refresh = createPublicationRefreshButton('Refresh MIDI tracks');
   const conflict = document.createElement('small'); conflict.setAttribute('role', 'status');
+  conflict.id = 'score-publish-track-conflict';
   conflict.dataset.text = 'Choose a different MIDI track for each part.';
   legend.append(caption, refresh); parts.append(legend);
   const sceneName = ui.field('Scene name', title);
@@ -50,7 +50,6 @@ export function createPublicationMappingPicker(ui: {
   let reply: ScorePublishMappedTracks | undefined, pending: Promise<ScoreMappedTrackReply> | undefined;
 
   function render(defaults?: Map<string, string>) {
-    refresh.dataset.tooltip = ui.t('Refresh MIDI tracks'); refresh.setAttribute('aria-label', refresh.dataset.tooltip);
     caption.textContent = ui.t(caption.dataset.text!); conflict.textContent = ui.t(conflict.dataset.text!);
     const prompt = ui.t(pending ? 'Loading MIDI tracks…' : reply && !reply.choices.length ? 'No MIDI tracks' : 'Choose a current MIDI track.');
     const choices = (reply?.choices ?? []).map(choice => ({
@@ -96,8 +95,13 @@ export function createPublicationMappingPicker(ui: {
     }
     conflict.hidden = !duplicates.size;
     for (const { check, track } of rows) {
-      if (check.checked && duplicates.has(track.value)) track.setAttribute('aria-invalid', 'true');
-      else track.removeAttribute('aria-invalid');
+      if (check.checked && duplicates.has(track.value)) {
+        track.setAttribute('aria-invalid', 'true');
+        track.setAttribute('aria-describedby', conflict.id);
+      } else {
+        track.removeAttribute('aria-invalid');
+        track.removeAttribute('aria-describedby');
+      }
     }
     if (!current?.valid() || !reply || !sceneName.hidden && (!name || name.length > title.maxLength) ||
         !selected.length || assigned.size !== selected.length) return;

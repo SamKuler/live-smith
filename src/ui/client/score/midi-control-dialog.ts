@@ -1,6 +1,6 @@
 import Fraction from 'fraction.js';
 import type { ScoreMidiControl, ScoreMidiControlEdit, ScoreMidiControlInspection, ScoreMidiControlQuery } from '../../../score/midi-control-types.js';
-import { createScoreIconButton, removeScoreRowIcon } from './icon-button.js';
+import { closeScoreIcon, createScoreIconButton, removeScoreRowIcon } from './icon-button.js';
 import { disambiguateScoreLabels, scoreNameLabels } from './labels.js';
 
 type MidiEvent = ScoreMidiControlInspection['events'][number];
@@ -46,7 +46,7 @@ export function createMidiControlDialog(options: {
     return node;
   }
   const header = document.createElement('header');
-  const close = icon('Close', 'M6 6l12 12M18 6 6 18');
+  const close = icon('Close', closeScoreIcon);
   const timing = document.createElement('span');
   header.append(named('h2', 'MIDI events'), timing, close);
   const form = document.createElement('form'), fields = document.createElement('fieldset');

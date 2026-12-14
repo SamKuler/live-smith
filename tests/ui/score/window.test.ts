@@ -1026,10 +1026,15 @@ test('Live publication uses the visible part layout and the shared project revie
   h.button('Create MIDI tracks').click();
   const prepare=await h.next('live_publish_prepare');
   assert.deepEqual(prepare.params,{draftId:'first',expectedRevision:1,layoutId:'cello',partIds:['B'],startBeat:16,syncTempo:true});
-  const review=h.state({...state,sequence:state.sequence+1,live:{...live,status:'review',preview:{purpose:'publish',token:'publish-review',revision:1,previews:[],actions:[{type:'create_midi_track',name:'Cello',ref:'cello'},{type:'create_midi_clip',trackRef:'cello',name:'Duo',startBeat:16,durationBeats:8,notes:[]}]}}});
+  const review=h.state({...state,sequence:state.sequence+1,live:{...live,status:'review',preview:{purpose:'publish',token:'publish-review',revision:1,previews:[],actions:[
+    {type:'create_midi_track',name:'Cello',ref:'cello'},
+    {type:'create_midi_clip',trackRef:'cello',name:'Duo',startBeat:16,durationBeats:8,notes:[]},
+    {type:'set_tempo',tempo:105},
+  ]}}});
   h.reply(prepare,review);
   await wait(()=>!h.button('Apply to Live').disabled && !h.button('Apply to Live').closest('[hidden]'));
   assert.equal(h.button('Apply to Live').textContent,'应用到 Live');
+  assert.match(h.dom.window.document.querySelector('.score-set-preview')!.textContent!, /16–24.*Duo.*Cello.*0 个音符.*105 BPM/);
   h.button('Apply to Live').click(); const confirm=await h.next('live_confirm_project');
   assert.deepEqual(confirm.params,{draftId:'first',expectedRevision:1,token:'publish-review'});
   h.reply(confirm,h.state({...state,sequence:review.sequence+1,live:{...live,canCaptureSource:true,canReadSource:true,canLink:true,sources:[{targetId:'published-B',partId:'B',trackName:'Cello',clipName:'Duo',projectBeat:16,available:true,canRefresh:false}]}}));
@@ -1126,8 +1131,8 @@ test('Session publication selects one part and the precise empty slot for shared
   h.reply(prepare, { ...state(), live: review });
   const apply = h.button('Apply to Live');
   await wait(() => !apply.disabled && !apply.closest('[hidden]'));
-  assert.equal(h.dom.window.document.querySelector('.score-set-preview')?.textContent,
-    '在轨道 2 Strings、场景 3 Verse 的空 Session 槽位创建“P2”（1 个音符，8 拍）');
+  assert.match(h.dom.window.document.querySelector('.score-set-preview')!.textContent!,
+    /P2.*轨道 2 Strings.*场景 3 Verse.*空 Session 槽位.*8 拍.*1 个音符/);
   apply.click();
   const confirm = await h.next('live_confirm_project');
   assert.deepEqual(confirm.params, { draftId: 'first', expectedRevision: 0, token: 'session-review' });
@@ -1164,7 +1169,7 @@ for (const uiLanguage of ['en', 'zh-CN'] as const) {
     };
     h.socket.receive({ state: state() });
     const panel = document.querySelector<HTMLElement>('#scoreFilePanel')!;
-    const close = panel.querySelector<HTMLButtonElement>('header button')!;
+    const close = panel.querySelector<HTMLButtonElement>(`button[aria-label="${uiLanguage === 'en' ? 'Close' : '关闭'}"]`)!;
     const reviewPanel = panel.querySelector<HTMLElement>('.score-live-review')!;
     const apply = reviewPanel.querySelector<HTMLButtonElement>('[data-text="Sync current changes"]')!;
     const cancel = reviewPanel.querySelector<HTMLButtonElement>('[data-text="Continue offline"]')!;
@@ -1200,6 +1205,7 @@ for (const uiLanguage of ['en', 'zh-CN'] as const) {
     assert.match(reviewPanel.textContent!, /1 Duet.*1 Intro/);
     close.click();
     assert.equal(panel.hidden, true);
+    assert.equal(document.activeElement, h.button('Live'));
     assert.equal(h.requests.length, 3);
 
     const read = await openPublication();
@@ -1376,8 +1382,8 @@ test('Session publication retries with fresh slots and cancels the review from a
   } } });
   const cancel = h.dom.window.document.querySelector<HTMLButtonElement>('.score-live-review [data-text="Cancel"]')!;
   await wait(() => !cancel.disabled && !cancel.closest('[hidden]'));
-  assert.equal(h.dom.window.document.querySelector('.score-set-preview')?.textContent,
-    'Create "Lead" in an empty Session slot on track 1 Lead, scene 2 Chorus (0 notes, 4 beats)');
+  assert.match(h.dom.window.document.querySelector('.score-set-preview')!.textContent!,
+    /Lead.*Track 1 Lead.*Scene 2 Chorus.*empty Session slot.*4 beats.*0 notes/);
   cancel.click();
   const request = await h.next('live_cancel_project');
   assert.deepEqual(request.params, { draftId: 'first', expectedRevision: 0, token: 'session-review' });
@@ -1952,14 +1958,23 @@ test('a late track list cannot replace the current form, and a failed remember k
   h.reply(current,{draftId:'first',expectedRevision:0,publicationTracks:{choices,saved:{trackLabel:'Former piano',clearToken:'clear'}}});
   await wait(()=>!track.disabled);assert.equal(track.value,'');
   assert.match(track.closest('form')!.querySelector('[role=status]')!.textContent!,/Former piano/);
-  change(track,'b');h.field<HTMLInputElement>('remember-publish-track').click();h.button('Create Arrangement Clip').click();
+  const remember = h.field<HTMLInputElement>('remember-publish-track');
+  assert.ok(remember.checked && !remember.disabled);
+  remember.click();
+  const clear = await h.next('live_publish_binding');
+  assert.deepEqual(clear.params, { ...current.params, token: 'clear' });
+  h.reply(clear, { draftId: 'first', expectedRevision: 0, publicationTracks: { choices } });
+  await wait(() => !remember.checked && !track.disabled);
+  assert.equal(track.value, '');
+  change(track,'b'); assert.equal(remember.checked, false);
+  remember.click(); assert.equal(h.button('Create Arrangement Clip').disabled, true);
   const binding=await h.next('live_publish_binding');
   assert.deepEqual(binding.params,{...current.params,token:'b'});
   h.socket.receive({id:binding.id,error:{source:'The saved track changed. Read the track choices again.',values:{}}});
   await wait(()=>!h.button('Create Arrangement Clip').disabled);
   assert.equal(h.requests.some(r=>r.method==='live_publish_prepare'),false);
   assert.equal(track.value,'b');assert.equal(track.closest('form')!.hidden,false);
-  h.field<HTMLInputElement>('remember-publish-track').click();h.button('Create Arrangement Clip').click();
+  assert.equal(remember.checked, false); h.button('Create Arrangement Clip').click();
   const send=await h.next('live_publish_prepare');
   assert.deepEqual(send.params,{draftId:'first',expectedRevision:0,layoutId:'full-score',partIds:[current.params.partId],
     startBeat:0,destination:{kind:'arrangement-track',token:'b'}});
@@ -2036,8 +2051,17 @@ test('Take Lane form rejects late replies after part, track, view, revision and 
   answerLanes(previousTrack, 'old-track'); await Promise.resolve(); assert.equal(lane.disabled, true);
   answerLanes(latestTrack, 'new-track'); await wait(() => !lane.disabled);
   assert.equal(lane.value, ''); assert.equal(h.button('Create Take Lane Clip').disabled, true);
+  h.field<HTMLInputElement>('remember-publish-track').click();
+  const save = await h.next('live_publish_binding');
+  assert.equal(save.params.token, 'b');
+  h.reply(save, { draftId: 'first', expectedRevision: 1, publicationTracks: {
+    choices: [{ token: 'saved', trackIndex: 1, trackName: 'Lead' }],
+    saved: { trackLabel: 'Lead', choiceToken: 'saved', clearToken: 'clear' },
+  } });
+  await wait(() => !lane.disabled && track.value === 'saved');
   h.dom.window.document.querySelector<HTMLButtonElement>('button[aria-label="Refresh Take Lanes"]')!.click();
   const outOfLayout = await h.next('live_publish_lanes');
+  assert.equal(outOfLayout.params.token, 'saved');
   h.dom.window.document.querySelector<HTMLButtonElement>('[data-layout-id="cello"]')!.click();
   const view = await h.next('source_view');
   answerLanes(outOfLayout, 'old-layout');
@@ -2081,7 +2105,7 @@ test('Take Lane review shows the actual destination and cancel consumes the revi
     ]}}}));
   await wait(() => !h.button('Apply to Live').closest('[hidden]'));
   const review = h.dom.window.document.querySelector('.score-set-preview')!.textContent!;
-  assert.match(review, /轨道 3 Keys.*Take Lane 2 Alternate.*16.25–17.75.*1.5 拍.*1 个音符.*乐器和路由/);
+  assert.match(review, /16.25–17.75.*Phrase.*轨道 3 Keys.*Take Lane 2 Alternate.*1.5 拍.*1 个音符.*乐器和路由/);
   h.dom.window.document.querySelector<HTMLButtonElement>('.score-live-review [data-text="Cancel"]')!.click();
   const cancel = await h.next('live_cancel_project');
   assert.deepEqual(cancel.params, {draftId: 'first', expectedRevision: 0, token: 'review-lane'}); h.reply(cancel, state());

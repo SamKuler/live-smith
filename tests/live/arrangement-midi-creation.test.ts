@@ -149,7 +149,9 @@ for (const inLane of [false, true]) {
         assert.throws(() => bindAgentPlanTargets(h.context, plan), /not empty/i);
         await assert.rejects(captureLiveActionPreflightObservation(h.context, plan.actions[0]!, {}), error => {
           assert.ok(error instanceof Error);
-          assert.ok(error.message.includes(`"Old"@${start}-${end}`));
+          assert.ok(error.message.includes(old.name));
+          assert.ok(error.message.includes(String(old.startTime)));
+          assert.ok(error.message.includes(String(old.endTime)));
           return true;
         });
         await assert.rejects(executeAgentPlanWithProgress(h.context, plan, {}, undefined, bindings), partial(0, /not empty/i));

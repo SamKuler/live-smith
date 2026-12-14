@@ -2,7 +2,7 @@ import { DEFAULT_SCORE_SHORTCUTS, INVALID_SCORE_SHORTCUT_CONFIG, MAX_SCORE_SHORT
   type ScoreCommandId, type ScoreShortcutConfig, type ScoreShortcutPreferences } from '../../../score/shortcuts.js';
 import { isImeKeyboardEvent } from '../ime-keyboard.js';
 import { createScoreShortcutHelp, translateScoreShortcutHelp } from './command-presentation.js';
-import { createScoreIcon } from './icon-button.js';
+import { closeScoreIcon, createScoreIcon } from './icon-button.js';
 
 export function createScoreShortcutSettings(options: {
   preferences(): ScoreShortcutPreferences | undefined;
@@ -29,7 +29,7 @@ export function createScoreShortcutSettings(options: {
   const close = button();
   close.className = 'icon-button';
   close.dataset.iconLabel = 'Close';
-  close.append(createScoreIcon('M6 6l12 12M18 6 6 18'));
+  close.append(createScoreIcon(closeScoreIcon));
   header.append(help.querySelector('h2')!, close);
   element.append(header);
   let pending = false;

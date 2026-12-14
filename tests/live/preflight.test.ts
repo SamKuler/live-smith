@@ -134,7 +134,7 @@ test("Take Lane MIDI preflight fingerprints an exact reuse and rejects other ove
       { ...action, name: "New", startBeat: 10, durationBeats: 2 },
       {},
     ),
-    /Take Lane "Take 1" is not empty.*Other.*8-12/i,
+    /Take Lane.*Take 1.*not empty.*Other.*8\D+12/i,
   );
 });
 

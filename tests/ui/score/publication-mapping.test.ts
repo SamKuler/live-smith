@@ -182,8 +182,11 @@ test('a new Scene pairs checked parts with distinct tracks and reviews the prepa
   assert.deepEqual(h.selects().map(track => track.value), ['s', '', 'c']);
   h.change(h.selects()[1]!, 's'); assert.equal(h.submit.disabled, true);
   assert.deepEqual(h.selects().map(track => track.getAttribute('aria-invalid')), ['true', 'true', null]);
+  const warning = h.doc.getElementById(h.selects()[0]!.getAttribute('aria-describedby')!)!;
+  assert.equal(warning.hidden, false);
   h.checks()[1]!.click(); assert.equal(h.selects()[1]!.disabled, true); assert.equal(h.submit.disabled, false);
-  assert.ok(h.selects().every(track => !track.hasAttribute('aria-invalid')));
+  assert.equal(warning.hidden, true);
+  assert.ok(h.selects().every(track => !track.hasAttribute('aria-invalid') && !track.hasAttribute('aria-describedby')));
   h.change(h.title, '   '); assert.equal(h.submit.disabled, true);
   h.change(h.title, 'x'.repeat(121)); assert.equal(h.submit.disabled, true);
   h.change(h.title, '  Coda  ');
@@ -206,10 +209,12 @@ test('a new Scene pairs checked parts with distinct tracks and reviews the prepa
   } };
   h.reply(prepare, h.state({ live: review, uiLanguage: 'zh-CN' }));
   await waitForScore(() => !h.button('Apply to Live').closest('[hidden]'));
-  assert.deepEqual([...h.doc.querySelectorAll('.score-set-preview li')].map(item => item.textContent),
-    ['创建场景 3「Coda」（8 拍）', '1 · Violin → 轨道 5 Strings（2 个音符）', 'Cello → 轨道 1 Cello（1 个音符）']);
+  const rows = () => [...h.doc.querySelectorAll('.score-set-preview li')].map(item => item.textContent!);
+  assert.match(rows()[0]!, /场景 3.*Coda.*8 拍/);
+  assert.match(rows()[1]!, /1 · Violin.*轨道 5 Strings.*2 个音符/);
+  assert.match(rows()[2]!, /Cello.*轨道 1 Cello.*1 个音符/);
   h.receive({ state: h.state({ live: review }) });
-  assert.equal(h.doc.querySelector('.score-set-preview li:last-child')?.textContent, 'Cello → Track 1 Cello (1 note)');
+  assert.match(rows()[2]!, /Cello.*Track 1 Cello.*1 note/);
   h.button('Apply to Live').click();
   const confirm = await h.next('live_confirm_project');
   assert.deepEqual(confirm.params, { draftId: 'draft', expectedRevision: 0, token: 'scene-review' });
@@ -352,7 +357,7 @@ test('a mixed Arrangement review keeps its form and renews choices and consent a
   assert.ok(h.submit.disabled && h.submit.closest('[hidden]'));
   assert.notEqual(h.doc.activeElement, apply);
   const rows = () => [...panel.querySelectorAll('.score-set-preview li')].map(row => row.textContent!);
-  assert.match(rows()[1]!, /Create.*Lead.*Track 2 Two/);
+  assert.match(rows()[1]!, /Lead.*Track 2 Two.*Create.*1 note/);
   assert.match(rows()[2]!, /Pad.*Track 1 One.*Overwrite.*Original.*8 → 1/);
   assert.match(rows()[3]!, /Flute.*Track 3 Three.*Keep.*Solo.*unchanged.*1 note/);
   assert.match(apply.textContent!, /Overwrite 1.*Create 1/);

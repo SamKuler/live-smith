@@ -1,5 +1,6 @@
 import type { ScorePart } from '../../../score/types.js';
 import { scorePartLabel } from './labels.js';
+import { closeScoreIcon } from './icon-button.js';
 import { createScorePropertyFields, setScoreFieldChoices as setChoices, scoreFindVoiceChoices, scoreFindVoiceCriteria } from './property-fields.js';
 import { matchScoreSymbols, type indexScoreSymbolFind, type SymbolFindEntry } from './symbol-find.js';
 
@@ -37,7 +38,7 @@ export function createSymbolFindPanel(options: {
   const previous = button('previous', options.iconButton('Previous match', 'm15 18-6-6 6-6'));
   const next = button('next', options.iconButton('Next match', 'm9 6 6 6-6 6'));
   const select = button('select', document.createElement('button'));
-  button('close', options.iconButton('Close find', 'M6 6l12 12M18 6 6 18'));
+  button('close', options.iconButton('Close find', closeScoreIcon));
   const apply = button('apply', document.createElement('button'), edit);
   select.className = apply.className = 'secondary';
   element.append(fields, actions, edit);

@@ -1059,7 +1059,12 @@ test('sending from the score window remembers the second same-name track and cle
   };
   await open(true);
   assert.deepEqual([...track.options].slice(1).map(o=>o.textContent), ['Track 1 Lead','Track 2 Lead']);
-  change(track, track.options[2]!.value); field<HTMLInputElement>('remember-publish-track').click();
+  const remember = field<HTMLInputElement>('remember-publish-track');
+  change(track, track.options[2]!.value); remember.click();
+  await waitForScore(() => !remember.disabled && remember.checked);
+  assert.equal(h.state.snapshot().live?.preview, undefined);
+  change(track, track.options[1]!.value); assert.equal(remember.checked, false);
+  change(track, track.options[2]!.value); assert.equal(remember.checked, true);
   field<HTMLInputElement>('publish-start-beat').value = '32';
   button('Create Arrangement Clip').click();
   await waitForScore(() => !!h.state.snapshot().live?.preview && !button('Apply to Live').closest('[hidden]'));
@@ -1070,8 +1075,9 @@ test('sending from the score window remembers the second same-name track and cle
   panel.querySelector<HTMLButtonElement>('header button')!.click();
   await open();
   assert.equal(track.selectedIndex,2); assert.equal(layout().getAttribute('aria-pressed'),'true');
-  panel.querySelector<HTMLButtonElement>('button[aria-label="Clear default track"]')!.click();
-  await waitForScore(() => !track.disabled && panel.querySelector<HTMLButtonElement>('button[aria-label="Clear default track"]')!.hidden);
+  assert.equal(remember.checked, true);
+  remember.click();
+  await waitForScore(() => !track.disabled && !remember.checked);
   assert.equal(track.selectedIndex,2); assert.equal(layout().getAttribute('aria-pressed'),'true');
   assert.equal(h.state.snapshot().live!.preview!.token,review);
   panel.querySelector<HTMLButtonElement>('header button')!.click();
@@ -1085,7 +1091,7 @@ test('sending from the score window remembers the second same-name track and cle
   await open();
   assert.equal(track.selectedIndex, 1);
   assert.equal(field<HTMLInputElement>('publish-start-beat').value, '32');
-  assert.equal(panel.querySelector<HTMLButtonElement>('button[aria-label="Clear default track"]')!.hidden, true);
+  assert.equal(remember.checked, false);
   assert.deepEqual(host.writes, {create:1,name:1,notes:1});
 });
 
@@ -1107,8 +1113,9 @@ test('a partial overlap on a same-name Arrangement track keeps it selected for a
   change(destination,'arrangement-track');await waitForScore(()=>!track.disabled && track.options.length===3);
   assert.equal(track.value,'');const original=track.options[2]!.value;change(track,original);beat.value='32';
   button('Create Arrangement Clip').click();
-  await waitForScore(()=>[...doc.querySelectorAll('[role=alert]:not([hidden])')].some(el=>el.textContent?.includes('请选择空白时段')));
-  assert.match([...doc.querySelectorAll('[role=alert]:not([hidden])')].map(el=>el.textContent).join(' '),/轨道“Lead”的第 32–36 拍已有 Clip.*Piano/);
+  const conflict = () => doc.querySelector('.score-live-publish [role="alert"]:not([hidden])');
+  await waitForScore(() => !!conflict() && track.value !== original && !track.disabled);
+  assert.match(conflict()!.textContent!, /轨道“Lead”.*32–36.*Piano.*33–36/);
   assert.deepEqual(host.writes,before);assert.equal(h.state.snapshot().live?.preview,undefined);
   assert.equal(track.selectedIndex,2);assert.notEqual(track.value,original);assert.equal(beat.value,'32');assert.equal(button('Create Arrangement Clip').disabled,false);
   beat.value='36';button('Create Arrangement Clip').click();
@@ -1470,7 +1477,11 @@ test('the connected score form restores the part, track and offset but requires 
   change(part, 'P2'); await waitForScore(() => !track.disabled);
   change(track, track.options[1]!.value);
   await waitForScore(() => !lane.disabled && lane.options.length === 3);
-  change(lane, lane.options[2]!.value); field<HTMLInputElement>('remember-publish-track').click();
+  change(lane, lane.options[2]!.value);
+  const laneToken = lane.value, trackToken = track.value;
+  field<HTMLInputElement>('remember-publish-track').click();
+  await waitForScore(() => !track.disabled && track.value !== trackToken);
+  assert.equal(lane.value, laneToken);
   field<HTMLInputElement>('publish-start-beat').value = '9.5'; button('Create Take Lane Clip').click();
   await waitForScore(() => !!h.state.snapshot().live?.preview && !button('Apply to Live').closest('[hidden]'));
   assert.deepEqual(h.state.snapshot().live!.preview!.takeLaneDestination, {trackIndex: 0, trackName: 'Lead', takeLaneIndex: 1, laneName: 'Alternate'});

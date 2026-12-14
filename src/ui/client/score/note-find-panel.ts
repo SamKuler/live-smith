@@ -1,6 +1,7 @@
 import { soundingPitchFraction } from '../../../score/pitch-arithmetic.js';
 import { NOTE_VALUES, type ScorePart } from '../../../score/types.js';
 import { noteValueLabel, parseWrittenPitchLabel, scorePartLabel, writtenPitchLabel } from './labels.js';
+import { closeScoreIcon } from './icon-button.js';
 import { createScorePropertyFields, setScoreFieldChoices as setChoices, scoreFindVoiceChoices, scoreFindVoiceCriteria } from './property-fields.js';
 import type { FindNoteValue, ScoreNoteFindCriteria, ScoreNoteFindEntry } from './note-find.js';
 
@@ -77,7 +78,7 @@ export function createScoreNoteFindPanel(options: {
   }
   const select = actionButton('select', textButton());
   const filter = actionButton('filter', textButton());
-  actionButton('close', options.iconButton('Close find', 'M6 6l12 12M18 6 6 18'));
+  actionButton('close', options.iconButton('Close find', closeScoreIcon));
   element.append(fields, actions);
 
   let entries: readonly ScoreNoteFindEntry[] = [], parts: readonly ScorePart[] = [];
