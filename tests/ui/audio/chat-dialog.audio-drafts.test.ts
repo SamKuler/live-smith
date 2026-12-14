@@ -47,7 +47,7 @@ test("erasing a replacement audio key returns its otherwise unchanged editor to 
     assertDraft(harness, true);
     harness.input("#audioServiceApiKey", "");
     assertDraft(harness, false);
-    assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "API key configured");
+    assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "Configured");
     assert.equal(audioCommands(harness).length, 0);
     assert.deepEqual(harness.errors, []);
   } finally { harness.close(); }

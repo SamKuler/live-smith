@@ -570,7 +570,7 @@ test("chat parameter results retain their kind and refresh independently owned t
     filter.value = "Parameter 299"; filter.dispatchEvent(new h.window.Event("input", { bubbles: true }));
     assert.equal(table.querySelectorAll("tbody tr").length, 1);
     assert.match(table.querySelector("thead")!.textContent!, /范围/); assert.deepEqual(h.errors, []);
-    h.click("#timeline .parameter-artifact-details > summary"); s.click("打开作品", "#timeline .chat-parameter-candidates"); await h.settle();
+    h.click("#timeline .parameter-artifact-details > summary"); s.click("打开产物", "#timeline .chat-parameter-candidates"); await h.settle();
     assert.equal(h.document.querySelector<HTMLSelectElement>(".artifact-version-select")!.value, s.saved.id);
     assert.deepEqual(commandCalls(h), []);
   } finally { h.close(); }

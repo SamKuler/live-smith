@@ -83,7 +83,7 @@ export function createSessionAttachments({ getState, attachmentViewer, isReuseBl
 
   function render() {
     const list = document.getElementById("contextAttachmentList")!;
-    const empty = document.getElementById("contextAttachmentEmpty")!;
+    const section = document.getElementById("contextAttachments")!;
     const state = getState();
     const sessionId = state.activeSessionId;
     if (owner !== sessionId) {
@@ -108,7 +108,7 @@ export function createSessionAttachments({ getState, attachmentViewer, isReuseBl
       }
     }
     const isEmpty = entries.size === 0;
-    if (empty.hidden !== !isEmpty) empty.hidden = !isEmpty;
+    if (section.hidden !== isEmpty) section.hidden = isEmpty;
     for (const [key, row] of rows) {
       if (entries.has(key)) continue;
       row.element.remove();

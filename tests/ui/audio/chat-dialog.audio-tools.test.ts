@@ -182,7 +182,7 @@ test("Chinese audio settings and result controls render through the real dialog"
   const harness = await createDialogHarness(state);
   try {
     harness.click("#extensionsTab");
-    assert.equal(harness.document.querySelector("#audioSettingsHeading")?.textContent, "音频服务");
+    assert.equal(harness.document.querySelector("#audioSettingsHeading")?.textContent, "连接");
     harness.click("#mcpExtensionTab");
     assert.equal(harness.document.querySelector("#connectionsHeading")?.textContent, "连接外部工具");
     harness.click("#audioExtensionTab");

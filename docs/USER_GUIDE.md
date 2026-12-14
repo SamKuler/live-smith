@@ -153,7 +153,8 @@ message to use one of these actions:
 
 **Session → Tools** lists the available tools. The list loads when the dialog
 opens and refreshes when the Session or tool sources change. You can also
-choose **Reload tools** to refresh it or retry a failed load. Loading waits
+select the refresh icon to reload or retry. Hover over it to see the last update time.
+Loading waits
 for current work to finish, while the composer stays editable. It reads tool
 descriptions from enabled, approved MCP sources; running a tool is a separate
 action. Available tools can change with the next request's inputs and connection
@@ -165,7 +166,9 @@ external MCP sources appear as supplied.
 Expand an MCP tool to edit its supported parameters and select **Run tool**.
 Parameter forms remain editable during generation; **Run tool**
 becomes available when the current operation finishes.
-Native controls use the tool's defaults, choices, and value limits. The tool
+Check an optional parameter to edit and send it. Uncheck it to keep the draft
+and omit the value. For a checkbox with its own switch, leaving the switch off
+sends `false` while the parameter is checked. The tool
 runs directly, and its result appears in the panel and Session history without
 a model request. Use the composer's **Stop** control to cancel a running tool.
 Parameter drafts last within the current dialog and Session; switching Sessions
@@ -184,16 +187,15 @@ snapshots and interactive MIDI tools. Each work has its own versions.
 Other files stay with the messages that contain them.
 
 Choose **Artifacts** above the composer to see a summary. Select a work
-to open its details or choose **Open artifact library** to browse everything.
+to open its details or choose **View all** to browse everything.
 Closing either side panel with its header button or Escape returns focus to that panel's control.
 Going back to chat restores the previous Session list layout.
 **Browse artifacts** opens the work list at narrow widths. Parameter tables and
 expanded source details follow the detail page's vertical scroll.
 Switching works stops the previous audio preview. Select a version to inspect,
 export or continue working on. Each version shows its source, which can be an older
-version in the same group. Choose **Default** to set the version selected
-when you next open the entry. Choose the pressed **Default** button again to restore the latest available
-version as the default. Export, attachment and revision actions always use the
+version in the same group. Choose **Set as default** to open this version next time.
+Choose **Follow latest** to open the newest version automatically. Export, attachment and revision actions always use the
 version you have selected.
 
 Use the **More (⋯)** menu to delete one version or the entire artifact.
@@ -267,9 +269,9 @@ changes you want, then send it through the usual model and tool permissions.
 The chip above the message input shows the chosen source and version.
 Remove the chip to keep writing without using that source. Your draft and
 the saved version stay intact.
-The source selection clears when that message is saved; Steer and manual tool
-calls leave it available for the next request. Results from the request retain
-their link to that source.
+Saving the message clears the selection. Adding a message to the current task
+or running a tool manually keeps the selection for your next request.
+Results retain their link to the source.
 
 Use **Import into Live** for MIDI. For saved audio, **Prepare import** drafts a
 request in chat so you can specify a destination and start beat. Both workflows
@@ -359,8 +361,8 @@ the parts to import, use new MIDI tracks or map them to existing destinations,
 and choose a common Arrangement start beat. A single part can use the Session's
 bound MIDI track; a bound Arrangement range supplies the suggested start.
 **Merge all parts into one Clip** combines the complete file explicitly. The
-preview shows new tracks and resulting Clip boundaries before the ordinary
-Session approval flow. New tracks require the corresponding Edit Scope.
+preview shows new tracks, each Clip's start beat and its duration before
+Session approval. New tracks require the corresponding Edit Scope.
 Tempo, meter and controller events remain in the saved file; import writes notes
 only and leaves the Set's tempo and meter unchanged. An interrupted import
 preserves recovery information and must be inspected before retrying.
@@ -436,8 +438,7 @@ the current values; **Restore** remains available afterward.
 Restoration preserves the earlier decision in history and rechecks the device's
 current values before writing. Unconfirmed or externally changed results offer
 **Finish audition** with their inspection details.
-**Default** continues to control the version selected by default in the
-artifact library. A later audition captures a new starting snapshot.
+**Set as default** changes which version opens in the artifact library. A later audition captures a new starting snapshot.
 
 The application history keeps original values, confirmed results and unfinished
 changes across browser reconnection. Restore checks the target and all current
@@ -2255,7 +2256,8 @@ opens the full instructions without enabling them. Import and manage standalone
 [SKILL.md](ARCHITECTURE.md#definitions-and-presentation) files in
 **Settings → Extensions → Skills**. The library groups built-in, user, and
 Plugin-provided Skills by source, including disabled Plugin packages. Enable up to four Skills in
-**Session → Skills**, or use `$skill-id` for one request.
+**Session → Skills**. For one request, type `$` and choose a Skill by name.
+The composer inserts its `$skill-id`.
 Skills do not grant additional permissions or tools.
 
 **Settings → Agent → Custom Instructions** stores standing creative, workflow
@@ -2416,9 +2418,9 @@ artifacts.
 ### Adding and reusing files
 
 Drop **attachments** anywhere in the chat surface or paste them into the
-composer, including while a response is running. **Follow-ups → Steer** submits
-the message and its files to the current task at its next safe boundary;
-**Queue** keeps them together for a new request after the current response.
+composer, including while a response is running. **Add to the current task**
+sends the message and its files at the next opportunity. **Queue until the reply
+ends** keeps them together for a new request after the current response.
 Later files stay with the next composer draft. Images appear as thumbnails that
 open a larger preview when clicked; audio includes playback and seek controls.
 Select an audio file's name to open its full preview, or another file's name to
@@ -2435,8 +2437,7 @@ saved copy to the next message. Repeated copies are grouped; distinct audio
 excerpts remain separate. Files waiting to be sent show **Pending send**.
 The artifact library holds generated MIDI, audio, and device parameter versions;
 uploaded reference images and documents remain in Session attachments.
-Attachment changes affect the next draft; files already submitted through Send,
-Steer or Queue stay with their request.
+Attachment changes affect the next draft. Files already submitted stay with their request.
 
 ### Audio excerpts
 
@@ -2590,10 +2591,9 @@ accepting new work. Temporary failures retry automatically; if recovery still
 fails, use **Retry connection** beside the status message. Recovery preserves
 unsent drafts and does not resend prompts or commands.
 
-Queue and Steer are configured under
-**Settings → App → Conversation & Display**.
-The same section can show or hide the compact context-window indicator in the
-composer.
+In **Settings → App → Conversation & Display**, use **Messages sent during a reply**
+to choose how to handle follow-ups. **Show context usage** controls the indicator
+in the composer.
 The Live dialog and separate macOS window ask for confirmation when closing
 with pending work or unsaved drafts. Use the browser's own controls to close a tab.
 

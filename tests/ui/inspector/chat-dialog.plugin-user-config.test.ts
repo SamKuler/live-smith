@@ -191,6 +191,38 @@ test("number bounds, required text and list edits validate before a configuratio
   } finally { h.close(); }
 });
 
+test("optional list items and boolean values are restored or omitted independently", async () => {
+  const state = configState();
+  config(state).fields.find((entry) => entry.name === "enabled")!.required = false;
+  const h = await createDialogHarness(state);
+  try {
+    open(h);
+    const enabled = control(h, "enabled");
+    const tags = control(h, "tags");
+    const help = h.document.getElementById(tags.getAttribute("aria-describedby")!.split(" ")[0]!)!;
+    h.click(`${form} [aria-label="Include Enabled"]`);
+    assert.ok(enabled.closest("[hidden]"));
+    h.click(`${form} [aria-label="Include Enabled"]`);
+    assert.equal(enabled.checked, false);
+    assert.equal(enabled.closest("[hidden]"), null);
+    h.input(field("tags"), "strings");
+    h.click(`${form} [aria-label="Include Tags"]`);
+    assert.ok(tags.closest("[hidden]"));
+    assert.equal(tags.disabled, true);
+    assert.equal(help.hidden, true);
+    h.click(`${form} [aria-label="Include Tags"]`);
+    assert.equal(help.hidden, false);
+    assert.equal(tags.value, "strings");
+    h.click(`${form} [aria-label="Include Tags"]`);
+    h.click(`${form} [data-config-action="save"]`);
+    await idle(h);
+    const { values } = commandCalls(h)[0]!.body as { values: Record<string, unknown> };
+    assert.equal(values.enabled, false);
+    assert.equal(Object.hasOwn(values, "tags"), false);
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
 test("secrets remain write-only, survive a failed save as drafts, and clear only by explicit choice", async () => {
   const state = configState();
   const h = await createDialogHarness(state);

@@ -4252,7 +4252,7 @@ the full library's filters, current version and media. Validated saved-artifact,
 default-selection and linked import-result events refresh the visible summary;
 authoritative state reconciles missed events without reloading on text tokens.
 Opening the summary leaves
-the main page selection intact. **Open artifact library** clears the library
+the main page selection intact. **View all** clears the library
 filters and returns to its initial page. Parameter observations, media players, version
 comparison and write/transfer controls remain with the full detail owners.
 

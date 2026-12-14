@@ -154,21 +154,20 @@ test("built-in Skills participate in prompt autocomplete", async () => {
     prompt.focus();
     harness.input("#prompt", "$arr");
     assert.equal(listbox.hidden, false);
-    assert.deepEqual(
-      [...listbox.querySelectorAll("[role='option'] strong")]
-        .map((option) => option.textContent),
-      ["$arranging-section-energy"],
-    );
-    assert.equal(
-      listbox.querySelector("[role='option'] strong")?.getAttribute("translate"),
-      "no",
-    );
+    const matches = listbox.querySelectorAll<HTMLButtonElement>("[role='option']");
+    assert.equal(matches.length, 1);
+    const skill = state.availableSkills.find((item) => item.id.startsWith("arr"))!;
+    const row = harness.document.querySelector(`#builtInSkillList [data-skill-id="${skill.id}"]`);
+    assert.equal(matches[0]!.querySelector("strong")?.textContent, row?.querySelector("strong")?.textContent);
+    matches[0]!.click();
+    assert.equal(prompt.value, `$${skill.id} `);
+    assert.equal(listbox.hidden, true);
   } finally {
     harness.close();
   }
 });
 
-test("the Built-in group explains when legacy User Skills replace every built-in", async () => {
+test("overriding every built-in hides the empty group while keeping the user skills available", async () => {
   const state = stateFixture();
   state.availableSkills = availableSkillSummaries([
     { id: "arranging-section-energy", description: "Legacy section guidance" },
@@ -181,11 +180,8 @@ test("the Built-in group explains when legacy User Skills replace every built-in
       harness.document.querySelectorAll("#builtInSkillList .skill-row").length,
       0,
     );
-    const empty = harness.document.querySelector<HTMLElement>(
-      "#builtInSkillEmptyState",
-    );
-    assert.equal(empty?.hidden, false);
-    assert.match(empty?.textContent ?? "", /same-ID User Skills.*below/i);
+    assert.equal(harness.document.querySelector("#builtInSkillList")!.parentElement?.hidden, true);
+    assert.equal(harness.document.querySelector("#userSkillList")!.parentElement?.hidden, false);
     assert.equal(
       harness.document.querySelectorAll("#userSkillList .skill-row").length,
       3,
@@ -419,7 +415,7 @@ test("keyboard users can paste Skill Markdown without a native file picker", asy
       )?.checked,
       false,
     );
-    assert.equal(harness.document.querySelector("#userSkillLibraryEmptyState")?.hasAttribute("hidden"), true);
+    assert.equal(harness.document.querySelector("#userSkillLibraryList")!.parentElement?.hidden, false);
     assert.deepEqual(commandCalls(harness), []);
 
     harness.input("#skillPasteText", [
@@ -525,8 +521,8 @@ test("Skill import, activation, and deletion keep bodies off JSON command paths"
     );
     assert.equal(harness.document.querySelector("#userSkillList .skill-row"), null);
     assert.equal(harness.document.querySelector("#userSkillLibraryList .skill-row"), null);
-    assert.equal(harness.document.querySelector<HTMLElement>("#userSkillEmptyState")?.hidden, false);
-    assert.equal(harness.document.querySelector<HTMLElement>("#userSkillLibraryEmptyState")?.hidden, false);
+    assert.equal(harness.document.querySelector("#userSkillList")!.parentElement?.hidden, true);
+    assert.equal(harness.document.querySelector("#userSkillLibraryList")!.parentElement?.hidden, true);
     assert.equal(
       harness.calls.filter((call) => call.jsonBody !== undefined)
         .some((call) => JSON.stringify(call.jsonBody).includes("PRIVATE SKILL BODY")),

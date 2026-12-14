@@ -5737,25 +5737,21 @@
                   causalAttempt,
                 );
               } catch (error) {
-                const detail = `${attachmentFileLabel(file)}: ${
-                  error.message || String(error)
-                }`;
-                if (!requestStarted) {
-                  policyFailures.push(detail);
-                } else if (newPendingAttachmentMatches(
+                const fileName = attachmentFileLabel(file);
+                const reason = error.message || String(error);
+                if (requestStarted && newPendingAttachmentMatches(
                   file.size,
                   contentSha256,
                   previousIds,
                 )) {
                   committedWarnings.push(
-                    t("{fileName} was confirmed attached after its response was interrupted", { fileName: attachmentFileLabel(file) }),
+                    t("{fileName} was confirmed attached after its response was interrupted", { fileName }),
                   );
-                } else if (error.attachmentFailureKind === "policy") {
-                  policyFailures.push(detail);
-                } else if (error.attachmentFailureKind === "retryable") {
-                  retryableFailures.push(detail);
+                } else if (!requestStarted || error.attachmentFailureKind === "policy") {
+                  policyFailures.push(t("Could not attach {fileName}: {reason}", { fileName, reason }));
                 } else {
-                  uncertainFailures.push(detail);
+                  const failures = error.attachmentFailureKind === "retryable" ? retryableFailures : uncertainFailures;
+                  failures.push(t("{fileName}: {reason}", { fileName, reason }));
                 }
                 if (commandReconciliationBlocked) {
                   for (const remaining of files.slice(index + 1)) {
@@ -5771,9 +5767,7 @@
             if (committedWarnings.length) {
               messages.push(t("{files}. Do not upload those files again.", { files: committedWarnings.join("; ") }));
             }
-            if (policyFailures.length) {
-              messages.push(t("Not attached: {files}. Resolve the stated requirement before selecting another file.", { files: policyFailures.join("; ") }));
-            }
+            messages.push(...policyFailures);
             if (retryableFailures.length) {
               messages.push(t("Retryable uploads: {files}. Re-select only those named files to retry.", { files: retryableFailures.join("; ") }));
             }
@@ -5781,7 +5775,7 @@
               messages.push(t("Unconfirmed uploads: {files}. Verify current attachment state before uploading anything again.", { files: uncertainFailures.join("; ") }));
             }
             if (messages.length) {
-              throw new Error(messages.join(" "));
+              throw new Error(messages.join("\n"));
             }
             return state;
           } finally {

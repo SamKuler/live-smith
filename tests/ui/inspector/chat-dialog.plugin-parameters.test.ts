@@ -35,7 +35,9 @@ const form = ".plugin-parameters";
 function controlFor(h: Harness, title: string) {
   const label = [...h.document.querySelectorAll<HTMLLabelElement>(`${form} label[for]`)]
     .find((entry) => entry.textContent === title);
-  return label ? h.document.getElementById(label.htmlFor) as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | null : null;
+  if (label) return label.control as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
+  return [...h.document.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(`${form} [name]`)]
+    .find((entry) => entry.getAttribute("aria-label") === title) ?? null;
 }
 function field(h: Harness, title: string): string {
   const control = controlFor(h, title);
@@ -118,6 +120,34 @@ test("optional omission, constraints and reset preserve form semantics", async (
     assert.equal(controlFor(h, "Bars")!.value, "4");
     assert.equal(controlFor(h, "Density")!.disabled, false);
     assert.equal(controlFor(h, "Note")!.disabled, true);
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
+test("an optional boolean keeps its off value independently of its inclusion and help", async () => {
+  const state = panelState();
+  state.sessionToolCatalog!.groups[0]!.tools[0]!.panel!.fields = [{
+    name: "drums", title: "Drums", description: "Include the drums track", type: "boolean", required: false, default: false,
+  }];
+  const h = await createDialogHarness(state);
+  try {
+    openPanel(h);
+    const include = h.document.querySelector<HTMLInputElement>(`${form} [aria-label="Include Drums"]`)!;
+    const value = controlFor(h, "Drums") as HTMLInputElement;
+    const help = h.document.getElementById(value.getAttribute("aria-describedby")!)!;
+    assert.equal(include.checked, true);
+    assert.equal(value.checked, false);
+    include.labels![0]!.click();
+    assert.equal(value.disabled, true);
+    assert.ok(value.closest("[hidden]"));
+    assert.equal(help.hidden, true);
+    include.click();
+    assert.equal(value.disabled, false);
+    assert.equal(value.closest("[hidden]"), null);
+    assert.equal(help.hidden, false);
+    h.click(`${form} button[type="submit"]`);
+    await h.settle();
+    assert.deepEqual((commandCalls(h)[0]!.body as { arguments: unknown }).arguments, { drums: false });
     assert.deepEqual(h.errors, []);
   } finally { h.close(); }
 });

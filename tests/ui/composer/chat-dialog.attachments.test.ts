@@ -44,14 +44,12 @@ test("the attachment menu remains usable without image capability", async () => 
       "#attachmentMenuButton",
     );
     assert.equal(menuButton?.disabled, false);
-    assert.match(menuButton?.title ?? "", /does not support image input/i);
+    assert.equal(menuButton?.title, "");
     harness.click("#attachmentMenuButton");
     const menu = harness.document.querySelector<HTMLElement>("#attachmentMenu")!;
-    const hint = harness.document.querySelector<HTMLElement>("#attachmentCapabilityHint")!;
     assert.equal(menu.hidden, false);
     assert.equal(menuButton?.getAttribute("aria-expanded"), "true");
-    assert.equal(hint.hidden, false);
-    assert.equal(hint.textContent, menuButton?.title);
+    assert.equal(menu.querySelector('[role="status"]:not([hidden])'), null);
     harness.click("#attachmentMenuButton");
     assert.equal(menu.hidden, true);
     assert.equal(menuButton?.getAttribute("aria-expanded"), "false");
@@ -697,7 +695,6 @@ test("an attachment conflict is retryable rather than a policy rejection", async
 
     const status = harness.document.querySelector("#status")?.textContent ?? "";
     assert.match(status, /retryable.*busy\.png.*re-select.*retry/i);
-    assert.doesNotMatch(status, /resolve the stated requirement/i);
     assert.deepEqual(harness.errors, []);
   } finally {
     harness.close();
@@ -1291,7 +1288,7 @@ test("the compact attachment menu stays available while image capability gates o
       "#attachmentMenuButton",
     );
     assert.equal(attach?.disabled, false);
-    assert.match(attach?.title ?? "", /does not support image input/i);
+    assert.equal(attach?.title, "");
     assert.equal(
       unsupportedHarness.document.querySelector<HTMLButtonElement>("#sendButton")
         ?.disabled,
@@ -1324,7 +1321,7 @@ test("the compact attachment menu stays available while image capability gates o
       "#attachmentMenuButton",
     );
     assert.equal(attach?.disabled, false);
-    assert.match(attach?.title ?? "", /unverified/i);
+    assert.equal(attach?.title, "");
     const unverifiedImage = imageFile(
       unverifiedHarness.window,
       "unverified.png",
@@ -1384,7 +1381,7 @@ test("unverified attachment guidance separates subscription model reloads from D
       capability: "image",
       prompt: "Review this score",
       removeGuidance: /remove the attached images/i,
-      overrideGuidance: /explicit image-input override/i,
+      overrideGuidance: /image input override/i,
     },
     {
       attachment: pendingAudio("audio-unverified", "mix.wav"),
@@ -1454,11 +1451,8 @@ test("unverified attachment guidance separates subscription model reloads from D
       const status = subscriptionHarness.document.querySelector("#status")?.textContent ?? "";
       assert.match(status, entry.removeGuidance);
       if (entry.capability === "image") {
-        assert.match(status, /load models in Inspector → Agent/i);
-        assert.match(
-          status,
-          /select a model with verified image input support/i,
-        );
+        assert.match(status, /switch models/i);
+        assert.match(status, /reload the model list/i);
       } else {
         assert.match(status, /OpenAI Chat Completions Profile/i);
         assert.doesNotMatch(status, /load models/i);

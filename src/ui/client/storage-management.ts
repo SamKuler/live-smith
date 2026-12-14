@@ -160,6 +160,7 @@ export function createStorageManagement({ i18n, readStorageUsage, readSessionSto
       if (list.children[index] !== row.row) list.insertBefore(row.row, list.children[index] ?? null);
     });
     const selectedVisible = visible.filter(session => selection.has(session.id)).length;
+    element("storageSelectLabel").textContent = i18n.t(search.value.trim() ? "Select all results" : "Select all");
     selectVisible.checked = visible.length > 0 && selectedVisible === visible.length;
     selectVisible.indeterminate = selectedVisible > 0 && selectedVisible < visible.length;
     selectVisible.disabled = blocked || !visible.length;
@@ -169,7 +170,7 @@ export function createStorageManagement({ i18n, readStorageUsage, readSessionSto
       : i18n.t(visible.length === 1 ? "1 conversation" : "{count} conversations", { count: number(visible.length) });
     summary.hidden = !data;
     const estimate = element("storageReclaimEstimate");
-    estimate.textContent = data && selection.size ? i18n.t("Files to free: {size}", { size: size(reclaimableBytes(data)) }) : "";
+    estimate.textContent = data && selection.size ? i18n.t("Estimated file space to free: {size}", { size: size(reclaimableBytes(data)) }) : "";
     estimate.hidden = !estimate.textContent;
     const empty = element("storageConversationsEmpty");
     empty.hidden = !data || visible.length > 0;
@@ -278,12 +279,12 @@ export function createStorageManagement({ i18n, readStorageUsage, readSessionSto
     let input: { revision?: string } = {};
     if (kind === "clear_storage_backups") {
       const accepted = await confirmAction({
-        title: i18n.message("Clear old backups?"),
-        message: i18n.message(reviewedUsage.backupFileCount === 1
-          ? "Permanently delete one old backup file ({size})? This removes an old restore copy. Your current conversations are kept."
-          : "Permanently delete {count} old backup files ({size})? This removes old restore copies. Your current conversations are kept.",
-        { count: () => number(reviewedUsage.backupFileCount), size: () => size(reviewedUsage.backupBytes) }),
-        acceptLabel: i18n.message("Clear old backups"), danger: true, signal: opening.signal,
+        title: i18n.message(reviewedUsage.backupFileCount === 1
+          ? "Permanently delete 1 old backup?" : "Permanently delete {count} old backups?",
+          { count: () => number(reviewedUsage.backupFileCount) }),
+        message: i18n.message("Total size: {size}. Your current conversations will be kept.",
+          { size: () => size(reviewedUsage.backupBytes) }),
+        acceptLabel: i18n.message("Delete backups"), danger: true, signal: opening.signal,
       });
       if (!accepted || scope !== opening || usage !== reviewedUsage || commands[kind].disabled) return;
       input = { revision: reviewedUsage.backupRevision };
@@ -309,7 +310,7 @@ export function createStorageManagement({ i18n, readStorageUsage, readSessionSto
     const reclaimable = reclaimableBytes(reviewedUsage);
     const accepted = await confirmAction({
       title: i18n.message("Delete selected conversations?"),
-      message: i18n.message("Permanently delete {count} conversations, including their messages, attachments and artifacts? Estimated files to free: {size}. Shared files still in use, exported files and old backups are kept.",
+      message: i18n.message("Permanently delete {count} conversations, including their messages, attachments and artifacts? Estimated file space to free: {size}. Shared files still in use, exported files and old backups are kept.",
         { count: () => number(selectedIds.length), size: () => size(reclaimable) }),
       acceptLabel: i18n.message("Delete selected"), danger: true, signal: opening.signal,
     });

@@ -43,7 +43,7 @@ export function createScoreShortcutSettings(options: {
 
   const actions = document.createElement('div');
   actions.className = 'score-shortcut-actions';
-  const restoreAll = button('Restore all defaults'), importJson = button('Import JSON'), exportJson = button('Export JSON');
+  const restoreAll = button('Restore defaults'), importJson = button('Import JSON'), exportJson = button('Export JSON');
   actions.append(restoreAll, importJson, exportJson);
 
   const editor = document.createElement('div');

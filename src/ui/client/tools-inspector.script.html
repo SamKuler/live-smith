@@ -3,6 +3,8 @@
         getState, getCatalogOwner, loadCatalog, humanizeToolName, runCommand, pluginApps, resultActions, audioParameters, sameJsonData,
       }) {
         const t = (source, params) => window.LiveSmithI18n.t(source, params);
+        const { createIcon } = window.LiveSmithFactories;
+        let loadButton;
         const descriptors = Object.assign(Object.create(null), __BUILT_IN_INTEGRATION_CONNECTION_DESCRIPTORS__);
         const audioHelp = Object.assign(Object.create(null), __BUILT_IN_AUDIO_TOOL_HELP__);
         const liveHelp = Object.assign(Object.create(null), __BUILT_IN_LIVE_TOOL_HELP__);
@@ -185,12 +187,14 @@
           }[issue.code];
         }
 
-        function updateButton() {
-          const button = document.getElementById("loadSessionToolsButton");
-          button.disabled = disabled || Boolean(activeLoad);
-          button.textContent = activeLoad ? t("Loading…")
-            : getState().sessionToolCatalog ? t("Reload tools") : t("Load tools");
-          document.getElementById("sessionTools").setAttribute("aria-busy", String(Boolean(activeLoad)));
+        function updateButton(catalog, loading) {
+          const label = loading ? t("Loading…") : catalog ? t("Reload tools") : t("Load tools");
+          loadButton.setAttribute("aria-label", label);
+          loadButton.setAttribute("aria-busy", String(loading));
+          loadButton.dataset.tooltip = catalog && !loading ? t("Reload tools · Last updated at {time}", {
+            time: new Intl.DateTimeFormat(window.LiveSmithI18n.locale, { hour: "2-digit", minute: "2-digit" }).format(new Date(catalog.loadedAt)),
+          }) : label;
+          document.getElementById("sessionTools").setAttribute("aria-busy", String(loading));
         }
 
         function render(force = false) {
@@ -201,19 +205,18 @@
           const loadFailed = failedOwner === getCatalogOwner();
           const key = JSON.stringify([window.LiveSmithI18n.locale, state.activeSessionId, catalog,
             state.plugins, state.integrationConnections, loading, loadFailed]);
-          updateButton();
+          loadButton.disabled = disabled || loading;
           parameterPanels.refreshResults(document.getElementById("sessionToolCatalog"));
           if (!force && (key === renderedKey || renderedKey &&
               sameJsonData(JSON.parse(key), JSON.parse(renderedKey)))) { loadIfNeeded(); return; }
           renderedKey = key;
+          updateButton(catalog, loading);
           renderSources(state);
           const status = document.getElementById("sessionToolsStatus");
           status.textContent = loading ? t("Loading tool descriptions…")
             : loadFailed ? t("The tool list was not loaded. You can try again.")
-            : catalog ? t("Loaded at {time}.", {
-              time: new Intl.DateTimeFormat(window.LiveSmithI18n.locale, { hour: "2-digit", minute: "2-digit" })
-                .format(new Date(catalog.loadedAt)),
-            }) : t("Tools load automatically when this conversation is idle.");
+            : catalog ? "" : t("Tools load automatically when this conversation is idle.");
+          status.hidden = !status.textContent;
           const root = document.getElementById("sessionToolCatalog");
           if (renderedSessionId !== state.activeSessionId) openToolKeys.clear();
           else for (const node of root.querySelectorAll("details[data-tool-key]")) {
@@ -247,7 +250,9 @@
         }
 
         function initialize() {
-          document.getElementById("loadSessionToolsButton").addEventListener("click", () => { void load(); });
+          loadButton = document.getElementById("loadSessionToolsButton");
+          loadButton.append(createIcon("M20 8a8 8 0 1 0 0 8M20 3v5h-5"));
+          loadButton.addEventListener("click", () => { void load(); });
           window.addEventListener("pagehide", () => { started = false; cancelLoad(); });
           render();
         }

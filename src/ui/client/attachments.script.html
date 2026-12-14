@@ -204,32 +204,9 @@
         return evidence === "unsupported" ? "unsupported" : "unverified";
       }
 
-      function imageCapabilityReason() {
-        return imageInputStatus() === "unsupported"
-          ? t("the active model does not support image input")
-          : t("image input support for the active model is unverified");
-      }
-
-      function imageCapabilityHint() {
-        if (imageInputStatus() === "supported") return "";
-        return imageInputStatus() === "unsupported"
-          ? t("The active model does not support image input.")
-          : t("Image input support for the active model is unverified.");
-      }
-
       function syncAttachAvailability() {
         const menuButton = document.getElementById("attachmentMenuButton");
-        const hint = document.getElementById("attachmentCapabilityHint");
-        if (menuButton) {
-          if (menuButton.disabled !== busy) menuButton.disabled = busy;
-          const title = imageCapabilityHint();
-          if (menuButton.title !== title) menuButton.title = title;
-        }
-        if (hint) {
-          const text = imageCapabilityHint();
-          if (hint.textContent !== text) hint.textContent = text;
-          if (hint.hidden !== !text) hint.hidden = !text;
-        }
+        if (menuButton.disabled !== busy) menuButton.disabled = busy;
         if (busy) setAttachmentMenuOpen(false);
       }
 
@@ -251,7 +228,11 @@
         if (classification.reason) return classification.reason;
         const kind = classification.kind;
         const pending = getState().pendingAttachments || [];
-        if (kind === "image" && imageInputStatus() !== "supported") return imageCapabilityReason();
+        if (kind === "image") {
+          const support = imageInputStatus();
+          if (support === "unsupported") return t("The active model does not support image input. Switch models to attach this image.");
+          if (support === "unverified") return t("Image input is unverified for this model. Switch to a model that accepts images.");
+        }
         if (file.size === 0) return t("the file is empty");
         if (pending.length >= maxPendingAttachmentCount) {
           return t("a Session can have at most {maxPendingAttachmentCount} pending files", { maxPendingAttachmentCount });
@@ -363,11 +344,11 @@
       function unverifiedInputGuidance(input) {
         if (activeSavedRuntime()?.profile?.connectionKind === "oauth-subscription") {
           return input === "image"
-            ? t("Image input support for the active model is unverified. Remove the attached images, load models in Inspector → Agent, or select a model with verified image input support.")
+            ? t("Image input is unverified. Remove the attached images, switch models or reload the model list.")
             : t("Audio input support for the active model is unverified. Remove the attached audio, load models in Inspector → Agent, or select a model with verified audio input support.");
         }
         return input === "image"
-          ? t("Image input support for the active model is unverified. Remove the attached images, discover model capabilities, or set an explicit image-input override.")
+          ? t("Image input is unverified. Remove the attached images, switch models or set an image input override.")
           : t("Audio input support for the active model is unverified. Remove the attached audio, discover model capabilities, or set an explicit audio-input override.");
       }
 
@@ -377,7 +358,7 @@
           if (imageInputStatus() !== "supported") {
             showStatus(
               imageInputStatus() === "unsupported"
-                ? t("The active model does not support image input. Remove the attached images or activate an image-capable Profile.")
+                ? t("The active model does not support image input. Remove the attached images or switch models.")
                 : unverifiedInputGuidance("image"),
               true,
             );

@@ -12,20 +12,21 @@ const clientScript = String.raw`(function mountSunoVerification(config) {
   const browser = window;
   const zh = config.locale === "zh-CN" || config.locale === "system" && navigator.language.toLowerCase().startsWith("zh");
   const text = zh ? {
-    title: "Suno 手工验证", origin: "官方验证 · suno.com", start: "开始验证", retry: "重试验证", cancel: "取消生成",
-    initial: "点击开始验证。如果出现题目，请手工完成。", loading: "正在加载官方验证组件…",
-    pending: "等待验证结果。如果出现题目，请手工完成。", success: "验证完成", continuing: "正在继续原来的生成请求…",
+    title: "Suno 验证", origin: "官方验证 · suno.com", start: "开始验证", retry: "重试验证", cancel: "取消生成",
+    note: "验证通过后，Suno 会使用积分继续生成音乐。取消或关闭窗口将终止本次提交。",
+    loading: "正在加载…", pending: "正在验证…如果出现题目，请亲自作答。", success: "验证完成", continuing: "正在提交生成请求…",
     failed: "验证未完成，可以重试。尚未提交生成请求。", timeout: "验证没有返回结果，可以重试。尚未提交生成请求。",
-    unavailable: "此环境无法完成官方验证。尚未提交生成请求。", note: "验证通过后会继续这次音乐生成。取消或关闭窗口不会提交生成请求。",
+    unavailable: "此环境无法完成官方验证。尚未提交生成请求。",
   } : {
-    title: "Verify with Suno", origin: "Official verification · suno.com", start: "Start verification", retry: "Retry verification", cancel: "Cancel generation",
-    initial: "Start verification. Complete any challenge yourself.", loading: "Loading official verification…",
-    pending: "Waiting for verification. Complete any challenge yourself.", success: "Verified", continuing: "Continuing your original generation request…",
+    title: "Suno verification", origin: "Official verification · suno.com", start: "Start verification", retry: "Retry verification", cancel: "Cancel generation",
+    note: "After verification, Suno will use your credits to generate music. Cancelling or closing this window prevents submission.",
+    loading: "Loading…", pending: "Verifying… If a challenge appears, complete it yourself.", success: "Verified", continuing: "Submitting your request…",
     failed: "Verification did not finish. You can retry. No generation was submitted.", timeout: "Verification did not respond. You can retry. No generation was submitted.",
-    unavailable: "Official verification is unavailable in this environment. No generation was submitted.", note: "Verification continues this music request. Cancelling or closing this window does not submit generation.",
+    unavailable: "Official verification is unavailable in this environment. No generation was submitted.",
   };
   const host = document.createElement("div");
   host.id = "live-smith-verification";
+  host.lang = zh ? "zh-CN" : "en";
   // hCaptcha's own challenge layer must remain above this app-owned panel.
   host.style.cssText = "position:fixed;inset:0;z-index:2147483000";
   const root = host.attachShadow({ mode: "open" });
@@ -34,8 +35,8 @@ const clientScript = String.raw`(function mountSunoVerification(config) {
   root.appendChild(style);
   const main = document.createElement("main");
   main.innerHTML = '<header><h1 id="title"></h1><p id="origin"></p></header>' +
-    '<div><p id="status" role="status" aria-live="polite"></p><div id="widget"></div></div><p id="note"></p>' +
-    '<div class="actions"><button type="button" id="cancel" class="secondary"></button><button type="button" id="start" class="primary"></button></div>';
+    '<div><p id="note"></p><p id="status" role="status" aria-live="polite"></p><div id="widget"></div></div>' +
+    '<div class="actions"><button type="button" id="cancel" class="secondary"></button><button type="button" id="start" class="primary" aria-describedby="note"></button></div>';
   root.appendChild(main);
   const start = root.getElementById("start");
   const cancel = root.getElementById("cancel");
@@ -44,7 +45,6 @@ const clientScript = String.raw`(function mountSunoVerification(config) {
   root.getElementById("title").textContent = text.title;
   root.getElementById("origin").textContent = text.origin;
   root.getElementById("note").textContent = text.note;
-  status.textContent = text.initial;
   start.textContent = text.start;
   cancel.textContent = text.cancel;
   document.body.appendChild(host);

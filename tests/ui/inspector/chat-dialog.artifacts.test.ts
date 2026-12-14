@@ -440,11 +440,13 @@ test("artifact MIDI import reuses observed mapping preview and audio import only
     await s.open(); h.click('button.artifact-open[data-artifact-key="midi:midi-a"]');
     action(h, "Import into Live"); await waitForCondition(() => Boolean(h.document.querySelector(".plugin-result-track")), "Expected M2 mapping");
     h.select(".plugin-result-track", "2"); h.input(".plugin-result-beat", "9");
-    assert.match(h.document.querySelector('[aria-label="Clip preview"]')!.textContent!, /Piano.*beats 9–17/);
+    assert.match(h.document.querySelector('[aria-label="Clip preview"]')!.textContent!, /Piano.*from beat 9 for 8 beats/);
     h.click(".plugin-result-apply"); await h.settle();
     assert.deepEqual(commandCalls(h)[0]!.body, { kind: "import_midi_artifact", sessionId: s.state.activeSessionId,
       artifactRef: "midi-a", startBeat: 8, mappings: [{ partId: "track-0-channel-1", trackId: "2", trackName: "Piano" }] });
-    h.click('button.artifact-open[data-artifact-key="audio:audio-b"]'); action(h, "Prepare import"); await h.settle();
+    h.click('button.artifact-open[data-artifact-key="audio:audio-b"]');
+    assert.equal(h.document.querySelector<HTMLElement>(".artifact-import-record")!.hidden, true);
+    action(h, "Prepare import"); await h.settle();
     assert.match(h.document.querySelector<HTMLTextAreaElement>("#prompt")!.value, /audio-b/);
     assert.equal(jsonCalls(h, "/send").length, 0); assert.equal(commandCalls(h).length, 1);
     assert.deepEqual(h.errors, []);
@@ -976,10 +978,10 @@ for (const media of ['midi', 'audio'] as const) test(`${media} primary is work-s
   try {
     await s.open(); h.click('.artifact-open');
     h.select('.artifact-version-select', ids[0]!); await h.settle();
-    action(h, 'Default'); await h.settle();
+    action(h, 'Set as default'); await h.settle();
     assert.deepEqual(commandCalls(h).at(-1)!.body, { kind: 'select_artifact', sessionId: s.state.activeSessionId,
       selection: { action: 'primary', group: { kind: media, id: ids[0] }, candidate: { kind: media, id: ids[0] } } });
-    assert.equal(h.document.querySelector<HTMLButtonElement>('.artifact-primary')!.textContent, 'Default');
+    assert.match(h.document.querySelector<HTMLSelectElement>('.artifact-version-select')!.selectedOptions[0]!.textContent!, /Default/);
     h.select('.artifact-version-select', ids[1]!); await h.settle();
     action(h, 'Refresh artifacts'); await h.settle();
     assert.equal(h.document.querySelector<HTMLSelectElement>('.artifact-version-select')!.value, ids[1]);
@@ -989,9 +991,11 @@ for (const media of ['midi', 'audio'] as const) test(`${media} primary is work-s
     assert.equal(h.document.querySelector<HTMLSelectElement>('.artifact-version-select')!.value, ids[1], 'selecting the same work preserves its explicit browsed version');
     h.click(`[data-artifact-key="${media}:${other.ref.id}"]`); h.click(`[data-artifact-key="${media}:${ids[0]}"]`);
     assert.equal(h.document.querySelector<HTMLSelectElement>('.artifact-version-select')!.value, ids[0], 're-entering a closed work uses its saved default');
-    action(h, 'Default'); await h.settle();
+    action(h, 'Follow latest'); await h.settle();
+    assert.deepEqual((commandCalls(h).at(-1)!.body as { selection: ArtifactSelection }).selection,
+      { action: 'primary', group: { kind: media, id: ids[0] }, candidate: null });
     assert.equal(h.document.querySelector<HTMLSelectElement>('.artifact-version-select')!.value, ids[0], 'clearing the default preserves the browsed version');
-    assert.equal(h.document.querySelector('.artifact-primary')!.getAttribute('aria-pressed'), 'false');
+    assert.equal(h.document.querySelector('.artifact-primary')!.textContent, 'Set as default');
     h.click(`[data-artifact-key="${media}:${other.ref.id}"]`); h.click(`[data-artifact-key="${media}:${ids[0]}"]`);
     assert.equal(h.document.querySelector<HTMLSelectElement>('.artifact-version-select')!.value, ids[2], 'without an explicit default, re-entry uses the latest version');
     assert.equal(h.document.querySelector('#timeline .candidate'), null);
@@ -1162,6 +1166,7 @@ for (const media of ['midi', 'audio'] as const) test(`${media} primary waits for
   const entries: SessionArtifact[] = media === 'midi' ? versions() : [1, 2, 3].map((number) => ({ ...artifacts[1]!,
     ref: { kind: 'audio', id: `audio-v${number}` }, version: { groupId: 'audio-v1', groupLabel: 'Arrangement', number,
       ...(number > 1 ? { derivedFromId: 'audio-v1' } : {}) } }));
+  entries[2]!.primary = entries[2]!.ref;
   const s = await setup(false, entries); const { h } = s;
   const selected = entries[0]!.ref.id;
   let release!: () => void; const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -1172,10 +1177,13 @@ for (const media of ['midi', 'audio'] as const) test(`${media} primary waits for
     return originalFetch(input, init);
   } });
   try {
-    await s.open(); h.click('.artifact-open'); h.select('.artifact-version-select', selected);
+    await s.open(); h.click('.artifact-open');
+    assert.equal(h.document.querySelector('.artifact-primary')!.textContent, 'Follow latest');
+    h.select('.artifact-version-select', selected);
     await waitForCondition(() => loading, 'Expected pending version read');
     h.emitServerEvent({ type: 'session_state_invalidated', sessionId: s.state.activeSessionId }); await h.settle();
     assert.equal(h.document.querySelector<HTMLButtonElement>('.artifact-primary')!.disabled, true);
+    assert.equal(h.document.querySelector('.artifact-primary')!.textContent, 'Set as default');
     h.click('.artifact-primary'); await h.settle(); assert.deepEqual(commandCalls(h), []);
     release(); await h.settle();
     assert.equal(h.document.querySelector<HTMLButtonElement>('.artifact-primary')!.disabled, false);
@@ -1243,12 +1251,12 @@ test("changing language refreshes retained artifact, difference and import views
       defaultFollowUpBehaviorRevision: s.state.settings.defaultFollowUpBehaviorRevision, showContextUsage: s.state.settings.showContextUsage,
       contextUsageVisibilityRevision: s.state.settings.contextUsageVisibilityRevision, uiLanguage: 'zh-CN', uiLanguageRevision: '1', commandId: 'peer-language' });
     await h.settle();
-    assert.equal(h.document.querySelector('.artifact-primary')!.textContent, '默认');
+    assert.equal(h.document.querySelector('.artifact-primary')!.textContent, '设为默认');
     assert.equal(h.document.querySelector('.artifact-diff-baseline span')!.textContent, '比较基准');
     assert.match(h.document.querySelector('.artifact-diff-overview')!.textContent!, /升高 2 个半音/);
     assert.match(h.document.querySelector('.artifact-diff-chart .after title')!.textContent!, /修改前：C3 · 第 1 拍/s);
     assert.equal(h.document.querySelector('#midi-import-heading')!.textContent, '将 MIDI 添加到 Live');
-    assert.match(h.document.querySelector('.plugin-result-preview')!.textContent!, /Piano.*第 9–17 拍/);
+    assert.match(h.document.querySelector('.plugin-result-preview')!.textContent!, /Piano.*第 9 拍起，共 8 拍/);
     assert.equal(h.document.querySelector('.artifact-version-select'), version); assert.equal(version.value, 'midi-v2');
     assert.equal(h.document.querySelector('.artifact-diff-baseline select'), baseline); assert.equal(baseline.value, 'midi-a');
     assert.equal(h.document.querySelector('.plugin-result-track'), track); assert.equal(track.value, '2');
@@ -1442,16 +1450,25 @@ test("browser resume restarts an interrupted dense MIDI preview without a user r
 
 test("work history opens its exact version without changing the default or continuation", async () => {
   const entries = versions();
-  for (const entry of entries) entry.history = [{ id: "application", createdAt: entry.createdAt,
-    artifact: { kind: "midi", id: "midi-a" }, action: "import", status: "partial" }];
   const s = await setup(false, entries); const { h } = s;
   try {
     await s.open();
+    const record = h.document.querySelector<HTMLElement>(".artifact-import-record")!;
+    const history = h.document.querySelector<HTMLDetailsElement>(".artifact-history")!;
+    assert.equal(record.hidden, true); assert.equal(history.hidden, true);
+    assert.equal(h.document.querySelector(".artifact-import")!.closest("[hidden]"), null);
+    for (const entry of entries) entry.history = [{ id: "application", createdAt: entry.createdAt,
+      artifact: { kind: "midi", id: "midi-a" }, action: "import", status: "partial" }];
+    action(h, "Refresh artifacts"); await h.settle();
+    assert.equal(record.hidden, false); assert.equal(history.hidden, false);
+    assert.match(record.textContent!, /v1 .*partial/);
     assert.equal(h.document.querySelector<HTMLSelectElement>(".artifact-version-select")!.value, "midi-v3");
     const detail = h.document.querySelector<HTMLElement>('.artifact-detail')!; detail.scrollTop = 400;
     h.click('.artifact-history > summary');
     const reference = h.document.querySelector<HTMLButtonElement>('[data-history-version="midi-a"]')!;
-    reference.focus(); reference.click(); await h.settle();
+    reference.focus(); reference.click();
+    assert.equal(h.document.querySelector<HTMLButtonElement>('.artifact-primary')!.disabled, true);
+    await h.settle();
     assert.equal(h.document.querySelector<HTMLSelectElement>(".artifact-version-select")!.value, "midi-a");
     assert.equal(h.document.activeElement, detail); assert.equal(detail.scrollTop, 0);
     assert.match(h.document.querySelector('.artifact-history-records')!.textContent!, /partial/);

@@ -82,7 +82,12 @@ export function createMidiImportDialog(deps: Dependencies) {
     const preview = element("ul", "plugin-result-preview"); bindings.attribute(preview, "aria-label", () => t("Clip preview"));
     const summary = element("p", "midi-import-summary");
     const reload = element("button", "secondary plugin-result-load", () => t("Refresh Live tracks")); reload.type = "button";
-    fields.append(mapping, summary, preview, element("p", "field-hint", () => t("Imports notes at Live's tempo. Instruments, tempo, meter and controller events are not imported.")), reload);
+    const importDetails = element("details", "help-details");
+    importDetails.append(
+      element("summary", "", () => t("Only notes are imported. Live keeps its tempo and time signature.")),
+      element("p", "field-hint", () => t("The import skips instruments and controller events.")),
+    );
+    fields.append(mapping, summary, preview, importDetails, reload);
     let rows: { id: string; label: () => string; duration: number; include: HTMLInputElement; target: HTMLSelectElement; name: HTMLInputElement }[] = [];
     const mappingDrafts = new Map<string, Map<string, { included: boolean; targetId: string; targetLabel: string; name: string }>>();
     let renderedMappingKey = "";
@@ -100,21 +105,27 @@ export function createMidiImportDialog(deps: Dependencies) {
       const newTracks = chosen.filter(({ target }) => target.createTrack).length;
       const actionCount = chosen.length + newTracks;
       const validNames = chosen.every(({ target }) => target.trackName.length > 0 && target.trackName.length <= 256);
-      const beat = Number(start.value);
+      const beat = start.valueAsNumber;
+      const validStart = Number.isFinite(beat) && beat >= 1;
       for (const row of rows) {
         row.target.disabled = !row.include.checked;
         row.target.hidden = !row.include.checked;
         row.name.hidden = !row.include.checked || row.target.value !== "new";
         row.name.disabled = !row.include.checked || row.target.value !== "new";
       }
-      for (const { row, target } of chosen) preview.append(element("li", "", () => t("{part} → {track} · beats {start}–{end}", {
-        part: row.label(), track: target.createTrack ? t("New track: {name}", { name: target.trackName }) : target.trackName,
-        start: String(beat), end: String(beat + row.duration),
-      })));
+      if (validStart) {
+        for (const { row, target } of chosen) preview.append(element("li", "", () => t("{part} → {track} · from beat {start} for {duration}", {
+          part: row.label(), track: target.createTrack ? t("New track: {name}", { name: target.trackName }) : target.trackName,
+          start: String(beat), duration: t(row.duration === 1 ? "{beats} beat" : "{beats} beats", { beats: String(row.duration) }),
+        })));
+      }
       summary.hidden = !prepared;
-      bindings.text(summary, () => t("{clips} Clips · {tracks} new tracks", { clips: String(chosen.length), tracks: String(newTracks) }));
+      bindings.text(summary, () => [
+        t(chosen.length === 1 ? "{count} Clip" : "{count} Clips", { count: String(chosen.length) }),
+        t(newTracks === 1 ? "{count} new track" : "{count} new tracks", { count: String(newTracks) }),
+      ].join(" · "));
       submit.disabled = busy || loading || !current() || !prepared || !chosen.length || duplicate || missingDestination || !validNames ||
-        actionCount > prepared.maxActions || !Number.isFinite(beat) || start.value === "" || beat < 1;
+        actionCount > prepared.maxActions || !validStart;
       const maxActions = prepared?.maxActions ?? 0;
       if (prepared) bindings.text(status, () => missingDestination ? t("Choose an available destination for each selected part.")
         : duplicate ? t("Choose a different destination for each part, or use Merge all parts.")

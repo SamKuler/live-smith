@@ -80,7 +80,7 @@ export function createScoreShortcutHelp(platform = shortcutPlatform()) {
   const title = document.createElement('h2');
   setLabel(title, 'Keyboard shortcuts');
   element.append(title);
-  const focus = document.createElement('p'); setLabel(focus, 'Use these shortcuts while the score has keyboard focus.'); element.append(focus);
+  const focus = document.createElement('p'); setLabel(focus, 'Click the score before using shortcuts.'); element.append(focus);
   for (const group of shortcutGroups) {
     const heading = document.createElement('h3');
     setLabel(heading, group.label);

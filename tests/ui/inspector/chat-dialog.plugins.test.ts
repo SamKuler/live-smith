@@ -122,12 +122,23 @@ test("Plugin cards link to capabilities while MCP sources retain declared server
     assert.equal(details?.open, false);
     harness.click('.plugin-server-details[data-server-id="converter"] > summary');
     assert.equal(details?.open, true);
-    assert.match(details?.textContent ?? "", /Command.*\.\/bin\/converter.*Arguments.*Working directory/s);
+    const fields = details!.querySelectorAll("dd");
+    assert.equal(fields.length, 2, "a server without arguments or environment variables has only a command and a working directory");
+    assert.equal(fields[0]?.textContent, "./bin/converter");
+    const directory = fields[1]!.querySelector("details")!;
+    assert.equal(directory.open, false);
+    directory.querySelector("summary")!.click();
+    assert.equal(directory.open, true);
+    assert.equal(directory.querySelector("code")?.textContent, "${PLUGIN_ROOT}");
     assert.equal(commandCalls(harness).length, 0, "reading launch details does not grant permission or start a server");
     harness.select("#uiLanguage", "zh-CN");
     await harness.settle();
     assert.equal(harness.document.querySelector<HTMLDetailsElement>('.plugin-server-details[data-server-id="converter"]')?.open, true);
     assert.equal(harness.document.querySelector('.plugin-server-details[data-server-id="converter"] > summary')?.textContent, "启动详情");
+    const translatedDirectory = harness.document.querySelector<HTMLDetailsElement>('.plugin-server-details[data-server-id="converter"] dd details')!;
+    assert.equal(translatedDirectory.open, true);
+    assert.equal(translatedDirectory.querySelector("summary")?.textContent, "插件目录");
+    assert.equal(translatedDirectory.querySelector("code")?.textContent, "${PLUGIN_ROOT}");
     assert.deepEqual(harness.errors, []);
   } finally {
     harness.close();
@@ -450,8 +461,9 @@ test("Plugin ZIP is inspected and reviewed before installation writes anything",
 });
 
 test("long local MCP launch values remain complete in install, inspector, and approval details", async () => {
-  const args = ["--no-warnings", "/opt/plugin/server.mjs", ...Array.from({ length: 62 }, (_, index) =>
+  const args = ["--no-warnings", "/opt/plugin/server.mjs", "--name=two words", "", "first\nsecond", ...Array.from({ length: 62 }, (_, index) =>
     `argument-${index}-${"x".repeat(390)}-end-${index}`)];
+  const displayedArgs = [...args.slice(0, 2), '"--name=two words"', '""', '"first\\nsecond"', ...args.slice(5)].join("\n");
   const bytes = zipSync({
     ".codex-plugin/plugin.json": strToU8(JSON.stringify({
       name: "launch-review", version: "1.0.0", mcpServers: "./.mcp.json",
@@ -470,7 +482,7 @@ test("long local MCP launch values remain complete in install, inspector, and ap
     const review = harness.document.querySelector("#appConfirmationDetails")?.textContent ?? "";
     assert.ok(installMessage.length < 500);
     assert.doesNotMatch(installMessage, /argument-0-|\/opt\/tools\/node/);
-    assert.ok(review.includes(JSON.stringify(args)), "The install review retains every complete argument");
+    assert.ok(review.includes(displayedArgs), "The install review retains every complete argument");
     for (const detail of ["/opt/tools/node", "--no-warnings", "/opt/plugin/server.mjs", "/opt/plugin", "ACCESS_TOKEN", "MODE"]) {
       assert.ok(review.includes(detail), `Install review omitted ${detail}`);
     }
@@ -481,7 +493,7 @@ test("long local MCP launch values remain complete in install, inspector, and ap
     harness.click('.plugin-server-details[data-server-id="local"] > summary');
     const argumentValue = harness.document.querySelector<HTMLElement>('dd[aria-label="local · Arguments"]');
     assert.ok(argumentValue);
-    assert.equal(argumentValue.textContent, JSON.stringify(args));
+    assert.equal(argumentValue.textContent, displayedArgs);
     assert.equal(argumentValue.getAttribute("role"), "region");
     assert.equal(argumentValue.tabIndex, 0);
     argumentValue.focus();
@@ -502,7 +514,7 @@ test("long local MCP launch values remain complete in install, inspector, and ap
     await harness.settle();
     const translatedArguments = harness.document.querySelector<HTMLElement>('dd[aria-label="local · 参数"]');
     assert.ok(translatedArguments);
-    assert.equal(translatedArguments.textContent, JSON.stringify(args));
+    assert.equal(translatedArguments.textContent, displayedArgs);
     assert.equal(harness.document.activeElement, translatedArguments);
     assert.equal(translatedArguments.scrollTop, 120);
     assert.equal(translatedArguments.scrollLeft, 48);
@@ -513,7 +525,7 @@ test("long local MCP launch values remain complete in install, inspector, and ap
     const approval = harness.document.querySelector("#appConfirmationDetails")?.textContent ?? "";
     assert.ok(approvalMessage.length < 500);
     assert.doesNotMatch(approvalMessage, /argument-0-|\/opt\/tools\/node/);
-    assert.ok(approval.includes(JSON.stringify(args)), "The approval review retains every complete argument");
+    assert.ok(approval.includes(displayedArgs), "The approval review retains every complete argument");
     for (const detail of ["/opt/tools/node", "--no-warnings", "/opt/plugin/server.mjs", "/opt/plugin", "ACCESS_TOKEN", "MODE"]) {
       assert.ok(approval.includes(detail), `Approval review omitted ${detail}`);
     }

@@ -195,7 +195,7 @@ test('shortcut conflicts name the affected command, require a decision and prese
   await waitForScore(() => s.edit('noteInput').textContent === 'N');
   assert.equal(restoreNoteInput.hidden, true);
   assert.equal(s.edit('redo').textContent, '未分配');
-  s.action('Restore all defaults').click();
+  s.action('Restore defaults').click();
   await waitForScore(() => s.edit('redo').textContent === 'Ctrl+Shift+Z');
 
   s.action('Import JSON').click();
@@ -309,7 +309,7 @@ test('focus selection help and execution follow the effective Enter binding', as
   await waitForScore(() => h.state.snapshot().workspace.document.revision === revision + 1 && !note('bass'));
   assert.ok(note('next'));
   const restored = openScoreShortcuts(view, '快捷键', '帮助');
-  restored.action('Restore all defaults').click();
+  restored.action('Restore defaults').click();
   await waitForScore(() => selectionHelp() === 'Enter／空格键');
   restored.action('Close').click();
   note('next').focus();

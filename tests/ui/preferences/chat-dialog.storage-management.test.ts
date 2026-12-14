@@ -95,8 +95,8 @@ test("storage stats are read when App opens and locale changes reuse the current
     assert.equal(dialog.element("#storage-sessionCount").textContent, "4 个会话");
     assert.equal(details.open, true, "language updates keep the requested details open");
     dialog.click(clear);
-    assert.equal(dialog.element("#appConfirmationTitle").textContent, "清理旧备份？");
-    assert.match(dialog.element("#appConfirmationMessage").textContent!, /3 个旧备份文件（6 KiB）.*当前聊天记录会保留/);
+    assert.match(dialog.element("#appConfirmationTitle").textContent!, /3 个旧备份/);
+    assert.match(dialog.element("#appConfirmationMessage").textContent!, /6 KiB.*当前聊天记录会保留/);
     await dialog.cancelAppConfirmation();
     assert.deepEqual(dialog.errors, []);
   } finally {
@@ -113,7 +113,8 @@ test("confirmed cleanup submits the reviewed revision and displays success only 
     await dialog.settle();
     dialog.element(clear).focus();
     dialog.click(clear);
-    assert.match(dialog.element("#appConfirmationMessage").textContent!, /3 old backup files \(6 KiB\).*restore copies.*current conversations/);
+    assert.match(dialog.element("#appConfirmationTitle").textContent!, /3 old backups/);
+    assert.match(dialog.element("#appConfirmationMessage").textContent!, /6 KiB.*current conversations/);
     assert.equal(dialog.document.activeElement?.id, "appConfirmationCancel");
     await dialog.cancelAppConfirmation();
     assert.equal(dialog.document.activeElement?.id, "clearStorageBackupsButton");
@@ -170,7 +171,8 @@ test("cleanup conflict shows updated usage and stays visible until a manual refr
     assert.equal(dialog.element(status).classList.contains("error"), true);
     assert.equal(dialog.element("#storage-backupBytes").textContent, "2 KiB");
     dialog.click(clear);
-    assert.match(dialog.element("#appConfirmationMessage").textContent!, /one old backup file \(2 KiB\)/);
+    assert.match(dialog.element("#appConfirmationTitle").textContent!, /1 old backup\?/);
+    assert.match(dialog.element("#appConfirmationMessage").textContent!, /2 KiB/);
     await dialog.cancelAppConfirmation();
 
     dialog.click(refresh);
@@ -403,7 +405,7 @@ test("conversation list sorts and filters real rows, preserves focus, and estima
     first.focus();
     dialog.click(select("session-1"));
     assert.equal(dialog.document.activeElement, first);
-    assert.equal(dialog.element(estimate).textContent, "Files to free: 1 KiB");
+    assert.equal(dialog.element(estimate).textContent, "Estimated file space to free: 1 KiB");
     assert.equal(dialog.element<HTMLInputElement>(visibleSelect).indeterminate, true);
     dialog.select("#storageConversationSort", "updated");
     assert.deepEqual(ids(), ["session-3", "session-2", "session-1"]);
@@ -411,11 +413,11 @@ test("conversation list sorts and filters real rows, preserves focus, and estima
     assert.deepEqual(ids(), ["session-2"]);
     dialog.click(visibleSelect);
     assert.equal(dialog.element(summary).textContent, "2 selected");
-    assert.equal(dialog.element(estimate).textContent, "Files to free: 3 KiB");
+    assert.equal(dialog.element(estimate).textContent, "Estimated file space to free: 3 KiB");
     dialog.input(listSearch, "");
     dialog.click(visibleSelect);
     assert.equal(dialog.element(summary).textContent, "3 selected");
-    assert.equal(dialog.element(estimate).textContent, "Files to free: 3.5 KiB");
+    assert.equal(dialog.element(estimate).textContent, "Estimated file space to free: 3.5 KiB");
     dialog.input(listSearch, "No match");
     assert.equal(dialog.element("#storageConversationsEmpty").hidden, false);
     assert.equal(dialog.disabled(visibleSelect), true);
@@ -423,7 +425,7 @@ test("conversation list sorts and filters real rows, preserves focus, and estima
     assert.equal(dialog.element(summary).textContent, "3 selected");
     dialog.select("#uiLanguage", "zh-CN");
     await dialog.settle();
-    assert.equal(dialog.element(estimate).textContent, "预计释放文件：3.5 KiB");
+    assert.equal(dialog.element(estimate).textContent, "预计释放 3.5 KiB 文件空间");
     assert.equal(dialog.sessionReads.length, 1);
     assert.deepEqual(dialog.errors, []);
   } finally { dialog.close(); }
@@ -460,7 +462,7 @@ test("deletion requires confirmation, runs sequentially, stops on failure and ke
       { kind: "delete_session", sessionId: "session-1" }, { kind: "delete_session", sessionId: "session-2" },
     ]);
     assert.equal(dialog.element(summary).textContent, "2 selected");
-    assert.equal(dialog.element(estimate).textContent, "Files to free: 2.5 KiB");
+    assert.equal(dialog.element(estimate).textContent, "Estimated file space to free: 2.5 KiB");
     assert.equal(dialog.element<HTMLInputElement>(select("session-2")).checked, true);
     assert.equal(dialog.element<HTMLInputElement>(select("session-3")).checked, true);
     assert.match(dialog.element(status).textContent!, /busy/);
@@ -588,7 +590,7 @@ test("inventory refresh keeps rows and selections visible and locks deletion unt
     assert.equal(dialog.element(status).hidden, true);
     assert.equal(dialog.element(select("session-1")), bass);
     assert.equal(bass.checked, true);
-    assert.equal(dialog.element(estimate).textContent, "Files to free: 1 KiB");
+    assert.equal(dialog.element(estimate).textContent, "Estimated file space to free: 1 KiB");
     assert.equal(dialog.disabled(removeSelected), true);
     delayed.resolve(usageResponse({ ...sessionUsage, sessions: [{ ...sessionUsage.sessions[0], contentBytes: -1 }] }));
     await dialog.settle();

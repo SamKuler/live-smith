@@ -256,8 +256,24 @@ test("Persona help is declared by each connection and is not expanded by the sha
       const entry = `[data-tool-key$=":${tool.name}"]`;
       h.click(entry + " > summary"); h.click(entry + " .audio-open-panel");
       h.select('.audio-parameter-dialog [data-variant=""]', String(customIndex));
-      assert.deepEqual([...h.document.querySelectorAll('[data-parameter-path=".variant.options.personaId"] > .field-hint')]
-        .map((node) => node.textContent), [schema.oneOf[customIndex]!.properties.options!.properties.personaId.description]);
+      const field = h.document.querySelector('[data-parameter-path=".variant.options.personaId"]')!;
+      const control = field.querySelector<HTMLInputElement>('[name=".variant.options.personaId"]')!;
+      const include = field.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+      const hint = field.querySelector<HTMLElement>(".field-hint")!;
+      assert.equal(hint.hidden, true);
+      assert.ok(control.closest("[hidden]"));
+      assert.equal(control.matches(":disabled"), true);
+      include.labels![0]!.click();
+      assert.equal(control.matches(":disabled"), false);
+      assert.equal(control.closest("[hidden]"), null);
+      assert.equal(hint.hidden, false);
+      assert.equal(hint.textContent, schema.oneOf[customIndex]!.properties.options!.properties.personaId.description);
+      h.input('[name=".variant.options.personaId"]', "draft");
+      include.click();
+      assert.equal(hint.hidden, true);
+      assert.ok(control.closest("[hidden]"));
+      include.click();
+      assert.equal(control.value, "draft");
       h.click(".audio-parameter-header button");
     }
     assert.deepEqual(commandCalls(h), []);

@@ -10,7 +10,7 @@ test("audio connections are visible with status, and editing expands only on exp
   try {
     assert.equal(h.document.querySelectorAll("[data-audio-service-id]").length, 3);
     const rows = h.document.querySelector("#audioServiceSelector")!.textContent!;
-    assert.match(rows, /Work separation.*Ready.*Music studio.*Ready.*Third-party studio.*Disabled/s);
+    assert.match(rows, /Work separation.*Configured.*Music studio.*Configured.*Third-party studio.*Disabled/s);
     assert.equal(h.document.querySelector(`[data-audio-service-id="${service.id}"] .activity-state`)?.getAttribute("data-status"), "complete");
     assert.equal(h.document.querySelector(`[data-audio-service-id="${sunoService.id}"] .activity-state`)?.getAttribute("data-status"), "stopped");
     assert.equal(h.document.querySelector<HTMLDetailsElement>("#audioServiceFields")!.open, false);
@@ -42,22 +42,39 @@ test("API-key audio services use the shared authentication surface", async () =>
     for (const audioService of services) {
       selectAudioService(h, audioService.id);
       const panel = h.document.querySelector<HTMLElement>("#audioServiceKeyField")!;
-      assert.equal(panel.dataset.authState, "signed-in", audioService.provider);
-      assert.equal(panel.querySelector(".connection-auth-state-badge")?.textContent, "Ready");
+      const key = panel.querySelector<HTMLInputElement>("#audioServiceApiKey")!;
+      const status = h.document.getElementById(key.getAttribute("aria-describedby")!);
+      assert.equal(status?.textContent, "Configured", audioService.provider);
+      assert.ok(key.placeholder);
+      assert.equal(key.value, "");
     }
     assert.deepEqual(h.errors, []);
   } finally { h.close(); }
 });
 
-test("an unconfigured API-key audio service exposes the shared setup state", async () => {
+test("an unsaved API key becomes configured only after saving and loses that status on clear", async () => {
   const unconfigured = { ...service, id: "audio-unconfigured", enabled: false, apiKeyConfigured: false };
   const h = await createDialogHarness(audioState([unconfigured]));
   try {
     selectAudioService(h, unconfigured.id);
-    const panel = h.document.querySelector<HTMLElement>("#audioServiceKeyField")!;
-    assert.equal(panel.dataset.authState, "signed-out");
-    assert.equal(panel.querySelector(".connection-auth-state-badge")?.textContent, "Needs setup");
-    assert.equal(panel.querySelector("#audioServiceKeyStatus")?.textContent, "No API key configured");
+    const key = h.document.querySelector<HTMLInputElement>("#audioServiceApiKey")!;
+    const status = h.document.getElementById(key.getAttribute("aria-describedby")!)!;
+    const clear = h.document.querySelector<HTMLButtonElement>("#clearAudioServiceButton")!;
+    h.input("#audioServiceApiKey", "synthetic-first-key");
+    assert.equal(status.textContent, "Not configured");
+    assert.equal(key.placeholder, "");
+    assert.equal(clear.disabled, true);
+    h.click("#saveAudioServiceButton");
+    await h.settle();
+    assert.equal(status.textContent, "Configured");
+    assert.ok(key.placeholder);
+    assert.equal(clear.disabled, false);
+    clear.click();
+    await h.acceptAppConfirmation();
+    await h.settle();
+    assert.equal(status.textContent, "Not configured");
+    assert.equal(key.placeholder, "");
+    assert.equal(clear.disabled, true);
     assert.deepEqual(h.errors, []);
   } finally { h.close(); }
 });
@@ -132,6 +149,7 @@ test("clearing or removing a saved connection requires confirmation and cancelli
     selectAudioService(h, service.id);
     for (const selector of ["#clearAudioServiceButton", "#removeAudioServiceButton"]) {
       h.click(selector);
+      assert.ok(h.document.getElementById("appConfirmationMessage")?.textContent?.includes(service.name));
       await h.cancelAppConfirmation();
       await h.settle();
       assert.equal(audioCommands(h).length, 0);
@@ -180,6 +198,7 @@ test("unchanged audio status text is not rewritten during draft input", async ()
     const mutations: MutationRecord[] = [];
     const observer = new h.window.MutationObserver((records) => mutations.push(...records));
     observer.observe(draftStatus, { childList: true, characterData: true, subtree: true });
+    observer.observe(h.document.getElementById("audioServiceKeyStatus")!, { childList: true, characterData: true, subtree: true });
     observer.observe(resultsStatus, { attributes: true, childList: true, characterData: true, subtree: true });
     h.input("#audioServiceName", "Second draft name");
     await Promise.resolve();

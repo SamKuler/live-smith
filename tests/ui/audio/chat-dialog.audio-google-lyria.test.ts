@@ -52,7 +52,7 @@ test("Google Lyria uses the shared API-key editor and explains each documented m
       configuration: { modelId: "lyria-realtime-exp" },
       secrets: { apiKey: "fixture-google-lyria-key" },
     });
-    assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "API key configured");
+    assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "Configured");
     assert.deepEqual(harness.errors, []);
   } finally {
     harness.close();

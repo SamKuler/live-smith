@@ -51,7 +51,7 @@ test("Mureka uses the named API-key workflow and provider-owned model suggestion
       configuration: { modelId: "mureka-9.5" },
       secrets: { apiKey: "fixture-mureka-ui-key" },
     });
-    assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "API key configured");
+    assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "Configured");
     assert.deepEqual(harness.errors, []);
   } finally { harness.close(); }
 });

@@ -16,6 +16,7 @@ interface Dependencies {
 /** Metadata-only Session entry; the main artifact page owns previews and actions. */
 export function createArtifactSummary(deps: Dependencies) {
   let root: HTMLElement | undefined;
+  let heading: HTMLElement;
   let status: HTMLParagraphElement;
   let count: HTMLParagraphElement;
   let list: HTMLDivElement;
@@ -31,13 +32,20 @@ export function createArtifactSummary(deps: Dependencies) {
   const current = (owner = sessionId) => visible && !suspended && Boolean(owner) && owner === deps.getState().activeSessionId;
   function initialize() {
     if (root) return;
-    root = document.getElementById("artifactSummary")!;
+    root = document.getElementById("artifactsPanel")!;
+    heading = document.getElementById("artifactSummaryHeading")!;
     count = document.createElement("p"); count.className = "field-hint"; count.hidden = true;
     status = document.createElement("p"); status.className = "field-hint"; status.setAttribute("role", "status"); status.hidden = true;
     retry = document.createElement("button"); retry.type = "button"; retry.className = "secondary"; retry.hidden = true;
     bindings.text(retry, () => t("Refresh")); retry.addEventListener("click", () => { void read(); });
     list = document.createElement("div"); list.className = "artifact-summary-list";
-    root.append(count, status, retry, list);
+    document.getElementById("artifactSummary")!.append(count, status, retry, list);
+  }
+  function renderCounts() {
+    const total = snapshot?.total, shown = rows.size;
+    bindings.text(heading, () => total === undefined ? t("Artifacts") : t("Artifacts ({count})", { count: String(total) }));
+    count.hidden = total === undefined || shown >= total;
+    bindings.text(count, count.hidden ? "" : () => t("Showing {shown} of {total}", { shown: String(shown), total: String(total) }));
   }
   function cancelRead() { reading?.abort(); reading = undefined; }
   function syncSession() {
@@ -46,7 +54,8 @@ export function createArtifactSummary(deps: Dependencies) {
     (document.getElementById("openArtifactsButton") as HTMLButtonElement).disabled = !next;
     if (sessionId === next) return false;
     cancelRead(); sessionId = next; snapshot = undefined; rows.clear(); list.replaceChildren();
-    count.hidden = status.hidden = retry.hidden = true;
+    renderCounts();
+    status.hidden = retry.hidden = true;
     return true;
   }
   function syncArtifactEvents() {
@@ -99,8 +108,7 @@ export function createArtifactSummary(deps: Dependencies) {
     }
     for (const [key, row] of rows) if (!present.has(key)) { row.element.remove(); rows.delete(key); }
     if (focused instanceof HTMLElement && !focused.isConnected && current()) document.getElementById("openArtifactsButton")!.focus({ preventScroll: true });
-    count.hidden = !snapshot?.total;
-    bindings.text(count, () => snapshot ? t("{shown} of {total} works", { shown: String(snapshot.artifacts.length), total: String(snapshot.total) }) : "");
+    renderCounts();
   }
   async function read() {
     if (!current()) return;

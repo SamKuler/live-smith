@@ -3,20 +3,22 @@ import test from "node:test";
 
 import { commandCalls, createDialogHarness, stateFixture } from "../support/chat-dialog.test-harness.js";
 
-test("MCP uses one named editor and one empty state before a Plugin source exists", async () => {
+test("MCP opens one named editor from an empty server list", async () => {
   const harness = await createDialogHarness();
   try {
     harness.click("#mcpExtensionTab");
     assert.equal(harness.document.querySelector<HTMLElement>("#pluginMcpSection")?.hidden, true);
-    assert.equal(harness.document.querySelector<HTMLElement>("#connectionsEmpty")?.hidden, false);
+    assert.equal(harness.document.querySelector<HTMLElement>("#mcpConnectionList")?.hidden, true);
+    assert.equal(harness.document.querySelector<HTMLElement>("#mcpConnectionEditor")?.hidden, true);
     harness.click("#addConnectionButton");
     const editor = harness.document.querySelector(".plugin-connection-editor");
     assert.equal(editor?.getAttribute("aria-label"), "Connection settings");
     assert.equal(editor?.querySelector(":scope > h4"), null);
-    assert.equal(harness.document.querySelector<HTMLElement>("#connectionsEmpty")?.hidden, true);
+    assert.equal(harness.document.querySelector<HTMLElement>("#mcpConnectionEditor")?.hidden, false);
     assert.equal((harness.document.activeElement as HTMLInputElement).name, "connectionName");
     harness.click(".plugin-connection-editor .editor-discard");
     assert.equal(harness.document.querySelector(".plugin-connection-editor"), null);
+    assert.equal(harness.document.activeElement?.id, "addConnectionButton");
     assert.equal(commandCalls(harness).length, 0);
     assert.deepEqual(harness.errors, []);
   } finally { harness.close(); }

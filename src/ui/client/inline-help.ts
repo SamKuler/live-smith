@@ -43,7 +43,7 @@ export function createInlineHelp(): InlineHelpSurface {
     const button = active;
     if (!button) return;
     void computePosition(button, tip, {
-      strategy: "fixed", placement: "bottom-start",
+      strategy: "fixed", placement: button.classList.contains("action-tooltip") ? "top" : "bottom-start",
       middleware: [offset(6), flip({ padding: 8 }), shift({ padding: 8 }), size({ padding: 8,
         apply({ availableHeight, elements }) {
           if (active === button) elements.floating.style.maxHeight = `${Math.max(0, availableHeight)}px`;

@@ -1,9 +1,18 @@
       window.LiveSmithFactories = window.LiveSmithFactories || {};
+      window.LiveSmithFactories.createMcpLaunchFields = function ({ command, args, cwd, envNames, directoryLabel }) {
+        const literal = (value) => !value || /[\s"\\\p{Cc}]/u.test(value) ? JSON.stringify(value) : value;
+        const fields = [["Command", command]];
+        if (args.length) fields.push(["Arguments", args.map(literal).join("\n")]);
+        fields.push(["Working directory", cwd, directoryLabel]);
+        if (envNames.length) fields.push(["Environment variables", envNames.map(literal).join("\n")]);
+        return fields;
+      };
       window.LiveSmithFactories.createConnectionsManager = function createConnectionsManager({
         addAudioConnection, clearAudioSecrets, confirmAction, getAudioConnections,
         getState, openSection, runCommand, selectAudioConnection, stopCommand,
       }) {
-        const outwardService = window.LiveSmithFactories.createMcpServiceSettings({ getState, runCommand });
+        const { createMcpLaunchFields, createMcpServiceSettings } = window.LiveSmithFactories;
+        const outwardService = createMcpServiceSettings({ getState, runCommand });
         const t = (message, params) => window.LiveSmithI18n.t(message, params);
         const m = window.LiveSmithI18n.message;
         function validationError(message) {
@@ -511,12 +520,9 @@
           const local = current.mcp.type === "stdio";
           const kept = savedTargetMatches(current) ? current.saved.configuredSecrets : [];
           const names = [...new Set([...kept, ...Object.keys(secrets)])].filter((name) => secrets[name] !== "");
-          const target = local ? [
-            `command=${JSON.stringify(current.mcp.command)}`,
-            `args=${JSON.stringify(current.mcp.args)}`,
-            `cwd=${JSON.stringify(current.mcp.cwd || t("Default working directory"))}`,
-            `envNames=${JSON.stringify(names)}`,
-          ].join("\n") : current.mcp.url;
+          const target = local ? createMcpLaunchFields({
+            ...current.mcp, cwd: current.mcp.cwd || t("Default working directory"), envNames: names,
+          }).map(([label, value]) => `${t(label)}\n${value}`).join("\n\n") : current.mcp.url;
           return [t(local ? "This local MCP process runs as your operating-system user and is not sandboxed by Live Smith."
             : "Live Smith will connect to this MCP endpoint when its tools are requested."), target,
             local ? t("Audio or MIDI input: {input} · Audio or MIDI output: {output}", {
@@ -733,7 +739,6 @@
           renderRows(document.getElementById("audioServiceSelector"), audioRows);
           renderRows(document.getElementById("mcpConnectionList"), mcpRows);
           document.getElementById("audioConnectionsEmpty").hidden = Boolean(audioRows.length);
-          document.getElementById("connectionsEmpty").hidden = Boolean(mcpRows.length || draft);
           document.getElementById("audioSettingsSection").hidden = !audioRows.length;
           const full = rows.length >= __MAX_INTEGRATION_CONNECTIONS__;
           for (const id of ["addConnectionButton", "addAudioServiceButton"]) {

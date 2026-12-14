@@ -47,6 +47,45 @@ test("Direct model context settings render and save with the selected model", as
   }
 });
 
+test("auto-compaction previews follow verified windows and manual overrides without filling in a threshold", async () => {
+  const state = stateFixture();
+  state.capabilities.contextWindowTokens = 8192;
+  state.capabilityEvidence.contextWindowTokens = "verified";
+  const harness = await createDialogHarness(state);
+  try {
+    const threshold = harness.document.querySelector<HTMLInputElement>("#autoCompactTokenLimit")!;
+    const hint = harness.document.querySelector<HTMLElement>("#autoCompactTokenLimitHint")!;
+    const windowHint = harness.document.querySelector<HTMLElement>("#contextWindowTokensHint")!;
+    assert.match(threshold.placeholder, /90%/);
+    assert.equal(threshold.value, "");
+    assert.equal(threshold.max, "8191");
+    assert.match(hint.textContent, /7372/);
+
+    harness.input("#contextWindowTokens", "1001");
+    assert.equal(windowHint.hidden, true);
+    assert.equal(threshold.max, "1000");
+    assert.match(hint.textContent, /900/);
+    harness.input("#contextWindowTokens", "1");
+    assert.equal(threshold.placeholder, "");
+    assert.doesNotMatch(hint.textContent, /\b0\b/);
+    harness.input("#contextWindowTokens", "");
+    assert.match(hint.textContent, /7372/);
+
+    harness.input("#baseUrl", "https://draft.example/v1");
+    assert.equal(threshold.placeholder, "");
+    assert.equal(windowHint.hidden, true);
+    assert.equal(hint.hidden, false);
+    assert.doesNotMatch(hint.textContent, /7372|90%/);
+    harness.input("#autoCompactTokenLimit", "500");
+    assert.equal(hint.hidden, true);
+    assert.equal(windowHint.hidden, true);
+    assert.equal(threshold.value, "500");
+    assert.deepEqual(harness.errors, []);
+  } finally {
+    harness.close();
+  }
+});
+
 test("subscription models expose context settings without Direct generation controls", async () => {
   const state = stateFixture();
   const profile = profileFixture({

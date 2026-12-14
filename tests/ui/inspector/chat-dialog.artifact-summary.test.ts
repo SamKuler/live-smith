@@ -48,6 +48,8 @@ test("composer Artifacts opens a compact metadata summary without any full previ
     assert.equal(h.document.getElementById('chatPage')!.hidden, false); assert.equal(h.document.getElementById('artifactsPage')!.hidden, true);
     assert.equal(h.document.getElementById('inspectorPane')!.hidden, false); assert.equal(h.document.getElementById('artifactsTab')!.getAttribute('aria-selected'), 'true');
     const rows = [...h.document.querySelectorAll('.artifact-summary-row')]; assert.equal(rows.length, 3);
+    assert.equal(h.document.getElementById('artifactSummaryHeading')!.textContent, `Artifacts (${rows.length})`);
+    assert.equal(h.document.querySelector('#artifactSummary p:not([hidden])'), null);
     assert.match(rows[0]!.textContent!, /Parameters · v1.*Last application · v2 · kept/);
     assert.equal(h.document.querySelector('#artifactSummary audio, #artifactSummary table, #artifactSummary svg, #artifactSummary select'), null);
     assert.deepEqual(reads.map(read => read.input), [{ sessionId: 'session-1', offset: 0 }]);
@@ -67,7 +69,7 @@ test("a summary row opens its exact displayed version in the standalone page", a
   } finally { h.close(); }
 });
 
-for (const total of [0, 31]) test(`Open all opens the complete library from a ${total}-work bounded summary`, async () => {
+for (const total of [0, 31]) test(`View all opens the artifacts page from a summary of ${total} items`, async () => {
   const s = await setup(); const { h, entries, openSummary } = s;
   if (total === 0) entries.splice(0); else entries.splice(0, entries.length, ...Array.from({ length: 31 }, (_, index) => ({ ...entries[1]!, ref: { kind: 'audio' as const, id: `audio-${index}` },
     version: { groupId: `audio-${index}`, number: 1, groupLabel: `Work ${index}` }, versions: [{ id: `audio-${index}`, number: 1, label: `Work ${index}`, createdAt: entries[1]!.createdAt }] })));
@@ -78,7 +80,8 @@ for (const total of [0, 31]) test(`Open all opens the complete library from a ${
   } });
   try {
     await openSummary(); assert.equal(h.document.querySelectorAll('.artifact-summary-row').length, Math.min(total, 24));
-    if (total) assert.match(h.document.getElementById('artifactSummary')!.textContent!, /24 of 31 works/);
+    assert.equal(h.document.getElementById('artifactSummaryHeading')!.textContent, `Artifacts (${total})`);
+    if (total) assert.match(h.document.querySelector('#artifactSummary p:not([hidden])')!.textContent!, /24 of 31/);
     h.click('#openArtifactsButton'); await h.settle();
     assert.equal(h.document.getElementById('artifactsPage')!.hidden, false); assert.equal(h.document.getElementById('inspectorPane')!.hidden, true);
     assert.equal(h.document.querySelectorAll('.artifact-open').length, Math.min(total, 24));
@@ -213,6 +216,7 @@ test("persisted failed and cancelled summary outcomes update with the interface 
       showContextUsage: state.settings.showContextUsage, contextUsageVisibilityRevision: state.settings.contextUsageVisibilityRevision }); await h.settle();
     const outcomes = [...h.document.querySelectorAll('.artifact-summary-outcome')].filter(element => !(element as HTMLElement).hidden).map(element => element.textContent);
     assert.deepEqual(outcomes, ['最近应用 · v2 · 已失败', '最近导入 · v1 · 已取消']);
+    assert.equal(h.document.getElementById('artifactSummaryHeading')!.textContent, `产物（${entries.length}）`);
     assert.equal(h.document.querySelector('.artifact-summary-row strong')!.textContent, 'Warm synth');
     assert.equal(h.document.activeElement, row); assert.equal(reads.length, 1); assert.deepEqual(h.errors, []);
   } finally { h.close(); }

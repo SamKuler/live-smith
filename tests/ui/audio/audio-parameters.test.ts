@@ -92,9 +92,53 @@ test("numeric limits and omitted optional fields are validated through DOM submi
   try {
     const tool = toolContaining("generate_music"); h.panels.open(tool); h.selectVariant("", 1); h.input(".variant.prompt", "Lyrics");
     h.include(".variant.options.weirdness"); h.input(".variant.options.weirdness", "101"); h.submit(); assert.equal(h.calls.length, 0);
-    assert.equal(h.find<HTMLInputElement>("[name='.variant.options.weirdness']").validity.customError, true);
-    h.include(".variant.options.weirdness"); h.submit(); assert.equal(h.calls.length, 1);
+    const input = h.find<HTMLInputElement>("[name='.variant.options.weirdness']");
+    assert.equal(input.validity.customError, true);
+    assert.equal(h.dom.window.document.querySelectorAll("[role=alert]:not([hidden])").length, 1);
+    h.include(".variant.options.weirdness");
+    assert.equal(input.validity.customError, false);
+    assert.equal(h.dom.window.document.querySelector("[role=alert]:not([hidden])"), null);
+    h.submit(); assert.equal(h.calls.length, 1);
     assert.deepEqual((h.calls[0]!.input.arguments as Record<string, unknown>).options, { mode: "custom" });
+  } finally { h.close(); }
+});
+
+test("omitting an object suspends its nested controls and preserves an explicit false value", () => {
+  const h = harness();
+  try {
+    const audioPanel: AudioParameterPanel = { toolName: "audio_test", signature: "a".repeat(64), schema: {
+      type: "object", additionalProperties: false, properties: {
+        mix: { type: "object", additionalProperties: false, properties: {
+          bass: { title: "Bass", type: "boolean", default: true },
+          level: { type: "number", minimum: -6, maximum: 6, default: 0 },
+        } },
+      },
+    } };
+    const tool = { name: "Mix", audioPanel };
+    h.panels.open(tool);
+    const bass = h.find<HTMLInputElement>('[name="mix.bass"]');
+    const include = h.find<HTMLInputElement>('[data-parameter-path="mix.bass"] > .audio-parameter-heading input');
+    assert.equal(include.matches(":disabled"), true);
+    h.include("mix");
+    assert.equal(include.matches(":disabled"), false);
+    assert.equal(include.checked, true);
+    assert.equal(bass.checked, true);
+    assert.equal(h.find<HTMLInputElement>('input[type="range"]').value, "0");
+    bass.click();
+    assert.equal(include.checked, true);
+    h.include("mix");
+    assert.ok(bass.closest("[hidden]"));
+    assert.equal(include.matches(":disabled"), true);
+    h.submit();
+    assert.deepEqual(h.calls[0]!.input.arguments, {});
+    h.panels.open(tool);
+    h.include("mix");
+    h.submit();
+    assert.deepEqual(h.calls[1]!.input.arguments, { mix: { bass: false, level: 0 } });
+    h.panels.open(tool);
+    h.include("mix.bass");
+    h.submit();
+    assert.deepEqual(h.calls[2]!.input.arguments, { mix: { level: 0 } });
   } finally { h.close(); }
 });
 

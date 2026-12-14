@@ -152,7 +152,7 @@ test("a source change removes stale MCP tools and automatically reloads the dire
     assert.equal(h.document.querySelector('[data-tool-source="mcp"]'), null);
     assert.ok(h.document.querySelector('[data-tool-source="live"] .tool-entry'));
     assert.match(h.document.querySelector("#sessionToolSources")?.textContent ?? "", /Plugin disabled/);
-    assert.equal(h.document.querySelector("#loadSessionToolsButton")?.textContent, "Reload tools");
+    assert.equal(h.document.querySelector("#loadSessionToolsButton")?.getAttribute("aria-label"), "Reload tools");
     assert.equal(h.calls.filter((call) => call.path === "/session-tools").length, 1);
     assert.deepEqual(h.errors, []);
   } finally { h.close(); }
@@ -185,7 +185,7 @@ test("ordinary send completion retains the discovered directory", async () => {
     h.releaseHeldSend();
     await h.settle();
     assert.match(h.document.querySelector('[data-tool-source="mcp"]')?.textContent ?? "", /analyze_audio/);
-    assert.equal(h.document.querySelector("#loadSessionToolsButton")?.textContent, "Reload tools");
+    assert.equal(h.document.querySelector("#loadSessionToolsButton")?.getAttribute("aria-label"), "Reload tools");
     assert.equal(h.calls.filter((call) => call.path === "/session-tools").length, 0);
     assert.deepEqual(h.errors, []);
   } finally { if (heldSend) h.releaseHeldSend(); h.close(); }
@@ -243,7 +243,7 @@ test("background Session progress does not discard a newly loaded active directo
     release();
     await h.settle();
     assert.ok(h.document.querySelector(".tool-entry"));
-    assert.equal(h.document.querySelector("#loadSessionToolsButton")?.textContent, "Reload tools");
+    assert.equal(h.document.querySelector("#loadSessionToolsButton")?.getAttribute("aria-label"), "Reload tools");
     assert.deepEqual(h.errors, []);
   } finally {
     release?.();
@@ -261,7 +261,7 @@ test("a failed tool load unlocks retry and keeps the localized error inside Tool
     h.click("#toolsTab");
     await h.settle();
     assert.equal(h.document.querySelector<HTMLButtonElement>("#loadSessionToolsButton")?.disabled, false);
-    assert.equal(h.document.querySelector("#loadSessionToolsButton")?.textContent, "加载工具");
+    assert.equal(h.document.querySelector("#loadSessionToolsButton")?.getAttribute("aria-label"), "加载工具");
     assert.equal(h.document.querySelector("#sessionToolsStatus")?.textContent, "工具列表未能加载，可以重试。");
     assert.deepEqual(h.errors, []);
   } finally { h.close(); }

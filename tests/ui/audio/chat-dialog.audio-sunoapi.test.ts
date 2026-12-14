@@ -79,7 +79,7 @@ test("Add SunoAPI requires a service address and callback to enable, keeps other
     selectAudioService(harness, musicService.id);
     assert.equal(harness.document.querySelector<HTMLElement>("#audioServiceCallbackField")!.hidden, true);
     assert.equal(harness.document.querySelector<HTMLInputElement>("#audioServiceModel")!.value, musicService.modelId);
-    assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "API key configured");
+    assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "Configured");
     selectAudioService(harness, patch.connection.id);
     assert.equal(callback.value, sunoService.callbackUrl);
     assert.equal(baseUrl.value, sunoService.baseUrl);
@@ -144,7 +144,7 @@ test("disabled SunoAPI may omit callback; provider changes clear callback, model
     if (disabled.action !== "upsert") throw new Error("Expected upsert");
     assert.equal(Object.hasOwn(disabled.connection.configuration, "callbackUrl"), false);
     assert.equal(disabled.connection.enabled, false);
-    assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "No API key configured");
+    assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "Not configured");
     harness.input("#audioServiceBaseUrl", sunoService.baseUrl);
     harness.input("#audioServiceCallback", sunoService.callbackUrl);
     toggle(harness, true);
@@ -153,7 +153,7 @@ test("disabled SunoAPI may omit callback; provider changes clear callback, model
     assert.equal(audioCommands(harness).length, 2);
     assert.equal(harness.document.activeElement?.id, "audioServiceApiKey");
     selectAudioService(harness, musicService.id);
-    assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "API key configured");
+    assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "Configured");
     assert.deepEqual(harness.errors, []);
   } finally { harness.close(); }
 });
@@ -166,7 +166,7 @@ test("an enabled legacy connection can fill its address and requires a key for t
   try {
     assert.match(harness.document.querySelector('[data-audio-service-id="audio-sunoapi"]')!.textContent!, /Needs setup/);
     assert.equal(harness.document.querySelector<HTMLInputElement>(base)!.value, "");
-    assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "API key configured");
+    assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "Configured");
     harness.input("#audioServiceName", "Legacy SunoAPI");
     harness.click(save);
     assert.equal(harness.document.activeElement?.id, "audioServiceBaseUrl");
@@ -185,7 +185,7 @@ test("an enabled legacy connection can fill its address and requires a key for t
     const patch = audioCommands(harness)[0]!.integrationConnections;
     if (patch.action !== "upsert") assert.fail("Expected an upsert");
     assert.equal(patch.connection.configuration.baseUrl, baseUrl);
-    assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "API key configured");
+    assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "Configured");
     assert.deepEqual(harness.errors, []);
   } finally { harness.close(); }
 });
@@ -209,10 +209,10 @@ test("address edits scope the key, discard cleanly and can save a disabled addre
     harness.input(key, "fixture-staged-original");
     harness.input(base, moved);
     assert.equal(harness.document.querySelector<HTMLInputElement>(key)!.value, "");
-    assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "No API key configured");
+    assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "Not configured");
     harness.click("#reloadAudioServiceButton");
     assert.equal(harness.document.querySelector<HTMLInputElement>(base)!.value, sunoService.baseUrl);
-    assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "API key configured");
+    assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "Configured");
 
     harness.input(base, moved);
     harness.click(save);
@@ -227,7 +227,7 @@ test("address edits scope the key, discard cleanly and can save a disabled addre
     assert.equal(disabled.connection.configuration.baseUrl, moved);
     assert.equal(disabled.connection.secrets, undefined);
     assert.equal(harness.document.querySelector<HTMLButtonElement>(save)!.disabled, true);
-    assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "No API key configured");
+    assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "Not configured");
 
     toggle(harness, true);
     harness.click(save);

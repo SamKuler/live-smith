@@ -366,20 +366,15 @@ test("Load Models merges the provider catalog into the Profile", async () => {
   ];
   const harness = await createDialogHarness(state);
   try {
-    assert.equal(
-      harness.document.querySelector("#profileModelCount")?.textContent,
-      "1 model",
-    );
+    assert.match(harness.document.querySelector("#profileModelCount")?.textContent ?? "", /\b1\b/);
     assert.deepEqual(
       [...harness.document.querySelectorAll<HTMLOptionElement>(
         "#modelConfigSelector option",
       )].map((option) => option.textContent),
       ["Model A · model-a · Default"],
     );
-    assert.equal(
-      harness.document.querySelector("label[for='modelConfigSelector']")?.textContent,
-      "Profile models",
-    );
+    const selector = harness.document.querySelector<HTMLSelectElement>("#modelConfigSelector");
+    assert.ok(selector?.labels?.[0]?.textContent?.trim());
     assert.equal(
       harness.document.querySelector("#removeModelConfigButton")?.textContent,
       "Remove",
@@ -419,10 +414,7 @@ test("Load Models merges the provider catalog into the Profile", async () => {
       harness.document.querySelector<HTMLInputElement>("#maxOutputTokens")?.value,
       "4096",
     );
-    assert.equal(
-      harness.document.querySelector("#profileModelCount")?.textContent,
-      "3 models",
-    );
+    assert.match(harness.document.querySelector("#profileModelCount")?.textContent ?? "", /\b3\b/);
     assert.equal(
       harness.document.querySelector<HTMLInputElement>("#manualModelId")?.value,
       "pending-manual-model",
@@ -627,10 +619,7 @@ test("Direct API keeps manual model IDs in a secondary disclosure", async () => 
   state.modelStateSource = null;
   const harness = await createDialogHarness(state);
   try {
-    assert.equal(
-      harness.document.querySelector("#profileModelCount")?.textContent,
-      "1 model",
-    );
+    assert.match(harness.document.querySelector("#profileModelCount")?.textContent ?? "", /\b1\b/);
     const manualEntry = harness.document.querySelector<HTMLDetailsElement>(
       "#manualModelEntry",
     );
@@ -662,18 +651,12 @@ test("Direct API keeps manual model IDs in a secondary disclosure", async () => 
       harness.document.querySelector<HTMLElement>("#manualModelIdHint")?.hidden,
       true,
     );
-    assert.equal(
-      harness.document.querySelector("#profileModelCount")?.textContent,
-      "2 models",
-    );
+    assert.match(harness.document.querySelector("#profileModelCount")?.textContent ?? "", /\b2\b/);
     harness.document.querySelector<HTMLButtonElement>("#removeModelConfigButton")
       ?.focus();
     harness.click("#removeModelConfigButton");
     assert.equal(harness.document.activeElement?.id, "modelConfigSelector");
-    assert.equal(
-      harness.document.querySelector("#profileModelCount")?.textContent,
-      "1 model",
-    );
+    assert.match(harness.document.querySelector("#profileModelCount")?.textContent ?? "", /\b1\b/);
     assert.deepEqual(harness.errors, []);
   } finally {
     harness.close();

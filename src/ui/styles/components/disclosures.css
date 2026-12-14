@@ -46,15 +46,10 @@
     @apply grid size-[18px] place-items-center border-0 text-[18px] text-muted;
     line-height: 1;
     transform: rotate(0deg);
-    transition: color var(--motion-feedback) var(--motion-easing), transform var(--motion-movement) var(--motion-easing);
+    transition: transform var(--motion-movement) var(--motion-easing);
   }
 
-  .settings-disclosure > summary:hover .settings-disclosure-chevron,
-  .settings-disclosure[open] .settings-disclosure-chevron {
-    @apply text-accent;
-  }
-
-  .settings-disclosure[open] .settings-disclosure-chevron {
+  .settings-disclosure[open] > summary > .settings-disclosure-chevron {
     transform: rotate(90deg);
   }
 

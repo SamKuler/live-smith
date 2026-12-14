@@ -112,7 +112,12 @@ test("an open audio tool refreshes localized controls in place and preserves the
     assert.equal(h.document.activeElement, draft);
     assert.equal(draft.value, "A line of lyrics");
     assert.deepEqual([draft.selectionStart, draft.selectionEnd, mode.value], [2, 6, "1"]);
+    h.click('[aria-label="使用「创意程度（%）」参数"]');
+    assert.equal(weirdness.matches(":disabled"), true);
     await switchLanguage(h, state, "en", "2");
+    h.click('[aria-label="Include Weirdness (%)"]');
+    assert.equal(weirdness.matches(":disabled"), false);
+    assert.equal(weirdness.value, "101");
     assert.equal(dialog.querySelector("h3")!.textContent, "Generate music");
     assert.equal(h.document.activeElement, draft);
     assert.deepEqual(h.errors, []);

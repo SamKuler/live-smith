@@ -481,7 +481,7 @@ test("dynamic capability hints describe their controls and announce changes", as
     const output = harness.document.querySelector("#maxOutputTokens");
     const outputHint = harness.document.querySelector("#maxOutputTokensHint");
     const reasoning = harness.document.querySelector("#reasoningMode");
-    const reasoningHint = harness.document.querySelector("#reasoningHint");
+    const reasoningHint = harness.document.querySelector<HTMLElement>("#reasoningHint");
 
     assert.equal(output?.getAttribute("aria-describedby"), "maxOutputTokensHint");
     assert.equal(reasoning?.getAttribute("aria-describedby"), "reasoningHint");
@@ -490,7 +490,13 @@ test("dynamic capability hints describe their controls and announce changes", as
       assert.equal(hint?.getAttribute("aria-live"), "polite");
       assert.equal(hint?.getAttribute("aria-atomic"), "true");
     }
-    assert.match(reasoningHint?.textContent ?? "", /Compatibility Overrides/);
+    assert.equal(reasoningHint?.hidden, false);
+    harness.select("#overrideReasoningSupported", "true");
+    assert.equal(reasoningHint?.hidden, true);
+    assert.equal(reasoning?.getAttribute("aria-describedby"), null);
+    harness.select("#overrideReasoningSupported", "inherit");
+    assert.equal(reasoningHint?.hidden, false);
+    assert.equal(reasoning?.getAttribute("aria-describedby"), "reasoningHint");
     assert.deepEqual(harness.errors, []);
   } finally {
     harness.close();

@@ -59,16 +59,16 @@ for (const language of ["en", "zh-CN"] as const) {
       const options = [...listbox.querySelectorAll("[role='option']")];
       assert.equal(options.length, state.availableSkills.length);
       for (const [index, skill] of state.availableSkills.entries()) {
-        const translated = uiCatalogs["zh-CN"][skill.description];
-        assert.ok(translated && translated !== skill.description);
-        const expected = language === "zh-CN" ? translated : skill.description;
         const row = harness.document.querySelector(
           `#builtInSkillList [data-skill-id="${skill.id}"]`,
         );
-        assert.equal(row?.querySelector(".skill-copy strong")?.textContent, skill.id);
-        assert.equal(row?.querySelector(".skill-copy span")?.textContent, expected);
-        assert.equal(options[index]?.querySelector("strong")?.textContent, `$${skill.id}`);
-        assert.equal(options[index]?.querySelector("span")?.textContent, expected);
+        const name = row?.querySelector(".skill-copy strong")?.textContent;
+        const summary = row?.querySelector(".skill-copy span")?.textContent;
+        assert.ok(name && name !== skill.id);
+        assert.ok(summary && summary.length < skill.description.length);
+        assert.equal(options[index]?.querySelector("strong")?.textContent, name);
+        assert.equal(options[index]?.querySelector("span")?.textContent, summary);
+        assert.equal(options[index]?.getAttribute("title"), `$${skill.id}`);
       }
       assert.equal(
         JSON.stringify(harness.readBootstrappedClientStateReference().availableSkills),
@@ -150,7 +150,8 @@ test("locale changes refresh an active Skill prefix without changing its draft, 
     const selectedId = prompt.getAttribute("aria-activedescendant");
     const selected = listbox.querySelector("[aria-selected='true'] strong")?.textContent;
     const skill = state.availableSkills[1]!;
-    assert.equal(selected, `$${skill.id}`);
+    const initialSummary = listbox.querySelector("[aria-selected='true'] span")?.textContent;
+    assert.ok(selected && initialSummary);
     for (const [language, revision] of [["zh-CN", "1"], ["en", "2"]] as const) {
       await changeLanguage(harness, language, revision);
       assert.equal(prompt.value, draft);
@@ -161,9 +162,11 @@ test("locale changes refresh an active Skill prefix without changing its draft, 
       assert.equal(prompt.getAttribute("aria-expanded"), "true");
       assert.equal(prompt.getAttribute("aria-activedescendant"), selectedId);
       assert.equal(listbox.querySelectorAll("[aria-selected='true']").length, 1);
-      assert.equal(listbox.querySelector("[aria-selected='true'] strong")?.textContent, selected);
-      const expected = language === "zh-CN" ? uiCatalogs["zh-CN"][skill.description] : skill.description;
-      assert.equal(listbox.querySelector("[aria-selected='true'] span")?.textContent, expected);
+      const current = listbox.querySelector("[aria-selected='true']")!;
+      assert.equal(current.getAttribute("title"), `$${skill.id}`);
+      assert.equal(current.querySelector("strong")?.textContent === selected, language === "en");
+      const expected = current.querySelector("span")?.textContent;
+      assert.equal(expected === initialSummary, language === "en");
       assert.equal(
         harness.document.querySelector(`[data-skill-id="${skill.id}"] .skill-copy span`)?.textContent,
         expected,

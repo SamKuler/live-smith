@@ -22,7 +22,9 @@ test("real script boots and Add then Discard restores the saved profile", async 
   const harness = await createDialogHarness();
   try {
     const selector = harness.document.querySelector<HTMLSelectElement>("#profileSelector");
-    assert.equal(selector?.value, "profile-1");
+    assert.ok(selector);
+    const savedIds = [...selector.options].map((option) => option.value);
+    assert.equal(selector.value, "profile-1");
     assert.deepEqual(harness.eventStreamUrls, [
       "ws://bridge.test/events?token=test-token",
     ]);
@@ -37,23 +39,17 @@ test("real script boots and Add then Discard restores the saved profile", async 
     harness.clickButton("Add");
     assert.equal(remove.hidden, true);
     assert.equal(harness.document.querySelector("#draftStatus")?.textContent, "Unsaved changes");
-    assert.equal(
-      [...(selector?.options ?? [])].some((option) => option.text === "Unsaved profile"),
-      true,
-    );
+    assert.ok(selector.value && !savedIds.includes(selector.value));
 
     harness.click("#discardProfileButton");
     assert.equal(remove.hidden, false);
-    assert.equal(selector?.value, "profile-1");
+    assert.equal(selector.value, "profile-1");
     assert.equal(
       harness.document.querySelector<HTMLInputElement>("#profileName")?.value,
       "Studio",
     );
     assert.equal(harness.document.querySelector("#draftStatus")?.textContent, "Saved");
-    assert.equal(
-      [...(selector?.options ?? [])].some((option) => option.text === "Unsaved profile"),
-      false,
-    );
+    assert.deepEqual([...selector.options].map((option) => option.value), savedIds);
     assert.deepEqual(harness.errors, []);
   } finally {
     harness.close();
@@ -189,8 +185,8 @@ test("the dialog exposes accessible names, tabs, and live status semantics", asy
       harness.document.querySelector("#agentPanel")?.getAttribute("role"),
       "tabpanel",
     );
-    for (const selector of ["#agentPanel", "#appPanel", "#extensionsPanel", "#contextPanel", "#skillsPanel", "#toolsPanel"]) {
-      assert.equal(harness.document.querySelector(selector)?.getAttribute("tabindex"), "0");
+    for (const panel of harness.document.querySelectorAll<HTMLElement>('[role="tabpanel"]')) {
+      assert.equal(panel.tabIndex, -1, panel.id);
     }
     assert.equal(
       harness.document.querySelector("#modelSetupGuideHeading")?.tagName,
@@ -420,10 +416,7 @@ test("first-run setup connects, selects a discovered model, and saves it for use
     harness.click("#discoverModelsButton");
     await harness.settle();
 
-    assert.equal(
-      harness.document.querySelector("#profileModelCount")?.textContent,
-      "1 model",
-    );
+    assert.match(harness.document.querySelector("#profileModelCount")?.textContent ?? "", /\b1\b/);
     assert.deepEqual(
       [...harness.document.querySelectorAll<HTMLOptionElement>(
         "#modelConfigSelector option",

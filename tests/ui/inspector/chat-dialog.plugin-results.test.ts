@@ -207,10 +207,14 @@ test("part mapping previews common starts and source boundaries, rejects overlap
     assert.equal(h.document.querySelector<HTMLButtonElement>(".plugin-result-apply")!.disabled, true);
     assert.match(h.document.querySelector('[role="status"].midi-import-status')!.textContent!, /different destination/);
     h.select('[aria-label="Destination for Bass · Channel 2"]', "3");
+    h.input(".plugin-result-beat", "");
+    assert.equal(h.document.querySelector<HTMLButtonElement>(".plugin-result-apply")!.disabled, true);
+    assert.equal(h.document.querySelector('[aria-label="Clip preview"]')!.childElementCount, 0);
     h.input(".plugin-result-beat", "9");
     const preview = h.document.querySelector('[aria-label="Clip preview"]')!.textContent!;
-    assert.match(preview, /Lead · Channel 1 → Lead · beats 9–21/);
-    assert.match(preview, /Bass · Channel 2 → Bass · beats 9–17/);
+    assert.match(preview, /Lead · Channel 1 → Lead · from beat 9 for 12 beats/);
+    assert.match(preview, /Bass · Channel 2 → Bass · from beat 9 for 8 beats/);
+    assert.equal(h.document.querySelector(".midi-import-summary")!.textContent, "2 Clips · 0 new tracks");
     assert.equal(commandCalls(h).length, 0);
     h.click(".plugin-result-apply"); await h.settle();
     assert.deepEqual(commandCalls(h)[0]!.body, { kind: "import_midi_artifact", sessionId: state.activeSessionId,
@@ -227,7 +231,9 @@ test("part mapping previews common starts and source boundaries, rejects overlap
   try {
     await loadMidiPreview(merged.h);
     merged.h.select(".plugin-result-mode", "merge");
+    assert.equal(merged.h.document.querySelector(".midi-import-summary")!.textContent, "1 Clip · 1 new track");
     merged.h.select('[aria-label="Destination for All source parts"]', "2");
+    assert.match(merged.h.document.querySelector('[aria-label="Clip preview"]')!.textContent!, /Lead · from beat 1 for 12 beats/);
     merged.h.click(".plugin-result-apply"); await merged.h.settle();
     assert.deepEqual(commandCalls(merged.h)[0]!.body, { kind: "import_midi_artifact", sessionId: merged.state.activeSessionId,
       artifactRef: "midi-one", startBeat: 0, trackId: "2", trackName: "Lead", mergeParts: true });

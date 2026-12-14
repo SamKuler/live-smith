@@ -45,6 +45,8 @@
 
         window.LiveSmithFactories.isPluginConfigView = isPluginConfigView;
         window.LiveSmithFactories.createPluginUserConfigPanels = ({ getState, runCommand }) => {
+          const factories = window.LiveSmithFactories;
+          const bindings = factories.createLocaleBindings();
           const t = (source, values) => window.LiveSmithI18n.t(source, values);
           const drafts = new Map();
           let busy = false;
@@ -144,10 +146,13 @@
               row.dataset.configField = field.name;
               const heading = element("div", "plugin-parameter-heading");
               const id = "plugin-user-config-field-" + ++nextId;
-              const label = element("label", "", field.title);
-              label.htmlFor = id;
-              label.setAttribute("translate", "no");
-              heading.append(label);
+              const optional = !field.sensitive && !field.required;
+              const label = optional ? undefined : element("label", "", field.title);
+              if (label) {
+                label.htmlFor = id;
+                label.setAttribute("translate", "no");
+                heading.append(label);
+              }
               row.append(heading);
               const error = element("p", "field-hint error plugin-user-config-field-error");
               error.id = id + "-error";
@@ -163,16 +168,6 @@
                 for (const input of inputs) input.setAttribute("aria-invalid", String(invalid));
               };
               const changed = () => { saved.changed = true; setError(false); };
-              if (!field.sensitive && !field.required) {
-                const optional = element("label", "plugin-parameter-optional");
-                const include = document.createElement("input");
-                include.type = "checkbox";
-                include.checked = saved.included;
-                include.setAttribute("aria-label", t("Include {name}", { name: field.title }));
-                include.addEventListener("change", () => { saved.included = include.checked; setError(false); refreshDisabled(); });
-                optional.append(include, document.createTextNode(t("Use parameter")));
-                heading.append(optional);
-              }
               if (field.sensitive) {
                 heading.append(element("span", "plugin-user-config-secret-status", t(config.configuredSecrets.includes(field.name) ? "Configured" : "Not configured")));
                 const clearLabel = element("label", "plugin-parameter-optional");
@@ -252,7 +247,6 @@
                   control = document.createElement("input");
                   control.type = field.sensitive ? "password" : field.type === "boolean" ? "checkbox" : field.type === "number" ? "number" : "text";
                   if (field.type === "boolean" && !field.sensitive) {
-                    control.setAttribute("role", "switch");
                     control.checked = saved.value === true;
                   } else control.value = String(saved.value);
                   if (field.type === "number") {
@@ -279,20 +273,16 @@
               control.id = id;
               control.setAttribute("translate", "no");
               if (field.required) control.setAttribute("aria-required", "true");
-              if (control.type === "checkbox") {
-                const track = element("span", "settings-switch-track");
-                track.setAttribute("aria-hidden", "true");
-                label.className = "settings-switch";
-                label.append(control, track);
-              } else {
-                row.append(control);
-              }
+              if (optional) control.setAttribute("aria-label", field.title);
+              const value = control.type === "checkbox" ? factories.createParameterSwitch(control, label) : control;
+              if (value !== label) row.append(value);
+              let description;
               if (field.description) {
-                const hint = element("p", "field-hint", field.description);
-                hint.id = id + "-description";
-                hint.setAttribute("translate", "no");
-                describedBy.unshift(hint.id);
-                row.append(hint);
+                description = element("p", "field-hint", field.description);
+                description.id = id + "-description";
+                description.setAttribute("translate", "no");
+                describedBy.unshift(description.id);
+                row.append(description);
               }
               if (field.sensitive) {
                 const hint = element("p", "field-hint", t(field.type === "boolean"
@@ -305,7 +295,14 @@
               for (const input of inputs) input.setAttribute("aria-describedby", describedBy.join(" "));
               control.setAttribute("aria-describedby", describedBy.join(" "));
               row.append(error);
-              refreshDisabled();
+              if (optional) {
+                heading.append(factories.createParameterInclude(bindings, field.title, saved, (included) => {
+                  value.hidden = !included;
+                  if (description) description.hidden = !included;
+                  if (!included) setError(false);
+                  refreshDisabled();
+                }));
+              } else refreshDisabled();
               setError(saved.error);
               controls.set(field.name, { setError, focus: () => (inputs[0] || control.querySelector("button") || control).focus() });
               fieldset.append(row);

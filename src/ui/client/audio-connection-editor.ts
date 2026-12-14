@@ -25,7 +25,6 @@ type EditorElements = {
   audioServiceEnabled: HTMLInputElement;
   audioServiceEnabledField: HTMLElement;
   audioServiceFields: HTMLDetailsElement;
-  audioServiceKeyBadge: HTMLElement;
   audioServiceKeyField: HTMLElement;
   audioServiceKeyStatus: HTMLElement;
   audioServiceModel: HTMLInputElement;
@@ -410,7 +409,7 @@ export function createAudioConnectionEditor(options: AudioEditorOptions) {
     const accepted = await confirmAction({
       title: i18n.message(action === "clear" ? "Clear this connection's key?" : "Remove this connection?"),
       message: i18n.message(action === "clear"
-        ? "Clear the saved key for “{name}” and disable this connection? Downloaded audio stays available."
+        ? "Clearing the key disables “{name}”. Downloaded audio stays available."
         : "Remove “{name}”? Downloaded audio stays available, but remote jobs will lose this saved connection.", { name: service.name }),
       acceptLabel: i18n.message(action === "clear" ? "Clear key" : "Remove connection"), danger: true,
     });
@@ -450,7 +449,7 @@ export function createAudioConnectionEditor(options: AudioEditorOptions) {
         : { label: t("Needs attention"), status: "partial" };
     }
     return configured.apiKeyConfigured && (!audioServiceCapabilities[value.provider].baseUrl || configured.baseUrl)
-      ? { label: t("Ready"), status: "complete" }
+      ? { label: t("Configured"), status: "complete" }
       : { label: t("Needs setup"), status: "partial" };
   }
 
@@ -791,10 +790,9 @@ export function createAudioConnectionEditor(options: AudioEditorOptions) {
       disclosure.setAttribute("aria-label", t("Audio provider help"));
       disclosure.dataset.tooltip = disclosureText;
       const keyConfigured = savedApiKeyApplies(service, saved);
-      keyPanel.dataset.authState = keyConfigured ? "signed-in" : "signed-out";
-      element("audioServiceKeyBadge").textContent = t(keyConfigured ? "Ready" : "Needs setup");
-      element("audioServiceKeyStatus").textContent =
-        keyConfigured ? t("API key configured") : t("No API key configured");
+      const keyStatus = element("audioServiceKeyStatus");
+      const status = t(keyConfigured ? "Configured" : "Not configured");
+      if (keyStatus.textContent !== status) keyStatus.textContent = status;
       key.placeholder = keyConfigured ? t("Leave blank to keep the saved key") : "";
     }
     const conflict = Boolean(draft?.conflict);

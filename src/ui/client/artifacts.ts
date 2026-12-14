@@ -642,8 +642,8 @@ function createArtifactLibraryView(deps: Dependencies) {
       const importRecord = element("section", "artifact-import-record");
       importRecord.append(element("h3", "", () => t("Last import")));
       const importSummary = element("p", "field-hint"); importRecord.append(importSummary);
-      if (artifact.ref.kind === "midi" || artifact.ref.kind === "audio") card.append(importRecord);
       if (artifact.ref.kind === "midi" || artifact.ref.kind === "audio") {
+        card.append(importRecord);
         const attach = iconButton(() => t("Attach to message"), "M20 11 11 20a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7L8 17.4a2 2 0 0 1-2.8-2.8L14 5.8",
           () => { void transfer("attach_artifact", artifact); });
         const download = iconButton(() => t("Export"), "M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5",
@@ -747,7 +747,7 @@ function createArtifactLibraryView(deps: Dependencies) {
           if (!current()) return;
           void deps.useInChat(t("Import saved audio {reference} into Live. Destination and start beat:", { reference: artifact.ref.id }));
         });
-        importAudio.classList.add("artifact-import"); importRecord.append(importAudio);
+        importAudio.classList.add("artifact-import"); continueButton.after(importAudio);
       }
       if (artifact.midi) {
         const midi = artifact.midi;
@@ -792,7 +792,7 @@ function createArtifactLibraryView(deps: Dependencies) {
             },
           });
         }); add.dataset.artifactWrite = "";
-        add.classList.add("artifact-import"); importRecord.append(add); card.append(parts);
+        add.classList.add("artifact-import"); continueButton.after(add); card.append(parts);
       }
       const provenance = element("details", "artifact-details artifact-provenance");
       provenance.append(element("summary", "", () => t("Source")), source);
@@ -809,6 +809,13 @@ function createArtifactLibraryView(deps: Dependencies) {
         const identity = JSON.stringify([value.history, value.versions, document.documentElement.lang]);
         if (historyIdentity === identity) return;
         historyIdentity = identity; records.replaceChildren();
+        const latestImport = value.history?.find((record) => record.action === "import");
+        importRecord.hidden = !latestImport;
+        if (latestImport) {
+          const version = value.versions?.find((entry) => entry.id === latestImport.artifact.id);
+          bindings.text(importSummary, () => version ? `v${version.number} · ${version.label} · ${t(latestImport.status)}` : t(latestImport.status));
+        }
+        history.hidden = !value.history?.length;
         for (const record of value.history ?? []) {
           const row = element("div", "artifact-history-entry");
           const time = element("time", "", new Intl.DateTimeFormat(document.documentElement.lang || undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date(record.createdAt)));
@@ -822,7 +829,6 @@ function createArtifactLibraryView(deps: Dependencies) {
           const outcome = element("span", "artifact-history-outcome", () => [t(record.status), record.target].filter(Boolean).join(" · "));
           row.append(time, operation, reference, outcome); records.append(row);
         }
-        if (!records.childElementCount) records.append(element("p", "field-hint", () => t("No recorded operations.")));
       }
       function update(value: SessionArtifact) {
           artifact = value; bindings.text(source, () => t(value.sourceLabel)); renderHistory(value);
@@ -841,9 +847,6 @@ function createArtifactLibraryView(deps: Dependencies) {
           }
           if (normalizePreviewPart()) { void readPart(); return; }
           if (toolOpen && toolSource) toolOpen.hidden = isDeleted({ kind: "tool", id: toolSource });
-          const latestImport = value.history?.find((record) => record.action === "import");
-          const importedVersion = value.versions?.find((version) => version.id === latestImport?.artifact.id);
-          bindings.text(importSummary, () => latestImport ? `${importedVersion ? `v${importedVersion.number} · ${importedVersion.label} · ` : ""}${t(latestImport.status)}` : t("No recorded imports."));
           parameterView?.update(value); player?.refreshLocale();
           if (diff) diff.update(value);
           else if ((value.midi || scorePreview) && (value.version?.derivedFromId || value.versions?.some(version => version.id !== value.ref.id))) {
@@ -904,7 +907,7 @@ function createArtifactLibraryView(deps: Dependencies) {
     let opened = false;
     let card: ReturnType<typeof createCard> | undefined;
     let cardKey = "";
-    let versionRead: AbortController | undefined;
+    let versionRead: { id: string; controller: AbortController } | undefined;
     let menuScope: AbortController | undefined;
     let stopPositioning: (() => void) | undefined;
     let confirmation: AbortController | undefined;
@@ -947,14 +950,17 @@ function createArtifactLibraryView(deps: Dependencies) {
     const toolbar = element("div", "artifact-version-toolbar");
     const label = element("label", "artifact-version-field"); label.append(element("span", "", () => t("Version")));
     const version = element("select", "artifact-version-select"); label.append(version);
-    const awaitingVersion = () => Boolean(versionRead && (version.value || artifact.ref.id) !== artifact.ref.id || artifact.midi?.omittedNoteCount);
+    const selectedVersionId = () => versionRead?.id ?? artifact.ref.id;
+    const awaitingVersion = () => selectedVersionId() !== artifact.ref.id || Boolean(artifact.midi?.omittedNoteCount);
+    const isDefault = (id = selectedVersionId()) => head.primary?.id === id;
     const ancestry = element("p", "field-hint artifact-version-source");
-    const primary = button("Default", () => {
+    const primary = element("button", "secondary artifact-primary");
+    primary.type = "button"; primary.dataset.artifactWrite = "";
+    primary.addEventListener("click", () => {
       if (!artifact.version || awaitingVersion()) return;
       void select({ action: "primary", group: { kind: artifact.ref.kind, id: artifact.version.groupId },
-        candidate: artifact.primary && artifactKey(artifact.primary) === artifactKey(artifact.ref) ? null : artifact.ref }, artifact);
+        candidate: isDefault() ? null : artifact.ref }, artifact);
     });
-    primary.classList.add("artifact-primary"); primary.dataset.artifactWrite = "";
     toolbar.append(label, primary);
     const readStatus = element("p", "field-hint artifact-version-status"); readStatus.setAttribute("role", "status"); readStatus.hidden = true;
     const retryRead = button("Retry preview", () => { void readVersion(artifact.ref.id); });
@@ -1040,7 +1046,7 @@ function createArtifactLibraryView(deps: Dependencies) {
       }
     }
     function cancelConfirmation() { confirmation?.abort(); confirmation = undefined; }
-    function cancelRead() { versionRead?.abort(); versionRead = undefined; version.value = artifact.ref.id; readStatus.hidden = true; retryRead.hidden = true; }
+    function cancelRead() { versionRead?.controller.abort(); versionRead = undefined; readStatus.hidden = true; retryRead.hidden = true; }
     function syncRowBusy() {
       more.disabled = primary.disabled = operationPending() || busy || awaitingVersion();
       if (more.disabled) closeMenu();
@@ -1062,18 +1068,14 @@ function createArtifactLibraryView(deps: Dependencies) {
       bindings.text(description, () => head.deviceParameters ? `${t("Parameters")} · ${head.deviceParameters.target.trackName} · ${head.deviceParameters.target.deviceName}` : t(artifactKindLabel(head.ref.kind)));
       deleteVersion.hidden = !hasVersions();
       bindings.text(deleteGroup, () => t(hasVersions() ? "Delete entire artifact" : "Delete artifact"));
-      const selectedId = versionRead ? version.value : artifact.ref.id;
       const previousOptions = [...version.options].map((option) => `${option.value}:${option.textContent}`).join("\n");
-      const entries = versions.map((entry) => ({ value: entry.id, text: `v${entry.number} · ${entry.label}${head.primary?.id === entry.id ? ` · ${t("Default")}` : ""}` }));
+      const entries = versions.map((entry) => ({ value: entry.id, text: `v${entry.number} · ${entry.label}${isDefault(entry.id) ? ` · ${t("Default")}` : ""}` }));
       if (previousOptions !== entries.map((entry) => `${entry.value}:${entry.text}`).join("\n")) {
         version.replaceChildren(...entries.map((entry) => { const option = element("option", "", entry.text); option.value = entry.value; return option; }));
       }
-      version.value = selectedId;
+      version.value = selectedVersionId();
       toolbar.hidden = !artifact.version;
-      const isPrimary = artifact.primary && artifactKey(artifact.primary) === artifactKey(artifact.ref);
-      bindings.text(primary, () => t("Default"));
-      bindings.attribute(primary, "title", () => t(isPrimary ? "Use latest as default" : "Set default"));
-      primary.setAttribute("aria-pressed", String(Boolean(isPrimary)));
+      bindings.text(primary, () => t(isDefault() ? "Follow latest" : "Set as default"));
       label.hidden = false;
       const parent = versions.find((entry) => entry.id === artifact.version?.derivedFromId);
       bindings.text(ancestry, () => artifact.version?.derivedFromId
@@ -1089,24 +1091,23 @@ function createArtifactLibraryView(deps: Dependencies) {
     async function readVersion(id: string) {
       if (!opened || !current(owner) || isDeleted({ kind: artifact.ref.kind, id })) return;
       if (id !== artifact.ref.id) { closeMenu(); cancelConfirmation(); }
-      versionRead?.abort(); versionRead = undefined; readStatus.hidden = true; retryRead.hidden = true;
+      cancelRead();
       if (id === artifact.ref.id && !needsDetail(artifact)) { render(); return; }
       if (id === head.ref.id && !needsDetail(head)) { artifact = head; render(); return; }
-      const controller = new window.AbortController(); versionRead = controller;
+      const request = { id, controller: new window.AbortController() }; versionRead = request;
       readStatus.hidden = false; bindings.text(readStatus, () => t("Loading version…")); render();
       try {
-        const result = await deps.readArtifact({ sessionId: owner, artifact: { kind: artifact.ref.kind, id } }, controller.signal);
-        if (!current(owner) || !row.isConnected || versionRead !== controller || isDeleted({ kind: artifact.ref.kind, id })) return;
+        const result = await deps.readArtifact({ sessionId: owner, artifact: { kind: artifact.ref.kind, id } }, request.controller.signal);
+        if (!current(owner) || !row.isConnected || versionRead !== request || isDeleted({ kind: artifact.ref.kind, id })) return;
         if (!isSessionArtifactDetail(result) || result.sessionId !== owner || result.artifact.ref.id !== id || groupKey(result.artifact) !== key) throw new Error(t("Saved version is unavailable."));
         artifact = { ...result.artifact, ...(head.versions ? { versions: head.versions } : {}) };
-        if (head.primary) artifact.primary = head.primary; else delete artifact.primary;
         readStatus.hidden = true;
       } catch (error) {
-        if (!current(owner) || !row.isConnected || versionRead !== controller) return;
+        if (!current(owner) || !row.isConnected || versionRead !== request) return;
         bindings.text(readStatus, () => error instanceof Error ? error.message : t("Saved version is unavailable."));
         retryRead.hidden = !needsDetail(artifact);
       } finally {
-        if (current(owner) && row.isConnected && versionRead === controller) { versionRead = undefined; render(); }
+        if (current(owner) && row.isConnected && versionRead === request) { versionRead = undefined; render(); }
       }
     }
     version.addEventListener("change", () => { void readVersion(version.value); });
@@ -1120,7 +1121,6 @@ function createArtifactLibraryView(deps: Dependencies) {
           cancelConfirmation(); artifact = value;
         }
         else artifact = { ...artifact, history: value.history ?? [], ...(value.versions ? { versions: value.versions } : {}) };
-        if (value.primary) artifact.primary = value.primary; else delete artifact.primary;
         render();
         if (opened && artifact.ref.id !== previousId && needsDetail(artifact)) void readVersion(artifact.ref.id);
       },

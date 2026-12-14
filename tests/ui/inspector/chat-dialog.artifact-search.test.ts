@@ -240,7 +240,7 @@ for (const kind of ["export_artifact", "select_artifact"] as const) test(`a matc
   try {
     h.input("#artifactSearch", "sketch"); await waitForCondition(() => reads.length === 2, "Expected old-version result"); await h.settle();
     h.click(".artifact-open"); assert.equal(h.document.querySelector<HTMLSelectElement>(".artifact-version-select")!.value, "audio-v1");
-    action(h, kind === "export_artifact" ? "Export" : "Default"); await waitForCondition(() => transfers === 1, "Expected held artifact mutation");
+    action(h, kind === "export_artifact" ? "Export" : "Set as default"); await waitForCondition(() => transfers === 1, "Expected held artifact mutation");
     h.input("#artifactSearch", "Work"); await new Promise((resolve) => h.window.setTimeout(resolve, 210));
     assert.equal(reads.length, 2, "A new query waits for the active mutation");
     held.resolve(); await waitForCondition(() => reads.length === 3, "Expected pending query after mutation"); await h.settle();

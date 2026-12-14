@@ -128,20 +128,6 @@
               row.dataset.fieldType = field.enum ? "choice" : field.type;
               const heading = element("div", "plugin-parameter-heading");
               const id = "plugin-parameter-" + ++nextId;
-              const label = element("label", "", field.title);
-              label.htmlFor = id;
-              label.setAttribute("translate", "no");
-              heading.append(label);
-              let include;
-              if (!field.required) {
-                const optional = element("label", "plugin-parameter-optional");
-                include = document.createElement("input");
-                include.type = "checkbox";
-                include.checked = saved.included;
-                bindings.attribute(include, "aria-label", () => t("Include {name}", { name: field.title }));
-                optional.append(include, element("span", "", () => t("Use parameter")));
-                heading.append(optional);
-              }
               row.append(heading);
               let control;
               if (field.enum) {
@@ -170,9 +156,15 @@
               }
               control.id = id;
               control.name = id;
-              control.disabled = !saved.included;
               control.setAttribute("translate", "no");
-              if (field.required) control.setAttribute("aria-required", "true");
+              if (field.required) {
+                const label = element("label", "", field.title);
+                label.htmlFor = id;
+                label.setAttribute("translate", "no");
+                heading.append(label);
+                control.setAttribute("aria-required", "true");
+              } else control.setAttribute("aria-label", field.title);
+              let value = control;
               let slider;
               const rangeStep = field.multipleOf ?? (field.type === "integer" ? 1 : undefined);
               const rangeAligned = rangeStep === undefined ||
@@ -186,15 +178,15 @@
                 slider.type = "range";
                 slider.min = control.min; slider.max = control.max; slider.step = String(rangeStep ?? "any");
                 slider.value = control.value || control.min;
-                slider.disabled = control.disabled;
                 slider.setAttribute("aria-label", field.title);
                 slider.addEventListener("input", () => {
                   control.value = slider.value;
                   control.dispatchEvent(new Event("input", { bubbles: true }));
                 });
                 numeric.append(slider, control);
-                row.append(numeric);
-              } else row.append(control);
+                value = numeric;
+              } else if (!field.required && control.type === "checkbox") value = factories.createParameterSwitch(control);
+              row.append(value);
               const update = () => {
                 control.setCustomValidity("");
                 saved.value = field.enum ? field.enum[Number(control.value)] : field.type === "boolean" ? control.checked : control.value;
@@ -202,18 +194,21 @@
               };
               control.addEventListener("input", update);
               control.addEventListener("change", update);
-              include?.addEventListener("change", () => {
-                saved.included = include.checked;
-                control.disabled = !include.checked;
-                control.setCustomValidity("");
-                if (slider) slider.disabled = control.disabled;
-              });
+              let hint;
               if (field.description) {
-                const hint = element("p", "field-hint", field.description);
+                hint = element("p", "field-hint", field.description);
                 hint.id = id + "-description";
                 hint.setAttribute("translate", "no");
                 control.setAttribute("aria-describedby", hint.id);
                 row.append(hint);
+              }
+              if (!field.required) {
+                heading.append(factories.createParameterInclude(bindings, field.title, saved, (included) => {
+                  value.hidden = control.disabled = !included;
+                  if (slider) slider.disabled = !included;
+                  if (hint) hint.hidden = !included;
+                  control.setCustomValidity("");
+                }));
               }
               controls.set(field.name, control);
               fieldset.append(row);

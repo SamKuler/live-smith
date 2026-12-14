@@ -61,7 +61,7 @@ test("Add starts disabled, requires a unique name and key to enable, and submits
       configuration: {},
       secrets: { apiKey: "fixture-ui-key" },
     } });
-    assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "API key configured");
+    assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "Configured");
     assert.deepEqual(harness.errors, []);
   } finally { harness.close(); }
 });
@@ -92,7 +92,7 @@ test("multiple providers and same-provider accounts save, clear, and remove only
     await harness.settle();
     assert.equal(harness.document.querySelector<HTMLInputElement>("#audioServiceEnabled")!.checked, false);
     selectAudioService(harness, personalId);
-    assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "API key configured");
+    assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "Configured");
     harness.click("#removeAudioServiceButton");
     await harness.acceptAppConfirmation();
     await harness.settle();
@@ -101,7 +101,7 @@ test("multiple providers and same-provider accounts save, clear, and remove only
     });
     selectAudioService(harness, musicService.id);
     assert.equal(harness.document.querySelector<HTMLInputElement>("#audioServiceEnabled")!.checked, true);
-    assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "API key configured");
+    assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "Configured");
     assert.equal(harness.document.querySelector<HTMLInputElement>("#audioServiceModel")!.value, "music_v2");
     assert.match(readInlineHelp(harness.document.querySelector<HTMLButtonElement>("#audioServiceDisclosure")!), /separate API charges/);
     assert.deepEqual(harness.errors, []);
@@ -115,7 +115,7 @@ test("provider switches clear unsaved key and model fields and cannot reuse anot
     harness.select("#audioServiceProvider", "elevenlabs");
     assert.equal(harness.document.querySelector<HTMLInputElement>("#audioServiceApiKey")!.value, "");
     assert.equal(harness.document.querySelector<HTMLInputElement>("#audioServiceEnabled")!.checked, false);
-    assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "No API key configured");
+    assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "Not configured");
     toggle(harness, true);
     harness.click("#saveAudioServiceButton");
     await harness.settle();
@@ -129,7 +129,7 @@ test("provider switches clear unsaved key and model fields and cannot reuse anot
     assert.equal(patch.connection.pluginId, builtInAudioPluginId("elevenlabs"));
     assert.equal(patch.connection.secrets?.apiKey, "fixture-replacement");
     selectAudioService(harness, musicService.id);
-    assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "API key configured");
+    assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "Configured");
     assert.deepEqual(harness.errors, []);
   } finally { harness.close(); }
 });

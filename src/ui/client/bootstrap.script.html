@@ -651,9 +651,10 @@
           if (control && control.checked !== visible) control.checked = visible;
           if (indicator.hidden !== !visible) indicator.hidden = !visible;
           const usage = bridgeClient.getContextUsage();
+          setPropertyIfChanged(document.getElementById("contextUsageSection"), "hidden", !usage);
           if (!usage) {
             const unavailable = t("Context usage unavailable for the active Session.");
-            setPropertyIfChanged(document.getElementById("inspectorContextUsage"), "textContent", unavailable);
+            setPropertyIfChanged(document.getElementById("inspectorContextUsage"), "textContent", "");
             setDataIfChanged(indicator, "state", "unavailable");
             if (indicator.style.getPropertyValue("--context-usage-offset")) {
               indicator.style.removeProperty("--context-usage-offset");
@@ -760,7 +761,7 @@
             card.append(description);
             if (available && summary) {
               const details = document.createElement("details"); details.className = "help-details";
-              const label = document.createElement("summary"); label.textContent = t("Observed details (original text)");
+              const label = document.createElement("summary"); label.textContent = t("Live details");
               const original = document.createElement("pre"); original.setAttribute("translate", "no"); original.textContent = summary;
               details.append(label, original); card.append(details);
             }

@@ -2636,6 +2636,9 @@
           const excerpt = document.createElement("span");
           excerpt.className = "timeline-activity-excerpt";
           excerpt.textContent = truncate(excerptText, 112);
+          if (step.events.some(event => event.kind === "tool_result" && event.content?.trim() === excerpt.textContent)) {
+            excerpt.classList.add("collapsed-only");
+          }
           summary.append(excerpt);
         }
         const state = document.createElement("span");

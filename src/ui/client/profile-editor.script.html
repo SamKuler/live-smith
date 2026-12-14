@@ -202,7 +202,7 @@
 
       function showProfileFormError(error) {
         const sourceMessage = error instanceof SyntaxError
-          ? "Extra Body must be valid JSON."
+          ? "Enter valid JSON."
           : localValidationMessages.get(error);
         const message = sourceMessage
           ? t(sourceMessage) : error.message || String(error);
@@ -387,8 +387,8 @@
         if (!invalidExtraBody && extraRaw) {
           if (!extraBody || Array.isArray(extraBody) || typeof extraBody !== "object") {
             if (!preserveInvalidExtraBody) {
-              const error = new Error(t("Extra Body must be a JSON object."));
-              localValidationMessages.set(error, "Extra Body must be a JSON object.");
+              const error = new Error(t("Enter a JSON object."));
+              localValidationMessages.set(error, "Enter a JSON object.");
               throw error;
             }
             invalidExtraBody = true;
@@ -1940,7 +1940,10 @@
           selectedProfileId &&
           !profiles.some((profile) => profile.id === selectedProfileId)
         ) {
-          optionRows.push({ label: t("Unsaved profile"), value: selectedProfileId });
+          optionRows.push({
+            label: savedProfileSnapshot?.name ?? t("New profile (unsaved)"),
+            value: selectedProfileId,
+          });
         }
         syncSelectOptions(selector, optionRows);
         setPropertyIfChanged(selector, "value", selectedProfileId);
@@ -2048,11 +2051,11 @@
         const modelCount = configured.size;
         const profileIsFull = modelCount >= maximumProfileModelCount;
 
-        const count = modelCount === 1
-          ? t("{count} model", { count: modelCount })
-          : t("{count} models", { count: modelCount });
-        const countStatus = document.getElementById("profileModelCount");
-        if (countStatus.textContent !== count) countStatus.textContent = count;
+        setPropertyIfChanged(
+          document.getElementById("profileModelCount"),
+          "textContent",
+          t("Models ({count})", { count: modelCount }),
+        );
         const manualEntry = document.getElementById("manualModelEntry");
         setPropertyIfChanged(manualEntry, "hidden", subscription);
         if (subscription) setPropertyIfChanged(manualEntry, "open", false);
@@ -2095,9 +2098,11 @@
             "hidden",
             !showHint,
           );
-          setPropertyIfChanged(hint, "textContent", selection.authoritative.reasoning
-            ? t("Unavailable. Use provider default or Compatibility Overrides.")
-            : t("Unverified connection · current reasoning values are preserved."));
+          setPropertyIfChanged(hint, "textContent", !selection.authoritative.reasoning
+            ? t("Unverified connection · current reasoning values are preserved.")
+            : subscription
+              ? t("This model uses the provider default for reasoning.")
+              : t("Use the provider default or adjust reasoning in Model Capability Overrides."));
           setDescribedByToken(modeSelect, "reasoningHint", showHint);
         }
         if (presentationOnly) {
@@ -2471,24 +2476,27 @@
         setPropertyIfChanged(
           document.getElementById("contextWindowTokensHint"),
           "textContent",
-          Number.isInteger(configuredWindow) && configuredWindow > 0
-            ? ""
-            : detectedWindow
-              ? t("Model limit: {detectedWindow} tokens.", { detectedWindow: detectedWindow })
-              : t("Set a limit to enable metering and auto-compact."),
+          !contextWindowInput.value && detectedWindow
+            ? t("Model limit: {detectedWindow} tokens.", { detectedWindow })
+            : "",
         );
-        const configuredCompactAt = Number(autoCompactInput.value);
-        setPropertyIfChanged(
-          document.getElementById("autoCompactTokenLimitHint"),
-          "textContent",
-          Number.isInteger(configuredCompactAt) && configuredCompactAt > 0
-            ? ""
-            : effectiveWindow
-              ? t("Auto: {value} tokens (90%).", { value: Math.floor(effectiveWindow * 0.9) })
-              : t("Set a threshold to enable auto-compact."),
-        );
+        let compactPlaceholder = "";
+        let compactHint = "";
+        if (!autoCompactInput.value && contextWindowInput.validity.valid) {
+          if (effectiveWindow === undefined) {
+            compactHint = t("Enter the context window size or set a compaction threshold.");
+          } else if (effectiveWindow < 2) {
+            compactHint = t("Increase the context window to at least 2 tokens to enable auto-compaction.");
+          } else {
+            compactPlaceholder = t("Automatic (90%)");
+            compactHint = t("Compacts at {value} tokens.", { value: Math.floor(effectiveWindow * 0.9) });
+          }
+        }
+        setPropertyIfChanged(autoCompactInput, "placeholder", compactPlaceholder);
+        setPropertyIfChanged(document.getElementById("autoCompactTokenLimitHint"), "textContent", compactHint);
         for (const id of ["contextWindowTokensHint", "autoCompactTokenLimitHint"]) {
-          const hint = document.getElementById(id); setPropertyIfChanged(hint, "hidden", !hint.textContent);
+          const hint = document.getElementById(id);
+          setPropertyIfChanged(hint, "hidden", !hint.textContent);
         }
       }
 

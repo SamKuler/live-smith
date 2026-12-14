@@ -1,4 +1,17 @@
       window.LiveSmithFactories = window.LiveSmithFactories || {};
+      window.LiveSmithFactories.skillPresentation = (() => {
+        const builtIn = new Map([
+          ["arranging-section-energy", ["Section energy", "Shape transitions and build to a peak."]],
+          ["developing-musical-variation", ["Motif variations", "Vary a phrase while keeping its character."]],
+          ["organizing-instrument-roles", ["Instrument roles", "Give the lead, backing and rhythm room."]],
+        ]);
+        return skill => {
+          const copy = skill.source === "built-in" && builtIn.get(skill.id);
+          return copy
+            ? { name: window.LiveSmithI18n.t(copy[0]), description: window.LiveSmithI18n.t(copy[1]) }
+            : { name: skill.id, description: skill.description };
+        };
+      })();
       window.LiveSmithFactories.createSkillManager = function createSkillManager({
         confirmAction,
         deleteSkill,
@@ -10,6 +23,7 @@
         updateComposerAutocomplete,
       }) {
       const t = (message, params) => window.LiveSmithI18n.t(message, params);
+      const { skillPresentation } = window.LiveSmithFactories;
       const maxActiveSkills = __MAX_ACTIVE_SKILL_COUNT__;
       const maxSkillFileBytes = __MAX_SKILL_FILE_BYTES__;
       const builtInDefinitions = new Map(
@@ -142,9 +156,11 @@
         copy.className = "skill-copy";
         const id = document.createElement("strong");
         id.setAttribute("translate", "no");
-        id.textContent = skill.id;
+        const presentation = skillPresentation(skill);
+        id.textContent = presentation.name;
+        if (presentation.name !== skill.id) id.title = skill.id;
         const description = document.createElement("span");
-        description.textContent = skill.source === "built-in" ? t(skill.description) : skill.description;
+        description.textContent = presentation.description;
         copy.append(id, description);
         return { row, copy };
       }
@@ -253,20 +269,11 @@
 
       function render(force = false) {
         const builtInList = document.getElementById("builtInSkillList");
-        const builtInEmpty = document.getElementById("builtInSkillEmptyState");
         const pluginList = document.getElementById("pluginSkillList");
-        const pluginEmpty = document.getElementById("pluginSkillEmptyState");
         const userList = document.getElementById("userSkillList");
-        const userEmpty = document.getElementById("userSkillEmptyState");
         const libraryList = document.getElementById("userSkillLibraryList");
-        const libraryEmpty = document.getElementById("userSkillLibraryEmptyState");
         const builtInLibraryList = document.getElementById("builtInSkillLibraryList");
-        const builtInLibraryEmpty = document.getElementById("builtInSkillLibraryEmptyState");
         const pluginLibraryList = document.getElementById("pluginSkillLibraryList");
-        const pluginLibraryEmpty = document.getElementById("pluginSkillLibraryEmptyState");
-        if (!builtInList || !builtInEmpty || !pluginList || !pluginEmpty ||
-          !userList || !userEmpty || !libraryList || !libraryEmpty ||
-          !builtInLibraryList || !builtInLibraryEmpty || !pluginLibraryList || !pluginLibraryEmpty) return;
         const state = getState();
         const available = [...(state.availableSkills || [])].sort(
           (left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0,
@@ -303,12 +310,11 @@
         const pluginSources = [...(state.plugins || [])].filter((plugin) =>
           plugin.skillCount > 0 || pluginSkills.some((skill) => skill.pluginId === plugin.id)
         ).sort((left, right) => left.id.localeCompare(right.id));
-        builtInEmpty.hidden = builtInSkills.length !== 0;
-        pluginEmpty.hidden = pluginSkills.length !== 0;
-        userEmpty.hidden = userSkills.length !== 0;
-        libraryEmpty.hidden = userSkills.length !== 0;
-        builtInLibraryEmpty.hidden = builtInSkills.length !== 0;
-        pluginLibraryEmpty.hidden = pluginSources.length !== 0;
+        for (const [list, items] of [
+          [builtInList, builtInSkills], [builtInLibraryList, builtInSkills],
+          [pluginList, pluginSkills], [pluginLibraryList, pluginSources],
+          [userList, userSkills], [libraryList, userSkills],
+        ]) list.closest(".skill-group").hidden = !items.length;
         pluginLibraryList.replaceChildren(...pluginSources.map((plugin) => renderPluginLibrarySource(plugin, pluginSkills)));
 
         for (const skill of builtInSkills) {

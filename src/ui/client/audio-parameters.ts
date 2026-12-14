@@ -1,6 +1,7 @@
 import type { AudioParameterPanel, AudioParameterSuggestions } from "../../plugins/builtins/parameter-panel.js";
 import { createCloseButton } from "./icon-button.js";
 import { createLocaleBindings, type LocalizedText } from "./locale-bindings.js";
+import { createParameterInclude, createParameterSwitch } from "./parameter-controls.js";
 export type { AudioParameterPanel } from "../../plugins/builtins/parameter-panel.js";
 
 type Schema = Record<string, unknown>;
@@ -147,17 +148,21 @@ export function createAudioParameterPanels(deps: Dependencies): AudioParameterPa
     const row = node("div", "audio-parameter-field"); row.dataset.parameterPath = path;
     const title = () => typeof schema.title === "string" ? t(schema.title) : typeof name === "function" ? name() : label(name);
     const heading = node("div", "audio-parameter-heading");
-    const caption = node("label", "", title); heading.append(caption); row.append(heading);
-    const contents = node("fieldset", "audio-parameter-value"); contents.disabled = !draft.included; bindings.attribute(contents, "aria-label", title); row.append(contents);
-    if (!required) {
-      const optional = node("label", "audio-parameter-optional"); const include = node("input"); include.type = "checkbox"; include.checked = draft.included;
-      bindings.attribute(include, "aria-label", () => t("Include {name}", { name: title() }));
-      include.addEventListener("change", () => { draft.included = include.checked; contents.disabled = !draft.included; });
-      optional.append(include, node("span", "", () => t("Use parameter"))); heading.append(optional);
-    }
-    if (schema.description) row.append(node("p", "field-hint", () => t(String(schema.description))));
+    const caption = required ? node("label", "", title) : undefined;
+    const contents = node("fieldset", "audio-parameter-value");
+    bindings.attribute(contents, "aria-label", title);
+    row.append(heading, contents);
+    const hint = schema.description ? node("p", "field-hint", () => t(String(schema.description))) : undefined;
+    if (hint) row.append(hint);
     const validationMessage = () => t("Check the value for {name}.", { name: title() });
     const error = node("p", "audio-parameter-error error"); error.hidden = true; error.setAttribute("role", "alert"); row.append(error);
+    let childChecks: (() => boolean)[] = [];
+    let valueControl: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | undefined;
+    heading.append(caption ?? createParameterInclude(bindings, title, draft, (included) => {
+      contents.hidden = contents.disabled = !included;
+      if (hint) hint.hidden = !included;
+      if (!included) { error.hidden = true; valueControl?.setCustomValidity(""); }
+    }));
     const options = variants(schema);
     if (options) {
       row.classList.add("audio-parameter-wide");
@@ -170,22 +175,17 @@ export function createAudioParameterPanels(deps: Dependencies): AudioParameterPa
       });
       select.value = String(draft.variant); contents.append(select);
       const region = node("div", "audio-parameter-variant"); contents.append(region);
-      let branchChecks: (() => boolean)[] = [];
-      const paint = () => { branchChecks = []; region.replaceChildren(render(options[draft.variant!]!, draft.variants![draft.variant!]!, name, path + ".variant", true, branchChecks)); };
+      const paint = () => { childChecks = []; region.replaceChildren(render(options[draft.variant!]!, draft.variants![draft.variant!]!, name, path + ".variant", true, childChecks)); };
       select.addEventListener("change", () => { draft.variant = Number(select.value); paint(); }); paint();
-      checks.push(() => !draft.included || branchChecks.map((check) => check()).every(Boolean));
     } else if (schema.type === "object") {
       row.classList.add("audio-parameter-wide", "audio-parameter-object"); contents.classList.add("audio-parameter-grid");
-      const children: (() => boolean)[] = [];
       for (const [key, field] of Object.entries(properties(schema))) {
         if (key === "connectionId" && fixed(field)) continue;
-        contents.append(render(field, draft.children![key]!, key, path ? path + "." + key : key, (schema.required as string[] | undefined)?.includes(key) ?? false, children));
+        contents.append(render(field, draft.children![key]!, key, path ? path + "." + key : key, (schema.required as string[] | undefined)?.includes(key) ?? false, childChecks));
       }
-      checks.push(() => !draft.included || children.map((check) => check()).every(Boolean));
     } else if (schema.type === "array") {
       row.classList.add("audio-parameter-wide");
       const itemSchema = schema.items as Schema;
-      let itemChecks: (() => boolean)[] = [];
       if (choices(itemSchema) && schema.uniqueItems) {
         draft.items = draft.items!.filter((item, index, items) => items.findIndex((other) => other.value === item.value) === index);
         for (const choice of choices(itemSchema)!) {
@@ -198,10 +198,10 @@ export function createAudioParameterPanels(deps: Dependencies): AudioParameterPa
       } else {
         const list = node("div", "audio-parameter-items"); const add = node("button", "secondary", () => t("Add item")); add.type = "button";
         const paint = () => {
-          itemChecks = []; list.replaceChildren();
+          childChecks = []; list.replaceChildren();
           draft.items!.forEach((item, index) => {
             const wrapper = node("div", "audio-parameter-item");
-            wrapper.append(render(itemSchema, item, () => t("Item {number}", { number: String(index + 1) }), path + "." + index, true, itemChecks));
+            wrapper.append(render(itemSchema, item, () => t("Item {number}", { number: String(index + 1) }), path + "." + index, true, childChecks));
             const remove = node("button", "secondary", () => t("Remove")); remove.type = "button";
             bindings.attribute(remove, "aria-label", () => t("Remove item {number}", { number: String(index + 1) }));
             remove.addEventListener("click", () => { draft.items!.splice(index, 1); paint(); add.focus(); }); wrapper.append(remove); list.append(wrapper);
@@ -211,7 +211,6 @@ export function createAudioParameterPanels(deps: Dependencies): AudioParameterPa
         add.addEventListener("click", () => { draft.items!.push(initial(itemSchema)); paint(); list.lastElementChild?.querySelector<HTMLElement>("input,textarea,select")?.focus(); });
         contents.append(list, add); paint();
       }
-      checks.push(() => !draft.included || itemChecks.map((check) => check()).every(Boolean));
     } else if (fixed(schema)) {
       contents.append(node("span", "audio-parameter-fixed", () => label(String(constant(schema)))));
     } else {
@@ -229,11 +228,14 @@ export function createAudioParameterPanels(deps: Dependencies): AudioParameterPa
         if (control.type === "checkbox") control.checked = Boolean(draft.value); else control.value = String(draft.value);
         if (control.type === "number") { control.step = schema.type === "integer" ? "1" : "any"; if (schema.minimum !== undefined) control.min = String(schema.minimum); if (schema.maximum !== undefined) control.max = String(schema.maximum); }
       }
-      control.id = id; control.name = path; caption.htmlFor = id; if (required) control.setAttribute("aria-required", "true");
+      control.id = id; control.name = path;
+      if (caption) { caption.htmlFor = id; control.setAttribute("aria-required", "true"); }
+      else bindings.attribute(control, "aria-label", title);
+      if (hint) { hint.id = id + "-description"; control.setAttribute("aria-describedby", hint.id); }
       const update = () => { draft.value = choices(schema) ? choices(schema)![Number(control.value)] : control instanceof HTMLInputElement && control.type === "checkbox" ? control.checked : control.value; control.setCustomValidity(""); error.hidden = true; };
       control.addEventListener("input", update); control.addEventListener("change", update);
       if (!choices(schema) && ["number", "integer"].includes(String(schema.type)) && schema.minimum !== undefined && schema.maximum !== undefined && Number(schema.minimum) < Number(schema.maximum)) {
-        const range = node("input"); range.type = "range"; range.min = String(schema.minimum); range.max = String(schema.maximum); range.step = String(schema.multipleOf ?? (schema.type === "integer" ? 1 : "any")); range.value = String(draft.value || schema.minimum); bindings.attribute(range, "aria-label", title);
+        const range = node("input"); range.type = "range"; range.min = String(schema.minimum); range.max = String(schema.maximum); range.step = String(schema.multipleOf ?? (schema.type === "integer" ? 1 : "any")); range.value = control.value || range.min; bindings.attribute(range, "aria-label", title);
         range.addEventListener("input", () => { control.value = range.value; update(); }); control.addEventListener("input", () => { range.value = control.value; }); contents.classList.add("audio-parameter-numeric"); contents.append(range);
       }
       if (control instanceof HTMLInputElement && control.type === "text") {
@@ -244,15 +246,17 @@ export function createAudioParameterPanels(deps: Dependencies): AudioParameterPa
           control.setAttribute("list", list.id); contents.append(list);
         }
       }
-      contents.append(control);
+      contents.append(!required && control instanceof HTMLInputElement && control.type === "checkbox" ? createParameterSwitch(control) : control);
       validityMessages.set(control, validationMessage);
-      checks.push(() => { const okay = !draft.included || valid(schema, valueOf(schema, draft)); control.setCustomValidity(okay ? "" : validationMessage()); return okay; });
+      valueControl = control;
     }
     checks.push(() => {
-      const okay = !draft.included || valid(schema, valueOf(schema, draft));
-      error.hidden = okay;
-      bindings.text(error, okay ? "" : validationMessage);
-      return okay;
+      const childrenValid = !draft.included || childChecks.map((check) => check()).every(Boolean);
+      const showError = draft.included && childrenValid && !valid(schema, valueOf(schema, draft));
+      valueControl?.setCustomValidity(showError ? validationMessage() : "");
+      error.hidden = !showError;
+      bindings.text(error, showError ? validationMessage : "");
+      return childrenValid && !showError;
     });
     return row;
   }

@@ -1031,6 +1031,9 @@ details.timeline-item.reasoning > summary {
   @apply text-quiet;
 }
 
+details[open] > .timeline-activity-summary .collapsed-only { display: none; }
+.timeline-activity-summary > .activity-state { grid-column: -2; }
+
 .activity-state {
   @apply inline-flex min-w-0 items-center justify-self-end whitespace-nowrap text-compact text-quiet font-semibold;
   gap: 5px;
@@ -1699,14 +1702,9 @@ details.timeline-item > .timeline-content {
   @apply text-label font-control;
 }
 
-.attachment-drop-hint span,
-.attachment-capability-hint {
+.attachment-drop-hint span {
   @apply text-small text-quiet;
   line-height: 1.35;
-}
-
-.attachment-capability-hint {
-  @apply px-2 py-1 text-warning;
 }
 
 .composer-autocomplete {
@@ -1732,6 +1730,12 @@ details.timeline-item > .timeline-content {
 .composer-suggestion span {
   @apply min-w-0 flex-auto overflow-hidden text-ellipsis whitespace-nowrap text-compact text-quiet;
 }
+
+.composer-suggestion.skill-suggestion {
+  @apply grid grid-cols-1 justify-items-start gap-0.5;
+}
+
+.composer-suggestion.skill-suggestion > :is(strong, span) { @apply max-w-full; }
 
 .composer-suggestion[aria-selected="true"],
 .composer-suggestion:hover {
@@ -1807,8 +1811,8 @@ details.timeline-item > .timeline-content {
   padding-inline-end: calc(var(--inspector-padding) - var(--scrollbar-size));
 }
 
-.settings-scope,
-.settings-sections {
+.settings-scope:not([hidden]),
+.settings-sections:not([hidden]) {
   @apply grid min-w-0;
 }
 
@@ -1990,9 +1994,8 @@ details.timeline-item > .timeline-content {
 .artifact-card { @apply grid min-w-0 content-start gap-3; }
 .artifact-card p { @apply m-0; overflow-wrap: anywhere; }
 .artifact-card > .artifact-actions { @apply border-b border-divider pb-3; }
-.artifact-import-record { @apply grid min-w-0 items-center gap-x-3 gap-y-1; grid-template-columns: minmax(0, 1fr) auto; }
+.artifact-import-record { @apply min-w-0; }
 .artifact-import-record h3 { @apply m-0 text-label font-medium; }
-.artifact-import-record > button { grid-area: 1 / 2 / 3 / 3; }
 .artifact-preview-heading, .parameter-live-section h3, .parameter-preview-heading h3 { @apply m-0 font-semibold; font-size: 14px; }
 .artifact-details { @apply min-w-0 text-label; }
 .artifact-details > summary { @apply cursor-pointer py-2 text-muted; }
@@ -2053,6 +2056,7 @@ details.timeline-item > .timeline-content {
 .app-confirmation-details { @apply text-label; }
 .app-confirmation-details h3 { @apply my-2 text-label font-medium; }
 .app-confirmation-details ul { @apply my-2 pl-5; }
+.app-confirmation-details li { white-space: pre-wrap; overflow-wrap: anywhere; }
 .plugin-parameter-field { @apply grid min-w-0 gap-1; }
 .plugin-parameter-heading { @apply flex flex-wrap items-center justify-between gap-2 text-label; }
 .plugin-parameter-heading > label:first-child { @apply min-w-0; overflow-wrap: anywhere; }
@@ -2072,7 +2076,6 @@ details.timeline-item > .timeline-content {
   @apply mb-4;
 }
 #appPreferencesOverview > .inspector-scope-header,
-#extensionsPanel .settings-scope > .inspector-scope-header,
 #modelProfileSettings > .inspector-scope-header { @apply mb-3; }
 .settings-scope > .inspector-scope-header + .field-hint { @apply mt-0; }
 
@@ -2382,18 +2385,18 @@ details.timeline-item > .timeline-content {
   @apply font-medium;
 }
 
-.storage-refresh, .storage-back {
+.storage-refresh, .storage-back, #loadSessionToolsButton {
   @apply border-0 bg-transparent text-muted;
 }
 
-@keyframes storage-refresh-spin {
+@keyframes refresh-spin {
   to { transform: rotate(360deg); }
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .storage-refresh[aria-busy="true"] { opacity: 1; }
-  .storage-refresh[aria-busy="true"] svg {
-    animation: storage-refresh-spin 800ms linear infinite;
+  :is(.storage-refresh, #loadSessionToolsButton)[aria-busy="true"] { opacity: 1; }
+  :is(.storage-refresh, #loadSessionToolsButton)[aria-busy="true"] svg {
+    animation: refresh-spin 800ms linear infinite;
     transform-origin: center;
   }
 }
@@ -2821,6 +2824,8 @@ label {
   @apply grid gap-2;
 }
 
+.skill-group[hidden] { display: none; }
+
 .skill-group h3 {
   @apply m-0 text-label text-text font-control normal-case;
   letter-spacing: 0;
@@ -2967,7 +2972,8 @@ label {
 .app-confirmation-card p {
   @apply m-0 text-muted;
   line-height: 1.45;
-  white-space: pre-line;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .app-confirmation-actions {
@@ -3093,10 +3099,6 @@ label {
   text-wrap: pretty;
 }
 
-.context-settings .settings-scope > h3 {
-  @apply mt-4 mb-2 text-label font-semibold;
-}
-
 .context-settings .field-hint,
 .creative-brief-conflict p {
   @apply m-0;
@@ -3136,7 +3138,7 @@ label {
 .audio-parameter-field { @apply grid min-w-0 content-start gap-2; }
 .audio-parameter-wide { grid-column: 1 / -1; }
 .audio-parameter-heading { @apply flex flex-wrap items-center justify-between gap-2 text-label; overflow-wrap: anywhere; }
-.audio-parameter-optional, .audio-parameter-choice { @apply flex items-center gap-2 text-small text-muted; }
+.audio-parameter-choice { @apply flex items-center gap-2 text-small text-muted; }
 .audio-parameter-value { @apply m-0 min-w-0 border-0 p-0; }
 .audio-parameter-value:disabled { opacity: .55; }
 .audio-parameter-value > :is(input:not([type="checkbox"]), textarea, select) { @apply w-full min-w-0; }
@@ -3154,7 +3156,15 @@ label {
 .audio-parameter-error { @apply m-0 text-small; }
 .audio-parameter-footer > .field-hint { @apply m-0 mr-auto; flex: 1 1 12rem; }
 @media (max-width: 560px) { .audio-parameter-grid { grid-template-columns: minmax(0, 1fr); } }
-.audio-parameter-optional { @apply shrink-0 whitespace-nowrap; }
+.parameter-include { @apply flex min-w-0 cursor-pointer items-center gap-2 text-label; overflow-wrap: anywhere; }
+.settings-switch.parameter-value-switch { @apply flex grow-0 shrink-0; }
+:is(.audio-parameter-field, .plugin-parameter-field) [hidden] { display: none; }
+.audio-parameter-field:has(> .audio-parameter-value > .parameter-value-switch),
+.plugin-parameter-field:has(> .parameter-value-switch) {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+.plugin-parameter-field > .field-hint { grid-column: 1 / -1; }
 .audio-parameter-field input[type="checkbox"] { @apply m-0 size-[14px] shrink-0 p-0; }
 .audio-parameter-field:has(> .audio-parameter-value > input[type="checkbox"]) {
   grid-template-columns: auto minmax(0, 1fr);
@@ -3215,7 +3225,7 @@ label {
 #artifactLibrary [hidden] { display: none !important; }
 .artifact-version-toolbar { @apply mb-3 flex min-w-0 items-center gap-2; }
 .artifact-version-select { max-width: 320px; }
-.artifact-primary[aria-pressed="true"] { @apply border-transparent bg-accent-soft text-accent; }
+.artifact-primary { @apply shrink-0; }
 .artifact-version-source { @apply text-small; overflow-wrap: anywhere; }
 .artifact-version-status { @apply m-0 pb-3; }
 .artifact-diff-content { @apply mt-2 grid min-w-0 gap-2; }

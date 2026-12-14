@@ -5,6 +5,7 @@
         isImeKeyboardEvent,
       }) {
       const t = (message, params) => window.LiveSmithI18n.t(message, params);
+      const { skillPresentation } = window.LiveSmithFactories;
       const slashCommands = [
         {
           name: "clear",
@@ -142,11 +143,14 @@
               .filter((skill) => !/^\d/.test(skill.id) && skill.id.startsWith(query))
               .sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0)
               .slice(0, 8)
-              .map((skill) => ({
-                label: `$${skill.id}`,
-                description: skill.source === "built-in" ? t(skill.description) : skill.description,
-                replacement: `$${skill.id} `,
-              }));
+              .map((skill) => {
+                const { name, description } = skillPresentation(skill);
+                return {
+                  label: name === skill.id ? `$${skill.id}` : name,
+                  description,
+                  replacement: `$${skill.id} `,
+                };
+              });
         if (!suggestions.length) {
           closeAutocomplete();
           return;
@@ -162,6 +166,10 @@
           option.type = "button";
           option.id = `composerSuggestion-${index}`;
           option.className = "composer-suggestion";
+          if (nextKind === "skill") {
+            option.classList.add("skill-suggestion");
+            if (suggestion.label !== suggestion.replacement.trim()) option.title = suggestion.replacement.trim();
+          }
           option.setAttribute("role", "option");
           option.setAttribute("aria-selected", String(index === selectedSuggestion));
           const label = document.createElement("strong");

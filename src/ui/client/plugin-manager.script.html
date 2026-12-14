@@ -12,6 +12,7 @@
         pluginApps,
         runCommand,
       }) {
+      const { createMcpLaunchFields } = window.LiveSmithFactories;
       const t = (message, params) => window.LiveSmithI18n.t(message, params);
       const maxPluginArchiveBytes = __MAX_PLUGIN_ARCHIVE_BYTES__;
       let busy = false;
@@ -50,18 +51,21 @@
       }
 
       function serverReviewFields(server) {
-        return server.type === "stdio" ? [
-          ["Command", server.target],
-          ["Arguments", JSON.stringify(server.args || [])],
-          ["Working directory", server.cwd || "${PLUGIN_ROOT}"],
-          ["Environment variables", JSON.stringify(server.envNames || [])],
-        ] : [["Server URL", server.target]];
+        if (server.type !== "stdio") return [["Server URL", server.target]];
+        const cwd = server.cwd ?? "${PLUGIN_ROOT}";
+        const root = /^\$\{(?:CLAUDE_)?PLUGIN_(ROOT|DATA)\}(?=\/|$)/u.exec(cwd);
+        const directoryLabel = root && (() =>
+          t(root[1] === "DATA" ? "Plugin data directory" : "Plugin directory") + cwd.slice(root[0].length));
+        return createMcpLaunchFields({
+          command: server.target, args: server.args, cwd, envNames: server.envNames, directoryLabel,
+        });
       }
 
       function serverReviewGroup(server) {
         return {
           title: () => `${server.id} · ${t(server.type === "stdio" ? "Launch details" : "Connection details")}`,
-          rows: serverReviewFields(server).map(([label, value]) => () => `${t(label)}: ${value}`),
+          rows: serverReviewFields(server).map(([label, value, describe]) => () =>
+            `${t(label)}\n${describe ? describe() + "\n" : ""}${value}`),
         };
       }
 
@@ -150,16 +154,27 @@
         const summary = document.createElement("summary");
         summary.textContent = t(server.type === "stdio" ? "Launch details" : "Connection details");
         const fields = document.createElement("dl");
-        for (const [label, value] of serverReviewFields(server)) {
+        for (const [label, value, describe] of serverReviewFields(server)) {
           const name = document.createElement("dt");
           name.textContent = t(label);
           const content = document.createElement("dd");
           content.className = "detail-scroll-region";
-          content.tabIndex = 0;
-          content.setAttribute("role", "region");
-          content.setAttribute("aria-label", `${server.id} · ${t(label)}`);
-          content.setAttribute("translate", "no");
-          content.textContent = value;
+          if (describe) {
+            const directory = document.createElement("details");
+            const caption = document.createElement("summary");
+            caption.textContent = describe();
+            const raw = document.createElement("code");
+            raw.setAttribute("translate", "no");
+            raw.textContent = value;
+            directory.append(caption, raw);
+            content.append(directory);
+          } else {
+            content.tabIndex = 0;
+            content.setAttribute("role", "region");
+            content.setAttribute("aria-label", `${server.id} · ${t(label)}`);
+            content.setAttribute("translate", "no");
+            content.textContent = value;
+          }
           fields.append(name, content);
         }
         details.append(summary, fields);
@@ -193,7 +208,7 @@
           const noSetup = document.createElement("span");
           noSetup.className = "plugin-connection-unbound";
           noSetup.textContent = t(server.oauth ? "Add a connection to sign in with the Plugin’s OAuth settings."
-            : server.type === "streamable-http" ? "Anonymous access until a named connection is configured." : "No connection setup needed");
+            : server.type === "streamable-http" ? "Using anonymous access" : "No connection setup needed");
           group.append(noSetup);
         }
         return group;
@@ -352,9 +367,13 @@
         retainedControlFocus = busy ? focusTarget : null;
         const detailsState = new Map([...mcpList.querySelectorAll(".plugin-server-details")].map((detail) => [
           `${detail.closest(".plugin-mcp-source").dataset.pluginId}/${detail.dataset.serverId}`,
-          { open: detail.open, fields: [...detail.querySelectorAll("dd")].map((field) => ({
-            top: field.scrollTop, left: field.scrollLeft,
-          })) },
+          {
+            open: detail.open,
+            directoryOpen: detail.querySelector("details")?.open,
+            fields: [...detail.querySelectorAll("dd")].map((field) => ({
+              top: field.scrollTop, left: field.scrollLeft,
+            })),
+          },
         ]));
         list.replaceChildren(...plugins.map(renderPlugin));
         const mcpPlugins = plugins.filter((plugin) => plugin.mcpServers.length);
@@ -363,6 +382,8 @@
         for (const detail of mcpList.querySelectorAll(".plugin-server-details")) {
           const previous = detailsState.get(`${detail.closest(".plugin-mcp-source").dataset.pluginId}/${detail.dataset.serverId}`);
           detail.open = previous?.open ?? false;
+          const directory = detail.querySelector("details");
+          if (directory) directory.open = previous?.directoryOpen ?? false;
           for (const [index, field] of [...detail.querySelectorAll("dd")].entries()) {
             const position = previous?.fields[index];
             if (position) { field.scrollTop = position.top; field.scrollLeft = position.left; }

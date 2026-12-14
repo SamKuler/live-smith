@@ -124,7 +124,6 @@ test("a new MCP draft requires a name and target and Discard closes it without a
     assert.equal(harness.document.querySelector("#connectionSourcePicker"), null);
     assert.equal(harness.document.querySelector<HTMLElement>("#mcpConnectionEditor")?.hidden, false);
     assert.equal((harness.document.activeElement as HTMLInputElement).name, "connectionName");
-    assert.equal(harness.document.querySelector<HTMLElement>("#connectionsEmpty")?.hidden, true);
     const save = () => harness.document.querySelector<HTMLButtonElement>(`${editor} .editor-save`)!;
     assert.equal(harness.document.querySelector(`${editor} .editor-remove`), null);
     assert.equal(save().disabled, true);

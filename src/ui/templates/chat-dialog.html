@@ -101,13 +101,12 @@
             <div class="composer-toolbar">
               <div class="composer-live-controls">
                 <div id="attachmentMenuShell" class="attachment-menu-shell">
-                  <button id="attachmentMenuButton" class="attachment-menu-button composer-icon-control action-tooltip" type="button" aria-label="Add attachment" data-tooltip="Add attachment" data-i18n-data-tooltip="Add attachment" aria-controls="attachmentMenu" aria-describedby="attachmentCapabilityHint" aria-expanded="false" data-i18n-aria-label="Add attachment"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14 M5 12h14"></path></svg></button>
+                  <button id="attachmentMenuButton" class="attachment-menu-button composer-icon-control action-tooltip" type="button" aria-label="Add attachment" data-tooltip="Add attachment" data-i18n-data-tooltip="Add attachment" aria-controls="attachmentMenu" aria-expanded="false" data-i18n-aria-label="Add attachment"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14 M5 12h14"></path></svg></button>
                   <div id="attachmentMenu" class="attachment-menu floating-surface" aria-label="Attachment options" hidden data-i18n-aria-label="Attachment options">
                     <div class="attachment-drop-hint">
                       <strong data-i18n="Drop or paste files">Drop or paste files</strong>
                       <span data-i18n="Images, audio, MIDI, PDF, documents, and text files.">Images, audio, MIDI, PDF, documents, and text files.</span>
                     </div>
-                    <span id="attachmentCapabilityHint" class="attachment-capability-hint" role="status" aria-live="polite" hidden></span>
                   </div>
                 </div>
                 <label class="approval-mode-label">
@@ -197,11 +196,10 @@
                   <li data-i18n="Save &amp; Use.">Save &amp; Use.</li>
                 </ol>
               </section>
-              <section id="profileSettingsSection" class="settings-section" aria-labelledby="profileSettingsHeading">
-                <h3 id="profileSettingsHeading" data-i18n="Profile Details">Profile Details</h3>
+              <div id="profileSettingsSection" class="settings-section">
                 <div id="savedProfileControls" class="saved-profile-controls">
                   <div class="field">
-                    <label for="profileSelector" data-i18n="Saved profile">Saved profile</label>
+                    <label for="profileSelector" data-i18n="Profile">Profile</label>
                     <select id="profileSelector" name="profileSelector" autocomplete="off" onchange="LiveSmithUI.handleProfileSelection()"></select>
                   </div>
                   <div class="profile-actions settings-peer-actions">
@@ -213,7 +211,7 @@
                   <label for="profileName" data-i18n="Profile name">Profile name</label>
                   <input id="profileName" name="profileName" autocomplete="off" placeholder="e.g. Studio…" oninput="LiveSmithUI.markDraftDirty(this)"  data-i18n-placeholder="e.g. Studio…"/>
                 </div>
-              </section>
+              </div>
 
               <section id="connectionSettingsSection" class="settings-section" aria-labelledby="connectionSettingsHeading">
                 <h3 id="connectionSettingsHeading" data-i18n="Connection">Connection</h3>
@@ -307,19 +305,16 @@
               </section>
 
               <section id="modelSettingsSection" class="settings-section" aria-labelledby="modelSettingsHeading">
-                <div class="field-label-row">
-                  <h3 id="modelSettingsHeading" data-i18n="Models">Models</h3>
-                  <button type="button" id="discoverModelsHelp" class="inline-help" aria-label="Model catalog help" data-tooltip="Loads this connection's catalog. Direct API reloads add new models; changing API replaces the list. OAuth reloads match the selected account." data-i18n-aria-label="Model catalog help" data-i18n-data-tooltip="Loads this connection's catalog. Direct API reloads add new models; changing API replaces the list. OAuth reloads match the selected account.">?</button>
-                </div>
                 <div class="model-load-row">
                   <div class="model-load-copy">
-                    <span id="profileModelCount" class="field-hint" role="status" aria-live="polite"></span>
+                    <h3 id="modelSettingsHeading"><span id="profileModelCount" role="status" aria-live="polite" aria-atomic="true"></span></h3>
+                    <button type="button" id="discoverModelsHelp" class="inline-help" aria-label="Model catalog help" data-tooltip="Loads this connection's catalog. Direct API reloads add new models; changing API replaces the list. OAuth reloads match the selected account." data-i18n-aria-label="Model catalog help" data-i18n-data-tooltip="Loads this connection's catalog. Direct API reloads add new models; changing API replaces the list. OAuth reloads match the selected account.">?</button>
                   </div>
                   <button id="discoverModelsButton" class="secondary" type="button" data-idle-label="Load Models" data-i18n-data-idle-label="Load Models" onclick="LiveSmithUI.discoverModels()" data-i18n="Load Models">Load Models</button>
                 </div>
                 <div class="model-config-editor">
                   <div class="field">
-                    <label for="modelConfigSelector" data-i18n="Profile models">Profile models</label>
+                    <label class="visually-hidden" for="modelConfigSelector" data-i18n="Profile models">Profile models</label>
                     <select id="modelConfigSelector" name="modelConfigSelector" autocomplete="off" onchange="LiveSmithUI.handleModelConfigSelection()"></select>
                     <span id="modelConfigDefault" class="model-config-default" role="status" aria-live="polite"></span>
                     <div id="inputCapabilitiesPreview" data-label="Inputs" data-i18n-data-label="Inputs" class="capability-preview" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -374,19 +369,19 @@
                       <span id="maxOutputTokensHint" class="toggle-hint" role="status" aria-live="polite" aria-atomic="true"></span>
                     </div>
                     <div class="field">
-                      <div class="field-label-row"><label for="contextWindowTokens" data-i18n="Context window tokens">Context window tokens</label><button id="contextWindowHelp" type="button" class="inline-help" aria-label="Context window help" data-tooltip="Used for metering and auto-compact." data-i18n-aria-label="Context window help" data-i18n-data-tooltip="Used for metering and auto-compact.">?</button></div>
-                      <input id="contextWindowTokens" name="contextWindowTokens" type="number" min="1" max="10000000" step="1" placeholder="Model default…" aria-describedby="contextWindowTokensHint" oninput="LiveSmithUI.markDraftDirty(this)"  data-i18n-placeholder="Model default…"/>
+                      <div class="field-label-row"><label for="contextWindowTokens" data-i18n="Context window (tokens)">Context window (tokens)</label><button id="contextWindowHelp" type="button" class="inline-help" aria-label="Context window help" data-tooltip="Used for metering and auto-compact." data-i18n-aria-label="Context window help" data-i18n-data-tooltip="Used for metering and auto-compact.">?</button></div>
+                      <input id="contextWindowTokens" name="contextWindowTokens" type="number" min="1" max="10000000" step="1" aria-describedby="contextWindowTokensHint" oninput="LiveSmithUI.markDraftDirty(this)" />
                       <span id="contextWindowTokensHint" class="toggle-hint" role="status" aria-live="polite" aria-atomic="true"></span>
                     </div>
                     <div class="field">
-                      <div class="field-label-row"><label for="autoCompactTokenLimit" data-i18n="Compact at tokens">Compact at tokens</label><button id="autoCompactHelp" type="button" class="inline-help" aria-label="Compaction help" data-tooltip="Compaction summarizes earlier messages before the next turn. Leave this blank to use 90% of the context window." data-i18n-aria-label="Compaction help" data-i18n-data-tooltip="Compaction summarizes earlier messages before the next turn. Leave this blank to use 90% of the context window.">?</button></div>
-                      <input id="autoCompactTokenLimit" name="autoCompactTokenLimit" type="number" min="1" max="10000000" step="1" placeholder="Automatic (90%)…" aria-describedby="autoCompactTokenLimitHint" oninput="LiveSmithUI.markDraftDirty(this)"  data-i18n-placeholder="Automatic (90%)…"/>
+                      <div class="field-label-row"><label for="autoCompactTokenLimit" data-i18n="Auto-compact threshold (tokens)">Auto-compact threshold (tokens)</label><button id="autoCompactHelp" type="button" class="inline-help" aria-label="Compaction help" data-tooltip="At the threshold, Live Smith summarizes earlier messages before the next model turn. You can set a threshold even if the context window size is unknown." data-i18n-aria-label="Compaction help" data-i18n-data-tooltip="At the threshold, Live Smith summarizes earlier messages before the next model turn. You can set a threshold even if the context window size is unknown.">?</button></div>
+                      <input id="autoCompactTokenLimit" name="autoCompactTokenLimit" type="number" min="1" max="10000000" step="1" aria-describedby="autoCompactTokenLimitHint" oninput="LiveSmithUI.markDraftDirty(this)" />
                       <span id="autoCompactTokenLimitHint" class="toggle-hint" role="status" aria-live="polite" aria-atomic="true"></span>
                     </div>
                     <div id="reasoningModeRow" class="field">
                       <label for="reasoningMode" data-i18n="Reasoning">Reasoning</label>
                       <select id="reasoningMode" name="reasoningMode" aria-describedby="reasoningHint" onchange="LiveSmithUI.markDraftDirty(this)"></select>
-                      <span id="reasoningHint" class="toggle-hint" role="status" aria-live="polite" aria-atomic="true" hidden data-i18n="Unavailable. Use provider default or Compatibility Overrides.">Unavailable. Use provider default or Compatibility Overrides.</span>
+                      <span id="reasoningHint" class="toggle-hint" role="status" aria-live="polite" aria-atomic="true" hidden></span>
                     </div>
                     <div id="reasoningEffortRow" class="field" hidden>
                       <label for="reasoningEffort" data-i18n="Reasoning effort">Reasoning effort</label>
@@ -401,13 +396,13 @@
                 <details id="advancedSettings" class="settings-disclosure top-level-settings advanced-settings">
                   <summary id="advancedSettingsHeading">
                     <span class="settings-disclosure-copy">
-                      <span class="settings-disclosure-title" data-i18n="Compatibility Overrides">Compatibility Overrides</span>
+                      <span class="settings-disclosure-title" data-i18n="Model Capability Overrides">Model Capability Overrides</span>
                     </span>
                     <span class="settings-disclosure-chevron" aria-hidden="true">›</span>
                   </summary>
                   <div class="advanced-groups">
                     <fieldset class="advanced-group">
-                      <legend data-i18n="Input support">Input support</legend>
+                      <legend class="visually-hidden" data-i18n="Input support">Input support</legend>
                       <div class="field">
                         <label for="overrideInputImage" data-i18n="Image input">Image input</label>
                         <select id="overrideInputImage" name="overrideInputImage" onchange="LiveSmithUI.markDraftDirty(this)">
@@ -428,21 +423,21 @@
                       </div>
                     </fieldset>
                     <fieldset class="advanced-group">
-                      <legend data-i18n="Generation support">Generation support</legend>
+                      <legend class="visually-hidden" data-i18n="Generation support">Generation support</legend>
                       <div class="field">
-                        <label for="overrideTools" data-i18n="Tools capability">Tools capability</label>
+                        <label for="overrideTools" data-i18n="Tool calling">Tool calling</label>
                         <select id="overrideTools" name="overrideTools" onchange="LiveSmithUI.markDraftDirty(this)">
                           <option value="inherit" data-i18n="Automatic">Automatic</option><option value="true" data-i18n="Supported">Supported</option><option value="false" data-i18n="Unsupported">Unsupported</option>
                         </select>
                       </div>
                       <div class="field">
-                        <label for="overrideStreaming" data-i18n="Streaming capability">Streaming capability</label>
+                        <label for="overrideStreaming" data-i18n="Streaming output">Streaming output</label>
                         <select id="overrideStreaming" name="overrideStreaming" onchange="LiveSmithUI.markDraftDirty(this)">
                           <option value="inherit" data-i18n="Automatic">Automatic</option><option value="true" data-i18n="Supported">Supported</option><option value="false" data-i18n="Unsupported">Unsupported</option>
                         </select>
                       </div>
                       <div class="field">
-                        <label for="overrideTemperature" data-i18n="Temperature capability">Temperature capability</label>
+                        <label for="overrideTemperature" data-i18n="Temperature">Temperature</label>
                         <select id="overrideTemperature" name="overrideTemperature" onchange="LiveSmithUI.markDraftDirty(this)">
                           <option value="inherit" data-i18n="Automatic">Automatic</option><option value="supported" data-i18n="Supported">Supported</option><option value="unsupported" data-i18n="Unsupported">Unsupported</option>
                         </select>
@@ -450,9 +445,9 @@
                       <div class="field"><label for="overrideMaxOutputTokens" data-i18n="Model output limit">Model output limit</label><input id="overrideMaxOutputTokens" name="overrideMaxOutputTokens" type="number" min="1" oninput="LiveSmithUI.markDraftDirty(this)" /></div>
                     </fieldset>
                     <fieldset class="advanced-group">
-                      <legend data-i18n="Reasoning support">Reasoning support</legend>
+                      <legend class="visually-hidden" data-i18n="Reasoning support">Reasoning support</legend>
                       <div class="field">
-                        <label for="overrideReasoningSupported" data-i18n="Reasoning capability">Reasoning capability</label>
+                        <label for="overrideReasoningSupported" data-i18n="Reasoning">Reasoning</label>
                         <select id="overrideReasoningSupported" name="overrideReasoningSupported" onchange="LiveSmithUI.markDraftDirty(this)">
                           <option value="inherit" data-i18n="Automatic">Automatic</option><option value="true" data-i18n="Supported">Supported</option><option value="false" data-i18n="Unsupported">Unsupported</option>
                         </select>
@@ -471,17 +466,19 @@
                       </div>
                       <div class="field"><label for="overrideReasoningEfforts" data-i18n="Allowed efforts (comma separated)">Allowed efforts (comma separated)</label><input id="overrideReasoningEfforts" name="overrideReasoningEfforts" autocomplete="off" spellcheck="false" placeholder="low, medium, high…" oninput="LiveSmithUI.markDraftDirty(this)" /></div>
                       <div class="field">
-                        <label for="overrideReasoningBudget" data-i18n="Thinking budget capability">Thinking budget capability</label>
+                        <label for="overrideReasoningBudget" data-i18n="Thinking budget">Thinking budget</label>
                         <select id="overrideReasoningBudget" name="overrideReasoningBudget" onchange="LiveSmithUI.markDraftDirty(this)">
                           <option value="inherit" data-i18n="Automatic">Automatic</option><option value="true" data-i18n="Supported">Supported</option><option value="false" data-i18n="Unsupported">Unsupported</option>
                         </select>
                       </div>
                     </fieldset>
-                    <fieldset class="advanced-group">
-                      <legend data-i18n="Raw request JSON">Raw request JSON</legend>
-
-                      <div class="field"><div class="field-label-row"><label for="extraBody" data-i18n="Extra Body JSON">Extra Body JSON</label><button id="extraBodyHelp" type="button" class="inline-help" aria-label="Extra request fields help" data-tooltip="Cannot override protected request fields." data-i18n-aria-label="Extra request fields help" data-i18n-data-tooltip="Cannot override protected request fields.">?</button></div><textarea id="extraBody" class="model-extra-body-editor" name="extraBody" autocomplete="off" spellcheck="false" placeholder="{}" oninput="LiveSmithUI.markDraftDirty(this)"></textarea></div>
-                    </fieldset>
+                    <div class="field">
+                      <div class="field-label-row">
+                        <label for="extraBody" data-i18n="Extra request fields (JSON)">Extra request fields (JSON)</label>
+                        <button id="extraBodyHelp" type="button" class="inline-help" aria-label="Extra request fields help" data-tooltip="Enter a JSON object. Nested objects merge by key. Arrays and other values replace existing values. Protected fields are rejected." data-i18n-aria-label="Extra request fields help" data-i18n-data-tooltip="Enter a JSON object. Nested objects merge by key. Arrays and other values replace existing values. Protected fields are rejected.">?</button>
+                      </div>
+                      <textarea id="extraBody" class="model-extra-body-editor" name="extraBody" autocomplete="off" spellcheck="false" placeholder="{}" oninput="LiveSmithUI.markDraftDirty(this)"></textarea>
+                    </div>
                   </div>
                 </details>
               </section>
@@ -504,7 +501,7 @@
                 </div>
                 <div class="field">
                   <label class="visually-hidden" for="customInstructions" data-i18n="Custom Instructions">Custom Instructions</label>
-                  <textarea id="customInstructions" name="customInstructions" autocomplete="off" maxlength="16000" spellcheck="true" placeholder="e.g. If the deliverable is unclear, ask whether I want editable Live work, rendered audio, or both…" aria-describedby="customInstructionsCount" oninput="LiveSmithUI.handleCustomInstructionsInput()" data-i18n-placeholder="e.g. If the deliverable is unclear, ask whether I want editable Live work, rendered audio, or both…"></textarea>
+                  <textarea id="customInstructions" name="customInstructions" autocomplete="off" maxlength="16000" spellcheck="true" placeholder="e.g. Prefer Live’s built-in devices." aria-describedby="customInstructionsCount" oninput="LiveSmithUI.handleCustomInstructionsInput()" data-i18n-placeholder="e.g. Prefer Live’s built-in devices."></textarea>
 
                 </div>
                 <div class="custom-instructions-meta">
@@ -543,16 +540,16 @@
                 </div>
                 <div class="field">
                   <div class="field-label-row">
-                    <label for="defaultFollowUpBehavior" data-i18n="While Live Smith is working">While Live Smith is working</label>
-                    <button type="button" class="inline-help" aria-label="Follow-up messages help" data-i18n-aria-label="Follow-up messages help" data-tooltip="Queue starts a new request after the current response. Steer adds your message and attachments to the current task when it can accept the next update." data-i18n-data-tooltip="Queue starts a new request after the current response. Steer adds your message and attachments to the current task when it can accept the next update.">?</button>
+                    <label for="defaultFollowUpBehavior" data-i18n="Messages sent during a reply">Messages sent during a reply</label>
+                    <button type="button" class="inline-help" aria-label="Follow-up messages help" data-i18n-aria-label="Follow-up messages help" data-tooltip="Queued messages start a new request after the reply. Otherwise, the current task receives your message and attachments at the next opportunity." data-i18n-data-tooltip="Queued messages start a new request after the reply. Otherwise, the current task receives your message and attachments at the next opportunity.">?</button>
                   </div>
                   <select id="defaultFollowUpBehavior" name="defaultFollowUpBehavior" onchange="LiveSmithUI.saveDefaultFollowUpBehavior()">
-                    <option value="queue" data-i18n="Queue after response">Queue after response</option>
-                    <option value="steer" data-i18n="Steer current response">Steer current response</option>
+                    <option value="queue" data-i18n="Queue until the reply ends">Queue until the reply ends</option>
+                    <option value="steer" data-i18n="Add to the current task">Add to the current task</option>
                   </select>
                 </div>
                 <label class="settings-switch" for="showContextUsage">
-                  <span data-i18n="Show context meter">Show context meter</span>
+                  <span data-i18n="Show context usage">Show context usage</span>
                   <input id="showContextUsage" name="showContextUsage" type="checkbox" role="switch" onchange="LiveSmithUI.saveContextUsageVisibility()" />
                   <span class="settings-switch-track" aria-hidden="true"></span>
                 </label>
@@ -690,7 +687,7 @@
                     </select>
                   </div>
                   <div id="storageConversationSelection" class="storage-conversation-selection" hidden>
-                    <label class="storage-select-visible"><input id="storageSelectVisible" type="checkbox" /><span data-i18n="Select visible">Select visible</span></label>
+                    <label class="storage-select-visible"><input id="storageSelectVisible" type="checkbox" /><span id="storageSelectLabel"></span></label>
                     <span id="storageSelectionSummary" class="storage-selection-summary" role="status"></span>
                   </div>
                   <p id="storageConversationsEmpty" class="field-hint" hidden></p>
@@ -707,7 +704,7 @@
           <div id="extensionsPanel" class="tab-panel" role="tabpanel" aria-labelledby="extensionsTab" tabindex="-1" hidden>
             <div class="settings">
               <section class="settings-scope settings-sections" aria-labelledby="extensionsHeading">
-                <div class="inspector-scope-header"><h2 id="extensionsHeading" data-i18n="Extensions">Extensions</h2></div>
+                <h2 id="extensionsHeading" class="visually-hidden" data-i18n="Extensions">Extensions</h2>
                 <div id="extensionsNavigation" class="extension-navigation" role="tablist" aria-label="Extension settings" data-i18n-aria-label="Extension settings">
                   <button id="audioExtensionTab" type="button" role="tab" aria-selected="true" aria-controls="audioServicesSettings" tabindex="0" onclick="LiveSmithUI.openExtensionCategory('audio')" onkeydown="LiveSmithUI.handleExtensionCategoryKeydown(event)" data-i18n="Audio services">Audio services</button>
                   <button id="mcpExtensionTab" type="button" role="tab" aria-selected="false" aria-controls="mcpSettings" tabindex="-1" onclick="LiveSmithUI.openExtensionCategory('mcp')" onkeydown="LiveSmithUI.handleExtensionCategoryKeydown(event)">MCP</button>
@@ -716,7 +713,7 @@
                 </div>
               <section id="audioServicesSettings" class="settings-section extension-page" data-extension-page="audio" role="tabpanel" aria-labelledby="audioExtensionTab" tabindex="-1">
                 <div class="plugin-section-heading">
-                  <h3 id="audioSettingsHeading" data-i18n="Audio services">Audio services</h3>
+                  <h3 id="audioSettingsHeading" data-i18n="Connections">Connections</h3>
                   <button id="addAudioServiceButton" class="secondary" type="button" onclick="LiveSmithUI.addAudioService()" data-i18n="Add connection">Add connection</button>
                 </div>
                 <div id="audioServiceSelector" class="connection-list" role="list" aria-labelledby="audioSettingsHeading"></div>
@@ -805,20 +802,14 @@
                       <span id="audioServiceModelHint" class="field-hint"></span>
                     </div>
                   </details>
-                  <section id="audioServiceKeyField" class="connection-auth-panel" data-auth-state="signed-out" aria-labelledby="audioServiceKeyHeading">
+                  <section id="audioServiceKeyField" class="connection-auth-panel" aria-labelledby="audioServiceKeyHeading">
                     <div class="connection-auth-header">
                       <h4 id="audioServiceKeyHeading" data-i18n="API access">API access</h4>
-                      <span id="audioServiceKeyBadge" class="connection-auth-state-badge" data-i18n="Needs setup">Needs setup</span>
-                    </div>
-                    <div class="connection-auth-status">
-                      <div id="audioServiceKeyState" class="connection-auth-state" role="status" aria-live="polite" aria-atomic="true">
-                        <strong id="audioServiceKeyStatus" class="connection-auth-state-title"></strong>
-                        <span id="audioServiceKeyHint" class="connection-auth-state-detail" data-i18n="Leave blank to keep this connection's saved key. Clear key disables only this connection.">Leave blank to keep this connection's saved key. Clear key disables only this connection.</span>
-                      </div>
+                      <span id="audioServiceKeyStatus" class="connection-auth-state-badge" role="status" aria-live="polite" aria-atomic="true"></span>
                     </div>
                     <div class="field">
                       <label for="audioServiceApiKey" data-i18n="API key">API key</label>
-                      <input id="audioServiceApiKey" name="audioServiceApiKey" type="password" maxlength="4096" autocomplete="new-password" autocapitalize="none" spellcheck="false" aria-describedby="audioServiceKeyStatus audioServiceKeyHint" oninput="LiveSmithUI.handleAudioSettingsInput()" />
+                      <input id="audioServiceApiKey" name="audioServiceApiKey" type="password" maxlength="4096" autocomplete="new-password" autocapitalize="none" spellcheck="false" aria-describedby="audioServiceKeyStatus" oninput="LiveSmithUI.handleAudioSettingsInput()" />
                     </div>
                     <div id="sunoPlatformActions" class="connection-auth-actions settings-peer-actions" hidden>
                       <button id="openSunoPlatformButton" class="secondary" type="button" data-i18n="Open Suno Platform">Open Suno Platform</button>
@@ -855,7 +846,6 @@
                   </div>
                   <p id="connectionsStatus" class="plugin-status" role="status" aria-live="polite" hidden></p>
                   <div id="mcpConnectionList" class="connection-list" role="list" aria-labelledby="connectionsHeading"></div>
-                  <p id="connectionsEmpty" class="field-hint" data-i18n="Add an MCP server or configure a server provided by a Plugin.">Add an MCP server or configure a server provided by a Plugin.</p>
                   <div id="mcpConnectionEditor" hidden></div>
                 </div>
                 <p id="pluginMcpStatus" class="plugin-status" role="status" aria-live="polite" hidden></p>
@@ -918,16 +908,15 @@
               <section id="skillLibrary" class="settings-section extension-page" data-extension-page="skills" role="tabpanel" aria-labelledby="skillsExtensionTab" aria-busy="false" tabindex="-1" hidden>
                 <div id="skillLibraryContent" class="skill-library-content">
                 <div class="plugin-section-heading">
-                  <div class="field-label-row"><h3 id="skillLibraryHeading" data-i18n="Skills">Skills</h3><button type="button" class="inline-help" aria-label="Skill library help" data-tooltip="View Skill sources here. Choose which Skills to use in the Session view." data-i18n-aria-label="Skill library help" data-i18n-data-tooltip="View Skill sources here. Choose which Skills to use in the Session view.">?</button></div>
+                  <div class="field-label-row"><h3 id="skillLibraryHeading" data-i18n="Skill library">Skill library</h3><button type="button" class="inline-help" aria-label="Skill library help" data-tooltip="View Skill sources here. Choose which Skills to use in the Session view." data-i18n-aria-label="Skill library help" data-i18n-data-tooltip="View Skill sources here. Choose which Skills to use in the Session view.">?</button></div>
                   <button class="secondary" type="button" onclick="LiveSmithUI.openInspector('skills')" data-i18n="Session Skills">Session Skills</button>
                 </div>
 
-                <div class="skill-group"><h3 data-i18n="Built-in Skills">Built-in Skills</h3><div id="builtInSkillLibraryList" class="skill-list" role="list" data-i18n-aria-label="Built-in Skills" aria-label="Built-in Skills"></div><p id="builtInSkillLibraryEmptyState" class="skill-empty" data-i18n="No Skills available.">No Skills available.</p></div>
-                <div class="skill-group"><h3 data-i18n="Plugin Skills">Plugin Skills</h3><div id="pluginSkillLibraryList" class="skill-list" role="list" data-i18n-aria-label="Plugin Skills" aria-label="Plugin Skills"></div><p id="pluginSkillLibraryEmptyState" class="skill-empty" data-i18n="No Skills available.">No Skills available.</p></div>
+                <div class="skill-group"><h3 data-i18n="Built-in Skills">Built-in Skills</h3><div id="builtInSkillLibraryList" class="skill-list" role="list" data-i18n-aria-label="Built-in Skills" aria-label="Built-in Skills"></div></div>
+                <div class="skill-group"><h3 data-i18n="Plugin Skills">Plugin Skills</h3><div id="pluginSkillLibraryList" class="skill-list" role="list" data-i18n-aria-label="Plugin Skills" aria-label="Plugin Skills"></div></div>
                 <div class="skill-group">
                   <h3 id="userSkillLibraryHeading" data-i18n="User Skills">User Skills</h3>
                   <div id="userSkillLibraryList" class="skill-list" role="list" aria-labelledby="userSkillLibraryHeading"></div>
-                  <p id="userSkillLibraryEmptyState" class="skill-empty" data-i18n="No user Skills.">No user Skills.</p>
                 </div>
                 <details class="skill-paste settings-disclosure">
                   <summary data-i18n="Import Skill">Import Skill</summary>
@@ -960,17 +949,14 @@
                 <section class="skill-group" aria-labelledby="builtInSkillsHeading">
                   <h3 id="builtInSkillsHeading" data-i18n="Built-in">Built-in</h3>
                   <div id="builtInSkillList" class="skill-list" role="list" aria-labelledby="builtInSkillsHeading"></div>
-                  <p id="builtInSkillEmptyState" class="skill-empty" hidden data-i18n="Same-ID User Skills are shown below.">Same-ID User Skills are shown below.</p>
                 </section>
                 <section class="skill-group" aria-labelledby="pluginSkillsHeading">
                   <h3 id="pluginSkillsHeading" data-i18n="Plugin Skills">Plugin Skills</h3>
                   <div id="pluginSkillList" class="skill-list" role="list" aria-labelledby="pluginSkillsHeading"></div>
-                  <p id="pluginSkillEmptyState" class="skill-empty" data-i18n="No enabled Plugin Skills.">No enabled Plugin Skills.</p>
                 </section>
                 <section class="skill-group" aria-labelledby="userSkillsHeading">
                   <h3 id="userSkillsHeading" data-i18n="User Skills">User Skills</h3>
                   <div id="userSkillList" class="skill-list" role="list" aria-labelledby="userSkillsHeading"></div>
-                  <p id="userSkillEmptyState" class="skill-empty" data-i18n="No user Skills.">No user Skills.</p>
                 </section>
               </section>
               <section id="skillViewer" class="settings-scope skill-viewer" aria-labelledby="skillViewerId" hidden>
@@ -986,7 +972,7 @@
           </div>
           <div id="artifactsPanel" class="tab-panel" role="tabpanel" aria-labelledby="artifactsTab" tabindex="-1" hidden>
             <div class="settings"><section class="settings-scope" aria-labelledby="artifactSummaryHeading">
-              <div class="inspector-scope-header"><h2 id="artifactSummaryHeading" data-i18n="Artifacts">Artifacts</h2><button id="openArtifactsButton" type="button" class="secondary inspector-heading-action" onclick="LiveSmithUI.openAllArtifacts()" data-i18n="Open artifact library">Open artifact library</button></div>
+              <div class="inspector-scope-header"><h2 id="artifactSummaryHeading">Artifacts</h2><button id="openArtifactsButton" type="button" class="secondary inspector-heading-action" onclick="LiveSmithUI.openAllArtifacts()" data-i18n="View all">View all</button></div>
               <section id="artifactSummary" aria-label="Saved artifacts" data-i18n-aria-label="Saved artifacts"></section>
             </section></div>
           </div>
@@ -995,7 +981,7 @@
               <section id="sessionTools" class="settings-scope session-tools" aria-labelledby="sessionToolsHeading" aria-busy="false">
                 <div class="inspector-scope-header">
                   <h2 id="sessionToolsHeading" data-i18n="Session tools">Session tools</h2>
-                  <button id="loadSessionToolsButton" class="secondary inspector-heading-action" type="button" data-i18n="Load tools">Load tools</button>
+                  <button id="loadSessionToolsButton" class="icon-button inspector-heading-action action-tooltip" type="button" aria-label="Load tools"></button>
                 </div>
                 <p id="sessionToolsStatus" class="field-hint" role="status" aria-live="polite"></p>
                 <div id="sessionToolCatalog" class="tool-catalog"></div>
@@ -1035,12 +1021,13 @@
                 </details>
               </section>
               <div id="context" class="context" tabindex="-1"></div>
-              <section class="settings-scope" aria-labelledby="contextInputsHeading">
+              <section id="contextUsageSection" class="settings-scope" aria-labelledby="contextInputsHeading" hidden>
                 <div class="inspector-scope-header"><h2 id="contextInputsHeading" data-i18n="Message context">Message context</h2></div>
                 <p id="inspectorContextUsage" class="field-hint"></p>
-                <h3 data-i18n="Session attachments">Session attachments</h3>
+              </section>
+              <section id="contextAttachments" class="settings-scope" aria-labelledby="contextAttachmentsHeading" hidden>
+                <div class="inspector-scope-header"><h2 id="contextAttachmentsHeading" data-i18n="Session attachments">Session attachments</h2></div>
                 <ul id="contextAttachmentList" class="context-attachment-list"></ul>
-                <p id="contextAttachmentEmpty" class="field-hint" data-i18n="No attachments in this Session.">No attachments in this Session.</p>
               </section>
             </div>
           </div>
