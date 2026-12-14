@@ -107,6 +107,30 @@ export interface SessionEvent extends Omit<SessionEventInput, "attachments"> {
 
 const eventsDirectoryName = "live-smith-events";
 const memoryEvents = new Map<string, SessionEvent[]>();
+// Receipts, artifact provenance and Live recovery use the full event log.
+const supersededEvents = new WeakSet<SessionEvent>();
+function memoryConversation(sessionId: string): SessionEvent[] {
+  return (memoryEvents.get(sessionId) ?? []).filter(event => !supersededEvents.has(event));
+}
+
+export interface SessionMessageEdit {
+  eventId: string;
+  lastEventId: string;
+}
+
+function memoryEditIndex(events: SessionEvent[], edit: SessionMessageEdit): number {
+  const index = events.findIndex(event => event.id === edit.eventId && event.kind === "user");
+  if (index < 0 || events.at(-1)?.id !== edit.lastEventId) throw new SessionEventHistoryChangedError();
+  return index;
+}
+
+function editSequence(db: DatabaseSync, sessionId: string, edit: SessionMessageEdit): number {
+  const row = db.prepare(`SELECT seq FROM session_conversation_events JOIN session_event_logs USING(session_id)
+    WHERE session_id=? AND event_id=? AND kind='user' AND last_event_id=?`).get(sessionId, edit.eventId, edit.lastEventId);
+  if (!row) throw new SessionEventHistoryChangedError();
+  return Number(row.seq);
+}
+
 const memoryHistoryIds = new Map<string, string>();
 function memoryHistoryId(sessionId: string): string {
   let id = memoryHistoryIds.get(sessionId);
@@ -140,7 +164,11 @@ export async function appendSessionEvent(
   storageDirectory: string | undefined,
   sessionId: string,
   input: SessionEventInput,
+  edit?: SessionMessageEdit,
 ): Promise<SessionEvent> {
+  if (edit && (input.kind !== "user" || input.steeringReceipt)) {
+    throw new TypeError("Only a new user request can replace conversation history.");
+  }
   if (input.attachments !== undefined && input.kind !== "user") {
     throw new TypeError("Only user events may contain Session attachments.");
   }
@@ -161,6 +189,11 @@ export async function appendSessionEvent(
       if (existing) return cloneSessionEvent(existing);
       assertAttachmentIdsUnconsumed(events, event);
       await persistTransientSessionInTransaction(transaction, storageDirectory, sessionId);
+      if (edit) {
+        const visible = memoryConversation(sessionId);
+        for (const previous of visible.slice(memoryEditIndex(visible, edit))) supersededEvents.add(previous);
+        memoryHistoryIds.set(sessionId, createStorageId("history"));
+      }
       memoryEvents.set(sessionId, [...events, cloneSessionEvent(event)]);
       return cloneSessionEvent(event);
     }
@@ -182,6 +215,13 @@ export async function appendSessionEvent(
           throw new TypeError(`Attachment ${attachment.id} has already been consumed by this Session.`);
         }
       }
+      if (edit) {
+        const boundary = editSequence(db, sessionId, edit);
+        const removed = db.prepare(`UPDATE session_event_records SET superseded=1
+          WHERE session_id=? AND seq>=? AND superseded=0`).run(sessionId, boundary).changes;
+        db.prepare(`UPDATE session_event_logs SET history_id=?, total=total-?, last_message_at=NULL
+          WHERE session_id=?`).run(createStorageId("history"), removed, sessionId);
+      }
       insertEvent(db, sessionId, event);
       return cloneSessionEvent(event);
     }));
@@ -194,7 +234,7 @@ function eventSchema(db: DatabaseSync): void {
     CREATE TABLE IF NOT EXISTS session_event_records(
       seq INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL REFERENCES session_event_logs(session_id) ON DELETE CASCADE,
       event_id TEXT NOT NULL, kind TEXT NOT NULL, event_name TEXT, created_at TEXT NOT NULL, payload TEXT NOT NULL,
-      searchable TEXT, steering_send TEXT, steering_id TEXT,
+      searchable TEXT, steering_send TEXT, steering_id TEXT, superseded INTEGER NOT NULL DEFAULT 0,
       UNIQUE(session_id,event_id), UNIQUE(session_id,steering_send,steering_id));
     CREATE INDEX IF NOT EXISTS session_event_order ON session_event_records(session_id,seq);
     CREATE INDEX IF NOT EXISTS session_event_kind_order ON session_event_records(session_id,kind,seq);
@@ -204,6 +244,10 @@ function eventSchema(db: DatabaseSync): void {
       attachment_id TEXT NOT NULL, PRIMARY KEY(session_id,attachment_id)) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS session_event_send_receipts(session_id TEXT NOT NULL REFERENCES session_event_logs(session_id) ON DELETE CASCADE,
       send_id TEXT NOT NULL,event_id TEXT NOT NULL,PRIMARY KEY(session_id,send_id)) WITHOUT ROWID;`);
+  if (!db.prepare("PRAGMA table_info(session_event_records)").all().some(row => row.name === "superseded")) {
+    db.exec("ALTER TABLE session_event_records ADD COLUMN superseded INTEGER NOT NULL DEFAULT 0");
+  }
+  db.exec("CREATE VIEW IF NOT EXISTS session_conversation_events AS SELECT * FROM session_event_records WHERE superseded=0");
   if (!db.prepare("PRAGMA table_info(session_event_attachments)").all().some(row => row.name === "ref_json")) {
     eventTransaction(db, () => {
       db.exec("ALTER TABLE session_event_attachments ADD COLUMN ref_json TEXT");
@@ -329,7 +373,7 @@ export interface SessionEventSummary {
 }
 export async function loadSessionEventSummary(root: string | undefined, sessionId: string): Promise<SessionEventSummary> {
   if (!root) {
-    const events = memoryEvents.get(sessionId) ?? [];
+    const events = memoryConversation(sessionId);
     const messages = events.filter(e => e.kind === "user" || e.kind === "assistant");
     const last = events.at(-1);
     const lastMessageAt = messages.reduce<string | undefined>((value,e) => value === undefined || e.createdAt > value ? e.createdAt : value, undefined);
@@ -392,7 +436,7 @@ export async function loadSessionEventPage(root: string | undefined, sessionId: 
       [options.before,options.after,options.anchorEventId,options.afterEventId].filter(value => value !== undefined).length > 1) throw new TypeError("Invalid event page.");
   if (options.afterEventId !== undefined) requireSafeStorageId(options.afterEventId, "Session event ID");
   if (!root) {
-    const all = memoryEvents.get(sessionId) ?? []; const historyId = memoryHistoryId(sessionId);
+    const all = memoryConversation(sessionId); const historyId = memoryHistoryId(sessionId);
     if (options.historyId !== undefined && options.historyId !== historyId) throw new SessionEventHistoryChangedError();
     let start: number; let end: number;
     if (options.anchorEventId !== undefined) {
@@ -415,22 +459,22 @@ export async function loadSessionEventPage(root: string | undefined, sessionId: 
     if (options.historyId !== undefined && options.historyId !== historyId) throw new SessionEventHistoryChangedError();
     let rows: Record<string,unknown>[];
     if (options.anchorEventId !== undefined) {
-      const anchor = db.prepare("SELECT seq FROM session_event_records WHERE session_id=? AND event_id=?").get(sessionId,options.anchorEventId);
+      const anchor = db.prepare("SELECT seq FROM session_conversation_events WHERE session_id=? AND event_id=?").get(sessionId,options.anchorEventId);
       if (!anchor) throw new SessionEventAnchorNotFoundError();
-      const older = db.prepare("SELECT seq,payload FROM session_event_records WHERE session_id=? AND seq<? ORDER BY seq DESC LIMIT ?").all(sessionId,Number(anchor.seq),Math.floor(options.limit/2)).reverse();
-      const newer = db.prepare("SELECT seq,payload FROM session_event_records WHERE session_id=? AND seq>=? ORDER BY seq LIMIT ?").all(sessionId,Number(anchor.seq),options.limit-older.length);
+      const older = db.prepare("SELECT seq,payload FROM session_conversation_events WHERE session_id=? AND seq<? ORDER BY seq DESC LIMIT ?").all(sessionId,Number(anchor.seq),Math.floor(options.limit/2)).reverse();
+      const newer = db.prepare("SELECT seq,payload FROM session_conversation_events WHERE session_id=? AND seq>=? ORDER BY seq LIMIT ?").all(sessionId,Number(anchor.seq),options.limit-older.length);
       rows = [...older,...newer];
     } else if (options.afterEventId !== undefined) {
-      const after = db.prepare("SELECT seq FROM session_event_records WHERE session_id=? AND event_id=?").get(sessionId,options.afterEventId);
+      const after = db.prepare("SELECT seq FROM session_conversation_events WHERE session_id=? AND event_id=?").get(sessionId,options.afterEventId);
       if (!after) throw new SessionEventAnchorNotFoundError();
-      rows = db.prepare("SELECT seq,payload FROM session_event_records WHERE session_id=? AND seq>? ORDER BY seq LIMIT ?").all(sessionId,Number(after.seq),options.limit);
+      rows = db.prepare("SELECT seq,payload FROM session_conversation_events WHERE session_id=? AND seq>? ORDER BY seq LIMIT ?").all(sessionId,Number(after.seq),options.limit);
     } else if (options.after !== undefined) {
-      rows = db.prepare("SELECT seq,payload FROM session_event_records WHERE session_id=? AND seq>? ORDER BY seq LIMIT ?").all(sessionId,options.after,options.limit);
-    } else rows = db.prepare("SELECT seq,payload FROM session_event_records WHERE session_id=? AND seq<? ORDER BY seq DESC LIMIT ?").all(sessionId,options.before ?? Number.MAX_SAFE_INTEGER,options.limit).reverse();
+      rows = db.prepare("SELECT seq,payload FROM session_conversation_events WHERE session_id=? AND seq>? ORDER BY seq LIMIT ?").all(sessionId,options.after,options.limit);
+    } else rows = db.prepare("SELECT seq,payload FROM session_conversation_events WHERE session_id=? AND seq<? ORDER BY seq DESC LIMIT ?").all(sessionId,options.before ?? Number.MAX_SAFE_INTEGER,options.limit).reverse();
     const first = rows[0]; const last = rows.at(-1);
     return {events:rows.map(row => parseEvent(row.payload)),historyId,total:Number(log.total),latestSequence:Number(log.latest_sequence),
-      ...(first && db.prepare("SELECT 1 FROM session_event_records WHERE session_id=? AND seq<? LIMIT 1").get(sessionId,Number(first.seq)) ? {nextBefore:Number(first.seq)} : {}),
-      ...(last && db.prepare("SELECT 1 FROM session_event_records WHERE session_id=? AND seq>? LIMIT 1").get(sessionId,Number(last.seq)) ? {nextAfter:Number(last.seq)} : {})};
+      ...(first && db.prepare("SELECT 1 FROM session_conversation_events WHERE session_id=? AND seq<? LIMIT 1").get(sessionId,Number(first.seq)) ? {nextBefore:Number(first.seq)} : {}),
+      ...(last && db.prepare("SELECT 1 FROM session_conversation_events WHERE session_id=? AND seq>? LIMIT 1").get(sessionId,Number(last.seq)) ? {nextAfter:Number(last.seq)} : {})};
   });
 }
 export class SessionEventAnchorNotFoundError extends Error {
@@ -476,17 +520,28 @@ export async function loadSessionCandidateContextEvents(root: string | undefined
     return boundary ? [parseEvent(boundary.payload),...candidates] : candidates;
   });
 }
-export async function loadSessionContextEvents(root: string | undefined, sessionId: string): Promise<SessionEvent[]> {
-  if (!root) { const events = memoryEvents.get(sessionId) ?? []; const index = events.findLastIndex(e => e.kind === "compaction"); return events.slice(Math.max(index,0)).map(cloneSessionEvent); }
+export async function loadSessionContextEvents(
+  root: string | undefined, sessionId: string, edit?: SessionMessageEdit,
+): Promise<SessionEvent[]> {
+  if (!root) {
+    const events = memoryConversation(sessionId);
+    if (edit) events.length = memoryEditIndex(events, edit);
+    const index = events.findLastIndex(event => event.kind === "compaction");
+    return events.slice(Math.max(index, 0)).map(cloneSessionEvent);
+  }
   await ensureEventLog(root, sessionId);
-  return withStorageDatabase(root, db => db.prepare(`SELECT payload FROM session_event_records WHERE session_id=? AND seq>=COALESCE(
-    (SELECT MAX(seq) FROM session_event_records WHERE session_id=? AND kind='compaction'),0) ORDER BY seq`).all(sessionId,sessionId).map(row => parseEvent(row.payload)));
+  return withStorageDatabase(root, db => {
+    const end = edit ? editSequence(db, sessionId, edit) : Number.MAX_SAFE_INTEGER;
+    return db.prepare(`SELECT payload FROM session_conversation_events WHERE session_id=? AND seq<? AND seq>=COALESCE(
+      (SELECT MAX(seq) FROM session_conversation_events WHERE session_id=? AND seq<? AND kind='compaction'),0) ORDER BY seq`)
+      .all(sessionId, end, sessionId, end).map(row => parseEvent(row.payload));
+  });
 }
 export async function searchSessionEvents(root: string | undefined, sessionId: string, query: string): Promise<SessionEvent | undefined> {
   const needle = query.toLowerCase();
-  if (!root) { const found = (memoryEvents.get(sessionId) ?? []).findLast(e => (e.kind === "user" || e.kind === "assistant") && e.content.toLowerCase().includes(needle)); return found && cloneSessionEvent(found); }
+  if (!root) { const found = memoryConversation(sessionId).findLast(e => (e.kind === "user" || e.kind === "assistant") && e.content.toLowerCase().includes(needle)); return found && cloneSessionEvent(found); }
   await ensureEventLog(root, sessionId);
-  return withStorageDatabase(root, db => { const row = db.prepare("SELECT payload FROM session_event_records WHERE session_id=? AND searchable IS NOT NULL AND instr(searchable,?)>0 ORDER BY seq DESC LIMIT 1").get(sessionId,needle); return row ? parseEvent(row.payload) : undefined; });
+  return withStorageDatabase(root, db => { const row = db.prepare("SELECT payload FROM session_conversation_events WHERE session_id=? AND searchable IS NOT NULL AND instr(searchable,?)>0 ORDER BY seq DESC LIMIT 1").get(sessionId,needle); return row ? parseEvent(row.payload) : undefined; });
 }
 export async function loadConsumedAttachmentIds(root: string | undefined, sessionId: string): Promise<string[]> {
   if (!root) return [...new Set((memoryEvents.get(sessionId) ?? []).flatMap(sessionEventConsumedAttachmentIds))];
@@ -494,12 +549,12 @@ export async function loadConsumedAttachmentIds(root: string | undefined, sessio
   return withStorageDatabase(root, db => db.prepare("SELECT attachment_id FROM session_event_consumed_attachments WHERE session_id=? ORDER BY attachment_id").all(sessionId).map(row => String(row.attachment_id)));
 }
 export async function loadLatestSessionEvent(root: string | undefined, sessionId: string, options: {kind: SessionEventKind; name?: string}): Promise<SessionEvent | undefined> {
-  if (!root) { const event = (memoryEvents.get(sessionId) ?? []).findLast(e => e.kind === options.kind && (options.name === undefined || e.name === options.name)); return event && cloneSessionEvent(event); }
+  if (!root) { const event = memoryConversation(sessionId).findLast(e => e.kind === options.kind && (options.name === undefined || e.name === options.name)); return event && cloneSessionEvent(event); }
   await ensureEventLog(root, sessionId);
   return withStorageDatabase(root, db => {
     const row = options.name === undefined
-      ? db.prepare("SELECT payload FROM session_event_records WHERE session_id=? AND kind=? ORDER BY seq DESC LIMIT 1").get(sessionId,options.kind)
-      : db.prepare("SELECT payload FROM session_event_records WHERE session_id=? AND kind=? AND event_name=? ORDER BY seq DESC LIMIT 1").get(sessionId,options.kind,options.name);
+      ? db.prepare("SELECT payload FROM session_conversation_events WHERE session_id=? AND kind=? ORDER BY seq DESC LIMIT 1").get(sessionId,options.kind)
+      : db.prepare("SELECT payload FROM session_conversation_events WHERE session_id=? AND kind=? AND event_name=? ORDER BY seq DESC LIMIT 1").get(sessionId,options.kind,options.name);
     return row ? parseEvent(row.payload) : undefined;
   });
 }
@@ -516,10 +571,41 @@ export async function loadLatestApplyResultOperationId(root: string | undefined,
   });
 }
 export async function loadSessionRecoveryEvents(root: string | undefined, sessionId: string): Promise<SessionEvent[]> {
-  const recoveryKind = (event: SessionEvent) => event.kind === "apply_requested" || event.kind === "apply_result" || event.kind === "error" || event.kind === "tool_result" && /^Tool call .* has invalid arguments:/i.test(event.content);
-  if (!root) return (memoryEvents.get(sessionId) ?? []).filter(recoveryKind).map(cloneSessionEvent);
-  await ensureEventLog(root, sessionId);
-  return withStorageDatabase(root, db => db.prepare("SELECT payload FROM session_event_records WHERE session_id=? AND (kind IN ('apply_requested','apply_result','error') OR kind='tool_result' AND json_extract(payload,'$.content') LIKE 'Tool call % has invalid arguments:%') ORDER BY seq").all(sessionId).map(row => parseEvent(row.payload)).filter(recoveryKind));
+  return (await loadSessionRecoveryHistory(root, sessionId)).ledger;
+}
+
+/** Live writes survive edits. Model-visible outcomes follow the active conversation across checkpoints. */
+export async function loadSessionRecoveryHistory(
+  root: string | undefined, sessionId: string, edit?: SessionMessageEdit,
+): Promise<{ ledger: SessionEvent[]; conversation: SessionEvent[] }> {
+  const ledger: SessionEvent[] = [];
+  const conversation: SessionEvent[] = [];
+  function collect(event: SessionEvent, visible: boolean) {
+    if (event.kind === "tool_result" && !/^Tool call .* has invalid arguments:/i.test(event.content)) return;
+    ledger.push(event);
+    if (visible) conversation.push(event);
+  }
+  if (!root) {
+    const events = memoryEvents.get(sessionId) ?? [];
+    const active = memoryConversation(sessionId);
+    const visible = new Set(edit ? active.slice(0, memoryEditIndex(active, edit)) : active);
+    for (const event of events) {
+      if (event.kind === "apply_requested" || event.kind === "apply_result" || event.kind === "error" || event.kind === "tool_result") {
+        collect(cloneSessionEvent(event), visible.has(event));
+      }
+    }
+  } else {
+    await ensureEventLog(root, sessionId);
+    await withStorageDatabase(root, db => {
+      const end = edit ? editSequence(db, sessionId, edit) : Number.MAX_SAFE_INTEGER;
+      const rows = db.prepare(`SELECT seq, superseded, payload FROM session_event_records WHERE session_id=? AND (
+        kind IN ('apply_requested','apply_result','error') OR
+        kind='tool_result' AND json_extract(payload,'$.content') LIKE 'Tool call % has invalid arguments:%'
+      ) ORDER BY seq`).all(sessionId);
+      for (const row of rows) collect(parseEvent(row.payload), !row.superseded && Number(row.seq) < end);
+    });
+  }
+  return { ledger, conversation };
 }
 export async function deleteSessionEvents(root: string | undefined, sessionId: string): Promise<void> {
   await withStorageTransaction(root, async () => {

@@ -516,6 +516,7 @@
           getWebSearchUpdates: bridgeClient.getWebSearchUpdates,
           getPendingConfirmation: bridgeClient.getPendingConfirmation,
           getPendingUserMessage: bridgeClient.getPendingUserMessage,
+          pendingEditEventId: bridgeClient.pendingEditEventId,
           editMessageDraft: bridgeClient.editMessageDraft,
           isMessageEditLocked: bridgeClient.isDraftEditLocked,
           hasSessionLocalWork: (sessionId) => bridgeClient.hasSessionLocalWork(sessionId) || creativeBriefEditor.hasDraft(sessionId),
@@ -559,6 +560,11 @@
           composerInput.resizePrompt();
           const button = document.getElementById("sendButton");
           if (!button) return;
+          const edit = bridgeClient.activeMessageEdit();
+          const editBar = document.getElementById("composerMessageEdit");
+          setPropertyIfChanged(editBar, "hidden", !edit);
+          if (edit) setPropertyIfChanged(editBar.firstElementChild, "textContent",
+            edit.hasReplies ? t("Editing · Resending replaces later messages") : t("Editing message"));
           const label = document.getElementById("sendButtonLabel");
           const running = composerOperationState.sendInProgress;
           const commandCanStop = composerOperationState.commandCanStop;
@@ -570,7 +576,7 @@
                 ? composerOperationState.commandStopInProgress
                   ? t("Stopping…")
                   : t("Stop")
-                : t("Send"),
+                : edit ? t("Resend") : t("Send"),
             );
           }
           setDataIfChanged(
@@ -616,7 +622,7 @@
             return;
           }
 
-          setAttributeIfChanged(button, "aria-label", t("Send message"));
+          setAttributeIfChanged(button, "aria-label", edit ? t("Resend") : t("Send message"));
           setAttributeIfChanged(
             button,
             "aria-keyshortcuts",
@@ -637,7 +643,7 @@
           );
           const title = composerBlocked
             ? t("Wait for the current operation to finish.")
-            : profileGate || t("Send (Enter)");
+            : profileGate || (edit ? t("Resend (Enter)") : t("Send (Enter)"));
           setPropertyIfChanged(button, "title", title);
           presentProfileGate(composerBlocked ? "" : profileGate);
         }
@@ -1984,6 +1990,7 @@
           announceAssistantMessage: sessionTimeline.announceAssistantMessage,
           invalidateSessionSearch: sessionTimeline.invalidateSessionSearch,
           getTimelineEvent: sessionTimeline.getTimelineEvent,
+          revertTimeline: sessionTimeline.revertTimeline,
           invalidateMaterialLibrary: () => artifactLibrary.invalidateLibrary(),
           invalidateParameterArtifacts,
           clearGlobalSettingsFieldError:
@@ -2124,6 +2131,12 @@
           const prompt = document.getElementById("prompt");
           prompt.value = "";
           prompt.addEventListener("input", bridgeClient.handleComposerInput);
+          document.getElementById("cancelMessageEdit").addEventListener("click", bridgeClient.cancelMessageEdit);
+          prompt.addEventListener("keydown", (event) => {
+            if (event.key !== "Escape" || event.defaultPrevented || factories.isImeKeyboardEvent(event) || !bridgeClient.activeMessageEdit()) return;
+            event.preventDefault();
+            bridgeClient.cancelMessageEdit();
+          });
           bridgeClient.startEventStream();
           window.addEventListener("resize", () => {
             if (sessionsUseOverlay() !== document.querySelector(".app").classList.contains("sessions-overlay")) updateSessionsLayout();

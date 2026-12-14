@@ -8,6 +8,7 @@
         getWebSearchUpdates,
         getPendingConfirmation,
         getPendingUserMessage,
+        pendingEditEventId,
         renderActionPreviews,
         refreshActionPreviews,
         artifactPreviews,
@@ -1580,7 +1581,7 @@
           edit.type = "button";
           edit.className = "message-action";
           edit.dataset.messageAction = "edit";
-          edit.setAttribute("aria-label", editSource.queueId ? t("Edit and resend") : t("Use as draft"));
+          edit.setAttribute("aria-label", editSource.queueId ? t("Edit and resend") : t("Edit message"));
           edit.title = edit.getAttribute("aria-label");
           setMessageActionIcon(edit, "edit");
           edit.disabled = isMessageEditLocked();
@@ -2060,7 +2061,10 @@
         sessionSearch.syncState(state);
         let historyView = history.sync();
         if (historyView.anchored && (getPendingConfirmation() || state.mcpApprovals?.length)) historyView = history.latest();
-        const displayedEvents = historyView.events;
+        const editId = pendingEditEventId?.();
+        const editIndex = editId ? historyView.events.findIndex(event => event.id === editId) : -1;
+        const displayedEvents = editIndex < 0 ? historyView.events : historyView.events.slice(0, editIndex);
+        if (editIndex >= 0) historyView = { ...historyView, anchored: false, nextAfter: undefined };
         syncMessageActions();
         const assistantDraft = historyView.anchored ? "" : getAssistantDraft();
         const reasoningDraft = historyView.anchored ? null : getReasoningDraft?.() ?? null;
@@ -3495,6 +3499,7 @@
 
       return {
         getTimelineEvent: eventId => history.sync().events.find(event => event.id === eventId),
+        revertTimeline: history.revert,
         announceAssistantMessage,
         invalidateSessionSearch: sessionSearch.invalidate,
         humanizeToolName,

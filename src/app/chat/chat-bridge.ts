@@ -22,7 +22,7 @@ import { URL } from "node:url";
 
 import { resolveEditScopes, type EditScope } from "../../agent/edit-scopes.js";
 import type { AgentActionPreview } from "../../agent/action-preview.js";
-import type { SessionEvent } from "../../storage/events.js";
+import type { SessionEvent, SessionMessageEdit } from "../../storage/events.js";
 import { isArtifactRef, type ArtifactRef } from "../../agent/artifact-contracts.js";
 import type { MidiArtifactDiff } from "../midi/midi-artifact-diff.js";
 import type {
@@ -113,6 +113,7 @@ import {
   commandIdForRequest,
   correlationIdPattern,
   attachmentIdsForRequest,
+  messageEditForRequest,
   parseAttachmentReferenceQuery,
   parseAttachmentSelectionQuery,
   parseAttachmentUploadQuery,
@@ -194,6 +195,7 @@ function stateCoverageRevisionForRequest(
 
 export interface ChatBridgeSendContext {
   sendId: string;
+  messageEdit?: SessionMessageEdit;
   attachmentIds?: readonly string[];
   /** Rechecks the state revisions after request configuration is snapshotted. */
   assertStateCoverageCurrent(): void;
@@ -573,6 +575,7 @@ type StateChangeEventPayloadBase =
       sessionId: string;
       modelTurnEpoch: number;
       event: ChatSessionEvent;
+      replacesEventId?: string;
       activity?: StateChangeActivity;
     }
   | {
@@ -1377,6 +1380,7 @@ export async function createChatBridge(
   const createStream = (
     activeSend: ActiveSend,
     onSessionEvent: (event: SessionEvent) => void,
+    messageEdit?: SessionMessageEdit,
   ): ChatBridgeStream => {
     const { sendId, sessionId } = activeSend;
     const acceptsTransientUpdates = (): boolean =>
@@ -1613,6 +1617,7 @@ export async function createChatBridge(
           sessionId,
           modelTurnEpoch: activeSend.modelTurnEpoch,
           event: projectedEvent,
+          ...(messageEdit && event.kind === "user" && !event.steeringReceipt ? { replacesEventId: messageEdit.eventId } : {}),
           ...(activity ? { activity } : {}),
         });
       },
@@ -2746,6 +2751,7 @@ export async function createChatBridge(
         receiptActivityRevision++;
         const input = parseSendInput(await readRequestBody<unknown>(request));
         const attachmentIds = attachmentIdsForRequest(request);
+        const messageEdit = messageEditForRequest(request);
         sendSessionId = input.sessionId;
         if (sendAdmission.stopRequested) {
           sendJson(response, {
@@ -2842,7 +2848,7 @@ export async function createChatBridge(
         try {
           const stream = createStream(activeSend, (event) => {
             if (event.kind === "user") sendPromptPersistence = "persisted";
-          });
+          }, messageEdit);
           let handledState: ChatDialogState | void;
           try {
             handledState = await options.handleSend(
@@ -2853,6 +2859,7 @@ export async function createChatBridge(
               {
                 sendId,
                 ...(attachmentIds === undefined ? {} : { attachmentIds }),
+                ...(messageEdit ? { messageEdit } : {}),
                 assertStateCoverageCurrent: () => {
                   if (!sendStateCoverageIsCurrent(
                     input.sessionId,

@@ -13,7 +13,7 @@ import { sessionMutationFenceKey } from "../../src/app/session/session-mutation-
 import { createHostAbortController } from "../../src/runtime/host.js";
 import { appendSessionEvent, deleteSessionEvents, loadSessionContextEvents, loadSessionEventPage,
   loadSessionEventSummary, loadSessionEvents, searchSessionEvents, SessionEventHistoryChangedError,
-  loadLatestSessionEvent, loadLatestApplyResultOperationId, loadSessionRecoveryEvents, loadConsumedAttachmentIds, loadSessionOperationSnapshots, loadSessionOperationSnapshot } from "../../src/storage/events.js";
+  loadSessionSendReceiptEvent, SessionEventAnchorNotFoundError, loadLatestSessionEvent, loadLatestApplyResultOperationId, loadSessionRecoveryEvents, loadConsumedAttachmentIds, loadSessionOperationSnapshots, loadSessionOperationSnapshot } from "../../src/storage/events.js";
 import { StorageCommitOutcomeUnknownError, withStorageTransaction } from "../../src/storage/persistence.js";
 import { listSessions, listSessionsInTransaction } from "../../src/storage/sessions.js";
 import { interceptStoredWrites } from "./support/sqlite-fault-test-helpers.js";
@@ -235,4 +235,61 @@ test("memory operation snapshots preserve first occurrence while selecting lates
     assert.equal((await loadSessionOperationSnapshot(undefined, session, "first"))?.status, "completed");
     assert.equal(await loadSessionOperationSnapshot(undefined, session, "missing"), undefined);
   } finally { await deleteSessionEvents(undefined, session); }
+});
+
+for (const mode of ["memory", "sqlite"]) {
+  test(`message edit rewinds chat and model history together while preserving receipts (${mode})`, async t => {
+    const root = mode === "memory" ? undefined : await fs.mkdtemp("/private/tmp/smith-edit-");
+    if (root) t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const session = "edit-" + mode;
+    t.after(() => deleteSessionEvents(root, session));
+    const append = (input: Parameters<typeof appendSessionEvent>[2]) => appendSessionEvent(root, session, input);
+    const first = await append({ kind: "user", content: "keep" });
+    const source = await append({ kind: "user", content: "old prompt", sendReceipt: { sendId: "first" } });
+    await append({ kind: "assistant", content: "old answer" });
+    const original = await append({ kind: "apply_result", content: "Live edit",
+      applyOperation: { id: "operation-1", status: "applied" } });
+    await append({ kind: "compaction", content: "old summary" });
+    const tail = await append({ kind: "error", content: "old error" });
+    const edit = { eventId: source.id, lastEventId: tail.id };
+    const previous = await loadSessionEventSummary(root, session);
+    assert.deepEqual(await loadSessionContextEvents(root, session, edit), [first]);
+    const input = { kind: "user" as const, content: "new prompt", sendReceipt: { sendId: "revision" } };
+    const revised = await appendSessionEvent(root, session, input, edit);
+    assert.deepEqual(await appendSessionEvent(root, session, input, edit), revised);
+    const page = await loadSessionEventPage(root, session, { limit: 100 });
+    assert.deepEqual(page.events, [first, revised]);
+    assert.equal(page.total, 2);
+    assert.deepEqual(await loadSessionContextEvents(root, session), page.events);
+    assert.equal(await searchSessionEvents(root, session, "old"), undefined);
+    assert.equal(await loadLatestSessionEvent(root, session, { kind: "compaction" }), undefined);
+    assert.deepEqual(await loadSessionSendReceiptEvent(root, session, "first"), source);
+    assert.equal(await loadLatestApplyResultOperationId(root, session, ["operation-1"]), "operation-1");
+    assert.ok((await loadSessionRecoveryEvents(root, session)).some(event => event.id === original.id));
+    await assert.rejects(loadSessionEventPage(root, session, { limit: 2, historyId: previous.historyId }), SessionEventHistoryChangedError);
+    await assert.rejects(loadSessionEventPage(root, session, { limit: 1, anchorEventId: source.id }), SessionEventAnchorNotFoundError);
+    await assert.rejects(appendSessionEvent(root, session, {kind:"user",content:"stale"}, { ...edit, lastEventId: revised.id }));
+    const late = await append({kind:"assistant",content:"new answer"});
+    await assert.rejects(appendSessionEvent(root, session, {kind:"user",content:"stale"}, {eventId:revised.id,lastEventId:revised.id}));
+    assert.deepEqual((await loadSessionEventPage(root, session, {limit: 100})).events, [first, revised, late]);
+  });
+}
+
+test("a failed insert leaves the previous conversation and its paging cursor usable", async t => {
+  const root = await fs.mkdtemp("/private/tmp/smith-edit-transaction-");
+  t.after(() => fs.rm(root, {recursive: true, force: true}));
+  const id = "atomic-edit";
+  const old = await appendSessionEvent(root, id, {kind:"user", content:"original"});
+  const reply = await appendSessionEvent(root, id, {kind:"assistant", content:"original response"});
+  const page = await loadSessionEventPage(root, id, {limit:1});
+  const run = StatementSync.prototype.run;
+  const failure = t.mock.method(StatementSync.prototype, "run", function(this: StatementSync, ...args: unknown[]) {
+    if (this.sourceSQL.startsWith("INSERT INTO session_event_records(") && args[0] === id) throw new Error("write failed");
+    return Reflect.apply(run, this, args);
+  });
+  await assert.rejects(appendSessionEvent(root, id, {kind:"user", content:"revision"},
+    {eventId:old.id, lastEventId:reply.id}), /write failed/);
+  failure.mock.restore();
+  assert.deepEqual(await loadSessionEventPage(root, id, {limit:1}), page);
+  assert.deepEqual((await loadSessionEventPage(root, id, {historyId:page.historyId, before:page.nextBefore!, limit:1})).events, [old]);
 });

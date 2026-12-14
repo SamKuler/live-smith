@@ -412,3 +412,39 @@ test("a failed compaction writes no checkpoint boundary", async (t) => {
   assert.equal(stored.some((event) => event.kind === "compaction"), false);
   assert.equal(stored.some((event) => event.kind === "error"), true);
 });
+
+test("revising a user turn rebuilds model context before that turn even across a later checkpoint", async t => {
+  const storageDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "live-smith-rewrite-"));
+  t.after(() => fs.rm(storageDirectory, { recursive: true, force: true }));
+  const scope = { kind: "track" as const, identity: "track-1", label: "Bass" };
+  const session = await createSession(storageDirectory, {title: "Edit", projectKey: "project-context", scope});
+  const append = (kind: SessionEvent["kind"], content: string) => appendSessionEvent(storageDirectory, session.id, {kind, content});
+  await append("error", "Earlier recovery detail");
+  await append("compaction", "earlier checkpoint");
+  await append("user", "keep this prefix");
+  await append("assistant", "prefix reply");
+  const source = await append("user", "discarded prompt");
+  await append("assistant", "discarded reply");
+  await append("compaction", "discarded checkpoint");
+  const tail = await append("error", "discarded error");
+  const profile = profiles()[0]!;
+  profile.models[0]!.parameters = { maxOutputTokens: 1024, reasoning: {mode:"default"} };
+  const turns: Parameters<Parameters<typeof handleAgentRequest>[8]>[0][] = [];
+  const request = (prompt: string, edit: boolean) => handleAgentRequest(
+    agentRequestContext({ environment: { storageDirectory } } as never), storageDirectory,
+    { presentation: liveContextPresentationFixture("Bass"), summary: "Track: Bass", target: {}, scope },
+    prompt, runtimeProfileForSavedProfile(profile) as RuntimeProfile, "project-context", session.id,
+    { signal: new AbortController().signal, onDelta() {}, onProgress() {}, onSessionEvent() {},
+      confirmActions: async () => true, ...(edit ? { messageEdit: { eventId: source.id, lastEventId: tail.id } } : {}) },
+    async input => { turns.push(input); return { content: "new answer", toolCalls: [] }; },
+  );
+  await request("revised prompt", true);
+  await request("next request", false);
+  assert.equal(turns.length, 2);
+  for (const input of turns) {
+    assert.match(JSON.stringify(input.history), /keep this prefix/);
+    assert.match(input.liveContext, /Earlier recovery detail/);
+    assert.doesNotMatch(JSON.stringify(input), /discarded (prompt|reply|checkpoint|error)/);
+  }
+  assert.match(JSON.stringify(turns[1]!.history), /revised prompt/);
+});

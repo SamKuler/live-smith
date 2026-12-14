@@ -5318,7 +5318,8 @@ The database uses general-purpose record tables and dedicated event tables.
 | `storage_state` | Tracks storage format migrations, import statistics and the revision for general-purpose records. |
 | `legacy_sources` | Identifies migrated originals to determine which legacy copies qualify for cleanup. |
 | `entries`, `chunks` | Store records by logical path. `entries` holds lengths, digests, revisions and media object references. `chunks` holds inline JSON, text and Plugin ZIPs. |
-| `session_event_logs`, `session_event_records` | Store Session history summaries and individual events for pagination by Session and sequence number. |
+| `session_event_logs`, `session_event_records` | Store Session history summaries and individual events, including superseded events needed for receipts, artifact provenance and Live recovery. |
+| `session_conversation_events` | Projects the active conversation for paging, search, model context, and the current checkpoint and brief proposal. |
 | `session_event_attachments`, `session_event_consumed_attachments`, `session_event_send_receipts` | Index historical attachment metadata, consumed attachment IDs and send receipts. |
 
 Each record stores its byte length, SHA-256 digest and an increasing revision number.
@@ -6306,18 +6307,26 @@ for a non-zero timeline layout and the next animation frame. That one-time
 intent ends after positioning, a Session change, or user scroll interaction;
 there is no scroll-triggered history loading or continuous layout polling.
 
-Use as draft copies historical user text into the current Session's composer;
-it never rewrites events, reuses a Send ID, rolls back Live work, or reattaches
-consumed attachments. Replacing existing text requires confirmation, followed by
-revalidation of the Session, source, draft revision, and draft-edit lock.
-Generation and attachment upload leave text editing available. Draft revisions
-include file additions and removals. Failed requests are restored automatically
-only when their original composer draft was known to be empty and no later
-draft edit occurred; other failures remain available for explicit editing. The next
-Send uses ordinary admission and preserves all existing recovery history.
-Historical text that would parse as a composer command is restored with the
-existing idle `/queue` wrapper so its body remains a model request, not a local
-command.
+A message edit belongs to one Session's composer. Selecting a user message
+preserves the prior draft for cancellation. The Send body stays limited to
+`prompt` and `sessionId`. The optional `X-Live-Smith-Message-Edit` header
+identifies the user event and the last event observed when editing began.
+The host checks both against that Session before preparing model context and
+again when committing the replacement. Context starts at the most recent
+checkpoint before the selected message.
+
+The append transaction marks the selected event and all later events as
+superseded, rotates the history ID, updates counts and appends the replacement
+with a fresh receipt. Failed admission leaves the existing conversation intact.
+The streamed user event identifies the replaced event so each window can drop
+the old tail before rendering the new reply. The next state snapshot resets
+paging against the new history ID. Live recovery, previously consumed files
+and saved artifacts retain their original records across edits.
+
+Historical text that resembles a composer command is restored with the idle
+`/queue` wrapper so resending preserves the literal message. Previously sent
+attachments remain in the Session library. A revised message sends only its
+current draft attachments.
 
 ### Transient model turns and context usage
 

@@ -126,6 +126,7 @@
       const webSearchEventIdsAtSendStartBySession = new Map();
       const assistantDraftRenderFramesBySession = new Map();
       const composerDraftsBySession = new Map();
+      const messageEditsBySession = new Map();
       const composerDraftRevisionsBySession = new Map();
       const pendingConfirmationsBySession = new Map();
       const confirmationResolutionsBySession = new Map();
@@ -2333,6 +2334,40 @@
         requireView().renderSendPresentation();
       }
 
+      function activeMessageEdit() {
+        return messageEditsBySession.get(activeSessionId());
+      }
+
+      function cancelMessageEdit() {
+        const edit = activeMessageEdit();
+        if (!edit) return;
+        const sessionId = activeSessionId();
+        messageEditsBySession.delete(sessionId);
+        const recovery = failedSendRecoveriesBySession.get(sessionId);
+        if (recovery?.entry.edit === edit) {
+          const entries = queuedFollowUpsBySession.get(sessionId);
+          entries.shift();
+          failedSendRecoveriesBySession.delete(sessionId);
+          pauseEditAtQueueHead(sessionId, entries);
+          if (!entries.length) {
+            queuedFollowUpsBySession.delete(sessionId);
+            pausedFollowUpSessions.delete(sessionId);
+          }
+          requireView().renderTimeline();
+        } else if (recovery) {
+          recovery.editingInComposer = edit.previousRecovery === recovery;
+        }
+        const prompt = document.getElementById("prompt");
+        showStatus("");
+        prompt.value = edit.previousDraft;
+        recordComposerDraft(sessionId, prompt.value);
+        closeComposerAutocomplete();
+        requireView().renderPendingAttachments();
+        requireView().renderSendPresentation();
+        requireView().renderSessions();
+        requireView().focusComposer();
+      }
+
       async function editMessageDraft({ sessionId, eventId, queueId }) {
         if (activeSessionId() !== sessionId || isDraftEditLocked()) return false;
         const sourceForEdit = () => {
@@ -2344,7 +2379,7 @@
             const draft = parseComposerInput(event.content).kind === "text"
               ? event.content
               : `/queue ${event.content}`;
-            return { draft, event };
+            return { draft, event, lastEventId: getState().events.at(-1)?.id };
           }
           if (typeof queueId !== "string" || eventId !== undefined) return null;
           const recovery = failedSendRecoveriesBySession.get(sessionId);
@@ -2382,9 +2417,26 @@
           !currentSource ||
           currentSource.draft !== source.draft ||
           currentSource.recovery !== source.recovery ||
+          currentSource.lastEventId !== source.lastEventId ||
           !sameJsonData(currentSource.event, source.event)
         ) return false;
         const recovery = failedSendRecoveriesBySession.get(sessionId);
+        if (source.event) {
+          const current = activeMessageEdit();
+          const tail = getState().events.at(-1);
+          messageEditsBySession.set(sessionId, {
+            target: { eventId, lastEventId: source.lastEventId },
+            previousDraft: current?.previousDraft ?? previousDraft,
+            previousRecovery: current ? current.previousRecovery : recovery?.editingInComposer ? recovery : null,
+            hasReplies: tail.id !== eventId && !(tail.kind === "error" && getState().events.at(-2)?.id === eventId),
+          });
+        } else if (source.recovery.entry.edit) {
+          const edit = source.recovery.entry.edit;
+          if (activeMessageEdit() !== edit) edit.previousDraft = activeMessageEdit()?.previousDraft ?? previousDraft;
+          messageEditsBySession.set(sessionId, edit);
+        } else {
+          messageEditsBySession.delete(sessionId);
+        }
         if (recovery) recovery.editingInComposer = recovery === source.recovery;
         promptControl.value = source.draft;
         recordComposerDraft(sessionId, source.draft);
@@ -2394,13 +2446,9 @@
         requireView().renderSessions();
         requireView().focusComposer();
         promptControl.setSelectionRange(source.draft.length, source.draft.length);
-        showStatus(
-          source.recovery
-            ? window.LiveSmithI18n.message("Request restored for editing. Choose Send to submit the edited request.")
-            : source.event.attachments?.length
-              ? window.LiveSmithI18n.message("Text is ready as a new request. Original attachments remain in history; pending attachments are unchanged.")
-              : window.LiveSmithI18n.message("Message is ready as a new request. Edit it, then choose Send."),
-        );
+        showStatus(source.event?.attachments?.length
+          ? window.LiveSmithI18n.message("Reattach any files you want to include.")
+          : "");
         return true;
       }
 
@@ -3266,6 +3314,7 @@
           pausedFollowUpSessions.delete(sessionId);
           failedSendRecoveriesBySession.delete(sessionId);
           composerDraftsBySession.delete(sessionId);
+          messageEditsBySession.delete(sessionId);
           composerDraftRevisionsBySession.delete(sessionId);
           if (activeSessionId() === sessionId) {
             document.getElementById("prompt").value = "";
@@ -3846,6 +3895,10 @@
 
       function submitComposer() {
         const promptControl = document.getElementById("prompt");
+        if (activeMessageEdit() && activeSendAttempt()) {
+          showStatus(window.LiveSmithI18n.message("Wait for the current reply to finish before resending."), true);
+          return;
+        }
         const parsed = parseComposerInput(promptControl?.value ?? "");
         if (parsed.kind === "invalid") {
           showStatus(parsed.message, true);
@@ -3982,6 +4035,7 @@
         }
         const recovery = failedSendRecoveriesBySession.get(sessionId);
         if (recovery) recovery.editingInComposer = false;
+        messageEditsBySession.delete(sessionId);
         recordComposerDraft(sessionId, "");
         closeComposerAutocomplete();
         requireView().renderSendPresentation();
@@ -4008,6 +4062,11 @@
           return;
         }
         if (!requireView().validateAttachmentsForSend()) return;
+        const edit = activeMessageEdit();
+        if (edit && edit.target.lastEventId !== getState().events.at(-1)?.id) {
+          showStatus(window.LiveSmithI18n.message("The conversation changed. Select the message again before editing."), true);
+          return;
+        }
         const paused = pausedFollowUpSessions.has(sessionId);
         const failedQueuedFollowUp = failedSendRecoveriesBySession.get(sessionId);
         let resumesQueuedFollowUp = false;
@@ -4026,11 +4085,9 @@
           pausedFollowUpSessions.delete(sessionId);
           resumesQueuedFollowUp = true;
           resumedQueueId = failedQueuedFollowUp.entry.queueId;
-        } else if (paused && failedQueuedFollowUp) {
+        } else if (paused && !failedQueuedFollowUp?.entry.edit) {
+          // A failed edit needs an explicit retry, never automatic promotion as a new message.
           failedSendRecoveriesBySession.delete(sessionId);
-          pausedFollowUpSessions.delete(sessionId);
-          resumesQueuedFollowUp = true;
-        } else if (paused && !failedQueuedFollowUp) {
           pausedFollowUpSessions.delete(sessionId);
           resumesQueuedFollowUp = true;
         }
@@ -4038,6 +4095,7 @@
           id: createCorrelationId("send"),
           prompt,
           sourceDraft: sourceDraft ?? prompt,
+          edit,
           queueId: resumedQueueId,
           queuedFollowUp: resumesQueuedFollowUp,
           sessionId,
@@ -4158,6 +4216,7 @@
         queueId = null,
         queuedFollowUp = false,
         sessionId,
+        edit,
         attachments = composerAttachments(),
       }) {
         if (sendAttemptsBySession.has(sessionId) || !prompt.trim()) return;
@@ -4177,6 +4236,10 @@
           ),
         );
         const attempt = createSendAttempt({ id, sessionId, prompt, sourceDraft, queueId, queuedFollowUp, attachments });
+        if (edit) {
+          attempt.edit = edit;
+          messageEditsBySession.delete(sessionId);
+        }
         sendAttemptsBySession.set(sessionId, attempt);
         if (visible) {
           const promptControl = document.getElementById("prompt");
@@ -4197,6 +4260,7 @@
             headers: {
               "Content-Type": "application/json",
               "X-Live-Smith-Send-Id": attempt.id,
+              ...(edit ? { "X-Live-Smith-Message-Edit": JSON.stringify(edit.target) } : {}),
               "X-Live-Smith-Attachment-Ids": JSON.stringify(attempt.attachments.map((attachment) => attachment.id)),
               "X-Live-Smith-Global-State-Covered-Through":
                 globalFullStateCoverage,
@@ -4311,6 +4375,18 @@
         syncOperationState();
       }
 
+      function pauseEditAtQueueHead(sessionId, entries) {
+        const entry = entries?.[0];
+        if (!entry?.edit) return false;
+        pausedFollowUpSessions.add(sessionId);
+        failedSendRecoveriesBySession.set(sessionId, {
+          entry,
+          restoredDraft: entry.sourceDraft,
+          editingInComposer: false,
+        });
+        return true;
+      }
+
       function startNextQueuedFollowUp(sessionId) {
         if (
           closeDecisionPending ||
@@ -4326,6 +4402,8 @@
           sessionStateRefreshesBySession.has(sessionId)
         ) return false;
         const entries = queuedFollowUpsBySession.get(sessionId);
+        // A later failed send can temporarily displace a paused edit.
+        if (pauseEditAtQueueHead(sessionId, entries)) return false;
         const next = entries?.shift();
         if (!next) return false;
         if (entries.length === 0) queuedFollowUpsBySession.delete(sessionId);
@@ -5260,23 +5338,30 @@
           queueId: attempt.queueId || createCorrelationId("queue"),
           prompt: attempt.payload.prompt,
           attachments: attempt.attachments,
+          edit: attempt.edit,
+          sourceDraft: attempt.sourceDraft ?? attempt.payload.prompt,
         };
-        const restoredDraft = attempt.sourceDraft ?? entry.prompt;
+        const restoredDraft = entry.sourceDraft;
         const entries = queuedFollowUpsBySession.get(attempt.sessionId) || [];
-        if (entries[0]?.queueId !== entry.queueId) entries.unshift(entry);
-        queuedFollowUpsBySession.set(attempt.sessionId, entries);
-        pausedFollowUpSessions.add(attempt.sessionId);
         const canRestoreToComposer =
           attempt.composerDraftWasEmptyAtStart &&
           currentComposerDraft(attempt.sessionId) === "" &&
           composerDraftRevisionsBySession.get(attempt.sessionId) ===
             attempt.composerDraftRevisionAtStart;
         if (canRestoreToComposer) {
+          if (attempt.edit) messageEditsBySession.set(attempt.sessionId, attempt.edit);
           recordComposerDraft(attempt.sessionId, restoredDraft);
           if (activeSessionId() === attempt.sessionId) {
             document.getElementById("prompt").value = restoredDraft;
           }
         }
+        if (attempt.edit && canRestoreToComposer) {
+          if (entries.length) pausedFollowUpSessions.add(attempt.sessionId);
+          return { restoredToComposer: true, restoredDraft };
+        }
+        if (entries[0]?.queueId !== entry.queueId) entries.unshift(entry);
+        queuedFollowUpsBySession.set(attempt.sessionId, entries);
+        pausedFollowUpSessions.add(attempt.sessionId);
         const recovery = {
           entry,
           editingInComposer: canRestoreToComposer,
@@ -5295,6 +5380,7 @@
         pausedFollowUpSessions.delete(attempt.sessionId);
         failedSendRecoveriesBySession.delete(attempt.sessionId);
         composerDraftsBySession.delete(attempt.sessionId);
+        messageEditsBySession.delete(attempt.sessionId);
         composerDraftRevisionsBySession.delete(attempt.sessionId);
         if (activeSessionId() === attempt.sessionId) {
           document.getElementById("prompt").value = "";
@@ -6428,7 +6514,7 @@
         }
       }
 
-      function appendSessionEvent(sessionId, event, reconcileTransient, alreadyCovered) {
+      function appendSessionEvent(sessionId, event, reconcileTransient, alreadyCovered, replacesEventId) {
         if (event.kind === "user" || event.kind === "assistant") {
           requireView().invalidateSessionSearch();
         }
@@ -6471,6 +6557,10 @@
         }
         if (activeSessionId() !== sessionId) return;
         const state = getState();
+        if (replacesEventId && !alreadyCovered && !state.events.some(item => item.id === event.id)) {
+          clearContextUsage(sessionId);
+          requireView().revertTimeline(replacesEventId);
+        }
         const events = state.events || [];
         const existingIndex = events.findIndex((item) => item.id === event.id);
         state.events = existingIndex < 0
@@ -7512,12 +7602,15 @@
                 "sessionId",
                 "modelTurnEpoch",
                 "event",
+                "replacesEventId",
                 "activity",
                 "bridgeStateRevision",
               ]) ||
               !isActiveSendPayload(payload) ||
               !isModelTurnEpoch(payload.modelTurnEpoch) ||
               !isWireSessionEvent(payload.event) ||
+              payload.replacesEventId !== undefined &&
+                (!isWireStorageId(payload.replacesEventId) || payload.event.kind !== "user" || payload.event.steeringAck !== undefined) ||
               payload.event.steeringAck !== undefined &&
                 payload.event.steeringAck.sendId !== payload.sendId ||
               !incrementalSteeringEventIsCausal(
@@ -7578,6 +7671,7 @@
               payload.event,
               payload.modelTurnEpoch === attempt.modelTurnEpoch,
               received.covered,
+              payload.replacesEventId,
             );
             return;
           }
@@ -7943,6 +8037,9 @@
         ),
         deleteSkill,
         editMessageDraft,
+        activeMessageEdit,
+        cancelMessageEdit,
+        pendingEditEventId: () => activeSendAttempt()?.edit?.target.eventId,
         getAssistantDraft: activeAssistantDraft,
         getReasoningDraft: activeReasoningDraft,
         getContextUsage: () => {

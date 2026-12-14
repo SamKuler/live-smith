@@ -53,7 +53,7 @@ function sentPrompts(harness: DialogHarness): unknown[] {
   );
 }
 
-test("editing historical user text fills a new draft without sending or changing history", async () => {
+test("editing historical text keeps history intact until a resend and Escape restores the composer", async () => {
   const state = historyState();
   const harness = await createDialogHarness(state);
   try {
@@ -63,7 +63,11 @@ test("editing historical user text fills a new draft without sending or changing
     assert.equal(harness.document.activeElement, composer(harness));
     assert.deepEqual(jsonCalls(harness, "/send"), []);
     assert.deepEqual(cloneState(harness.readBootstrappedClientStateReference()).events, state.events);
-    assert.match(harness.document.querySelector("#status")?.textContent ?? "", /new request/i);
+    assert.equal(harness.document.getElementById("composerMessageEdit")?.hidden, false);
+    composer(harness).dispatchEvent(new harness.window.KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Escape" }));
+    assert.equal(composer(harness).value, "");
+    assert.equal(harness.document.getElementById("composerMessageEdit")?.hidden, true);
+    assert.deepEqual(cloneState(harness.readBootstrappedClientStateReference()).events, state.events);
     assert.deepEqual(harness.errors, []);
   } finally {
     harness.close();
@@ -85,6 +89,8 @@ test("editing another message asks before replacing an existing draft", async ()
     await harness.acceptAppConfirmation();
     await harness.settle();
     assert.equal(composer(harness).value, historicalPrompt);
+    harness.click("#cancelMessageEdit");
+    assert.equal(composer(harness).value, "Unsent draft");
     assert.deepEqual(jsonCalls(harness, "/send"), []);
     assert.deepEqual(harness.errors, []);
   } finally {
@@ -207,7 +213,8 @@ test("history editing keeps consumed attachments in history and current pending 
     assert.deepEqual(current.events, state.events);
     assert.deepEqual(current.pendingAttachments, [pending]);
     assert.equal(harness.document.querySelectorAll("#pendingAttachments [data-attachment-id]").length, 1);
-    assert.match(harness.document.querySelector("#status")?.textContent ?? "", /attachments.*history/i);
+    harness.click("#cancelMessageEdit");
+    assert.deepEqual(cloneState(harness.readBootstrappedClientStateReference()).pendingAttachments, [pending]);
     assert.deepEqual(jsonCalls(harness, "/send"), []);
     assert.deepEqual(harness.errors, []);
   } finally {
@@ -494,4 +501,139 @@ test("historical draft can be edited during generation without steering or stopp
     assert.equal(harness.document.querySelector("#sendButton")?.getAttribute("aria-label"), "Stop current response");
     assert.deepEqual(harness.errors, []);
   } finally { harness.close(); }
+});
+
+test("message edit replaces its visible tail during admission and restores it on rejection", async () => {
+  const h = await createDialogHarness(historyState());
+  try {
+    h.click(historyEdit);
+    await h.settle();
+    h.input("#prompt", "Revised");
+    h.holdNextSend();
+    h.click("#sendButton");
+    await h.settle();
+    assert.equal(h.document.querySelector('[data-event-id="history-user"]'), null);
+    assert.equal(h.document.querySelector('[data-event-id="history-error"]'), null);
+    assert.equal(h.document.querySelector(".local-user-message .timeline-content")?.textContent, "Revised");
+    const request = h.calls.find(call => call.path === "/send")!;
+    assert.deepEqual(JSON.parse(new Headers(request.headers).get("X-Live-Smith-Message-Edit")!), {
+      eventId: "history-user", lastEventId: "history-error",
+    });
+    h.failNextSend("Offline", "not_persisted");
+    h.releaseHeldSend();
+    await h.settle();
+    assert.ok(h.document.querySelector(historyEdit));
+    assert.equal(composer(h).value, "Revised");
+    h.click("#sendButton");
+    await h.settle();
+    const retry = h.calls.filter(call => call.path === "/send").at(-1)!;
+    assert.equal(new Headers(retry.headers).get("X-Live-Smith-Message-Edit"), new Headers(request.headers).get("X-Live-Smith-Message-Edit"));
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
+test("a streamed replacement and its new history page remove the same tail, including later replies", async () => {
+  const state = historyState();
+  const first = { ...state.events[0]!, id: "first", content: "Earlier" };
+  const next = { ...state.events[0]!, id: "follow-up", content: "Later" };
+  const answer = { ...first, id: "answer", kind: "assistant" as const, content: "Old answer" };
+  state.events = [first, state.events[0]!, answer, next];
+  state.eventHistory = {historyId: "before", total: 4, latestSequence: 4};
+  const h = await createDialogHarness(state);
+  try {
+    h.click(historyEdit);
+    h.input("#prompt", "Updated");
+    h.holdNextSend();
+    h.click("#sendButton");
+    await h.settle();
+    const visible = () => [...h.document.querySelectorAll("#timeline [data-event-id]")].map(node => node.getAttribute("data-event-id"));
+    assert.deepEqual(visible(), ["first"]);
+    const replacement = { ...first, id: "revised", content: "Updated" };
+    h.emitServerEvent({type: "session_event", sendId: h.sendIds[0], sessionId: "session-1",
+      event: replacement, replacesEventId: "history-user"});
+    assert.deepEqual(visible(), ["first", "revised"]);
+    assert.equal(h.document.querySelector(".local-user-message"), null);
+    const updated = cloneState(state);
+    updated.events = [first, replacement, {...answer, id: "fresh", content: "New answer"}];
+    updated.eventHistory = {historyId: "after", total: 3, latestSequence: 6};
+    h.setServerState(updated);
+    h.releaseHeldSend();
+    await h.settle();
+    assert.deepEqual(visible(), ["first", "revised", "fresh"]);
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
+test("cancelling after an edit was rejected cannot replay it as a queued send", async () => {
+  const h = await createDialogHarness(historyState());
+  try {
+    h.click(historyEdit);
+    h.input("#prompt", "Bad edit");
+    h.failNextSend("Unavailable", "not_persisted");
+    h.click("#sendButton");
+    await h.settle();
+    assert.equal(h.document.getElementById("composerMessageEdit")?.hidden, false);
+    h.click("#cancelMessageEdit");
+    h.input("#prompt", "Start another turn");
+    submitComposer(h);
+    await h.settle();
+    assert.deepEqual(sentPrompts(h), ["Bad edit", "Start another turn"]);
+    const request = h.calls.filter(call => call.path === "/send").at(-1)!;
+    assert.equal(new Headers(request.headers).has("X-Live-Smith-Message-Edit"), false);
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
+test("a failed historical edit stays paused after a different send fails and is retried", async () => {
+  const h = await createDialogHarness(historyState());
+  try {
+    h.click(historyEdit);
+    await h.settle();
+    h.input("#prompt", "/queue /stop");
+    h.holdNextSend();
+    submitComposer(h);
+    await h.settle();
+    h.input("#prompt", "Unrelated request");
+    h.failNextSend("Offline", "not_persisted");
+    h.releaseHeldSend();
+    await h.settle();
+    assert.equal(composer(h).value, "Unrelated request");
+    h.failNextSend("Offline", "not_persisted");
+    submitComposer(h);
+    await h.settle();
+    submitComposer(h);
+    await h.settle();
+    assert.deepEqual(sentPrompts(h), ["/stop", "Unrelated request", "Unrelated request"]);
+    h.click(recoveryEdit);
+    await h.settle();
+    assert.equal(composer(h).value, "/queue /stop");
+    assert.equal(h.document.getElementById("composerMessageEdit")?.hidden, false);
+    h.click("#cancelMessageEdit");
+    assert.equal(h.document.querySelector(".queued-follow-up"), null);
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
+test("cancelling a paused edit restores the draft typed during its failed send", async () => {
+  const h = await createDialogHarness(historyState());
+  try {
+    h.click(historyEdit);
+    await h.settle();
+    h.input("#prompt", "Revised");
+    h.holdNextSend();
+    submitComposer(h);
+    await h.settle();
+    h.input("#prompt", "New draft");
+    h.failNextSend("Offline", "not_persisted");
+    h.releaseHeldSend();
+    await h.settle();
+    h.click(recoveryEdit);
+    await h.acceptAppConfirmation();
+    await h.settle();
+    assert.equal(composer(h).value, "Revised");
+    h.click("#cancelMessageEdit");
+    assert.equal(composer(h).value, "New draft");
+    assert.deepEqual(sentPrompts(h), ["Revised"]);
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
 });

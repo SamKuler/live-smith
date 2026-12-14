@@ -124,13 +124,20 @@ the assistant reads current tempo and other Live state directly from Live.
 
 ### Reusing messages
 
-Hover over a message, or focus its controls with the keyboard, to copy its
-original text. **Use as draft** copies a user message into the composer. Edit it
-and choose **Send** to start a new request. The earlier message stays in history,
-and existing Live edits stay applied. Failed requests that are paused also offer
-**Edit and resend** to replace the pending request with your edited version. Replacing an existing
-draft asks for confirmation. Add any files you want to send with the new request.
-Text drafts stay editable during generation and attachment upload.
+Hover over a message or focus its controls with the keyboard. **Copy** copies
+the original text. To revise a request, choose **Edit message** on your message,
+edit the text, then choose **Resend**. Press Escape in the composer or select
+**Cancel edit** to return to your previous draft.
+
+Resending replaces that message and removes later turns from the conversation,
+search and model context. Use **Copy** and send a new message to keep the
+conversation intact. Existing Live changes stay applied. Saved artifacts and
+Session attachments remain available. Reattach any files you want to send
+with the revision.
+
+If another window adds a message first, review the updated conversation and
+select the message again. **Edit and resend** on a paused request edits the
+unsent request in the queue.
 
 ### Chat commands
 

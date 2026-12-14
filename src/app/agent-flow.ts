@@ -3388,6 +3388,7 @@ export async function createAgentRuntime(
                 requestSnapshot.settings.customInstructions,
               steering,
               ...(sendContext.attachmentIds === undefined ? {} : { attachmentIds: sendContext.attachmentIds }),
+              ...(sendContext.messageEdit ? { messageEdit: sendContext.messageEdit } : {}),
               withAttachmentMutation: (operation) => withAttachmentMutation(session.id, signal, operation),
               steeringSendId: sendContext.sendId,
               sendId: sendContext.sendId,
@@ -3460,7 +3461,9 @@ export async function createAgentRuntime(
           // Preserve the original failure. The client will reconcile explicitly.
         }
         throw new ChatBridgeSendFailureError(
-          error,
+          error instanceof SessionEventHistoryChangedError && sendContext.messageEdit
+            ? new UiMessageError(uiMessage("The conversation changed. Select the message again before editing."))
+            : error,
           authoritativeState,
           sendFailureKind,
         );

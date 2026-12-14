@@ -27,6 +27,7 @@ import {
 } from "../../skills/format.js";
 import { isSafePluginId } from "../../plugins/contracts.js";
 import { configRecord, MAX_PLUGIN_CONFIG_BYTES } from "../../plugins/user-config.js";
+import type { SessionMessageEdit } from "../../storage/events.js";
 import { requireSafeStorageId, isSafeStorageId } from "../../storage/id.js";
 import { normalizeIntegrationConnectionsSettingsPatch, type IntegrationConnectionsSettingsPatch } from "../../storage/settings.js";
 import {
@@ -414,6 +415,18 @@ export function stopTargetForRequest(
   return sendId === undefined
     ? { kind: "command", id: commandId! }
     : { kind: "send", id: sendId };
+}
+
+export function messageEditForRequest(request: IncomingMessage): SessionMessageEdit | undefined {
+  const raw = singleHeaderValue(request, "x-live-smith-message-edit", false);
+  if (raw === undefined) return undefined;
+  let edit: unknown;
+  try { edit = JSON.parse(raw); } catch { throw new ChatBridgeRequestValidationError("Invalid message edit."); }
+  if (!edit || typeof edit !== "object" || !("eventId" in edit) || !("lastEventId" in edit) ||
+      Object.keys(edit).length !== 2 || !isSafeStorageId(edit.eventId) || !isSafeStorageId(edit.lastEventId)) {
+    throw new ChatBridgeRequestValidationError("Invalid message edit.");
+  }
+  return { eventId: edit.eventId, lastEventId: edit.lastEventId };
 }
 
 /** Attachment selection is request metadata, like the Send/Steer correlation IDs. */

@@ -69,7 +69,9 @@ import {
   appendSessionEvent,
   loadSessionEvents,
   loadSessionContextEvents,
-  loadSessionRecoveryEvents,
+  loadSessionEventPage,
+  type SessionMessageEdit,
+  loadSessionRecoveryHistory,
   loadSessionCandidateContextEvents,
   loadConsumedAttachmentIds,
   sessionEventConsumedAttachmentIds,
@@ -167,8 +169,15 @@ export async function handleAgentRequest(
   const scopeAuthority = createToolScope({ storageDirectory, projectKey, session, signal: callbacks.signal });
   const { readEditScopes, currentEditScopes } = scopeAuthority;
   const prepareRequest = async () => {
-    const priorEvents = await loadSessionContextEvents(storageDirectory,session.id);
-    const recoveryEvents = await loadSessionRecoveryEvents(storageDirectory,session.id);
+    const priorEvents = await loadSessionContextEvents(storageDirectory, session.id, callbacks.messageEdit);
+    let updateTitle = !session.title.trim();
+    if (callbacks.messageEdit && !updateTitle && !priorEvents.some(event => event.kind === "user" || event.kind === "compaction")) {
+      const { events } = await loadSessionEventPage(storageDirectory, session.id, {
+        anchorEventId: callbacks.messageEdit.eventId, limit: 1,
+      });
+      updateTitle = session.title === sessionTitleForPrompt(events[0]!.content, session.scope.label);
+    }
+    const recovery = await loadSessionRecoveryHistory(storageDirectory, session.id, callbacks.messageEdit);
     const selectedParent = pendingArtifactParentFromEvents(await loadSessionCandidateContextEvents(storageDirectory,session.id));
     const parentCandidate = selectedParent && !await isSessionArtifactDeleted(storageDirectory, session.id, selectedParent)
       ? selectedParent : undefined;
@@ -209,6 +218,7 @@ export async function handleAgentRequest(
         documentTextCharacters += characters;
       },
     });
+    throwIfAborted(callbacks.signal);
     let userEvent: SessionEvent;
     try {
       userEvent = await appendUserEvent(
@@ -221,6 +231,7 @@ export async function handleAgentRequest(
           ...(parentCandidate ? { parentCandidate } : {}),
           ...(attachmentRefs.length ? { attachments: attachmentRefs } : {}),
         },
+        callbacks.messageEdit,
       );
     } catch (error) {
       if (isStorageCommitOutcomeUnknownError(error)) {
@@ -236,13 +247,14 @@ export async function handleAgentRequest(
     // Stop; the bridge uses this event to classify prompt persistence.
     await callbacks.onSessionEvent(userEvent);
     return {
+      updateTitle,
       attachmentRefs,
       attachmentParts: resolvedAttachments.parts,
       attachmentQuota,
       documentTextCharacters,
       history,
-      initialRecoveryState: activeRecoveryLedgerFromEvents(recoveryEvents),
-      recoveryContext: [recoveryContextFromEvents(recoveryEvents), artifactSourceInstructions(parentCandidate)].filter(Boolean).join("\n\n"),
+      initialRecoveryState: activeRecoveryLedgerFromEvents(recovery.ledger),
+      recoveryContext: [recoveryContextFromEvents(recovery.conversation), artifactSourceInstructions(parentCandidate)].filter(Boolean).join("\n\n"),
       skillContext,
       userEvent,
     };
@@ -371,7 +383,7 @@ export async function handleAgentRequest(
         throw error;
       }
     };
-    if (!session.title.trim()) {
+    if (prepared.updateTitle) {
       await updateSession(storageDirectory, session.id, {
         title: sessionTitleForPrompt(prompt, session.scope.label),
       });
@@ -880,6 +892,7 @@ interface AgentRequestCallbacks {
   /** Test seam for the external service; no service config is accepted in /send. */
   audioProcessing?: Pick<AudioProcessingContext, "adapter" | "generationAdapter" | "wait">;
   signal: AbortSignal;
+  messageEdit?: SessionMessageEdit;
   /** Undefined sends all pending files; an explicit list sends exactly those files. */
   attachmentIds?: readonly string[];
   withAttachmentMutation?<T>(operation: () => Promise<T>): Promise<T>;

@@ -179,3 +179,25 @@ test("closing the bridge interrupts a stalled streamed upload and releases its p
     assert.equal(response.status, 201); await response.json();
   } finally { await next.close(); }
 });
+
+test("a message edit is bound to its Send and malformed anchors never reach admission", async t => {
+  const edits: unknown[] = [];
+  const bridge = await createChatBridge({ ...base,
+    handleSend: async (_input, _stream, _signal, _steering, info) => { edits.push(info.messageEdit); },
+  });
+  t.after(() => bridge.close());
+  const post = (id: string, edit: unknown) => fetch(route(bridge.url, "/send"), {
+    method: "POST", headers: {
+      "Content-Type": "application/json", "X-Live-Smith-Send-Id": id,
+      "X-Live-Smith-Message-Edit": JSON.stringify(edit),
+    }, body: JSON.stringify({ sessionId: "session", prompt: "New version" }),
+  });
+  const target = { eventId: "prompt", lastEventId: "answer" };
+  for (const [index, invalid] of [{eventId:"prompt"}, {...target, eventId:"../other"}, {...target, extra:true}].entries()) {
+    const response = await post("bad-" + index, invalid);
+    assert.equal(response.status, 400); await response.text();
+  }
+  const response = await post("edit-1", target);
+  assert.equal(response.status, 200); await response.text();
+  assert.deepEqual(edits, [target]);
+});

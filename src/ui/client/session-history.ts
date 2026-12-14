@@ -86,5 +86,15 @@ export function createSessionHistory({ getState, readPage }: Dependencies) {
     observed = undefined; anchored = false;
     return sync();
   }
-  return { sync, load, latest };
+  // The edit may be on a page older than the most recent state snapshot.
+  function revert(eventId: string) {
+    const view = sync();
+    const state = getState();
+    const source = view.events.some(event => event.id === eventId) ? view.events : state.events;
+    const index = source.findIndex(event => event.id === eventId);
+    state.events = index < 0 ? [] : source.slice(0, index);
+    latest();
+  }
+
+  return { sync, load, latest, revert };
 }

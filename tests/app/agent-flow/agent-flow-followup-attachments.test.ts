@@ -616,3 +616,43 @@ test("paged production state preserves consumed files, proposal and exact send r
     await expectStatus(await post("/send-receipt",{...receiptInput,sessionId:foreign.id}),404);
   });
 });
+
+test("editing a persisted request changes the active chat without reusing its files or its send receipt", async t => {
+  await withFlow(t, async flow => {
+    const snapshot = async () => (await fetch(endpoint(flow.url, "/state"))).json() as Promise<ChatDialogState>;
+    const original = await upload(flow, "first.png");
+    await expectStatus(await send(flow, "Old prompt", [original.id], "original-send"), 200);
+    const before = await snapshot();
+    const edit = { eventId: before.events[0]!.id, lastEventId: before.events.at(-1)!.id };
+    const replace = (sendId: string, files: string[]) => fetch(endpoint(flow.url, "/send"), {
+      method: "POST", headers: {
+        "Content-Type": "application/json", "X-Live-Smith-Send-Id": sendId,
+        "X-Live-Smith-Message-Edit": JSON.stringify(edit),
+        "X-Live-Smith-Attachment-Ids": JSON.stringify(files),
+      }, body: JSON.stringify({prompt: "New prompt", sessionId: flow.sessionId}),
+    });
+    const rejected = await replace("bad-reference", [original.id]);
+    assert.equal((await rejected.json() as {promptPersistence: string}).promptPersistence, "not_persisted");
+    assert.deepEqual((await snapshot()).events, before.events);
+    const next = await upload(flow, "second.png");
+    await expectStatus(await replace("edited-send", [next.id]), 200);
+    const after = await snapshot();
+    assert.notEqual(after.eventHistory?.historyId, before.eventHistory?.historyId);
+    assert.deepEqual(after.events.map(event => event.content), ["New prompt", "Reply 2"]);
+    assert.equal(after.sessions.find(session => session.id === flow.sessionId)?.title, "New prompt");
+    assert.deepEqual(after.events[0]?.attachments?.map(item => item.id), [next.id]);
+    assert.deepEqual(after.sessionAttachments?.map(item => item.id).sort(), [original.id, next.id].sort());
+    assert.deepEqual(after.pendingAttachments, []);
+    assert.doesNotMatch(JSON.stringify(flow.requests[1]), /Old prompt|Reply 1|first\.png/);
+    const stale = await replace("stale-edit", []);
+    assert.equal((await stale.json() as {promptPersistence: string}).promptPersistence, "not_persisted");
+    assert.deepEqual((await snapshot()).events, after.events);
+    assert.equal(flow.requests.length, 2);
+    const {updateSession} = await import("../../../src/storage/sessions.js");
+    await updateSession(flow.directory, flow.sessionId, {title: "My session"});
+    edit.eventId = after.events[0]!.id;
+    edit.lastEventId = after.events.at(-1)!.id;
+    await expectStatus(await replace("second-edit", []), 200);
+    assert.equal((await snapshot()).sessions.find(session => session.id === flow.sessionId)?.title, "My session");
+  }, async (_request, turn) => ({content: "Reply " + turn, toolCalls: []}));
+});

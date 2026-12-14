@@ -1547,6 +1547,7 @@ details.timeline-item > .timeline-content {
   background: rgba(255, 110, 87, 0.1);
 }
 
+.composer-message-edit:not([hidden]),
 .composer-artifact-source {
   @apply mt-1 ms-2 flex min-w-0 items-center gap-1 justify-self-start rounded-control bg-composer-control ps-1.5 text-small text-muted;
   max-width: calc(100% - 16px);
@@ -1554,7 +1555,9 @@ details.timeline-item > .timeline-content {
 
 .composer-artifact-source[hidden] { @apply hidden; }
 .composer-artifact-source-label { @apply min-w-0 overflow-hidden text-ellipsis whitespace-nowrap; }
+.composer-message-edit > button,
 .composer-artifact-source > button { @apply shrink-0; }
+.composer-message-edit > span { @apply py-1; }
 
 .composer-surface > textarea {
   @apply h-auto min-h-10 overflow-y-auto border-0 bg-transparent px-3 py-2;
