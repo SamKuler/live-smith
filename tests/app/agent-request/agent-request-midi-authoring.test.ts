@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import test from "node:test";
+import { parseMidi } from "midi-file";
 
 import { pendingArtifactParentFromEvents } from "../../../src/agent/artifact-contracts.js";
 import { handleAgentRequest, type AgentModelTurnRequester } from "../../../src/app/agent-request.js";
@@ -87,6 +88,40 @@ test("ordinary chat authors multitrack MIDI in an empty read-only Session and in
   assert.equal(candidates.total, 1);
   assert.equal(candidates.artifacts[0]!.generation?.toolName, "save_midi_artifact");
   assert.deepEqual(JSON.parse(candidates.artifacts[0]!.generation!.parameters), authored());
+  h.assertLiveUnchanged();
+});
+
+test("chat saves the requested starting tempo and meter and inspects the note tracks following the conductor", async t => {
+  const h = await setup(t);
+  const timing = { tempoBpm: 136, timeSignature: { numerator: 7, denominator: 8 } };
+  const piece = authored();
+  piece.tracks.splice(1, 0, { name: "Empty", channel: 2, notes: [] });
+  let turn = 0;
+  let ref = "";
+  await h.run(async request => {
+    if (++turn === 1) return call("save", "save_midi_artifact", { ...piece, ...timing });
+    const response = JSON.parse(modelMessageText(request.agentMessages.at(-1)));
+    if (turn === 2) {
+      const artifact = response.artifacts[0];
+      ref = artifact.artifactRef;
+      assert.equal(artifact.trackCount, 4);
+      assert.deepEqual(artifact.timing, { ...timing, tempoEventCount: 1, timeSignatureEventCount: 1 });
+      assert.deepEqual(artifact.parts.map((part: { id: string }) => part.id), ["track-1-channel-1", "track-3-channel-3"]);
+      return call("bass", "inspect_midi_artifact", { artifactRef: ref, partId: artifact.parts[1].id });
+    }
+    assert.deepEqual(response.notes, piece.tracks[2]!.notes);
+    assert.equal(response.timing.tempoBpm, 136);
+    return done();
+  });
+  assert.equal(turn, 3);
+  const { bytes } = await readMidiArtifact(h.directory, h.session.id, ref);
+  const midi = parseMidi(bytes);
+  assert.equal(midi.header.ticksPerBeat, 960);
+  assert.deepEqual(midi.tracks[0], [
+    { type: "setTempo", deltaTime: 0, meta: true, microsecondsPerBeat: 441176 },
+    { type: "timeSignature", deltaTime: 0, meta: true, numerator: 7, denominator: 8, metronome: 24, thirtyseconds: 8 },
+    { type: "endOfTrack", deltaTime: 8 * 960, meta: true },
+  ]);
   h.assertLiveUnchanged();
 });
 

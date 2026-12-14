@@ -3,29 +3,35 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
 import { cloneJsonValue } from "../model/json-clone.js";
-import { validateAgentPlan, type AgentPlan } from "../agent/actions.js";
+import { MAX_AGENT_PLAN_ACTIONS, validateAgentPlan, type AgentPlan } from "../agent/actions.js";
 import { isArtifactLabel, type ArtifactPluginSource, type ArtifactRef } from "../agent/artifact-contracts.js";
 import { MAX_AUDIO_ASSET_BYTES } from "../audio-services/contracts.js";
 import { throwIfAborted } from "../runtime/host.js";
 import { readSessionAudioArtifact, savePluginAudioArtifact, type PluginAudioArtifact } from "../storage/audio-artifacts.js";
 import {
   MAX_MIDI_ARTIFACT_BYTES,
-  parseMidiArtifact,
+  midiPartSelectionHint,
   readMidiArtifact,
-  saveMidiArtifact,
+  saveMidiArtifactWithSummary,
   type MidiArtifact,
+  type MidiPublication,
+  type ParsedMidiArtifact,
 } from "../storage/midi-artifacts.js";
 import { isSafeStorageId } from "../storage/id.js";
 import { copyAudioFileSafely } from "../live/audio-attachment-source.js";
 import type { PluginArtifactToolContract, PluginToolResult } from "./contracts.js";
 
-export type PluginSavedArtifact = (MidiArtifact & { kind: "midi" }) | (PluginAudioArtifact & { kind: "audio" });
+export type PluginSavedArtifact = (MidiArtifact & { kind: "midi"; summary: MidiPublication["summary"] }) | (PluginAudioArtifact & { kind: "audio" });
+
+export function pluginMidiArtifact({ artifact, summary }: MidiPublication): PluginSavedArtifact {
+  return { ...artifact, kind: "midi", summary };
+}
 
 export const LIVE_SMITH_ARTIFACT_META_KEY = "io.github.samkuler/live-smith-artifacts";
 const argumentPattern = /^[A-Za-z][A-Za-z0-9_]{0,63}$/u;
 const MAX_ARTIFACT_INPUTS = 4;
 
-export const midiArtifactImportActionSchema: Record<string, unknown> = {
+export const midiArtifactImportActionSchema = {
   type: "object",
   properties: {
     type: { type: "string", enum: ["create_midi_clip_from_artifact"] },
@@ -36,13 +42,13 @@ export const midiArtifactImportActionSchema: Record<string, unknown> = {
     startBeat: { type: "number" },
     name: { type: "string", minLength: 1 },
     partId: { type: "string", pattern: "^track-[0-9]+-channel-[0-9]+$",
-      description: "Exact source part ID from list_session_artifacts. Required for a multitrack artifact unless mergeParts is explicitly true." },
+      description: "Exact source part ID from the save result or list_session_artifacts. Required for a multitrack artifact unless mergeParts is explicitly true." },
     mergeParts: { type: "boolean", description: "Explicitly combine every source part into one Clip on the destination track." },
     artifactRef: {
       type: "string",
       minLength: 1,
       maxLength: 128,
-      description: "Exact MIDI artifactRef returned by a Plugin tool or list_session_artifacts.",
+      description: "Exact MIDI artifactRef from the save result or list_session_artifacts.",
     },
   },
   required: ["type", "startBeat", "artifactRef"],
@@ -198,8 +204,7 @@ export async function callPluginToolWithArtifacts(input: ArtifactPluginSource & 
       });
       return { result, artifacts: [{ ...artifact, kind: "audio" }] };
     }
-    parseMidiArtifact(bytes, input.signal);
-    const artifact = await saveMidiArtifact(input.storageDirectory, input.sessionId, {
+    const publication = await saveMidiArtifactWithSummary(input.storageDirectory, input.sessionId, {
       ...(input.pluginId === undefined ? { connectionId: input.connectionId } : { pluginId: input.pluginId }),
       serverId: input.serverId,
       toolName: input.toolName,
@@ -208,7 +213,7 @@ export async function callPluginToolWithArtifacts(input: ArtifactPluginSource & 
       bytes,
       signal: input.signal,
     });
-    return { result, artifacts: [{ ...artifact, kind: "midi" }] };
+    return { result, artifacts: [pluginMidiArtifact(publication)] };
   } finally {
     if (stagingDirectory) await fs.rm(stagingDirectory, { recursive: true, force: true }).catch(() => undefined);
   }
@@ -223,48 +228,44 @@ export async function materializeMidiArtifactActionPlan(input: {
   let value: unknown;
   try { value = JSON.parse(input.argumentsJson || "{}"); }
   catch { throw new Error("Invalid JSON arguments for tool call."); }
-  if (!plainRecord(value) || !Array.isArray(value.actions)) {
+  if (!plainRecord(value) || !Array.isArray(value.actions) || value.actions.length > MAX_AGENT_PLAN_ACTIONS) {
     return validateAgentPlan(value);
   }
   const actions: unknown[] = [];
+  const sources = new Map<string, ParsedMidiArtifact>();
   for (const [index, raw] of value.actions.entries()) {
     if (!plainRecord(raw) || raw.type !== "create_midi_clip_from_artifact") {
       actions.push(raw);
       continue;
     }
-    try {
-      const allowed = new Set(["type", "trackName", "trackRef", "laneIndex", "laneName", "startBeat", "name", "artifactRef", "partId", "mergeParts"]);
-      if (Object.keys(raw).some((key) => !allowed.has(key)) || !isSafeStorageId(raw.artifactRef)) {
-        throw new Error("MIDI artifact action fields are invalid.");
-      }
-      const { parsed } = await readMidiArtifact(
-        input.storageDirectory,
-        input.sessionId,
-        raw.artifactRef,
-        input.signal,
-      );
-      if (raw.mergeParts !== undefined && typeof raw.mergeParts !== "boolean" ||
-          raw.partId !== undefined && typeof raw.partId !== "string" || raw.mergeParts === true && raw.partId !== undefined) {
-        throw new Error("Choose a source part or explicitly merge all parts.");
-      }
-      const part = raw.partId === undefined
-        ? parsed.parts.length === 1 ? parsed.parts[0] : undefined
-        : parsed.parts.find((candidate) => candidate.id === raw.partId);
-      if (raw.mergeParts !== true && !part) throw new Error("Choose an exact source part for this multitrack MIDI artifact, or explicitly merge all parts.");
-      actions.push({
-        type: "create_midi_clip",
-        ...(raw.trackName === undefined ? {} : { trackName: raw.trackName }),
-        ...(raw.trackRef === undefined ? {} : { trackRef: raw.trackRef }),
-        ...(raw.laneIndex === undefined ? {} : { laneIndex: raw.laneIndex }),
-        ...(raw.laneName === undefined ? {} : { laneName: raw.laneName }),
-        startBeat: raw.startBeat,
-        durationBeats: raw.partId === undefined ? parsed.durationBeats : part!.durationBeats,
-        ...(raw.name === undefined ? {} : { name: raw.name }),
-        notes: raw.mergeParts === true ? parsed.notes : part!.notes,
-      });
-    } catch (error) {
-      throw new Error(`Action ${index + 1} could not load its saved MIDI artifact or select a source part. Multitrack MIDI requires an exact partId or explicit mergeParts.`, { cause: error });
+    throwIfAborted(input.signal);
+    const prefix = `Action ${index + 1}:`;
+    const fields = midiArtifactImportActionSchema.properties;
+    if (Object.keys(raw).some(key => !Object.hasOwn(fields, key))) {
+      throw new Error(`${prefix} create_midi_clip_from_artifact accepts only ${Object.keys(fields).join(", ")}.`);
     }
+    const { type: _type, artifactRef, partId, mergeParts, ...clip } = raw;
+    if (!isSafeStorageId(artifactRef)) throw new Error(`${prefix} use an exact MIDI artifactRef from this Session.`);
+    if (mergeParts !== undefined && typeof mergeParts !== "boolean" ||
+        partId !== undefined && (typeof partId !== "string" || mergeParts === true)) {
+      throw new Error(`${prefix} supply a partId or set mergeParts to true to combine all parts.`);
+    }
+    let parsed = sources.get(artifactRef);
+    if (!parsed) {
+      try {
+        ({ parsed } = await readMidiArtifact(input.storageDirectory, input.sessionId, artifactRef, input.signal));
+      } catch (error) {
+        throwIfAborted(input.signal);
+        throw new Error(`${prefix} could not read this Session's MIDI file. Check its artifactRef with list_session_artifacts.`, { cause: error });
+      }
+      sources.set(artifactRef, parsed);
+    }
+    const source = mergeParts === true ? parsed : partId === undefined
+      ? parsed.parts.length === 1 ? parsed.parts[0] : undefined
+      : parsed.parts.find(part => part.id === partId);
+    if (!source) throw new Error(`${prefix} ${midiPartSelectionHint(parsed)} To combine every part, set mergeParts to true.`);
+    actions.push({ ...clip, type: "create_midi_clip", notes: source.notes,
+      durationBeats: partId === undefined ? parsed.durationBeats : source.durationBeats });
   }
   return validateAgentPlan({ ...value, actions });
 }

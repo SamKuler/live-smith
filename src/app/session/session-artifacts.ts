@@ -178,7 +178,7 @@ function artifactGroupKey(artifact: SessionArtifact): string {
   return artifactKey({ kind: artifact.ref.kind, id: artifact.version?.groupId ?? artifact.ref.id });
 }
 
-export async function readSessionArtifactCatalog(input: SessionInput & { includeHostMidi?: boolean }): Promise<{
+export async function readSessionArtifactCatalog(input: SessionInput & { includeHostMidi?: boolean; deferPrimaryValidation?: boolean }): Promise<{
   artifacts: SessionArtifact[]; unavailableCount: number; continuation?: ArtifactRef;
 }> {
   await requireSession(input);
@@ -284,7 +284,7 @@ export async function readSessionArtifactCatalog(input: SessionInput & { include
     }
     const primary = selectedPrimaries.get(key);
     if (!primary || !group.some((artifact) => artifactKey(artifact.ref) === artifactKey(primary))) continue;
-    if (primary.kind === "midi" || primary.kind === "score") {
+    if (!input.deferPrimaryValidation && (primary.kind === "midi" || primary.kind === "score")) {
       try { await assertSessionArtifact({ ...input, artifact: primary }); }
       catch { throwIfAborted(input.signal); continue; }
     }

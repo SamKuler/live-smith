@@ -529,8 +529,13 @@ async function callMcpTool(
     });
     const audioArtifacts: PluginAudioArtifact[] = [];
     for (const artifact of execution.artifacts) {
-      if (artifact.kind === "midi") midiArtifacts.set(artifact.id, artifact);
-      else { const { kind: _kind, ...saved } = artifact; audioArtifacts.push(saved); }
+      if (artifact.kind === "midi") {
+        const { kind: _kind, summary: _summary, ...saved } = artifact;
+        midiArtifacts.set(saved.id, saved);
+      } else {
+        const { kind: _kind, ...saved } = artifact;
+        audioArtifacts.push(saved);
+      }
     }
     if (audioArtifacts.length) await input.onAudioArtifacts?.(audioArtifacts);
     onAppResult?.(appToolResultWithArtifacts(execution.result, execution.artifacts));
@@ -611,7 +616,7 @@ export function appToolResultWithArtifacts(result: PluginToolResult, artifacts: 
 }
 
 function pluginArtifactView(artifact: PluginSavedArtifact) {
-  return artifact.kind === "midi" ? midiArtifactView(artifact) : {
+  return artifact.kind === "midi" ? midiArtifactView(artifact, artifact.summary) : {
     kind: "audio" as const, artifactRef: artifact.id, label: artifact.label, createdAt: artifact.createdAt,
     mediaType: artifact.mediaType, durationSeconds: artifact.durationSeconds, sampleRate: artifact.sampleRate,
     channels: artifact.channels, byteLength: artifact.byteLength, version: artifact.version,

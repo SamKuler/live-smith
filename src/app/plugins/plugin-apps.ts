@@ -4,11 +4,11 @@ import { appResourceDocument } from "../../plugins/mcp/apps.js";
 import { configRecord } from "../../plugins/user-config.js";
 import { combineHostAbortSignals, createHostAbortController, throwIfAborted } from "../../runtime/host.js";
 import { appendSessionEvent, loadSessionEvents } from "../../storage/events.js";
-import { inspectMidiArtifacts } from "../../storage/midi-artifacts.js";
+import { midiArtifactSummary, readMidiArtifact } from "../../storage/midi-artifacts.js";
 import { MAX_PLUGIN_MCP_MESSAGE_BYTES, type PluginToolResult } from "../../plugins/contracts.js";
 import { appToolResultWithArtifacts, createRequestPluginTools, type PluginExecutionAuthorization, type RequestPluginTools } from "./request-plugin-tools.js";
 import { listPluginAudioArtifacts } from "../../storage/audio-artifacts.js";
-import type { PluginSavedArtifact } from "../../plugins/artifacts.js";
+import { pluginMidiArtifact, type PluginSavedArtifact } from "../../plugins/artifacts.js";
 import { ChatBridgeConflictError, ChatBridgeRequestValidationError } from "../chat/chat-bridge-http.js";
 
 // A page cursor may occupy its whole MCP frame; allow the instance ID and JSON envelope as well.
@@ -179,14 +179,19 @@ async function recentAppToolResult(storageDirectory: string | undefined, session
     if (!configRecord(args)) return {};
     const resultEvent = events.slice(index + 1).find((event) => event.kind === "tool_result" && event.name === toolName);
     const result: unknown = resultEvent ? JSON.parse(resultEvent.content) : undefined;
-    const artifactRefs = configRecord(result) && Array.isArray(result.artifacts)
-      ? new Set(result.artifacts.filter(configRecord).map((artifact) => artifact.artifactRef)) : new Set();
-    const artifacts: PluginSavedArtifact[] = artifactRefs.size ? [
-      ...(await inspectMidiArtifacts(storageDirectory, sessionId)).artifacts
-        .filter((artifact) => artifactRefs.has(artifact.id)).map((artifact) => ({ ...artifact, kind: "midi" as const })),
-      ...(await listPluginAudioArtifacts(storageDirectory, sessionId))
-        .filter((artifact) => artifactRefs.has(artifact.id)).map((artifact) => ({ ...artifact, kind: "audio" as const })),
-    ] : [];
+    const refs = resultEvent?.artifacts ?? [];
+    const artifacts: PluginSavedArtifact[] = [];
+    for (const ref of refs) {
+      if (ref.kind !== "midi") continue;
+      const saved = await readMidiArtifact(storageDirectory, sessionId, ref.id).catch(() => undefined);
+      if (saved) artifacts.push(pluginMidiArtifact({ artifact: saved.artifact, summary: midiArtifactSummary(saved.artifact, saved.parsed) }));
+    }
+    const audioIds = new Set(refs.filter(ref => ref.kind === "audio").map(ref => ref.id));
+    if (audioIds.size) {
+      for (const artifact of await listPluginAudioArtifacts(storageDirectory, sessionId)) {
+        if (audioIds.has(artifact.id)) artifacts.push({ ...artifact, kind: "audio" });
+      }
+    }
     return { toolInput: args, ...(configRecord(result) && Array.isArray(result.content) ? { toolResult: appToolResultWithArtifacts({
       content: result.content,
       ...(result.structuredContent === undefined ? {} : { structuredContent: result.structuredContent }),

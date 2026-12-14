@@ -1,4 +1,5 @@
 import Fraction from 'fraction.js';
+import { midiTempoPeriod } from '../attachments/midi-file-settings.js';
 import { primaryTime } from './measure-declarations.js';
 import { uiMessage, type UiMessageDescriptor } from '../i18n/ui-message.js';
 import type { Element } from '@xmldom/xmldom';
@@ -11,18 +12,7 @@ import { child, childElements, childText } from './xml.js';
 import { ScoreError, type NoteValue } from './types.js';
 
 export const DEFAULT_PLAYBACK_TEMPO = 500000;
-export function midiTempoPeriod(bpm:number):number | undefined {
-  const period=Math.round(60000000 / bpm);
-  return Number.isSafeInteger(period) && period>=1 && period<=0xffffff ? period : undefined;
-}
-export function performanceTempoBpm(period: number): number {
-  const exact=60000000/period;
-  for(let digits=0;digits<7;digits++) {
-    const candidate=Number(exact.toFixed(digits));
-    if(midiTempoPeriod(candidate)===period)return candidate;
-  }
-  return exact;
-}
+export { midiTempoPeriod, performanceTempoBpm } from '../attachments/midi-file-settings.js';
 
 export interface GlobalControl { part: string; measure: number; at: Fraction; anchor: Fraction; key: 'tempo' | 'meter'; event: MidiEvent; pass?: number[]; element: Element; owner: Element }
 const fail = (message: string | UiMessageDescriptor): never => { throw new ScoreError('unsupported-musicxml', message); };

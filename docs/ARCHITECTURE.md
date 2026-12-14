@@ -2833,6 +2833,13 @@ inherit the map from a Format 0 file or the global map from the first track of a
 Format 1 file. The algorithm's MIDI input and output contain only notes. The host
 reattaches the map when the algorithm returns.
 
+For new files, `save_midi_artifact` and generator definitions with `inputKind: "none"`
+accept optional `tempoBpm` (quarter notes per minute) and `timeSignature`
+(`numerator`, `denominator`). Each supplied field adds a tick-zero event on a
+shared conductor track. Omitted fields remain unspecified. The generator definition
+owns these events across runs. Transformers inherit the source map and reject
+timing overrides.
+
 In `generate({input, parameters, seed, timing})`, `timing.ticksPerQuarterNote`
 provides the source PPQN. For generators without input, the instance supplies 960
 when it accepts the request. Every algorithm request includes `timing`. The runner
@@ -4004,8 +4011,19 @@ that identity on read so saved assets and Resume remain valid.
 
 MIDI import reads and integrity-checks the immutable SMF to derive note-bearing
 parts identified by zero-based source track index and 1-based MIDI channel.
-Track names are labels, never identities. Part summaries and tempo/meter event
-counts are read-derived; historical artifact metadata requires no migration.
+Track names are labels, never identities. Part summaries and timing are derived
+from file bytes. Timing includes event counts and the last tempo and meter at tick
+zero on track 0 when present. A conductor track occupies a source index but adds
+no note part. Direct saves, interactive runs and recovered publications return
+the same part and timing summaries as catalog reads. They use the parser result
+from publication and persist only the file and its existing metadata.
+Tool-facing summaries include track names for direct MIDI authors only. This
+keeps private staging paths out of results after a transformation or library
+copy. Local previews and file exports retain the original track names.
+A single Live action plan reads and verifies each referenced MIDI file
+once, then resolves its parts from that in-memory snapshot. Later plans read
+the file again.
+
 The authenticated read-only `/midi-import-preview` endpoint returns part summaries
 and currently observed, uniquely named MIDI destinations without note arrays or
 filesystem paths. The browser maps selected parts to distinct destination handle
@@ -4359,8 +4377,20 @@ cancellation and stale-response rejection. The bound artifact is fixed when
 opened from the library; multi-result tool cards may offer a file choice. The
 dialog closes before invoking the shared command/confirmation flow. Plugin
 results use this same importer.
-`inspect_midi_artifact` in the host artifact toolset reads one exact source part with a 256-note page and `nextOffset`, allowing subsequent chat turns
-to inspect the saved material without first importing it into Live.
+
+`list_session_artifacts` combines exact `artifactRef`, work `groupId`, `kind` and
+label `query` filters. Pages count up to 24 matching catalog versions, including
+unreadable entries. The response reports unavailable files and advances
+`nextOffset` past them. The default version is resolved across the full work
+even when a filter excludes the primary. A complete unfiltered listing with
+all files available returns the array directly.
+
+`inspect_midi_artifact` reads one exact part by `artifactRef` and `partId`.
+`noteFilter` uses file-relative onsets and inclusive pitch bounds. Pages contain
+up to 256 notes. `offset`, `total` and `nextOffset` refer to matches. For filtered
+pages, `sourceIndexes` gives each note's zero-based position in the full part
+and `part.noteCount` retains its original count.
+
 Chat MIDI cards retain the tool's original input and output in a collapsed
 Tool details section. Plugin diagnostics and structured results remain available
 alongside the saved-file preview.

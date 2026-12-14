@@ -130,6 +130,9 @@ test("artifact calls stage exact Session audio and persist only validated MIDI m
     },
   });
   assert.equal(result.artifacts.length, 1);
+  const published = result.artifacts[0]!;
+  assert.equal(published.kind, "midi");
+  assert.deepEqual(published.summary.parts.map(part => part.id), ["track-0-channel-1"]);
   assert.deepEqual(result.result, { content: [{ type: "text", text: "transcribed" }] });
   assert.deepEqual((await listMidiArtifacts(h.storage, h.session.id)).map((artifact) => ({
     id: artifact.id,
@@ -294,6 +297,13 @@ test("multitrack materialization selects exact source parts and requires explici
   for (const extra of [{}, { partId: "track-9-channel-1" }, { partId: "track-1-channel-1", mergeParts: true }, { mergeParts: "yes" }]) {
     await assert.rejects(materialize([{ ...base, ...extra }]), /Action 1/);
   }
+  await assert.rejects(materialize([{ ...base, partId: "track-1-channel-1" }, { ...base, partId: "track-0-channel-1" }]),
+    (error: Error) => error.message.includes("track-1-channel-1") && error.message.includes("track-2-channel-2"));
+  const controller = createHostAbortController();
+  controller.abort(new Error("Cancelled at import"));
+  await assert.rejects(materializeMidiArtifactActionPlan({ storageDirectory: h.storage, sessionId: h.session.id,
+    signal: controller.signal, argumentsJson: JSON.stringify({ message: "Import parts", actions: [base] }) }),
+    error => error === controller.signal.reason);
   const plan = await materialize([{ ...base, partId: "track-1-channel-1" }, { ...base, trackName: "Bass", partId: "track-2-channel-2" }]);
   assert.deepEqual(plan.actions, [
     { type: "create_midi_clip", trackName: "Lead", startBeat: 8, durationBeats: 2,

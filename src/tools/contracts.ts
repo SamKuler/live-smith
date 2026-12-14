@@ -1,12 +1,14 @@
 import { Buffer } from "node:buffer";
 import { isArtifactLabel } from "../agent/artifact-contracts.js";
+import type { MidiStartTiming } from "../attachments/midi-file-settings.js";
 import type { ToolAlgorithmJson } from "../runtime/tool-algorithm-contract.js";
+import { parseMidiStartTiming } from "./midi-timing.js";
 import { isPlainJsonObject, parseToolParameterSchema, parseToolParameters, snapshotToolJsonObject } from "./parameters.js";
 
 export type JsonObject = { [key: string]: ToolAlgorithmJson };
 export type ToolInputKind = "none" | "midi";
 
-export interface ToolDefinition {
+export interface ToolDefinition extends MidiStartTiming {
   name: string;
   description: string;
   html: string;
@@ -38,8 +40,12 @@ const definitionKeys = ["name", "description", "html", "source", "inputKind", "p
 export function parseToolDefinition(value: unknown): ToolDefinition {
   const error = "Interactive tool definition is invalid or exceeds 1 MiB.";
   const definition = snapshotToolJsonObject(value, TOOL_DEFINITION_LIMITS.bytes, error);
-  if (!hasExactKeys(definition, definitionKeys) || !isArtifactLabel(definition.name) ||
+  const timing = parseMidiStartTiming(definition);
+  if (!hasExactKeys(definition, [...definitionKeys, ...Object.keys(timing)]) || !isArtifactLabel(definition.name) ||
       !isToolDescription(definition.description) || !isToolInputKind(definition.inputKind)) throw new Error(error);
+  if (definition.inputKind === "midi" && Object.keys(timing).length) {
+    throw new Error("MIDI transformers inherit the source timing. Set tempoBpm and timeSignature only for inputKind=none.");
+  }
   if (!isToolSource(definition.source) || !isToolText(definition.html, TOOL_DEFINITION_LIMITS.htmlBytes)) {
     throw new Error("Interactive tools require HTML and algorithm source of at most 512 KiB each.");
   }
@@ -50,6 +56,7 @@ export function parseToolDefinition(value: unknown): ToolDefinition {
     html: definition.html,
     source: definition.source,
     inputKind: definition.inputKind,
+    ...timing,
     parametersSchema,
     defaults: parseToolParameters(parametersSchema, definition.defaults),
   };

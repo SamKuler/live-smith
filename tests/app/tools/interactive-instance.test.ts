@@ -3,7 +3,7 @@ import { createInteractiveToolset } from "../../../src/app/tools/interactive-too
 import { listStoredEntries } from "../../../src/storage/sqlite.js";
 import { sessionMutationFence } from "../../../src/app/session/session-fences.js";
 import { sessionMutationFenceKey } from "../../../src/app/session/session-mutation-fence.js";
-import { midiBytes, event, endTrack, meta, noteTrack } from "../../attachments/support/midi-test-helpers.js";
+import { midiBytes, midiText, event, endTrack, meta, noteTrack } from "../../attachments/support/midi-test-helpers.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -364,6 +364,25 @@ test("transform admission rejects expression before the runner and retains origi
   assert.deepEqual(await listToolRunReceipts(h.directory, h.session.id), []);
 });
 
+test("a transformer preserves imported track names locally without publishing them to the tool caller", async t => {
+  const h = await setup(t, { run: async request => request.input });
+  const transform = await h.save({ ...definition(), inputKind: "midi" });
+  const name = "/private/plugin-output/track.mid";
+  const bytes = midiBytes({ tracks: [[...midiText(0, 3, name), ...noteTrack()]] });
+  const source = await saveMidiArtifact(h.directory, h.session.id, { connectionId: "generator", serverId: "local", toolName: "make",
+    label: "Lead", bytes, signal: createHostAbortController().signal });
+  const tools = createInteractiveToolset({ ...h.authority, actor: { kind: "model", profileId: "test", model: "test" } });
+  const result = await tools.callTool({ id: "run", name: "run_interactive_tool", arguments: JSON.stringify({
+    artifactRef: transform.id, parameters: { pitch: 60 }, seed: 1, inputArtifactRef: source.id,
+  }) });
+  assert.equal(result.failed, undefined, result.content);
+  const [published] = JSON.parse(result.content).artifacts;
+  const { parsed } = await readMidiArtifact(h.directory, h.session.id, published.artifactRef);
+  assert.equal(parsed.parts[0]!.sourceTrackName, name);
+  assert.equal(published.parts[0].id, parsed.parts[0]!.id);
+  assert.equal(published.parts[0].sourceTrackName, undefined);
+});
+
 test("source PPQN and ordered integer tempo/meter survive preview, save and recovery", async t => {
   const h = await setup(t, { run: async request => request.input });
   const transform = await h.save({ ...definition(), inputKind: "midi" });
@@ -388,12 +407,62 @@ test("source PPQN and ordered integer tempo/meter survive preview, save and reco
   assert.deepEqual((await instance.recover(result.resultId)).artifact.sha256, saved.artifact.sha256);
 });
 
+test("a saved generator retains its tempo and meter across previews, fresh runs and recovery", async t => {
+  const h = await setup(t);
+  const toolset = createInteractiveToolset({ ...h.authority, actor: { kind: "model", profileId: "p", model: "m" } });
+  const call = async (name: string, args: unknown) => {
+    const result = await toolset.callTool({ id: name, name, arguments: JSON.stringify(args) });
+    assert.equal(result.failed, undefined, result.content);
+    return JSON.parse(result.content);
+  };
+  const timing = { tempoBpm: 136.5, timeSignature: { numerator: 5, denominator: 4 } };
+  const { artifactRef } = (await call("save_interactive_tool", { definition: { ...definition(), ...timing } })).artifacts[0];
+  const generator = await createInteractiveToolInstance({ ...h.authority, toolArtifactId: artifactRef });
+  t.after(() => generator.close());
+  const preview = await generator.preview({ parameters: { pitch: 60 }, seed: 1 });
+  assert.deepEqual(preview.output, output);
+  assert.deepEqual(preview.midiFile.globalEvents, [
+    { type: "tempo", tick: 0, microsecondsPerQuarterNote: 439560 },
+    { type: "time_signature", tick: 0, numerator: 5, denominatorPower: 2, clocksPerMetronomeClick: 24, thirtySecondNotesPerQuarter: 8 },
+  ]);
+  for (const pitch of [64, 67]) {
+    const run = await call("run_interactive_tool", { artifactRef, parameters: { pitch }, seed: 1 });
+    const saved = run.artifacts[0];
+    const receipt = await readToolRunReceipt(h.directory, h.session.id, run.runId);
+    assert.deepEqual(receipt.midiFile, preview.midiFile);
+    const { parsed } = await readMidiArtifact(h.directory, h.session.id, saved.artifactRef);
+    assert.deepEqual(parsed.timing, { ...timing, tempoEventCount: 1, timeSignatureEventCount: 1 });
+    assert.equal(parsed.parts[0]!.id, "track-1-channel-1");
+    assert.deepEqual(saved.timing, parsed.timing);
+    assert.deepEqual(saved.parts.map((part: { id: string }) => part.id), parsed.parts.map(part => part.id));
+    assert.equal(parsed.notes[0]!.pitch, pitch);
+    const recovered = await call("run_interactive_tool", { artifactRef, recoverRunId: run.runId });
+    assert.deepEqual(recovered.artifacts, run.artifacts);
+  }
+});
+
+test("invalid timing and overrides of a transformer's source map fail before definition storage", async t => {
+  const h = await setup(t, { run: async () => output });
+  const toolset = createInteractiveToolset({ ...h.authority, actor: { kind: "mcp", clientId: "client", clientName: "Test" } });
+  for (const extra of [
+    { inputKind: "midi", tempoBpm: 136 }, { inputKind: "midi", timeSignature: { numerator: 4, denominator: 4 } },
+    { tempoBpm: "136" }, { tempoBpm: 1 }, { timeSignature: { numerator: 0, denominator: 4 } },
+    { timeSignature: { numerator: 3, denominator: 3 } }, { timeSignature: { numerator: 4, denominator: 4, tick: 1 } },
+  ]) {
+    const result = await toolset.callTool({ id: "save", name: "save_interactive_tool",
+      arguments: JSON.stringify({ definition: { ...definition(), ...extra } }) });
+    assert.equal(result.failed, true);
+  }
+  assert.deepEqual(await listToolArtifacts(h.directory, h.session.id), [h.tool]);
+});
+
 test("generator preview uses the saved tick grid", async t => {
   const raw = { durationBeats: 1.0002, tracks: [{ name: "Rounded", channel: 1, notes: [{ pitch: 60, velocity: 90, startTime: 0.0006, duration: 0.5001 }] }] };
   const h = await setup(t, { run: async () => raw });
   const result = await h.instance.preview({ parameters: { pitch: 60 }, seed: 0 });
   const saved = await h.instance.save(result.resultId);
   const parsed = (await readMidiArtifact(h.directory, h.session.id, saved.artifact.id)).parsed;
+  assert.deepEqual(parsed.timing, { tempoEventCount: 0, timeSignatureEventCount: 0 });
   assert.equal(result.output.durationBeats, parsed.durationBeats);
   assert.deepEqual(result.output.tracks[0]!.notes, parsed.notes);
 });

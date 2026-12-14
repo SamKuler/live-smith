@@ -73,7 +73,7 @@ test("exact favorites survive source deletion, deduplicate files, and publish in
   const h = await setup(t);
   const tool = await saveToolArtifact(h.storage, h.session.id, { definition, actor });
   const preset = await saveToolPreset(h.storage, h.session.id, tool.id, { name: "High", parameters: { voice: { pitches: [76, 80] } }, seed: 23 });
-  const midi = await publishToolMidiArtifact(h.storage, h.session.id, {
+  const { artifact: midi } = await publishToolMidiArtifact(h.storage, h.session.id, {
     id: "midi_tool_output", toolArtifactId: tool.id, runId: "run_old", label: "Sequence", bytes, signal: h.signal, assertCurrent,
   });
   const jobBytes = waveBytes(2);

@@ -8,6 +8,7 @@ import { isStorageCommitOutcomeUnknownError } from "../../storage/persistence.js
 import { readToolArtifact, saveToolArtifact, type ToolArtifact } from "../../storage/tool-artifacts.js";
 import { INTERACTIVE_TOOL_AUTHOR_CONTRACT } from "../../tools/author-contract.js";
 import { parseToolDefinition } from "../../tools/contracts.js";
+import { midiStartTimingProperties } from "../../tools/midi-timing.js";
 import { snapshotToolParameters } from "../../tools/parameters.js";
 import { midiArtifactView } from "../midi/midi-artifact-tools.js";
 import { assertInteractiveToolAuthority, createInteractiveToolInstance, type InteractiveToolAuthority } from "./interactive-instance.js";
@@ -17,11 +18,11 @@ const object = (properties: Record<string, unknown>, required: string[]) => ({ t
 export const interactiveTools = [
   { type: "function", function: { name: "save_interactive_tool", description: INTERACTIVE_TOOL_AUTHOR_CONTRACT,
     parameters: object({ definition: object({ name: { type: "string" }, description: { type: "string" }, html: { type: "string" }, source: { type: "string" },
-      inputKind: { type: "string", enum: ["none", "midi"] }, parametersSchema: { type: "object" }, defaults: { type: "object" } },
+      inputKind: { type: "string", enum: ["none", "midi"] }, ...midiStartTimingProperties, parametersSchema: { type: "object" }, defaults: { type: "object" } },
     ["name", "description", "html", "source", "inputKind", "parametersSchema", "defaults"]), revisionOf: { type: "string" } }, ["definition"]) } },
   { type: "function", function: { name: "inspect_interactive_tool", description: "Read one exact Session tool revision. metadata returns schema/defaults and source/HTML UTF-16 lengths. source and html return exact chunks with offset, nextOffset and totalLength; concatenate in order. Limit is 12000 characters. Reads preserve full source for repair.",
     parameters: object({ artifactRef: { type: "string" }, section: { type: "string", enum: ["metadata", "source", "html"] }, offset: { type: "integer", minimum: 0 }, limit: { type: "integer", minimum: 1, maximum: 12000 } }, ["artifactRef", "section"]) } },
-  { type: "function", function: { name: "run_interactive_tool", description: "Execute an exact Session tool revision and explicitly save note-only MIDI. Supply parameters and uint32 seed, plus a Session MIDI inputArtifactRef when inputKind=midi. The result includes runId and MIDI artifactRef. To reconcile an uncertain save, provide artifactRef and recoverRunId only; this reuses its immutable receipt and MIDI ID. No Live changes.",
+  { type: "function", function: { name: "run_interactive_tool", description: "Execute an exact Session tool revision and save MIDI with the generator's declared timing or the input's tempo and meter map. Supply parameters and uint32 seed, plus a Session MIDI inputArtifactRef when inputKind=midi. The result includes runId, MIDI artifactRef, timing and exact parts[].id for inspection or import. To reconcile an uncertain save, provide artifactRef and recoverRunId only to reuse its immutable receipt and MIDI ID. No Live changes.",
     parameters: object({ artifactRef: { type: "string" }, parameters: { type: "object" }, seed: { type: "integer", minimum: 0, maximum: 4294967295 }, inputArtifactRef: { type: "string" }, recoverRunId: { type: "string" } }, ["artifactRef"]) } },
 ] satisfies ModelTool[];
 
@@ -71,15 +72,15 @@ export function createInteractiveToolset(input: InteractiveToolAuthority & { act
           if (value.recoverRunId !== undefined) {
             if (!isSafeStorageId(value.recoverRunId) || value.parameters !== undefined || value.seed !== undefined || value.inputArtifactRef !== undefined) throw new Error("Recovery accepts only artifactRef and recoverRunId.");
             runId = value.recoverRunId;
-            const { artifact, receiptStatus } = await instance.recover(runId);
-            return { content: JSON.stringify({ runId, receiptStatus, artifacts: [midiArtifactView(artifact)] }), artifacts: [{ kind: "midi", id: artifact.id }] };
+            const { artifact, summary, receiptStatus } = await instance.recover(runId);
+            return { content: JSON.stringify({ runId, receiptStatus, artifacts: [midiArtifactView(artifact, summary)] }), artifacts: [{ kind: "midi", id: artifact.id }] };
           }
           if (value.inputArtifactRef !== undefined && !isSafeStorageId(value.inputArtifactRef)) throw new Error("Choose a Session MIDI inputArtifactRef.");
           const result = await instance.preview({ parameters: snapshotToolParameters(value.parameters), seed: value.seed as number,
             ...(value.inputArtifactRef ? { inputArtifactId: String(value.inputArtifactRef) } : {}) });
           runId = result.resultId;
-          const { artifact, receiptStatus } = await instance.save(runId);
-          return { content: JSON.stringify({ runId, receiptStatus, artifacts: [midiArtifactView(artifact)] }), artifacts: [{ kind: "midi", id: artifact.id }] };
+          const { artifact, summary, receiptStatus } = await instance.save(runId);
+          return { content: JSON.stringify({ runId, receiptStatus, artifacts: [midiArtifactView(artifact, summary)] }), artifacts: [{ kind: "midi", id: artifact.id }] };
         } finally { await instance.close(); }
       } catch (error) {
         const outcomeUnknown = isStorageCommitOutcomeUnknownError(error);

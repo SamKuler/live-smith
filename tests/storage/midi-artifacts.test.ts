@@ -103,7 +103,8 @@ test("source parts retain stable track/channel identity, names, offsets and trac
     { id: "track-2-channel-1", sourceTrackIndex: 2, sourceTrackName: "Strings", channel: 1, durationBeats: 1,
       notes: [{ pitch: 48, startTime: 0, duration: 1, velocity: 96 }] },
   ]);
-  assert.deepEqual(parsed.timing, { tempoEventCount: 1, timeSignatureEventCount: 1 });
+  assert.deepEqual(parsed.timing, { tempoEventCount: 1, timeSignatureEventCount: 1, tempoBpm: 120,
+    timeSignature: { numerator: 3, denominator: 4 } });
   assert.deepEqual(parsed.notationTiming, { ticksPerQuarterNote: 480, timeSignatures: [
     { tick: 0, sourceTrackIndex: 0, numerator: 3, denominatorPower: 2 },
   ] });
@@ -159,8 +160,16 @@ test("notation timing retains changing and equal-tick meters from every source t
     { tick: 3000, sourceTrackIndex: 0, numerator: 6, denominatorPower: 3 },
     { tick: 3000, sourceTrackIndex: 0, numerator: 7, denominatorPower: 3 },
   ] });
-  assert.deepEqual(parsed.timing, { tempoEventCount: 0, timeSignatureEventCount: 4 });
+  assert.deepEqual(parsed.timing, { tempoEventCount: 0, timeSignatureEventCount: 4, timeSignature: { numerator: 3, denominator: 4 } });
   assert.deepEqual(bytes, original);
+});
+
+test("the timing summary uses the last tick-zero conductor event, without inferring from later or local changes", () => {
+  const bytes = midiBytes({ tracks: [
+    [...meta(0, 0x51, [7, 161, 32]), ...meta(0, 0x51, [6, 187, 88]), ...meta(480, 0x58, [3, 2, 24, 8]), ...endTrack()],
+    [...meta(0, 0x58, [5, 2, 24, 8]), ...noteTrack()],
+  ] });
+  assert.deepEqual(parseMidiArtifact(bytes).timing, { tempoEventCount: 2, timeSignatureEventCount: 2, tempoBpm: 136 });
 });
 
 test("artifact parsing keeps strict format/header, track/note/event/duration bounds and error messages", () => {

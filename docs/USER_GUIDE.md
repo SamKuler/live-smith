@@ -377,6 +377,8 @@ preserves recovery information and must be inspected before retrying.
 ### MIDI export and revisions
 
 Ask the current model to save a MIDI artifact to generate a standalone file.
+Include a starting tempo or time signature in the request to store it in the file.
+For example, ask for “an eight-bar bass line in 6/8 at 90 quarter notes per minute.”
 MIDI revisions are grouped as **v1, v2, …**. Creating a revision preserves every
 previous file, including when starting from an older version. **Attach to message**
 adds the selected version to the next message as a MIDI attachment. **Export MIDI**
@@ -482,8 +484,12 @@ tool works with notes and beat timing. Transformers retain source PPQN precision
 the global tempo/meter map from Format 0 or the first track of Format 1. The host
 preserves that map even when the algorithm returns entirely new notes. Use whole
 source ticks for transformed timing and keep the output long enough for the map.
-Generators use 960 ticks per beat; preview reflects the saved timing. Tool algorithms receive
-that resolution through `timing.ticksPerQuarterNote` so they can calculate whole ticks.
+Generators use 960 ticks per quarter note. A generator can store a starting
+tempo and time signature for every run. The preview uses the timing of the saved file.
+
+If two notes of the same pitch overlap in the output, the error identifies the
+track, channel, pitch and both notes with their start beats and lengths. Choose
+**Continue creating** to ask for a correction.
 
 Controller events, pitch bend, pressure, program changes, SysEx, unsupported metadata,
 expressive release velocities and ambiguous same-pitch overlaps produce a specific

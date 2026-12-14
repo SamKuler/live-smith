@@ -9,6 +9,26 @@ export type MidiGlobalEvent = { tick: number } & (
   | { type: "time_signature"; numerator: number; denominatorPower: number; clocksPerMetronomeClick: number; thirtySecondNotesPerQuarter: number }
 );
 
+export interface MidiStartTiming {
+  tempoBpm?: number;
+  timeSignature?: { numerator: number; denominator: number };
+}
+
+export function midiTempoPeriod(bpm: number): number | undefined {
+  const period = Math.round(60_000_000 / bpm);
+  return Number.isSafeInteger(period) && period >= 1 && period <= 0xffffff ? period : undefined;
+}
+
+/** Shortest decimal BPM that encodes the same integer MIDI tempo. */
+export function performanceTempoBpm(period: number): number {
+  const exact = 60_000_000 / period;
+  for (let digits = 0; digits < 7; digits++) {
+    const candidate = Number(exact.toFixed(digits));
+    if (midiTempoPeriod(candidate) === period) return candidate;
+  }
+  return exact;
+}
+
 export function isMidiFileSettings(value: unknown): value is MidiFileSettings {
   const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
   const integer = (v: unknown, min: number, max: number) => typeof v === "number" && Number.isSafeInteger(v) && v >= min && v <= max;

@@ -10,6 +10,7 @@ import { TextDecoder, isDeepStrictEqual } from "node:util";
 
 import { AttachmentProcessingError } from "../attachments/contracts.js";
 import { parseStandardMidi } from "../attachments/midi.js";
+import { performanceTempoBpm, type MidiStartTiming } from "../attachments/midi-file-settings.js";
 import type { MidiNotationTiming } from "../attachments/midi-notation.js";
 import { isSafePluginId } from "../plugins/contracts.js";
 import { throwIfAborted } from "../runtime/host.js";
@@ -79,7 +80,7 @@ export interface ParsedMidiArtifact {
   durationBeats: number;
   notes: NoteDescription[];
   parts: MidiArtifactPart[];
-  timing: { tempoEventCount: number; timeSignatureEventCount: number };
+  timing: MidiStartTiming & { tempoEventCount: number; timeSignatureEventCount: number };
   notationTiming: MidiNotationTiming;
 }
 
@@ -96,8 +97,23 @@ export interface MidiArtifactPart {
 export type MidiArtifactPartSummary = Omit<MidiArtifactPart, "notes"> & { noteCount: number };
 
 export function midiArtifactPartSummaries(parsed: ParsedMidiArtifact): MidiArtifactPartSummary[] {
-  return parsed.parts.map(({ notes, ...part }) => ({ ...part,
-    ...(part.sourceTrackName ? { sourceTrackName: part.sourceTrackName.slice(0, 120) } : {}), noteCount: notes.length }));
+  return parsed.parts.map(part => midiArtifactPartSummary(part));
+}
+
+function midiArtifactPartSummary({ notes, sourceTrackName, ...part }: MidiArtifactPart, includeName = true): MidiArtifactPartSummary {
+  return { ...part, ...(includeName && sourceTrackName ? { sourceTrackName: sourceTrackName.slice(0, 120) } : {}), noteCount: notes.length };
+}
+
+/** Only direct authors supply names independently of imported files and their private staging paths. */
+export function midiToolPartSummary(artifact: MidiArtifact, part: MidiArtifactPart): MidiArtifactPartSummary {
+  const author = artifact.source?.kind;
+  return midiArtifactPartSummary(part, author === "model" || author === "mcp");
+}
+
+export function midiPartSelectionHint(parsed: ParsedMidiArtifact): string {
+  const ids = parsed.parts.slice(0, MAX_MIDI_ARTIFACT_TRACKS).map(part => part.id);
+  return `Choose a partId from this MIDI version. Available IDs include ${ids.join(", ")}.` +
+    (parsed.parts.length > ids.length ? " Use list_session_artifacts with this artifactRef for all parts." : "");
 }
 
 export interface MidiArtifactListing {
@@ -134,15 +150,30 @@ export function parseMidiArtifact(bytes: Uint8Array, signal?: AbortSignal): Pars
   if (!Number.isFinite(durationBeats) || durationBeats <= 0 || durationBeats > MAX_MIDI_DURATION_BEATS) {
     throw invalidMidi();
   }
+  const timing: ParsedMidiArtifact["timing"] = { tempoEventCount: 0, timeSignatureEventCount: 0 };
+  const timeSignatures: MidiNotationTiming["timeSignatures"] = [];
+  let startPeriod: number | undefined;
+  for (const track of midi.tracks) {
+    for (const event of track.events) {
+      if (event.type === "tempo") {
+        timing.tempoEventCount++;
+        if (track.index === 0 && event.tick === 0) startPeriod = event.microsecondsPerQuarterNote;
+      } else if (event.type === "time_signature") {
+        timing.timeSignatureEventCount++;
+        if (track.index === 0 && event.tick === 0) timing.timeSignature = { numerator: event.numerator, denominator: event.denominator };
+        timeSignatures.push({ tick: event.tick, sourceTrackIndex: track.index, numerator: event.numerator, denominatorPower: event.denominatorPower });
+      }
+    }
+  }
+  if (startPeriod !== undefined) timing.tempoBpm = performanceTempoBpm(startPeriod);
+  timeSignatures.sort((left, right) => left.tick - right.tick || left.sourceTrackIndex - right.sourceTrackIndex);
   return {
     format: midi.format as 0 | 1,
     trackCount,
     ticksPerQuarterNote,
     durationBeats,
-    notationTiming: { ticksPerQuarterNote, timeSignatures: midi.tracks.flatMap(track => track.events.flatMap(event =>
-      event.type === "time_signature" ? [{ tick: event.tick, sourceTrackIndex: track.index,
-        numerator: event.numerator, denominatorPower: event.denominatorPower }] : []))
-      .sort((left, right) => left.tick - right.tick || left.sourceTrackIndex - right.sourceTrackIndex) },
+    timing,
+    notationTiming: { ticksPerQuarterNote, timeSignatures },
     parts: midi.tracks.flatMap((track) => [...new Set(track.notes.map((note) => note.channel))]
       .sort((a, b) => a - b).map((channel) => ({
         id: `track-${track.index}-channel-${channel}`,
@@ -154,10 +185,6 @@ export function parseMidiArtifact(bytes: Uint8Array, signal?: AbortSignal): Pars
           .map((note) => ({ pitch: note.pitch, startTime: note.startTick / ticksPerQuarterNote,
             duration: note.durationTicks! / ticksPerQuarterNote, velocity: note.velocity })),
       }))),
-    timing: {
-      tempoEventCount: midi.tracks.reduce((sum, track) => sum + track.events.filter((event) => event.type === "tempo").length, 0),
-      timeSignatureEventCount: midi.tracks.reduce((sum, track) => sum + track.events.filter((event) => event.type === "time_signature").length, 0),
-    },
     notes: tickNotes.map((note) => ({
       pitch: note.pitch,
       startTime: note.startTick / ticksPerQuarterNote,
@@ -167,19 +194,34 @@ export function parseMidiArtifact(bytes: Uint8Array, signal?: AbortSignal): Pars
   };
 }
 
+export interface MidiPublication {
+  artifact: MidiArtifact;
+  summary: { parts: MidiArtifactPartSummary[]; timing: ParsedMidiArtifact["timing"] };
+}
+
+export function midiArtifactSummary(artifact: MidiArtifact, parsed: ParsedMidiArtifact): MidiPublication["summary"] {
+  return { parts: parsed.parts.map(part => midiToolPartSummary(artifact, part)), timing: parsed.timing };
+}
+
+type MidiArtifactInput = MidiArtifactSource & {
+  serverId: string;
+  toolName: string;
+  label: string;
+  bytes: Uint8Array;
+  signal: AbortSignal;
+  revisionOf?: string;
+  groupWith?: string;
+};
+
 export async function saveMidiArtifact(
-  storageDirectory: string | undefined,
-  sessionId: string,
-  input: MidiArtifactSource & {
-    serverId: string;
-    toolName: string;
-    label: string;
-    bytes: Uint8Array;
-    signal: AbortSignal;
-    revisionOf?: string;
-    groupWith?: string;
-  },
+  storageDirectory: string | undefined, sessionId: string, input: MidiArtifactInput,
 ): Promise<MidiArtifact> {
+  return (await saveMidiArtifactWithSummary(storageDirectory, sessionId, input)).artifact;
+}
+
+export async function saveMidiArtifactWithSummary(
+  storageDirectory: string | undefined, sessionId: string, input: MidiArtifactInput,
+): Promise<MidiPublication> {
   return publishMidiArtifact(storageDirectory, sessionId, input);
 }
 
@@ -187,7 +229,7 @@ export async function saveMidiArtifact(
 export async function publishToolMidiArtifact(
   storageDirectory: string, sessionId: string,
   input: { id: string; toolArtifactId: string; runId: string; label: string; bytes: Uint8Array; signal: AbortSignal; assertCurrent(): void; projectKey?: string },
-): Promise<MidiArtifact> {
+): Promise<MidiPublication> {
   requireSafeStorageId(input.id, "MIDI artifact ID");
   return publishMidiArtifact(storageDirectory, sessionId, { source: { kind: "tool", toolArtifactId: input.toolArtifactId, runId: input.runId },
     serverId: "host", toolName: "run_interactive_tool", label: input.label, bytes: input.bytes, signal: input.signal }, input.id, input.assertCurrent, input.projectKey);
@@ -219,8 +261,8 @@ async function assertPublicationCapacity(
 }
 
 async function publishMidiArtifact(
-  storageDirectory: string | undefined, sessionId: string, input: Parameters<typeof saveMidiArtifact>[2], fixedId?: string, assertCurrent?: () => void, projectKey?: string,
-): Promise<MidiArtifact> {
+  storageDirectory: string | undefined, sessionId: string, input: MidiArtifactInput, fixedId?: string, assertCurrent?: () => void, projectKey?: string,
+): Promise<MidiPublication> {
   if (!storageDirectory || !path.isAbsolute(storageDirectory)) throw new MidiArtifactStorageError();
   requireSafeStorageId(sessionId, "Session ID");
   if (!validArtifactSource(input) || !ownerIdPattern.test(input.serverId) ||
@@ -248,7 +290,7 @@ async function publishMidiArtifact(
     durationBeats: parsed.durationBeats,
     createdAt: new Date().toISOString(),
   };
-  return withStorageTransaction(storageDirectory, async (transaction) => {
+  const savedArtifact = await withStorageTransaction(storageDirectory, async (transaction) => {
     throwIfAborted(input.signal);
     await requireSession(storageDirectory, sessionId, projectKey);
     assertCurrent?.();
@@ -303,6 +345,7 @@ async function publishMidiArtifact(
     }
     return cloneArtifact(artifact);
   });
+  return { artifact: savedArtifact, summary: midiArtifactSummary(savedArtifact, parsed) };
 }
 
 export async function listMidiArtifacts(

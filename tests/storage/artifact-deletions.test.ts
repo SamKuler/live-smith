@@ -82,7 +82,7 @@ test("tool deletion removes definitions and presets while saved MIDI remains ind
   const receipt = await saveToolRunReceipt(h.storage, h.session.id, { id: "run_one", toolArtifactId: tool.id,
     outputMidiId: "midi_output", outputLabel: "Output", parameters: {}, seed: 1, input: null, midiFile: { version: 1, ticksPerQuarterNote: 960, globalEvents: [] },
     output: { durationBeats: 1, tracks: [{ name: "Piano", channel: 1, notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 80 }] }] } });
-  const output = await publishToolMidiArtifact(h.storage, h.session.id, { id: "midi_output", toolArtifactId: tool.id, runId: "run_one", label: "Output", bytes, signal: h.signal, assertCurrent });
+  const { artifact: output } = await publishToolMidiArtifact(h.storage, h.session.id, { id: "midi_output", toolArtifactId: tool.id, runId: "run_one", label: "Output", bytes, signal: h.signal, assertCurrent });
   const revision = await saveToolArtifact(h.storage, h.session.id, { definition, actor, revisionOf: tool.id });
   await h.remove("tool", revision.id);
   assert.equal((await saveToolArtifact(h.storage, h.session.id, { definition, actor, revisionOf: tool.id })).version.number, 3);

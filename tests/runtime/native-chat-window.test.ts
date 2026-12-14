@@ -297,7 +297,7 @@ for (const invalidation of ['set', 'session'] as const) test(`tool owner rejects
   const session = await createSession(directory, { projectKey: projectKeyForContext(context as never), title: 'Tool', scope: { kind: 'selection', identity: 'set', label: 'Set' } });
   const definition = JSON.parse(await fs.readFile('tests/ui/tools/fixtures/drum.json', 'utf8'));
   const tool = await saveToolArtifact(directory, session.id, { definition, actor: { kind: 'model', profileId: 'fixture', model: 'fixture' } });
-  const artifact = await publishToolMidiArtifact(directory, session.id, { id: 'midi_output', toolArtifactId: tool.id, runId: 'run_output', label: 'Output', signal: new AbortController().signal, assertCurrent() {},
+  const { artifact } = await publishToolMidiArtifact(directory, session.id, { id: 'midi_output', toolArtifactId: tool.id, runId: 'run_output', label: 'Output', signal: new AbortController().signal, assertCurrent() {},
     bytes: writeStandardMidi({ midiFile: { version: 1, ticksPerQuarterNote: 960, globalEvents: [] }, durationBeats: 1, tracks: [{ name: 'Piano', channel: 1, notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 80 }] }] }) });
   await saveGlobalSettings(directory, { interfaceMode: 'native' });
   const p = processFixture();
