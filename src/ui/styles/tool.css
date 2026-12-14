@@ -220,7 +220,7 @@
   margin-top: var(--spacing-2);
 }
 
-.tool-result .tool-controls label {
+.tool-result #runs {
   flex: 1 1 228px;
 }
 

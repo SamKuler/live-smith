@@ -497,8 +497,8 @@ or choose **New seed** for another variation.
 
 **Run** creates a temporary preview. Editing parameters keeps the last preview
 visible until you run again. **Save MIDI** saves the displayed preview as a MIDI
-artifact in the Session. **Saved results** lets you reopen earlier saved output
-from the selected tool version. If a save needs confirmation, choose **Finish
+artifact in the Session. In **Result history**, select a run by date and time and
+choose **Open result** to reopen it. If a save needs confirmation, choose **Finish
 saving result** to recover that output. Saved MIDI can be exported, attached,
 imported into Live or dragged from a supported native window. An explicit run
 requested through the model also saves a MIDI artifact with its tool version

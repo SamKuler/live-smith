@@ -57,10 +57,10 @@ ${__LIVE_SMITH_TOOL_STYLES__}</style></head>
       <button id="recover" class="secondary" hidden data-text="Finish saving result"></button>
       <div id="preview" hidden></div>
       <details id="savedResults" class="settings-disclosure motion-disclosure" hidden>
-        <summary><span class="settings-disclosure-title" data-text="Saved results"></span></summary>
+        <summary><span id="resultHistory" class="settings-disclosure-title" data-text="Result history"></span></summary>
         <div class="tool-controls">
-          <label><span data-text="Saved runs"></span><select id="runs"></select></label>
-          <button id="restore" class="secondary" data-text="Open saved result" disabled></button>
+          <select id="runs" aria-labelledby="resultHistory"></select>
+          <button id="restore" class="secondary" disabled></button>
         </div>
       </details>
     </section>

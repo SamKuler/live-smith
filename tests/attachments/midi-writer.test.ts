@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { writeStandardMidi, type MidiWriteTrack } from "../../src/attachments/midi-writer.js";
+import { MidiWriteError, writeStandardMidi, type MidiWriteTrack } from "../../src/attachments/midi-writer.js";
 import { parseStandardMidi } from "../../src/attachments/midi.js";
 import { parseMidiArtifact } from "../../src/storage/midi-artifacts.js";
 import { createHostAbortController } from "../../src/runtime/host.js";
@@ -59,6 +59,23 @@ test("long rests use valid multibyte deltas and track names preserve multibyte U
   assert.equal(result.tracks[0]!.notes[0]!.startBeat, 99_999);
   assert.equal(result.tracks[0]!.notes[0]!.durationBeats, 1);
   assert.equal(result.tracks[0]!.durationBeats, 100_000);
+});
+
+test("writer locates note violations in the original track before tick ordering", () => {
+  const first = note(3, 1, 67);
+  const location = { track: 2, channel: 9, note: 2, pitch: 42, start: 1 };
+  for (const [invalid, diagnostic] of [
+    [note(1, 0.5, 42, 0), { velocity: 0 }],
+    [note(1, -1, 42), { duration: -1 }],
+    [note(1, 0.0001, 42), { duration: 0.0001, ppq: 960 }],
+    [note(1, 3.1, 42), { duration: 3.1, durationBeats: 4 }],
+  ] as const) {
+    assert.throws(() => writeStandardMidi({ midiFile, durationBeats: 4, tracks: [track(), track([first, invalid], 9)] }), error => {
+      assert.ok(error instanceof MidiWriteError && error.code === "invalid_midi");
+      assert.deepEqual(error.displayMessage.values, { ...location, ...diagnostic });
+      return true;
+    });
+  }
 });
 
 test("writer bounds match artifact admission and invalid numeric note values fail before serialization", () => {

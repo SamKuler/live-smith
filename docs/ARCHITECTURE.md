@@ -2861,7 +2861,9 @@ passage must all fall on integer ticks at the source PPQN. Generators retain
 rounding at 960 PPQN. The preview shows the final tick values that will be written.
 Output follows the MIDI writer's rules for pitch range, timing, counts, and
 overlapping notes of the same pitch. A preview may be empty. A saved MIDI file
-requires at least one note.
+requires at least one note. Writer diagnostics identify tracks and notes by their
+one-based positions in the supplied arrays, even after sorting for overlap checks.
+The tool window, model and MCP share the same numeric conflict details.
 
 Previews live only in the instance. Saving first writes a run receipt with a
 preallocated MIDI ID, then publishes the MIDI file and marks the run complete.

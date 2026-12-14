@@ -6,7 +6,6 @@ import { createHostAbortController } from '../../runtime/host.js';
 import { assertJsonContentType, readJsonBody } from '../chat/chat-bridge-http.js';
 import { TOOL_RPC_BYTES, TOOL_RPC_ENVELOPE_BYTES } from '../../tools/score-contract.js';
 import type { ToolScoreState } from '../../tools/score-contract.js';
-import { InteractiveMidiError } from "./interactive-midi-error.js";
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { URL } from 'node:url';
@@ -144,7 +143,7 @@ export async function startInteractiveWindowBridge(options: {
             } else if (error instanceof ToolScoreOperationError) {
               reply({ id, error: scoreWindowError(error.reason), scoreState: error.scoreState });
             } else {
-              reply({ id, error: error instanceof InteractivePreviewError || error instanceof InteractiveMidiError ? error.message : 'The operation could not finish. Refresh the tool or try again.' });
+              reply({ id, error: error instanceof InteractivePreviewError ? error.message : 'The operation could not finish. Refresh the tool or try again.' });
             }
           }
           finally { inFlight.delete(id); }

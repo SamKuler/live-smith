@@ -9,6 +9,30 @@ import { midiBytes, event, endTrack, meta, midiText, noteTrack } from "../../att
 const admit = (bytes: Uint8Array) => interactiveMidiInput(parseMidiArtifact(bytes), bytes);
 const rejects = (code: InteractiveMidiErrorCode, operation: () => unknown) => assert.throws(operation, error => error instanceof InteractiveMidiError && error.code === code);
 
+test("overlapping generator notes report both original positions without exposing track text", () => {
+  const midiFile = { version: 1 as const, ticksPerQuarterNote: 960,
+    globalEvents: [{ type: "tempo" as const, tick: 0, microsecondsPerQuarterNote: 500000 }] };
+  const track = { name: "/private/test.mid", channel: 1, notes: [
+    { pitch: 50, velocity: 72, startTime: 4, duration: 3.75 },
+    { pitch: 64, velocity: 80, startTime: 0, duration: 1 },
+    { pitch: 50, velocity: 73, startTime: 4, duration: 0.81 },
+  ] };
+  const output = { durationBeats: 8, tracks: [track] };
+  assert.throws(() => finalizeInteractiveMidi(output, midiFile, false), error => {
+    assert.ok(error instanceof InteractiveMidiError && error.code === "output" && typeof error.displayMessage === "object");
+    assert.deepEqual(error.displayMessage.values, {
+      track: 1, channel: 1, pitch: 50, note: 3, start: 4, duration: 0.81,
+      previousNote: 1, previousStart: 4, previousDuration: 3.75,
+    });
+    assert.doesNotMatch(JSON.stringify([error.message, error.displayMessage]), /private|test\.mid/);
+    return true;
+  });
+  track.notes[0]!.duration = 2;
+  track.notes[2]!.startTime = 5.9999; // Rounds to the same tick as the previous release.
+  const saved = finalizeInteractiveMidi(output, midiFile, false);
+  assert.deepEqual(parseStandardMidi(saved.bytes).tracks[1]!.notes.map(n => [n.startTick, n.durationTicks]), [[0, 960], [3840, 1920], [5760, 778]]);
+});
+
 test("source admission distinguishes unsupported expression, metadata, map layout and note identities", () => {
   const cases: Array<[InteractiveMidiErrorCode, number[]]> = [
     ["release_velocity", [...event(0, 0x90, 60, 90), ...event(480, 0x80, 60, 33), ...endTrack()]],

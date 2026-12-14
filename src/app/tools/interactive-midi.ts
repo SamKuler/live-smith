@@ -1,16 +1,18 @@
 import { AttachmentProcessingError } from "../../attachments/contracts.js";
 import { parseStandardMidi } from "../../attachments/midi.js";
-import { writeStandardMidi } from "../../attachments/midi-writer.js";
+import { MidiWriteError, writeStandardMidi } from "../../attachments/midi-writer.js";
 import type { MidiFileSettings } from "../../attachments/midi-file-settings.js";
 import { isToolMidiSnapshot, type ToolMidiSnapshot } from "../../tools/contracts.js";
 import type { ParsedMidiArtifact } from "../../storage/midi-artifacts.js";
+import { uiMessage } from "../../i18n/ui-message.js";
 import { InteractiveMidiError } from "./interactive-midi-error.js";
 
 export function validateInteractiveMidi(value: unknown, midiFile: MidiFileSettings, permanent = false): { snapshot: ToolMidiSnapshot; bytes: Uint8Array } {
   if (!isToolMidiSnapshot(value)) throw new InteractiveMidiError("output");
-  if (permanent && !value.tracks.some(track => track.notes.length)) throw new Error("A saved MIDI artifact must contain at least one note.");
+  if (permanent && !value.tracks.some(track => track.notes.length)) throw new InteractiveMidiError("empty");
   try {
-    if (value.tracks.some(track => !track.name.length || track.name.length > 120)) throw new InteractiveMidiError("output");
+    const invalidName = value.tracks.findIndex(track => !track.name.length || track.name.length > 120);
+    if (invalidName !== -1) throw new InteractiveMidiError("output", uiMessage("Track {track} needs a name of 1–120 characters.", { track: invalidName + 1 }));
     const tracks = value.tracks;
     const bytes = writeStandardMidi({ tracks, durationBeats: value.durationBeats, midiFile });
     // Read the actual encoded ticks so preview and persistence have one timing authority.
@@ -22,6 +24,7 @@ export function validateInteractiveMidi(value: unknown, midiFile: MidiFileSettin
           startTime: note.startBeat, duration: note.durationBeats! })) })) };
     return { snapshot, bytes };
   } catch (error) {
+    if (error instanceof MidiWriteError) throw new InteractiveMidiError("output", error.displayMessage);
     if (error instanceof AttachmentProcessingError) throw new InteractiveMidiError("output");
     throw error;
   }

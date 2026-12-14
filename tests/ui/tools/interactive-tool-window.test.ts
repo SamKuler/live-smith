@@ -90,13 +90,48 @@ test('real tool document shows a localized timeout and clears it after retry', a
   assert.deepEqual(errors, []);
 });
 
+test('overlapping MIDI notes stay localized in the tool window and SDK through a language change and retry', async t => {
+  const { fixture, dom, button, errors } = await setup(t, true);
+  const { sdk, ui } = await connectAuthoredSdk(t, dom, fixture);
+  const ready = await sdk.ready();
+  t.mock.method(fixture.options.runner, 'run', async () => ({ durationBeats: 8, tracks: [
+    { name: 'Private.mid', channel: 1, notes: [
+      { pitch: 50, velocity: 72, startTime: 4, duration: 3.75 },
+      { pitch: 50, velocity: 73, startTime: 4, duration: 0.81 },
+    ] },
+  ] }), { times: 1 });
+  const alert = dom.window.document.getElementById('error')!;
+  await assert.rejects(sdk.run(), reason => {
+    assert.ok(reason instanceof ui.window.Error);
+    assert.match(reason.message, /音高 50.*0\.81.*3\.75/);
+    assert.equal(reason.message, alert.textContent);
+    return true;
+  });
+  assert.equal(sdk.getState().error, alert.textContent);
+  assert.equal((await sdk.setParameters(ready.parameters, 1)).error, alert.textContent);
+  assert.equal(button('save').disabled, true);
+  fixture.state.updateLanguage('en');
+  await waitForCondition(() => sdk.getState().locale === 'en');
+  assert.equal(sdk.getState().error, alert.textContent);
+  assert.match(alert.textContent!, /pitch 50.*0\.81.*3\.75/);
+  assert.doesNotMatch(alert.textContent!, /Private\.mid/);
+  await sdk.run();
+  assert.equal(button('save').disabled, false);
+  assert.equal(alert.textContent, '');
+  assert.equal(sdk.getState().error, undefined);
+  assert.deepEqual(errors, []);
+});
+
 test('real tool document previews, saves and recovers a result in its own version', async t => {
   const { fixture, dom, button, errors } = await setup(t);
+  const status = dom.window.document.getElementById('status')!;
   button('run').click();
   await waitForCondition(() => !button('save').disabled);
   assert.ok(dom.window.document.querySelectorAll('.piano-roll-note').length > 0);
   button('save').click(); await waitForCondition(() => !dom.window.document.getElementById('export')!.hidden);
   assert.equal(fixture.state.snapshot().status, 'saved');
+  assert.ok(status.textContent);
+  await waitForCondition(() => !status.textContent);
   const versions = dom.window.document.getElementById('version') as HTMLSelectElement;
   versions.value = [...versions.options].find(option => option.value !== fixture.tool.id)!.value;
   versions.dispatchEvent(new dom.window.Event('change'));
@@ -113,6 +148,7 @@ test('real tool document previews, saves and recovers a result in its own versio
   button('restore').click();
   await waitForCondition(() => !dom.window.document.getElementById('export')!.hidden);
   assert.equal(fixture.state.snapshot().status, 'saved');
+  assert.equal(status.textContent, '');
   assert.deepEqual(errors, []);
 });
 
@@ -590,8 +626,8 @@ for (const chinese of [false, true]) test(`actual socket disconnect retains ${ch
   await fixture.bridge.close();
   await waitForCondition(() => button('run').disabled);
   assert.equal(dom.window.document.getElementById('error')!.textContent, chinese
-    ? '工具窗口已断开，请从产物库重新打开。'
-    : 'This tool window has disconnected. Reopen it from the artifact library.');
+    ? '工具窗口已断开，请从「产物」重新打开。'
+    : 'This tool window has disconnected. Reopen it from Artifacts.');
   assert.equal(button('save').disabled, true);
   assert.equal(button('presetOptionsButton').disabled, true);
   assert.equal(dom.window.document.getElementById('presetOptions')!.hidden, true);
@@ -745,7 +781,7 @@ test('tool history preserves the selected run through language changes and share
   fixture.state.updateLanguage('zh-CN');
   await waitForCondition(() => document.documentElement.lang === 'zh-CN');
   assert.equal(runs.value, first.resultId);
-  assert.equal(runs.selectedOptions[0]!.label, `${new Date(saved.createdAt).toLocaleString('zh-CN')} · 已保存`);
+  assert.equal(runs.selectedOptions[0]!.label, new Date(saved.createdAt).toLocaleString('zh-CN'));
   const next = await saveMidiArtifact(fixture.directory, fixture.session.id, { source: { kind: 'model', profileId: 'p', model: 'm' },
     serverId: 'host', toolName: 'source', label: 'New phrase', signal: createHostAbortController().signal, bytes: midiBytes({ tracks: [noteTrack()] }) });
   await fixture.state.reconcileArtifacts();
@@ -815,7 +851,7 @@ for (const cancel of ['source', 'version', 'disconnect'] as const) test(`pending
   await waitForCondition(() => cancel === 'disconnect' ? button('run').disabled && Boolean(document.getElementById('error')!.textContent) : fixture.state.snapshot().status === 'idle');
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(document.getElementById('error')!.textContent, cancel === 'disconnect'
-    ? 'This tool window has disconnected. Reopen it from the artifact library.' : '');
+    ? 'This tool window has disconnected. Reopen it from Artifacts.' : '');
   assert.equal(fixture.state.snapshot().result, undefined);
   assert.deepEqual(errors, []);
 });

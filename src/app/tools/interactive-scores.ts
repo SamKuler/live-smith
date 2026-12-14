@@ -43,7 +43,7 @@ export class ToolScoreOperationError extends Error {
 /** A tool window owns local draft sessions; frame bindings only subscribe to those sessions. */
 export function createInteractiveScores(options: {
   storageDirectory: string; sessionId: string; projectKey: string;
-  state(): InteractiveToolState; language(): UiLanguage;
+  state(): Pick<InteractiveToolState, 'tool' | 'input' | 'result'>; language(): UiLanguage;
   authorize(): Promise<void>; assertLiveSetCurrent(): void;
   changed(state: ToolScoreState): void;
 }) {

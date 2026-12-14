@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import { UiMessageError, uiMessage } from '../../i18n/ui-message.js';
+import { UiMessageError, uiMessage, type UiMessage } from '../../i18n/ui-message.js';
 import { TOOL_RPC_BYTES, toolOperationJson } from '../../tools/score-contract.js';
 import { createInteractiveScores, type ToolScoreScope } from './interactive-scores.js';
 import type { ToolScoreState } from '../../tools/score-contract.js';
@@ -41,6 +41,8 @@ export class InteractivePreviewError extends Error {
   constructor(code: ToolAlgorithmErrorCode | 'missing_input') { super(previewFailureMessages[code]); }
 }
 
+export type InteractiveWindowSnapshot = Omit<InteractiveToolState, 'error'> & { error?: UiMessage };
+
 export async function createInteractiveWindowState(options: InteractiveToolAuthority & {
   toolArtifactId: string; runner: InteractiveAlgorithmRunner; uiLanguage?: 'system' | 'en' | 'zh-CN'; locale: 'en' | 'zh-CN';
   changed(artifactsChanged?: boolean): void; scoreChanged?(state: ToolScoreState): void;
@@ -52,7 +54,7 @@ export async function createInteractiveWindowState(options: InteractiveToolAutho
   const lifetime = createHostAbortController();
   let uiLanguage = options.uiLanguage ?? options.locale;
   let unresolvedRunId: string | undefined;
-  let state: InteractiveToolState = initial();
+  let state: InteractiveWindowSnapshot = initial();
   function initial(): InteractiveToolState {
     return { locale: options.locale, tool: { id: instance.artifact.id, name: instance.artifact.label, version: instance.artifact.version },
       parameters: instance.definition.defaults, seed: 0, input: null, status: 'idle' };
@@ -92,7 +94,7 @@ export async function createInteractiveWindowState(options: InteractiveToolAutho
     state.parameters = run.parameters; state.seed = run.seed;
     if (run.inputSource?.kind === 'artifact') state.input = await readInput(run.inputSource.id).catch(() => null);
   }
-  const snapshot = () => JSON.parse(JSON.stringify(state)) as InteractiveToolState;
+  const snapshot = () => JSON.parse(JSON.stringify(state)) as InteractiveWindowSnapshot;
   const scores = createInteractiveScores({ ...options, state: snapshot, language: () => uiLanguage, authorize: check,
     changed: value => options.scoreChanged?.(value) });
   let closeWork: Promise<void> | undefined;
@@ -201,7 +203,8 @@ export async function createInteractiveWindowState(options: InteractiveToolAutho
           const failure = error instanceof ToolAlgorithmError ? new InteractivePreviewError(error.code) : error;
           if (current === generation && !closed) {
             state.status = 'error';
-            state.error = failure instanceof InteractivePreviewError || failure instanceof InteractiveMidiError ? failure.message : 'The preview could not finish. Review the parameters and try again.';
+            state.error = failure instanceof InteractiveMidiError ? failure.displayMessage
+              : failure instanceof InteractivePreviewError ? failure.message : 'The preview could not finish. Review the parameters and try again.';
             notify();
           }
           throw failure;

@@ -7,6 +7,7 @@ import { exportToolEditor, isToolEditorExportRequest } from './tool-editor-expor
 import { autoUpdate, computePosition, flip, offset, shift, size } from '@floating-ui/dom';
 import type { ToolDocumentConfiguration } from '../interactive-tool-document.js';
 import type { InteractiveToolState } from '../../tools/author-contract.js';
+import type { InteractiveWindowSnapshot } from '../../app/tools/interactive-window-state.js';
 import { isImeKeyboardEvent } from './ime-keyboard.js';
 import { createIcon } from './icon-button.js';
 import { createInlineHelp } from './inline-help.js';
@@ -16,7 +17,7 @@ import { isToolScoreExportRequest } from './wire-contracts/tool-score-export.js'
 import { GuitarNotationError } from '../../score/projection/guitar.js';
 import { createNativeArtifactDragButton } from './native-artifact-drag.js';
 type Preset = { id: string; name: string };
-type Page = { toolAvailable?: boolean; unresolvedRunId?: string; uiLanguage?: 'system' | 'en' | 'zh-CN'; state: InteractiveToolState; html: string; inputKind: 'none' | 'midi'; versions: { id: string; name: string; version: number }[]; inputs: { id: string; label: string }[]; presets: Preset[]; runs: { id: string; createdAt: string; saved: boolean }[] };
+type Page = { toolAvailable?: boolean; unresolvedRunId?: string; uiLanguage?: 'system' | 'en' | 'zh-CN'; state: InteractiveWindowSnapshot; html: string; inputKind: 'none' | 'midi'; versions: { id: string; name: string; version: number }[]; inputs: { id: string; label: string }[]; presets: Preset[]; runs: { id: string; createdAt: string; saved: boolean }[] };
 const browser = window as typeof window & { __LIVE_SMITH_TOOL__: ToolDocumentConfiguration & { sdk: string; authorStyles: string; i18n: string }; LiveSmithUI?: { requestClose(): Promise<void> }; LiveSmithNativeDrag?: { refreshLocale(): void } };
 installScrollFeedback();
 const config = browser.__LIVE_SMITH_TOOL__;
@@ -116,6 +117,8 @@ const editorExports = new Map<number, { controller: AbortController; handedOff: 
 function cancelEditorExports() { for (const task of editorExports.values()) if (!task.handedOff) task.controller.abort(); }
 const scoreScope = () => ({ generation: frameGeneration, toolArtifactId: frameToolId! });
 let unresolvedRunId: string | undefined;
+let openingSavedRun = false;
+let savedNoticeTimer: number | undefined;
 let runRequest = 0;
 let savedId: string | undefined, frameToolId: string | undefined;
 const pending = new Map<string, { resolve(value: unknown): void; reject(error: Error): void }>();
@@ -152,7 +155,7 @@ function renderPreview() {
   preview.hidden = embeddedMidiPreview || midiPreview.element.hidden;
 }
 function call<T = unknown>(method: string, params: unknown = {}): Promise<T> {
-  if (socket.readyState !== 1) return Promise.reject(new Error(t('This tool window has disconnected. Reopen it from the artifact library.')));
+  if (socket.readyState !== 1) return Promise.reject(new Error(t('This tool window has disconnected. Reopen it from Artifacts.')));
   if (method === 'stop' || method === 'input' || method === 'version') ++runRequest;
   const id = String(++serial);
   return new Promise<T>((resolve, reject) => { pending.set(id, { resolve: value => resolve(value as T), reject }); socket.send(JSON.stringify({ id, instanceId: config.instanceId, method, params })); });
@@ -160,12 +163,27 @@ function call<T = unknown>(method: string, params: unknown = {}): Promise<T> {
 const error = (reason: unknown) => { get('error').textContent = t(typeof reason === 'string' ? reason : reason instanceof Error ? reason.message : 'The operation could not finish. Refresh the tool or try again.'); };
 const act = (operation: () => Promise<unknown>) => { get('error').textContent = ''; void operation().catch(error); };
 const post = (value: unknown) => frame.contentWindow?.postMessage(value, frameOrigin);
-function render(next: InteractiveToolState, selectedRun?: string) {
+function toolState({ error, ...snapshot }: InteractiveWindowSnapshot): InteractiveToolState {
+  return { ...snapshot, locale: localization.locale, ...(error ? { error: typeof error === 'string' ? t(error) : localization.format(error) } : {}) };
+}
+function render(snapshot: InteractiveWindowSnapshot, selectedRun?: string) {
+  const languageChanged = localization.configure(page?.uiLanguage ?? snapshot.locale);
+  const next = toolState(snapshot);
+  if (state?.error && !next.error) get('error').textContent = '';
   if (state?.status === 'running' && next.status === 'idle') ++runRequest;
+  if (state?.status !== next.status) {
+    window.clearTimeout(savedNoticeTimer);
+    savedNoticeTimer = undefined;
+    if (state?.status === 'saving' && next.status === 'saved' && !openingSavedRun) {
+      savedNoticeTimer = window.setTimeout(() => {
+        savedNoticeTimer = undefined;
+        if (state) renderStatus(state);
+      }, 1800);
+    }
+  }
   if (state && state.tool.id !== next.tool.id) closePresetOptions();
-  const languageChanged = localization.configure(page?.uiLanguage ?? next.locale);
   for (const view of componentViews.values()) if (!view.closed) view.port?.postMessage({ type: 'locale', locale: localization.locale });
-  next.locale = localization.locale; state = next; host?.refreshLocale(); host?.updateDocumentTitle(next.tool.name);
+  state = next; host?.refreshLocale(); host?.updateDocumentTitle(next.tool.name);
   for (const element of document.querySelectorAll<HTMLElement>('[data-text]')) element.textContent = t(element.dataset.text!);
   if (document.activeElement !== seedField) seedField.value = String(next.seed);
   frame.title = t('Interactive MIDI tool');
@@ -176,8 +194,8 @@ function render(next: InteractiveToolState, selectedRun?: string) {
     const selected = selectedRun ?? get<HTMLSelectElement>('runs').value;
     choices('runs', page.runs.map(run => ({
       id: run.id,
-      label: `${new Date(run.createdAt).toLocaleString(next.locale)} · ${t(run.saved ? 'Saved' : 'Save needs confirmation')}`,
-    })), page.runs.some(run => run.id === selected) ? selected : '', 'Choose saved run');
+      label: new Date(run.createdAt).toLocaleString(next.locale) + (run.saved ? '' : ` · ${t('Save needs confirmation')}`),
+    })), page.runs.some(run => run.id === selected) ? selected : '', 'Choose a result');
   }
   renderPresetControls(); renderRunSelection();
   get('toolName').textContent = get('toolName').title = next.tool.name; document.title = `${next.tool.name} — Live Smith`;
@@ -187,15 +205,25 @@ function render(next: InteractiveToolState, selectedRun?: string) {
   const save = get<HTMLButtonElement>('save');
   save.disabled = page?.toolAvailable === false || !canSave;
   save.classList.toggle('primary', canSave); save.classList.toggle('secondary', !canSave);
-  const changed = next.result && (JSON.stringify(next.parameters) !== JSON.stringify(next.result.parameters) || next.seed !== next.result.seed);
-  const missingInput = page?.inputKind === 'midi' && !next.input;
-  const emptyResult = next.status === 'ready' && next.result && !next.result.output.tracks.some(track => track.notes.length);
-  get('status').textContent = missingInput ? t('Choose MIDI to run this tool.') : emptyResult ? t('No notes generated') : changed && next.status !== 'saving' ? t('Parameters changed · showing previous preview') : t({ idle: '', running: 'Running…', ready: '', saving: 'Saving…', saved: 'Saved', error: 'Review the tool and try again.' }[next.status]);
-  if (next.error) error(next.error);
+  renderStatus(next);
+  if (next.error) get('error').textContent = next.error;
   renderPreview();
   savedId = next.result?.saved?.artifactRef;
   updateExport();
   if (next.tool.id === frameToolId) post({ jsonrpc: '2.0', method: 'tool/state', params: next });
+}
+function renderStatus(next: InteractiveToolState) {
+  const { result, status } = next;
+  let message = '';
+  if (status === 'saving') message = openingSavedRun ? '' : 'Saving…';
+  else if (status === 'error') message = 'Review the tool and try again.';
+  else if (page?.inputKind === 'midi' && !next.input) message = 'Choose MIDI to run this tool.';
+  else if (status === 'running') message = 'Running…';
+  else if (status === 'ready' && result && !result.output.tracks.some(track => track.notes.length)) message = 'No notes generated';
+  else if (result && (JSON.stringify(next.parameters) !== JSON.stringify(result.parameters) || next.seed !== result.seed)) message = 'Parameters changed · showing previous preview';
+  else if (savedNoticeTimer !== undefined) message = 'Saved';
+  const label = t(message);
+  if (get('status').textContent !== label) get('status').textContent = label;
 }
 function updateExport() {
   const link = get<HTMLAnchorElement>('export'); link.hidden = !savedId; link.href = savedId ? `/midi/${encodeURIComponent(savedId)}?token=${encodeURIComponent(config.token)}` : '';
@@ -436,6 +464,7 @@ window.addEventListener('message', event => {
   void call(method, params).then(result => {
     if (generation !== frameGeneration) return;
     if (method === 'save') { const saved = result as { artifactRef: string; runId: string }; result = { artifactRef: saved.artifactRef, runId: saved.runId }; }
+    if (method === 'parameters' || method === 'applyPreset' || method === 'stop') result = toolState(result as InteractiveWindowSnapshot);
     if (method === 'savePreset' && state?.tool.id === toolId && page?.state.tool.id === toolId) rememberPreset(result as Preset, selectedPreset);
     post({ jsonrpc: '2.0', id: message.id, result });
   }, reason => { if (generation === frameGeneration) post({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: t(reason.message) } }); });
@@ -472,7 +501,7 @@ socket.addEventListener('message', event => {
 socket.addEventListener('close', () => {
   closeComponents();
   ++runRequest;
-  const message = 'This tool window has disconnected. Reopen it from the artifact library.';
+  const message = 'This tool window has disconnected. Reopen it from Artifacts.';
   for (const entry of pending.values()) entry.reject(new Error(message));
   pending.clear();
   versionPicker.disabled = get<HTMLButtonElement>('run').disabled = get<HTMLButtonElement>('save').disabled = true;
@@ -593,14 +622,16 @@ get('recover').addEventListener('click', () => act(async () => { if (!unresolved
 get('restore').addEventListener('click', () => act(async () => {
   const selected = page?.runs.find(run => run.id === get<HTMLSelectElement>('runs').value); if (!selected) return;
   if (!selected.saved && !window.confirm(t('Finish saving this result?'))) return;
-  const result = await call<{ artifactRef: string }>('recover', { runId: selected.id }); savedId = result.artifactRef; updateExport();
+  openingSavedRun = selected.saved;
+  try { await call('recover', { runId: selected.id }); }
+  finally { openingSavedRun = false; }
 }));
 function renderRunSelection() {
   const runs = get<HTMLSelectElement>('runs');
   const selected = page?.runs.find(run => run.id === runs.value);
   runs.title = runs.selectedOptions[0]?.label ?? '';
-  get<HTMLButtonElement>('restore').disabled = page?.toolAvailable === false || !selected;
-  get('restore').textContent = t(selected?.saved ? 'Open saved result' : 'Finish saving result');
+  get<HTMLButtonElement>('restore').disabled = page?.toolAvailable === false || !selected || state?.status === 'saving';
+  get('restore').textContent = t(selected && !selected.saved ? 'Finish saving result' : 'Open result');
 }
 get('runs').addEventListener('change', renderRunSelection);
 const drag = createNativeArtifactDragButton(() => savedId ? { sessionId: config.sessionId, artifact: { kind: 'midi', id: savedId } } : undefined); if (drag) get('drag').append(drag);
