@@ -33,6 +33,12 @@ test("read-only chat captures, pages and revises complete parameter snapshots wi
   assert.equal(first.parameters.length, 64); assert.equal(first.nextOffset, 64);
   const next = JSON.parse((await h.call("inspect_device_parameter_artifact", { artifactRef: id, offset: 64 })).content);
   assert.equal(next.parameters.length, 26); assert.equal(next.nextOffset, undefined); assert.equal(first.parameters[0].handleId, undefined);
+  const filtered = JSON.parse((await h.call("inspect_device_parameter_artifact", {
+    artifactRef: id, parameterNames: ["gain"], parameterRanges: [{offset: 1, limit: 1}, {offset: 88, limit: 2}], offset: 1, limit: 2,
+  })).content);
+  assert.deepEqual(filtered.parameters.map((item: {index:number}) => item.index), [1, 88]);
+  assert.equal(filtered.nextOffset, 3);
+  assert.equal(filtered.parameters[1].handleId, undefined);
   const revised = await createParameterArtifactToolset({ ...h.input, revisionOf: id }).callTool({ id: "revise", name: "save_device_parameter_artifact",
     arguments: JSON.stringify({ label: "Warm", values: [{ parameterIndex: 1, parameterName: "Gain", value: 0.6 }] }) });
   assert.equal(revised.failed, undefined);

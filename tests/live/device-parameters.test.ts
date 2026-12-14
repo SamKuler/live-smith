@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { RackDevice } from "@ableton-extensions/sdk";
+import { UiMessageError } from "../../src/i18n/ui-message.js";
 import { validateAgentPlan } from "../../src/agent/actions.js";
 import { captureParameterDevice, executeParameterWrites, parameterDeviceTargets, resolveParameterDevice } from "../../src/live/device-parameters.js";
 import { executeAgentPlanWithProgress, AgentPlanExecutionError } from "../../src/live/executor.js";
@@ -98,7 +99,16 @@ test("same-name nested devices retain distinct readable locations and exact capt
 test("bulk preflight rejects any invalid later parameter before earlier values are written", async () => {
   const h = deviceParameterFixture();
   const values = [{ parameterIndex: 0, parameterName: "Gain", value: 0.5 }, { parameterIndex: 1, parameterName: "Gain", value: 5 }];
-  await assert.rejects(executeParameterWrites(h.device, values, { assertCurrent() {} }), /range/);
+  await assert.rejects(executeParameterWrites(h.device, values, { assertCurrent() {} }), (error: unknown) => {
+    assert.ok(error instanceof UiMessageError && typeof error.displayMessage !== "string");
+    assert.deepEqual(error.displayMessage.values, { index: 1, minimum: 0, maximum: 1, value: 5 });
+    return true;
+  });
+  await assert.rejects(executeParameterWrites(h.device, [values[0]!, values[0]!], { assertCurrent() {} }), (error: unknown) => {
+    assert.ok(error instanceof UiMessageError && typeof error.displayMessage !== "string");
+    assert.deepEqual(error.displayMessage.values, { position: 1, index: 0 });
+    return true;
+  });
   assert.deepEqual(h.writes, []);
   assert.throws(() => validateAgentPlan({ message: "Duplicate", actions: [{ type: "set_device_parameters", deviceName: "Synth", values: [values[0], values[0]] }] }), /distinct/);
 });

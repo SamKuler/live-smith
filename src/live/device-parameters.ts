@@ -1,7 +1,7 @@
 import { uiMessage, UiMessageError } from "../i18n/ui-message.js";
 import type { Device, DeviceParameter, ExtensionContext, RackDevice, Track } from "@ableton-extensions/sdk";
 import { createStorageId } from "../storage/id.js";
-import { isDeviceParameterSnapshot, isDeviceParameterValue, isDeviceParameterWrites, MAX_DEVICE_PARAMETERS,
+import { isDeviceParameterSnapshot, isDeviceParameterValue, assertDeviceParameterWrites, parameterForWrite, MAX_DEVICE_PARAMETERS,
   sameParameterLayout, sameParameterNumber, type DeviceParameterSnapshot, type DeviceParameterTarget,
   type DeviceParameterValue, type DeviceParameterWrite } from "../agent/device-parameter-contracts.js";
 import { throwIfAborted } from "../runtime/host.js";
@@ -94,14 +94,9 @@ export function assertDeviceParameterLayout(device: Device<"1.0.0">, observed: r
 }
 
 export async function observeParameterWrites(device: Device<"1.0.0">, writes: readonly DeviceParameterWrite[], signal?: AbortSignal): Promise<DeviceParameterValue[]> {
-  if (!isDeviceParameterWrites(writes)) throw new UiMessageError(uiMessage("Device parameter writes are invalid."));
+  assertDeviceParameterWrites(writes);
   const parameters = await captureDeviceParameters(device, signal);
-  for (const write of writes) {
-    const parameter = parameters[write.parameterIndex];
-    if (!parameter || parameter.name !== write.parameterName || write.value < parameter.min || write.value > parameter.max) {
-      throw new UiMessageError(uiMessage("Parameter {index} no longer matches its observed name or range.", { index: write.parameterIndex }));
-    }
-  }
+  for (const write of writes) parameterForWrite(parameters, write);
   return parameters;
 }
 

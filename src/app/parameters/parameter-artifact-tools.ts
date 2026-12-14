@@ -1,7 +1,8 @@
 import type { ToolActor } from "../../agent/tool-actor.js";
 import { agentActionJsonSchemas } from "../../agent/action-schema.js";
 import { isArtifactLabel, isArtifactRefs } from "../../agent/artifact-contracts.js";
-import { isDeviceParameterWrites, sameParameterNumber, sameParameterLayout, sameParameterTarget } from "../../agent/device-parameter-contracts.js";
+import { matchingParameters, parameterFilterProperties, parseParameterFilter } from "../../agent/parameter-query.js";
+import { assertDeviceParameterWrites, parameterForWrite, sameParameterNumber, sameParameterLayout, sameParameterTarget } from "../../agent/device-parameter-contracts.js";
 import { MAX_AUDIO_JOB_OUTPUTS } from "../../audio-services/contracts.js";
 import type { ModelTool } from "../../model/provider.js";
 import { cloneJsonValue } from "../../model/json-clone.js";
@@ -26,8 +27,8 @@ export const parameterArtifactTools = [{ type: "function", function: {
     required: ["label", "deviceName"], additionalProperties: false },
 } }, { type: "function", function: {
   name: "inspect_device_parameter_artifact",
-  description: "Read a saved device parameter version from this Session. Returns exact indexes, names, raw values, ranges and enum labels in pages of 64, with nextOffset. Enum labels do not define numeric mappings. Does not observe or change Live.",
-  parameters: { type: "object", properties: { artifactRef: { type: "string" }, offset: { type: "integer", minimum: 0 } }, required: ["artifactRef"], additionalProperties: false },
+  description: "Read a saved device parameter version from this Session. Returns exact indexes, names, raw values, ranges and enum labels in pages of up to 64. Apply parameterNames or parameterRanges before paging. Continue with nextOffset. Enum labels do not define numeric mappings. Does not observe or change Live.",
+  parameters: { type: "object", properties: { artifactRef: { type: "string" }, ...parameterFilterProperties, offset: { type: "integer", minimum: 0 }, limit: { type: "integer", minimum: 1, maximum: 64 } }, required: ["artifactRef"], additionalProperties: false },
 } }, { type: "function", function: {
   name: "save_device_parameter_artifact",
   description: "Save a candidate device parameter version based on an existing captured snapshot. Supply only changed observed parameter indexes, exact names and raw values; all other saved parameters are preserved. The selected next-chat source is inherited; otherwise revisionOf is required. Saving never changes Live. The version is available in Artifacts. When finished sounds are ready for user audition, optionally call present_device_parameter_candidates with the chosen versions.",
@@ -63,14 +64,19 @@ export function createParameterArtifactToolset(input: ParameterArtifactContext &
           return { content: JSON.stringify({ candidates: artifacts.map(parameterArtifactView) }), artifacts: refs };
         }
         if (call.name === "inspect_device_parameter_artifact") {
-          only(["artifactRef", "offset"]);
-          if (!isSafeStorageId(args.artifactRef) || args.offset !== undefined && (!Number.isSafeInteger(args.offset) || Number(args.offset) < 0)) throw new Error("Choose an exact parameter artifact and page.");
+          only(["artifactRef", "offset", "limit", ...Object.keys(parameterFilterProperties)]);
+          if (!isSafeStorageId(args.artifactRef)) throw new Error("Choose a saved parameter artifactRef from this Session.");
+          const {offset = 0, limit = 64} = args;
+          if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0) throw new Error("offset must be a nonnegative integer.");
+          if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 64) throw new Error("limit must be an integer from 1 to 64.");
+          const filter = parseParameterFilter(args);
           const artifact = await readDeviceParameterArtifact(input.storageDirectory, input.sessionId, args.artifactRef);
-          const offset = args.offset as number ?? 0;
-          if (offset > artifact.parameters.length) throw new Error("Parameter page is out of range.");
-          return { content: JSON.stringify({ ...parameterArtifactView(artifact), offset,
-            parameters: artifact.parameters.slice(offset, offset + 64).map(({ handleId: _handleId, ...parameter }) => parameter),
-            ...(offset + 64 < artifact.parameters.length ? { nextOffset: offset + 64 } : {}) }), progressKey: `${artifact.id}:${offset}` };
+          const matches = matchingParameters(artifact.parameters, filter);
+          if (offset > matches.length) throw new Error(`Parameter offset exceeds the ${matches.length} matching parameters.`);
+          const page = matches.slice(offset, offset + limit).map(({parameter: { handleId: _handleId, ...parameter }}) => parameter);
+          return { content: JSON.stringify({ ...parameterArtifactView(artifact), offset, total: matches.length, parameters: page,
+            ...(offset + limit < matches.length ? { nextOffset: offset + limit } : {}) }),
+            progressKey: `${artifact.id}:${offset}:${page.map(parameter => parameter.index).join(",")}` };
         }
         if (!isArtifactLabel(args.label)) throw new Error("Provide a label of at most 120 characters.");
         if (call.name === "capture_device_parameter_artifact") {
@@ -96,13 +102,13 @@ export function createParameterArtifactToolset(input: ParameterArtifactContext &
         only(["label", "revisionOf", "values"]);
         if (input.revisionOf && args.revisionOf !== undefined && args.revisionOf !== input.revisionOf) throw new Error("This request is revising the parameter source selected by the user.");
         const sourceId = input.revisionOf ?? args.revisionOf;
-        if (!isSafeStorageId(sourceId) || !isDeviceParameterWrites(args.values)) throw new Error("Provide a source parameter artifact and distinct observed parameter values.");
+        if (!isSafeStorageId(sourceId)) throw new Error("Choose a saved parameter artifact as revisionOf.");
+        assertDeviceParameterWrites(args.values);
         const source = await readDeviceParameterArtifact(input.storageDirectory, input.sessionId, sourceId);
         const parameters = cloneJsonValue(source.parameters);
         let changed = false;
         for (const value of args.values) {
-          const parameter = parameters[value.parameterIndex];
-          if (!parameter || parameter.name !== value.parameterName || value.value < parameter.min || value.value > parameter.max) throw new Error("A parameter index, name or value does not match the saved snapshot.");
+          const parameter = parameterForWrite(parameters, value);
           changed ||= !sameParameterNumber(parameter.value, value.value); parameter.value = value.value;
         }
         if (!changed) throw new Error("The proposed parameter values already match the source version.");

@@ -1,24 +1,27 @@
+import { matchingMidiNotes, type MidiNoteFilter } from "../agent/midi-note-query.js";
 import type { NoteDescription } from "@ableton-extensions/sdk";
 
 export function summarizeMidiNotes(
   notes: NoteDescription[],
-  options: { limit?: number; offset?: number } = {},
+  options: { limit?: number; offset?: number; filter?: MidiNoteFilter } = {},
 ): string {
   const limit = options.limit ?? 64;
   const offset = options.offset ?? 0;
   const sorted = [...notes].sort(
     (left, right) => left.startTime - right.startTime || left.pitch - right.pitch,
   );
-  const shown = sorted.slice(offset, offset + limit);
+  const matches = matchingMidiNotes(sorted, options.filter);
+  const shown = matches.slice(offset, offset + limit);
   const lines = [
     `notes=${notes.length}`,
-    ...shown.map((note, index) => `${offset + index + 1}. ${describeMidiNote(note)}`),
+    ...(options.filter ? [`matching notes=${matches.length}, offset=${offset}`] : []),
+    ...shown.map(({note, index}) => `${index + 1}. ${describeMidiNote(note)}`),
   ];
 
   if (offset > 0) {
-    lines.push(`... ${Math.min(offset, sorted.length)} earlier notes omitted.`);
+    lines.push(`... ${Math.min(offset, matches.length)} earlier notes omitted.`);
   }
-  const remaining = Math.max(0, sorted.length - offset - shown.length);
+  const remaining = Math.max(0, matches.length - offset - shown.length);
   if (remaining > 0) {
     lines.push(`... ${remaining} later notes omitted; continue with noteOffset=${offset + shown.length}.`);
   }

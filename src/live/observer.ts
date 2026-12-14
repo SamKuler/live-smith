@@ -19,7 +19,9 @@ import {
   type ExtensionContext,
 } from "@ableton-extensions/sdk";
 
-import type { AgentObservationRequest } from "../agent/actions.js";
+import type { AgentObservationRequest, ObservationItemPage, ObservationParameterPage } from "../agent/actions.js";
+import { CLIP_NOTE_PAGE, type MidiNoteFilter } from "../agent/midi-note-query.js";
+import { COMPACT_PARAMETER_PAGE, DEVICE_PARAMETER_PAGE, matchingParameters, MAX_PARAMETER_PAGE } from "../agent/parameter-query.js";
 import {
   inspectAudioAttachment,
   type AudioAttachmentInspection,
@@ -62,14 +64,7 @@ import { consumePreFxAudioQueued } from "./audio-render-queue.js";
 
 type Api = ExtensionContext<"1.0.0">;
 
-interface ObservationPageRequest {
-  itemOffset?: number;
-  itemLimit?: number;
-  parameterOffset?: number;
-  parameterLimit?: number;
-  valueItemOffset?: number;
-  valueItemLimit?: number;
-}
+type ObservationPageRequest = ObservationItemPage & ObservationParameterPage;
 
 interface Page<T> {
   items: T[];
@@ -105,25 +100,12 @@ function pageHeader(label: string, page: Page<unknown>): string {
   return `${label} page: offset=${page.offset}, shown=${page.items.length}, total=${page.total}, nextOffset=${page.nextOffset ?? "none"}, range=${range}`;
 }
 
-function observationPageFields(
-  request: ObservationPageRequest,
-): ObservationPageRequest {
-  return {
-    ...(request.itemOffset === undefined ? {} : { itemOffset: request.itemOffset }),
-    ...(request.itemLimit === undefined ? {} : { itemLimit: request.itemLimit }),
-    ...(request.parameterOffset === undefined
-      ? {}
-      : { parameterOffset: request.parameterOffset }),
-    ...(request.parameterLimit === undefined
-      ? {}
-      : { parameterLimit: request.parameterLimit }),
-    ...(request.valueItemOffset === undefined
-      ? {}
-      : { valueItemOffset: request.valueItemOffset }),
-    ...(request.valueItemLimit === undefined
-      ? {}
-      : { valueItemLimit: request.valueItemLimit }),
-  };
+function parameterPageOf<T extends { name: string }>(
+  parameters: readonly T[], request: ObservationParameterPage, defaultLimit: number,
+) {
+  const page = pageOf(matchingParameters(parameters, request), request.parameterOffset, request.parameterLimit, defaultLimit);
+  const filtered = request.parameterNames || request.parameterRanges;
+  return { ...page, header: pageHeader(filtered ? "matching parameters" : "parameters", page) };
 }
 
 export async function observeLive(
@@ -164,25 +146,33 @@ export async function observeLive(
       ].join("\n");
     }
     case "inspect_device": {
-      const track = resolveTrackSelector(context, request, target);
-      const device = findDevice(track, request.deviceName, request.deviceIndex);
-      return summarizeDevice(
-        track.name,
-        device.name,
-        device.parameters,
-        false,
-        request.deviceIndex ?? track.devices.indexOf(device),
-        request,
-        trackHeading(context.application.song, track),
-      );
+      const devices = [request, ...(request.additionalDevices ?? [])];
+      const limit = Math.floor(MAX_PARAMETER_PAGE / devices.length);
+      const reports = [];
+      for (const selector of devices) {
+        throwIfAborted(signal);
+        const track = resolveTrackSelector(context, selector, target);
+        const device = findDevice(track, selector.deviceName, selector.deviceIndex);
+        reports.push(await summarizeDevice(
+          track.name, device.name, device.parameters, false,
+          selector.deviceIndex ?? track.devices.indexOf(device),
+          { ...selector, parameterLimit: Math.min(selector.parameterLimit ?? DEVICE_PARAMETER_PAGE, limit) },
+          trackHeading(context.application.song, track),
+        ));
+      }
+      return reports.join("\n\n");
     }
     case "inspect_device_tree":
       return summarizeDeviceTree(context, request, target);
     case "inspect_rack_chain":
       return summarizeRackChain(context, request, target);
     case "inspect_mixer": {
-      const track = resolveTrackSelector(context, request, target);
-      return summarizeMixer(context, track);
+      const reports = [];
+      for (const selector of [request, ...(request.additionalTracks ?? [])]) {
+        throwIfAborted(signal);
+        reports.push(await summarizeMixer(context, resolveTrackSelector(context, selector, target)));
+      }
+      return reports.join("\n\n");
     }
     case "inspect_clip": {
       if (request.slotIndex !== undefined) {
@@ -204,7 +194,8 @@ export async function observeLive(
       return summarizeMidiClip(
         clip,
         request.noteOffset ?? 0,
-        request.noteLimit ?? 128,
+        request.noteLimit ?? CLIP_NOTE_PAGE,
+        request.noteFilter,
       );
     }
     case "analyze_audio_clip":
@@ -576,10 +567,10 @@ async function summarizeCurrentObject(
     return summarizeDeviceTree(
       context,
       {
+        ...request,
         type: "inspect_device_tree",
         deviceName: object.name,
         devicePath: path,
-        ...observationPageFields(request),
       },
       target,
     );
@@ -646,20 +637,13 @@ async function summarizeDeviceTree(
     lines.push(
       `${"  ".repeat(depth)}- ${devicePathLabel(path)} Device "${device.name}" ${details.join(" ")}`,
     );
-    const parameterPage = pageOf(
-      device.parameters,
-      request.parameterOffset,
-      request.parameterLimit,
-      18,
-    );
-    lines.push(
-      `${"  ".repeat(depth + 1)}${pageHeader("parameters", parameterPage)}`,
-    );
-    for (const [index, parameter] of parameterPage.items.entries()) {
+    const parameterPage = parameterPageOf(device.parameters, request, COMPACT_PARAMETER_PAGE);
+    lines.push(`${"  ".repeat(depth + 1)}${parameterPage.header}`);
+    for (const { parameter, index } of parameterPage.items) {
       lines.push(
         `${"  ".repeat(depth + 1)}${await describeParameter(
           parameter,
-          parameterPage.offset + index,
+          index,
           request.valueItemOffset,
           request.valueItemLimit,
         )}`,
@@ -1099,13 +1083,14 @@ function summarizeMidiClip(
   clip: MidiClip<"1.0.0">,
   noteOffset: number,
   noteLimit: number,
+  filter?: MidiNoteFilter,
 ): string {
   return [
     `MIDI clip "${clip.name}"`,
     `start=${clip.startTime}, end=${clip.endTime}, duration=${clip.duration}`,
     `startMarker=${clip.startMarker}, endMarker=${clip.endMarker}`,
     `looping=${clip.looping}, muted=${clip.muted}`,
-    summarizeMidiNotes(clip.notes, { offset: noteOffset, limit: noteLimit }),
+    summarizeMidiNotes(clip.notes, { offset: noteOffset, limit: noteLimit, ...(filter ? { filter } : {}) }),
   ].join("\n");
 }
 
@@ -1124,19 +1109,14 @@ async function summarizeDevice(
   request: ObservationPageRequest = {},
   trackLabel = "track",
 ): Promise<string> {
-  const parameterPage = pageOf(
-    parameters,
-    request.parameterOffset,
-    request.parameterLimit,
-    compact ? 18 : 80,
-  );
+  const parameterPage = parameterPageOf(parameters, request, compact ? COMPACT_PARAMETER_PAGE : DEVICE_PARAMETER_PAGE);
   const lines = [
     `Device "${deviceName}"${deviceIndex !== undefined ? ` at deviceIndex ${deviceIndex}` : ""} on ${trackLabel} "${trackName}" has ${parameters.length} parameters:`,
-    pageHeader("parameters", parameterPage),
-    ...(await Promise.all(parameterPage.items.map((parameter, index) =>
+    parameterPage.header,
+    ...(await Promise.all(parameterPage.items.map(({ parameter, index }) =>
       describeParameter(
         parameter,
-        parameterPage.offset + index,
+        index,
         request.valueItemOffset,
         request.valueItemLimit,
       )

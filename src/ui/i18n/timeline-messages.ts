@@ -38,6 +38,8 @@ export const timelineMessages: Record<string, string> = {
   "Could not copy. Select the message text and copy it manually.": "无法复制。请选择消息文本并手动复制。",
   "Edit and resend": "编辑并重新发送",
   "Edit message": "编辑消息",
+  "Inspecting device parameters": "正在检查设备参数",
+  "Inspecting track mixers": "正在检查轨道混音器",
   "Editing message": "正在编辑消息",
   "Editing · Resending replaces later messages": "正在编辑 · 重发将替换后续消息",
   "Cancel edit": "取消编辑",

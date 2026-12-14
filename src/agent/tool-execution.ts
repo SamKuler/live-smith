@@ -1,5 +1,7 @@
 import { createHash,randomUUID } from "node:crypto";
 import type { ModelCitation,ModelHostedWebSearch,ModelToolCall,ModelToolInputPart } from "../model/contracts.js";
+import { CLIP_NOTE_PAGE } from "./midi-note-query.js";
+import { COMPACT_PARAMETER_PAGE, DEVICE_PARAMETER_PAGE } from "./parameter-query.js";
 import { throwIfAborted } from "../runtime/host.js";
 import type { AgentApplyOperation } from "./action-preview.js";
 import { observationRequestForAction,summarizeActionPlan,summarizeAgentAction,type AgentAction,type AgentObservationRequest,type AgentPlan,type ObservationTrackSelector } from "./actions.js";
@@ -461,7 +463,7 @@ export async function executeAgentTool(
       }
       if (recoveryState.requiredObservation) {
         throw new AgentRecoveryPlanError(
-          "Live state could not be refreshed after the previous partial apply. Inspect the affected Live object successfully before proposing another mutation.",
+          `Live state could not be refreshed after the previous partial apply. Retry this inspection without narrowing the result before another mutation: ${JSON.stringify(recoveryState.requiredObservation)}`,
         );
       }
       const repeatedActionIndex = plan.actions.findIndex((action) =>
@@ -826,7 +828,7 @@ export async function executeAgentTool(
           ? "The Session's edit scope blocked the next action. Keep completed work and do not retry forbidden edits. Only the user can expand Edit Scope; continue within the currently allowed scopes."
           : recoveryObservationAvailable
           ? "Use this refreshed state or inspect a narrower target, keep every completed action, and continue only with missing work. The beta SDK did not identify the failure cause; do not infer that the device name is unavailable. Repair only what the observed state supports."
-          : "Inspect the affected Live object successfully before applying anything else. Keep every completed action and continue only with missing work. The beta SDK did not identify the failure cause; do not infer that the device name is unavailable.",
+          : `Repeat this inspection with the specified target and default paging before applying anything else: ${JSON.stringify(requiredObservation)}. Keep every completed action and continue only with missing work. The beta SDK did not identify the failure cause.`,
       ].join("\n");
       return {
         toolContent: content,
@@ -1042,7 +1044,7 @@ function observationCoversRecovery(
       );
     case "inspect_track":
       return actual.type === "inspect_track" &&
-        trackSelectorMatches(actual, required);
+        (actual.itemOffset ?? 0) === (required.itemOffset ?? 0) && trackSelectorMatches(actual, required);
     case "inspect_take_lane":
       return actual.type === "inspect_take_lane" &&
         optionalTextMatches(actual.trackName, required.trackName) &&
@@ -1050,12 +1052,17 @@ function observationCoversRecovery(
         (required.laneName === undefined ||
           optionalTextMatches(actual.laneName, required.laneName));
     case "inspect_device":
-      return actual.type === "inspect_device" &&
+      // Batches share a page budget and cannot cover a full single-device refresh.
+      return actual.type === "inspect_device" && !actual.additionalDevices &&
+        !actual.parameterNames && !actual.parameterRanges && !actual.parameterOffset &&
+        (actual.parameterLimit ?? DEVICE_PARAMETER_PAGE) >= DEVICE_PARAMETER_PAGE &&
         trackSelectorMatches(actual, required) &&
         normalizedText(actual.deviceName) === normalizedText(required.deviceName) &&
         actual.deviceIndex === required.deviceIndex;
     case "inspect_device_tree":
       return actual.type === "inspect_device_tree" &&
+        !actual.itemOffset && !actual.parameterNames && !actual.parameterRanges && !actual.parameterOffset &&
+        (actual.parameterLimit ?? COMPACT_PARAMETER_PAGE) >= COMPACT_PARAMETER_PAGE &&
         trackSelectorMatches(actual, required) &&
         optionalTextMatches(actual.deviceName, required.deviceName) &&
         JSON.stringify(actual.devicePath) === JSON.stringify(required.devicePath);
@@ -1069,7 +1076,7 @@ function observationCoversRecovery(
           (actual.itemOffset ?? 0) === required.itemOffset);
     case "inspect_mixer":
       return actual.type === "inspect_mixer" &&
-        trackSelectorMatches(actual, required);
+        [actual, ...(actual.additionalTracks ?? [])].some(track => trackSelectorMatches(track, required));
     case "inspect_clip":
       return actual.type === "inspect_clip" &&
         optionalTextMatches(actual.trackName, required.trackName) &&
@@ -1078,6 +1085,8 @@ function observationCoversRecovery(
         actual.slotIndex === required.slotIndex;
     case "inspect_midi_clip":
       return actual.type === "inspect_midi_clip" &&
+        !actual.noteOffset && (!actual.noteFilter || !Object.keys(actual.noteFilter).length) &&
+        (actual.noteLimit ?? CLIP_NOTE_PAGE) >= CLIP_NOTE_PAGE &&
         optionalTextMatches(actual.trackName, required.trackName) &&
         optionalTextMatches(actual.clipName, required.clipName) &&
         actual.startBeat === required.startBeat &&

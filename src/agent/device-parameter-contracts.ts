@@ -1,3 +1,4 @@
+import { uiMessage, UiMessageError } from "../i18n/ui-message.js";
 import { isMcpToolActor, type ToolActor } from "./tool-actor.js";
 import { isArtifactLabel, isArtifactVersion, type ArtifactVersion } from "./artifact-contracts.js";
 
@@ -66,12 +67,40 @@ export interface DeviceParameterWrite {
   value: number;
 }
 
-export function isDeviceParameterWrites(value: unknown): value is DeviceParameterWrite[] {
-  return Array.isArray(value) && value.length > 0 && value.length <= MAX_DEVICE_PARAMETERS &&
-    value.every((item) => record(item) && keys(item, ["parameterIndex", "parameterName", "value"]) &&
-      Number.isSafeInteger(item.parameterIndex) && Number(item.parameterIndex) >= 0 && Number(item.parameterIndex) < MAX_DEVICE_PARAMETERS &&
-      text(item.parameterName) && finite(item.value)) &&
-    new Set(value.map((item) => item.parameterIndex)).size === value.length;
+export function assertDeviceParameterWrites(value: unknown): asserts value is DeviceParameterWrite[] {
+  if (!Array.isArray(value) || !value.length || value.length > MAX_DEVICE_PARAMETERS) {
+    throw new UiMessageError(uiMessage("Provide 1–{limit} parameter values.", { limit: MAX_DEVICE_PARAMETERS }));
+  }
+  const seen = new Set<number>();
+  for (const [position, item] of value.entries()) {
+    if (!record(item) || !keys(item, ["parameterIndex", "parameterName", "value"]) ||
+        !Number.isSafeInteger(item.parameterIndex) || Number(item.parameterIndex) < 0 || Number(item.parameterIndex) >= MAX_DEVICE_PARAMETERS ||
+        !text(item.parameterName) || !finite(item.value)) {
+      throw new UiMessageError(uiMessage("Check values[{position}]. Use a parameterIndex from 0 to {maximum}, its exact parameterName and a finite value.",
+        { position, maximum: MAX_DEVICE_PARAMETERS - 1 }));
+    }
+    const index = Number(item.parameterIndex);
+    if (seen.has(index)) {
+      throw new UiMessageError(uiMessage("values[{position}] repeats parameter [{index}]. Use distinct parameter indexes.", { position, index }));
+    }
+    seen.add(index);
+  }
+}
+
+export function parameterForWrite(parameters: readonly DeviceParameterValue[], write: DeviceParameterWrite): DeviceParameterValue {
+  const index = write.parameterIndex;
+  const parameter = parameters[index];
+  if (!parameter) {
+    throw new UiMessageError(uiMessage("Parameter [{index}] is outside the {count} available parameters. Indexes start at 0.", { index, count: parameters.length }));
+  }
+  if (parameter.name !== write.parameterName) {
+    throw new UiMessageError(uiMessage("Parameter [{index}] is named “{name}”. Check the target before retrying.", { index, name: parameter.name }));
+  }
+  if (write.value < parameter.min || write.value > parameter.max) {
+    throw new UiMessageError(uiMessage("Parameter [{index}] accepts the range {minimum} to {maximum}. Received {value}.",
+      { index, minimum: parameter.min, maximum: parameter.max, value: write.value }));
+  }
+  return parameter;
 }
 
 export function sameParameterLayout(left: readonly DeviceParameterValue[], right: readonly DeviceParameterValue[]): boolean {

@@ -7,6 +7,7 @@ export function progressLabelForToolCall(toolCall: ModelToolCall): string {
   const toolName = builtInAudioLocalToolName(toolCall.name) ?? toolCall.name;
 
   if (toolName === "inspect_device") {
+    if (Array.isArray(args.additionalDevices)) return "Inspecting device parameters";
     const suffix = typeof args.deviceIndex === "number" ? `[${args.deviceIndex}]` : "";
     const deviceName = stringArg(args.deviceName, "device");
     const track = trackInspectionTarget(args);
@@ -27,6 +28,7 @@ export function progressLabelForToolCall(toolCall: ModelToolCall): string {
   }
 
   if (toolName === "inspect_mixer") {
+    if (Array.isArray(args.additionalTracks)) return "Inspecting track mixers";
     const track = trackInspectionTarget(args);
     return track
       ? `Inspecting mixer on ${track}`

@@ -24,3 +24,33 @@ test("unconfirmed Live writes require fresh observation and explicit reconciliat
   assert.equal((await executeAgentTool(options, call, recovery)).failed, false);
   assert.equal(writes, 1);
 });
+
+test("a narrow read cannot release a failed Live refresh for the same device or Clip", async () => {
+  const device = { trackName: "Lead", deviceName: "Synth" };
+  const clip = { trackName: "Lead", clipName: "Verse" };
+  const scenarios = [
+    { required: { type: "inspect_device", ...device }, subset: { ...device, parameterNames: ["Unrelated"] } },
+    { required: { type: "inspect_device", ...device }, subset: {
+      ...device, trackName: "Bass", additionalDevices: [{ ...device, parameterRanges: [{ offset: 400, limit: 1 }] }],
+    } },
+    { required: { type: "inspect_device_tree", ...device }, subset: { ...device, parameterOffset: 100 } },
+    { required: { type: "inspect_midi_clip", ...clip }, subset: { ...clip, noteFilter: { minPitch: 120 } } },
+    { required: { type: "inspect_midi_clip", ...clip }, subset: { ...clip, noteOffset: 80 } },
+  ] as const;
+  for (const { required, subset } of scenarios) {
+    const recovery = createAgentRecoveryState();
+    recovery.requiredObservation = required;
+    let writes = 0;
+    const options = { observe: async () => "Read complete", preflightActions: async () => async () => undefined,
+      confirmActions: async () => true, executeActions: async () => { writes++; return { results: ["Updated"], mutationCount: 1 }; } };
+    const call = (name: string, args: object) => executeAgentTool(options, { name, id: name, arguments: JSON.stringify(args) }, recovery);
+    const apply = () => call("apply_live_actions", { message: "Set tempo", actions: [{ type: "set_tempo", tempo: 126 }] });
+    assert.equal((await call(required.type, subset)).failed, false);
+    await apply();
+    assert.equal(writes, 0);
+    const { type, ...target } = required;
+    assert.equal((await call(type, target)).failed, false);
+    assert.equal((await apply()).failed, false);
+    assert.equal(writes, 1);
+  }
+});

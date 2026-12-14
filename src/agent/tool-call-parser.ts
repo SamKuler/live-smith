@@ -1,5 +1,7 @@
 import type { ModelToolCall } from "../model/contracts.js";
-import { validateAgentPlan,type AgentObservationRequest,type AgentPlan } from "./actions.js";
+import { MAX_PARAMETER_PAGE, parseParameterFilter, parameterFilterProperties } from "./parameter-query.js";
+import { parseMidiNoteFilter } from "./midi-note-query.js";
+import { validateAgentPlan, MAX_INSPECTION_TARGETS, type AgentObservationRequest, type AgentPlan, type DeviceInspection, type ObservationParameterPage } from "./actions.js";
 
 export function observationRequestFromToolCall(
   toolCall: ModelToolCall,
@@ -54,24 +56,16 @@ export function observationRequestFromToolCall(
         ...observationItemPageProps(args),
       };
     }
-    case "inspect_device":
-      assertOnlyKeys(
-        args,
-        [
-          ...observationTrackSelectorKeys,
-          "deviceName",
-          "deviceIndex",
-          ...observationParameterPageKeys,
-        ],
-        `${toolCall.name} arguments`,
-      );
+    case "inspect_device": {
+      const { additionalDevices, ...primary } = args;
       return {
         type: "inspect_device",
-        ...observationTrackSelectorProps(args),
-        deviceName: requiredString(args.deviceName, "deviceName"),
-        ...optionalIntegerProp(args.deviceIndex, "deviceIndex", 0),
-        ...observationParameterPageProps(args),
+        ...parseDeviceInspection(primary),
+        ...(additionalDevices === undefined ? {} : {
+          additionalDevices: parseExtraTargets(additionalDevices, "additionalDevices", parseDeviceInspection),
+        }),
       };
+    }
     case "inspect_device_tree":
       assertOnlyKeys(
         args,
@@ -122,12 +116,16 @@ export function observationRequestFromToolCall(
         ...observationItemPageProps(args),
       };
     }
-    case "inspect_mixer":
-      assertOnlyKeys(args, observationTrackSelectorKeys, `${toolCall.name} arguments`);
+    case "inspect_mixer": {
+      const { additionalTracks, ...primary } = args;
       return {
         type: "inspect_mixer",
-        ...observationTrackSelectorProps(args),
+        ...parseMixerInspection(primary),
+        ...(additionalTracks === undefined ? {} : {
+          additionalTracks: parseExtraTargets(additionalTracks, "additionalTracks", parseMixerInspection),
+        }),
       };
+    }
     case "inspect_clip": {
       assertOnlyKeys(
         args,
@@ -150,7 +148,7 @@ export function observationRequestFromToolCall(
     case "inspect_midi_clip":
       assertOnlyKeys(
         args,
-        ["trackName", "clipName", "startBeat", "slotIndex", "noteOffset", "noteLimit"],
+        ["trackName", "clipName", "startBeat", "slotIndex", "noteFilter", "noteOffset", "noteLimit"],
         `${toolCall.name} arguments`,
       );
       {
@@ -160,6 +158,7 @@ export function observationRequestFromToolCall(
           ...optionalStringProp(args.clipName, "clipName"),
           ...optionalNumberProp(args.startBeat, "startBeat"),
           ...optionalIntegerProp(args.slotIndex, "slotIndex", 0),
+          ...(args.noteFilter === undefined ? {} : { noteFilter: parseMidiNoteFilter(args.noteFilter) }),
           ...optionalIntegerProp(args.noteOffset, "noteOffset", 0),
           ...optionalIntegerProp(args.noteLimit, "noteLimit", 1, 256),
         } as Extract<AgentObservationRequest, { type: "inspect_midi_clip" }>;
@@ -214,6 +213,7 @@ export function observationRequestFromToolCall(
 const observationItemPageKeys = ["itemOffset", "itemLimit"] as const;
 const observationTrackSelectorKeys = ["trackName", "trackRole", "trackIndex"] as const;
 const observationParameterPageKeys = [
+  ...Object.keys(parameterFilterProperties),
   "parameterOffset",
   "parameterLimit",
   "valueItemOffset",
@@ -258,15 +258,37 @@ function observationTrackSelectorProps(args: Record<string, unknown>): {
   return { ...trackName, trackRole: "return", trackIndex: trackIndex.trackIndex };
 }
 
-function observationParameterPageProps(args: Record<string, unknown>): {
-  parameterOffset?: number;
-  parameterLimit?: number;
-  valueItemOffset?: number;
-  valueItemLimit?: number;
-} {
+function parseExtraTargets<T>(value: unknown, key: string, parse: (args: Record<string, unknown>) => T): T[] {
+  if (!Array.isArray(value) || !value.length || value.length >= MAX_INSPECTION_TARGETS) {
+    throw new Error(`${key} accepts 1–${MAX_INSPECTION_TARGETS - 1} additional targets.`);
+  }
+  return value.map((item, index) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error(`${key}[${index}] must be a selector object.`);
+    try { return parse(item); }
+    catch (error) { throw new Error(`${key}[${index}]: ${error instanceof Error ? error.message : "Invalid selector."}`); }
+  });
+}
+
+function parseMixerInspection(args: Record<string, unknown>) {
+  assertOnlyKeys(args, observationTrackSelectorKeys, "inspect_mixer arguments");
+  return observationTrackSelectorProps(args);
+}
+
+function parseDeviceInspection(args: Record<string, unknown>): DeviceInspection {
+  assertOnlyKeys(args, [...observationTrackSelectorKeys, "deviceName", "deviceIndex", ...observationParameterPageKeys], "inspect_device arguments");
   return {
+    ...observationTrackSelectorProps(args),
+    deviceName: requiredString(args.deviceName, "deviceName"),
+    ...optionalIntegerProp(args.deviceIndex, "deviceIndex", 0),
+    ...observationParameterPageProps(args),
+  };
+}
+
+function observationParameterPageProps(args: Record<string, unknown>): ObservationParameterPage {
+  return {
+    ...parseParameterFilter(args),
     ...optionalIntegerProp(args.parameterOffset, "parameterOffset", 0),
-    ...optionalIntegerProp(args.parameterLimit, "parameterLimit", 1, 100),
+    ...optionalIntegerProp(args.parameterLimit, "parameterLimit", 1, MAX_PARAMETER_PAGE),
     ...optionalIntegerProp(args.valueItemOffset, "valueItemOffset", 0),
     ...optionalIntegerProp(args.valueItemLimit, "valueItemLimit", 1, 100),
   };

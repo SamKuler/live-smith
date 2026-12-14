@@ -5590,6 +5590,30 @@ transport before changing the registry.
    tests for the action's observable behavior.
 5. Run the required [verification](DEVELOPMENT.md#verification).
 
+### Targeted Live observations
+
+`inspect_device` accepts up to seven `additionalDevices` alongside the first
+device. Each selector has its own track, device and pagination fields. Each
+device receives at most `floor(100 / deviceCount)` parameters per call.
+`inspect_mixer` accepts up to seven `additionalTracks` using the same track
+selectors, including Return and Main. Each omitted track uses the Session
+target independently.
+
+Live parameter inspections and `inspect_device_parameter_artifact` take the
+union of case-insensitive `parameterNames` fragments and zero-based
+`parameterRanges` specified by `offset` and `limit`. The result keeps each
+matching parameter once in device order, with its original index. Live
+`parameterOffset` and snapshot `offset` count matches. Value-item pages are
+independent. Snapshot pages hold up to 64 parameters. Live and snapshot writes
+both validate distinct indexes, exact parameter names and raw value bounds
+against the target before applying changes.
+
+In `inspect_midi_clip`, the top-level `startBeat` locates an Arrangement Clip.
+`noteFilter.startBeat` and `noteFilter.endBeat` select Clip-relative note onsets
+from the first boundary up to, but excluding, the second. `minPitch` and
+`maxPitch` are inclusive. Positions in the report are one-based ordinals in the
+complete Clip ordered by onset and pitch. `noteOffset` counts matches.
+
 ### Target identity and structural edits
 
 When actions in one `apply_live_actions` call depend on a track that is renamed
@@ -6573,8 +6597,11 @@ the completed mutations and exact failed action are persisted as a recoverable
 apply result before being returned to the model. The bounded loop immediately
 refreshes the narrowest available current Live state (the affected track when
 known, the exact device for parameter failures, otherwise song or Set state).
-Another mutation is gated until that refresh or an explicit inspection succeeds,
-and an in-loop ledger rejects semantic resubmission of actions already completed
+Another mutation is gated until that refresh or an equivalent explicit inspection
+succeeds. A failed device or MIDI Clip refresh needs an unfiltered first page
+covering the original request. Device batches share a smaller page budget, so
+recovery uses a single device. The in-loop ledger rejects semantic resubmission
+of actions already completed
 by the failed plan, using resolved Live track identity so `trackRef` cannot be
 changed to an equivalent `trackName` to bypass the guard. The model can therefore
 propose only missing work without depending on a guessed device catalog.

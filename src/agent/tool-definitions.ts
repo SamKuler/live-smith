@@ -1,6 +1,8 @@
+import { midiNoteFilterSchema } from "./midi-note-query.js";
+import { MAX_PARAMETER_PAGE, parameterFilterProperties } from "./parameter-query.js";
 import type { ModelFunctionTool } from "../model/provider.js";
 import { agentActionJsonSchemas } from "./action-schema.js";
-import { MAX_AGENT_PLAN_ACTIONS } from "./actions.js";
+import { MAX_AGENT_PLAN_ACTIONS, MAX_INSPECTION_TARGETS } from "./actions.js";
 
 export function liveSmithTools(options: {
   readArrangementAudio?: boolean;
@@ -56,25 +58,14 @@ export function liveSmithTools(options: {
     ),
     observationTool(
       "inspect_device",
-      "Inspect a paged list of a Live device's exact exposed parameter names, ranges, current values, defaults, and indexed value items. Follow parameter and value-item nextOffset values until the needed target is visible.",
+      "Inspect exposed parameter names, indexes, ranges, raw values, defaults and enum labels. Use additionalDevices to read multiple top-level devices in one call. Pages share a 100-parameter budget equally. Follow each nextOffset for further matches.",
       {
-        trackName: {
-          type: "string",
-          description:
-            "Optional regular Track name, or an expected current name guard when trackRole is return or main. Omit it to use the current target Track.",
+        ...deviceInspectionProperties(),
+        additionalDevices: {
+          type: "array", minItems: 1, maxItems: MAX_INSPECTION_TARGETS - 1,
+          description: "Extra independent selectors. Specify each track explicitly or omit it for the current target.",
+          items: { type: "object", properties: deviceInspectionProperties(), required: ["deviceName"], additionalProperties: false },
         },
-        ...specialTrackProperties(),
-        deviceName: {
-          type: "string",
-          description: 'The Live device name, for example "Auto Filter".',
-        },
-        deviceIndex: {
-          type: "integer",
-          minimum: 0,
-          description:
-            "Optional 0-based position in the track device chain. Use this when multiple devices have the same name.",
-        },
-        ...parameterPageProperties(),
       },
       ["deviceName"],
     ),
@@ -122,13 +113,13 @@ export function liveSmithTools(options: {
     ),
     observationTool(
       "inspect_mixer",
-      "Inspect the selected or named Track mixer and return exact Volume, Panning, and Send parameter ranges and current values.",
+      "Read Volume, Panning and Sends for the selected or named track. Include additionalTracks to compare mixers in one call.",
       {
-        trackName: {
-          type: "string",
-          description: "Optional regular Track name, or an expected current name guard when trackRole is return or main. Omit it to use the selected object's owning Track.",
+        ...trackSelectorProperties(),
+        additionalTracks: {
+          type: "array", minItems: 1, maxItems: MAX_INSPECTION_TARGETS - 1,
+          items: { type: "object", properties: trackSelectorProperties(), additionalProperties: false },
         },
-        ...specialTrackProperties(),
       },
     ),
     observationTool(
@@ -174,11 +165,12 @@ export function liveSmithTools(options: {
           description:
             "Optional 0-based Session View Clip Slot index. Do not combine with startBeat.",
         },
+        noteFilter: midiNoteFilterSchema,
         noteOffset: {
           type: "integer",
           minimum: 0,
           description:
-            "0-based note offset for paginating long clips. Continue with the next offset reported by the tool until no later notes are omitted.",
+            "0-based offset within matching notes. noteFilter beats are clip-relative, independent of the Arrangement startBeat. Continue with the next offset reported by the tool until no later notes are omitted.",
         },
         noteLimit: {
           type: "integer",
@@ -381,17 +373,46 @@ function specialTrackProperties(): Record<string, Record<string, unknown>> {
   };
 }
 
+function trackSelectorProperties() {
+  return {
+    trackName: {
+      type: "string",
+      description:
+        "Optional regular Track name, or an expected current name guard when trackRole is return or main. Omit it to use the current target Track.",
+    },
+    ...specialTrackProperties(),
+  };
+}
+
+function deviceInspectionProperties() {
+  return {
+    ...trackSelectorProperties(),
+    deviceName: {
+      type: "string",
+      description: 'The Live device name, for example "Auto Filter".',
+    },
+    deviceIndex: {
+      type: "integer",
+      minimum: 0,
+      description:
+        "Optional 0-based position in the track device chain. Use this when multiple devices have the same name.",
+    },
+    ...parameterPageProperties(),
+  };
+}
+
 function parameterPageProperties(): Record<string, Record<string, unknown>> {
   return {
+    ...parameterFilterProperties,
     parameterOffset: {
       type: "integer",
       minimum: 0,
-      description: "0-based parameter offset. Continue with the reported nextOffset.",
+      description: "0-based offset within matching parameters. Continue with nextOffset.",
     },
     parameterLimit: {
       type: "integer",
       minimum: 1,
-      maximum: 100,
+      maximum: MAX_PARAMETER_PAGE,
       description: "Parameters per page. Defaults depend on the inspection and are capped at 100.",
     },
     valueItemOffset: {

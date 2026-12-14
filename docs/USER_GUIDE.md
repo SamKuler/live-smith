@@ -170,6 +170,12 @@ settings.
 Built-in Live tool descriptions follow the interface language. Descriptions from
 external MCP sources appear as supplied.
 
+In chat, you can ask to compare mixer settings across tracks or check specific
+controls on several devices at once. For example, try “Compare the filter cutoff
+on the lead and bass synths.” You can also narrow a MIDI check to a passage or
+pitch range in a Live Clip or a saved file. Specify where to start counting,
+such as “Check the kick hits in the first eight beats of this Clip.”
+
 Expand an MCP tool to edit its supported parameters and select **Run tool**.
 Parameter forms remain editable during generation; **Run tool**
 becomes available when the current operation finishes.

@@ -4,11 +4,14 @@ import {
   parseAgentAction,
   type AgentAction,
 } from "./action-schema.js";
+import type { ParameterFilter } from "./parameter-query.js";
+import type { MidiNoteFilter } from "./midi-note-query.js";
 import type { DevicePath } from "../live/device-tree.js";
 
 export type { AgentAction } from "./action-schema.js";
 
 export const MAX_AGENT_PLAN_ACTIONS = 64;
+export const MAX_INSPECTION_TARGETS = 8;
 
 export type AgentPlanTarget =
   | { trackName: string; trackRole?: never; trackIndex?: never }
@@ -43,7 +46,7 @@ export interface ObservationItemPage {
   itemLimit?: number;
 }
 
-export interface ObservationParameterPage {
+export interface ObservationParameterPage extends ParameterFilter {
   parameterOffset?: number;
   parameterLimit?: number;
   valueItemOffset?: number;
@@ -54,6 +57,11 @@ export interface ObservationTrackSelector {
   trackName?: string;
   trackRole?: "return" | "main";
   trackIndex?: number;
+}
+
+export interface DeviceInspection extends ObservationTrackSelector, ObservationParameterPage {
+  deviceName: string;
+  deviceIndex?: number;
 }
 
 type MidiTransformAction = Extract<AgentAction, {
@@ -98,9 +106,8 @@ export type AgentObservationRequest =
   | ({ type: "inspect_track" } & ObservationTrackSelector & ObservationItemPage & ObservationParameterPage)
   | ({
       type: "inspect_device";
-      deviceName: string;
-      deviceIndex?: number;
-    } & ObservationTrackSelector & ObservationParameterPage)
+      additionalDevices?: DeviceInspection[];
+    } & DeviceInspection)
   | ({
       type: "inspect_device_tree";
       deviceName?: string;
@@ -112,7 +119,7 @@ export type AgentObservationRequest =
       rackPath?: DevicePath;
       chainIndex: number;
     } & ObservationTrackSelector & ObservationItemPage)
-  | ({ type: "inspect_mixer" } & ObservationTrackSelector)
+  | ({ type: "inspect_mixer"; additionalTracks?: ObservationTrackSelector[] } & ObservationTrackSelector)
   | ({
       type: "inspect_take_lane";
       trackName?: string;
@@ -132,6 +139,7 @@ export type AgentObservationRequest =
       clipName?: string;
       startBeat?: number;
       slotIndex?: number;
+      noteFilter?: MidiNoteFilter;
       noteOffset?: number;
       noteLimit?: number;
     }
@@ -445,9 +453,10 @@ export function actionSystemPrompt(): string {
     "When authoring MIDI files or generators, include tempoBpm when the tempo is known and timeSignature when the meter is known. Use each file’s exact part IDs from the save result or list_session_artifacts, including files with a conductor track. Report the music's key separately from the Set's scale, which is read-only.",
     "For from-scratch editable composition, establish an appropriate musical form and musical roles, then build the required tracks, MIDI content, devices, tempo, and section markers in coherent stages. Continue until the requested scope is materially complete rather than stopping after a token sketch.",
     "Use inspect_current_object first when the Session was opened from a specific Live object. Use inspect_live_set, inspect_song_info, inspect_track, inspect_take_lane, inspect_device_tree, inspect_rack_chain, inspect_device, inspect_mixer, inspect_clip, inspect_midi_clip, and analyze_audio_clip to inspect the exact current Live state needed by the next edit.",
+    "For sound design, prefer one inspect_device call with additionalDevices for related targets. Use parameterNames for fragments such as 'Decay' or 'Osc-A Wave', or parameterRanges for disjoint index spans. Filtered pages keep original parameter indexes. Verify each parameter on the actual target device before writing. Instances of the same device on other tracks may differ. Batch mixer checks with inspect_mixer.additionalTracks.",
     "Observation collections and device parameters are paged. When a result reports nextOffset, call the same inspection again with the corresponding itemOffset, parameterOffset, or valueItemOffset until the exact target is visible. Never infer an omitted item.",
     "The Extensions SDK cannot list or search every built-in device available in the current Live edition. Device insertion validates an exact name only when Live executes it, and the beta SDK does not expose the rejection cause. If insertion fails, preserve the failure as cause-unknown, inspect the current device chain, and decide from observed state whether to adjust placement, retry after a state repair, choose another exact name, or explain that no safe repair is known.",
-    "Use inspect_midi_clip before analyzing or rewriting MIDI harmony, melody, voicing, or chord correctness unless the exact notes are already in context. For long clips, follow noteOffset pagination until every note has been inspected.",
+    "Use inspect_midi_clip before analyzing or rewriting MIDI harmony, melody, voicing, or chord correctness unless the exact notes are already in context. For targeted edits use noteFilter with clip-relative startBeat/endBeat and minPitch/maxPitch. For whole-clip analysis omit filters and follow noteOffset until every note has been inspected.",
     "If a user asks you to modify a device and you do not have the exact exposed parameter names in the current context, call inspect_device for a top-level device or inspect_device_tree for a nested Rack device first. Use inspect_rack_chain for an existing Rack Chain and its Volume, Panning, and Sends. Preserve and reuse the observed devicePath; do not guess Rack or chain indexes.",
     "For newly inserted devices, first call apply_live_actions to create the track/device chain, then inspect the inserted devices, then call apply_live_actions again to set exact observed parameters. This staged workflow and a single complete confirmed plan are both supported; choose based on whether later steps require newly observed state.",
     "Within one apply_live_actions call, use targets plus trackRef for existing tracks that may be renamed. Track-creating actions may declare ref for later actions in the same call. Never target a later action by a name created by an earlier rename.",

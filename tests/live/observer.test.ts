@@ -18,6 +18,7 @@ import {
   WarpMode,
 } from "@ableton-extensions/sdk";
 
+import { observationRequestFromToolCall } from "../../src/agent/tool-call-parser.js";
 import { observeLive, readArrangementAudio } from "../../src/live/observer.js";
 
 test("analyze_audio_clip renders the exact isolated Arrangement Clip pre-FX range", async () => {
@@ -731,6 +732,16 @@ test("inspect_mixer returns exact current values and ranges", async () => {
   assert.match(result, /Volume.*current=0\.75/);
   assert.match(result, /Panning.*current=0\.5/);
   assert.match(result, /Send A.*current=0\.2/);
+
+  const bass = sdkObject<MidiTrack<"1.0.0">>(MidiTrack.prototype, {
+    name: "Bass", handle: { id: "track-2" },
+    mixer: { volume: parameter("Volume", 0.4), panning: parameter("Pan", 0.25), sends: [] },
+  });
+  const context = { application: { song: { tracks: [track, bass] } } } as never;
+  const query = inspect("inspect_mixer", { trackName: "Lead", additionalTracks: [{ trackName: "Bass" }] });
+  const batch = await observeLive(context, query, {});
+  assert.equal(batch, [result, await observeLive(context, { type: "inspect_mixer", trackName: "Bass" }, {})].join("\n\n"));
+  assert.throws(() => inspect("inspect_mixer", {additionalTracks: [{trackRole: "return"}]}));
 });
 
 test("inspect_rack_chain exposes empty Chains, Drum routing, direct paths, and mixer values", async () => {
@@ -1347,4 +1358,62 @@ test("inspect_track distinguishes unavailable Take Lanes from an empty collectio
   );
   assert.match(result, /take lanes=unavailable/i);
   assert.doesNotMatch(result, /take lanes=0/);
+});
+
+function inspect(name: string, args: unknown) {
+  return observationRequestFromToolCall({ id: "inspect", name, arguments: JSON.stringify(args) });
+}
+
+test("device batches read the union of named and ranged parameters once and keep each Live index", async () => {
+  const reads: string[] = [];
+  const tracks = ["Kick", "Snap"].map((name, index) => {
+    const parameters = ["Gain", "Ae Attack", "Ae Decay", "Gain", "Ae Release", "Filter"].map((label, i) => ({
+      name: label, min: 0, max: 1, defaultValue: 0, isQuantized: false, valueItems: [],
+      getValue: async () => { reads.push(name + i); return (index * 10 + i) / 20; },
+    }));
+    const device = sdkObject<Simpler<"1.0.0">>(Simpler.prototype, {name: "Synth", parameters, handle:{id: BigInt(index + 10)}, sample: null});
+    return sdkObject<MidiTrack<"1.0.0">>(MidiTrack.prototype, {name, devices:[device], handle:{id:BigInt(index + 1)}});
+  });
+  const context = {application: {song: {tracks}}} as never;
+  const args = { trackName: "Kick", deviceName: "Synth", parameterNames: ["gain", "ATTACK"],
+    parameterRanges: [{ offset: 3, limit: 2 }, { offset: 4, limit: 1 }],
+    parameterOffset: 1, parameterLimit: 2,
+    additionalDevices: [{trackName: "Snap", deviceName: "Synth", parameterNames: ["Ae Decay"], parameterRanges:[{offset:5,limit:1}]}] };
+  const result = await observeLive(context, inspect("inspect_device", args), {});
+  assert.deepEqual(reads.sort(), ["Kick1", "Kick3", "Snap2", "Snap5"]);
+  assert.match(result, /nextOffset=3/);
+  assert.match(result, /\[3\] Gain,.*current=0.15/);
+  assert.match(result, /\[5\] Filter,.*current=0.75/);
+  reads.length = 0;
+  await observeLive(context, inspect("inspect_device_tree", {trackName:"Kick",parameterNames:["release"]}), {});
+  assert.deepEqual(reads, ["Kick4"]);
+  reads.length = 0;
+  const none = await observeLive(context, inspect("inspect_device", {trackName:"Kick",deviceName:"Synth",parameterNames:["unlisted"]}), {});
+  assert.deepEqual(reads, []);
+  assert.match(none, /shown=0, total=0/);
+});
+
+test("device selectors reject malformed ranges and nested or unbounded batches", () => {
+  const target = { trackName: "Kick", deviceName: "Operator" };
+  for (const invalid of [{parameterNames:[" "]},{parameterNames:[]},{parameterRanges:[{offset:0,limit:0}]},
+    {parameterRanges:[{offset:-1,limit:1}]},{additionalDevices:[{...target,additionalDevices:[target]}]},
+    {additionalDevices:Array(8).fill(target)},{additionalDevices:[{...target,trackRole:"return"}]}]) {
+    assert.throws(() => inspect("inspect_device", {...target,...invalid}));
+  }
+});
+
+test("note filtering uses clip-relative onsets, absolute note ordinals and a matching page cursor", async () => {
+  const clip = sdkObject<MidiClip<"1.0.0">>(MidiClip.prototype, {
+    name:"Lead", startTime:32,endTime:48,duration:16,startMarker:0,endMarker:16,looping:false,muted:false,
+    notes:[[0,60],[4,64],[5,39],[6,64],[8,64]].map(([startTime,pitch])=>({startTime,pitch,duration:2,velocity:100})),
+  });
+  const noteFilter = { startBeat:4,endBeat:8,minPitch:64,maxPitch:64 };
+  const read = (noteOffset: number) => observeLive({} as never, inspect("inspect_midi_clip",{noteFilter,noteOffset,noteLimit:1}), {clip});
+  const first = await read(0);
+  assert.match(first, /2\. pitch=64, .*start=4,/);
+  assert.match(first, /noteOffset=1/);
+  const last = await read(1);
+  assert.match(last, /4\. pitch=64, .*start=6,/);
+  assert.doesNotMatch(last, /noteOffset=|start=8,/);
+  assert.throws(() => inspect("inspect_midi_clip",{noteFilter:{startBeat:3,endBeat:2}}));
 });

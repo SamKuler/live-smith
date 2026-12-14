@@ -1,6 +1,6 @@
 import type { NoteDescription } from "@ableton-extensions/sdk";
 import type { DevicePath } from "../live/device-tree.js";
-import { isDeviceParameterWrites, MAX_DEVICE_PARAMETERS, type DeviceParameterWrite } from "./device-parameter-contracts.js";
+import { assertDeviceParameterWrites, MAX_DEVICE_PARAMETERS, type DeviceParameterWrite } from "./device-parameter-contracts.js";
 
 export type SampleSource =
   | { kind: "selected" }
@@ -1041,7 +1041,7 @@ function requiredDeviceParameterWrites(): ActionField<DeviceParameterWrite[], tr
     required: ["parameterIndex", "parameterName", "value"], additionalProperties: false,
   }, description: "Distinct observed parameter indexes with exact names and raw values. The complete set is validated before writing; partial failures are reported." },
   (value) => {
-    if (!isDeviceParameterWrites(value)) throw new Error("Provide distinct observed device parameter indexes, exact names and finite values.");
+    assertDeviceParameterWrites(value);
     return value.map((entry) => ({ ...entry }));
   });
 }
