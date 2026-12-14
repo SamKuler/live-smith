@@ -1,3 +1,4 @@
+import { createCloseButton } from "./icon-button.js";
 import { createLocaleBindings, type LocalizedText } from "./locale-bindings.js";
 import type { MidiArtifactImportCommand } from "../../app/midi-artifact-import.js";
 import type { MidiArtifactImportPreview, MidiImportDestination, MidiImportMapping } from "../../app/midi-artifact-preview.js";
@@ -42,7 +43,7 @@ export function createMidiImportDialog(deps: Dependencies) {
     dialog.setAttribute("aria-labelledby", "midi-import-heading");
     const header = element("div", "midi-import-header");
     const heading = element("h2", "", () => t("Add MIDI to Live")); heading.id = "midi-import-heading";
-    const cancel = element("button", "secondary", () => t("Cancel")); cancel.type = "button";
+    const cancel = createCloseButton(bindings, () => t("Close"));
     header.append(heading, cancel);
     const form = element("form", "midi-import-form");
     const body = element("div", "midi-import-body");

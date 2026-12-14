@@ -67,7 +67,10 @@ export function createSessionAttachments({ getState, attachmentViewer, isReuseBl
         entry = value;
         const { attachment, pending } = entry;
         const name = attachment.fileName;
-        if (open.textContent !== name) open.textContent = name;
+        if (open.textContent !== name) {
+          open.textContent = name;
+          open.title = name;
+        }
         if (status.hidden !== !pending) status.hidden = !pending;
         if (reuse.hidden !== pending) {
           if (pending && document.activeElement === reuse) open.focus({ preventScroll: true });

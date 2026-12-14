@@ -349,7 +349,10 @@
         const prompt = document.getElementById("prompt");
         resizePrompt();
         if (prompt && typeof ResizeObserver === "function") {
-          new ResizeObserver(resizePrompt).observe(prompt);
+          // Measure wrapping after layout so a height change cannot re-enter the observer.
+          new ResizeObserver(() => {
+            if (prompt.clientWidth !== sizedPromptWidth) window.requestAnimationFrame(resizePrompt);
+          }).observe(prompt);
         }
         window.addEventListener("resize", resizePrompt);
         prompt?.addEventListener("input", updateAutocomplete);

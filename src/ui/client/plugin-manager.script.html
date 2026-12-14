@@ -145,7 +145,7 @@
           controls.append(permissions);
         }
         const details = document.createElement("details");
-        details.className = "plugin-server-details";
+        details.className = "plugin-server-details settings-disclosure";
         details.dataset.serverId = server.id;
         const summary = document.createElement("summary");
         summary.textContent = t(server.type === "stdio" ? "Launch details" : "Connection details");

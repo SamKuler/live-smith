@@ -123,7 +123,7 @@
             if (!isPluginConfigView(config) || !config.fields.length) return undefined;
             if (!drafts.has(plugin.id)) drafts.set(plugin.id, newDraft(plugin, panelFor(plugin.id)?.open || false));
             const draft = drafts.get(plugin.id);
-            const panel = element("details", "plugin-user-config");
+            const panel = element("details", "plugin-user-config settings-disclosure");
             panel.id = "pluginUserConfig-" + plugin.id;
             panel.dataset.pluginId = plugin.id;
             panel.open = draft.open;
@@ -279,7 +279,14 @@
               control.id = id;
               control.setAttribute("translate", "no");
               if (field.required) control.setAttribute("aria-required", "true");
-              row.append(control);
+              if (control.type === "checkbox") {
+                const track = element("span", "settings-switch-track");
+                track.setAttribute("aria-hidden", "true");
+                label.className = "settings-switch";
+                label.append(control, track);
+              } else {
+                row.append(control);
+              }
               if (field.description) {
                 const hint = element("p", "field-hint", field.description);
                 hint.id = id + "-description";
@@ -304,7 +311,7 @@
               fieldset.append(row);
             }
 
-            const actions = element("div", "plugin-parameter-actions");
+            const actions = element("div", "editor-actions");
             const defaults = element("button", "secondary", t("Restore defaults"));
             defaults.type = "button";
             defaults.dataset.configAction = "defaults";

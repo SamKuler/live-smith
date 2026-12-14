@@ -23,12 +23,14 @@
         readSessionEvents,
         showStatus,
         revealTimeline,
+        navigateSession,
         onInspectorTabChange,
       }) {
       const t = (message, params) => window.LiveSmithI18n.t(message, params);
       const { message } = window.LiveSmithI18n;
       const sessionActivityAt = window.LiveSmithFactories.sessionActivityAt;
       const createActionDetails = window.LiveSmithFactories.createActionDetails;
+      const { createIcon } = window.LiveSmithFactories;
       const builtInAudioToolNames = __BUILT_IN_AUDIO_TOOL_NAMES__;
       const sessionActionLabels = new WeakMap();
       const maximumSessionTitleCodePoints = __MAX_SESSION_TITLE_CODE_POINTS__;
@@ -61,10 +63,8 @@
       const messageRenderSnapshots = new WeakMap();
       const operationReviews = new Map();
       const activityItems = new Map();
-      const scrollbarIdleTimers = new WeakMap();
       let pendingTimelinePosition = null;
       const activeSessionIdsThisWindow = new Set([getState().activeSessionId]);
-      const scrollbarIdleDelayMs = 650;
       const sessionSearch = window.LiveSmithFactories.createSessionSearch({
         readSessionSearch,
         onFilterChange: () => { clearSessionSelection(); closeSessionMenus(); },
@@ -282,7 +282,6 @@
           const tabButton = document.getElementById(`${name}Tab`);
           const panel = document.getElementById(`${name}Panel`);
           tabButton.hidden = !visibleTabs.includes(name);
-          tabButton.classList.toggle("active", active);
           tabButton.setAttribute("aria-selected", String(active));
           tabButton.tabIndex = active ? 0 : -1;
           panel.hidden = !active;
@@ -422,6 +421,7 @@
       }
 
       function focusSessionRow(sessionId) {
+        if (document.getElementById("sessionsPane").hidden) return;
         const entry = [...document.querySelectorAll(".session-entry")]
           .find((candidate) => candidate.dataset.sessionId === sessionId);
         entry?.querySelector(".session-row")?.focus({ preventScroll: true });
@@ -553,26 +553,6 @@
             !event.target.closest("input, textarea, select, [contenteditable='true']")
           ) cancelPendingTimelinePosition();
         });
-        const hideScrollbar = (element) => {
-          const timer = scrollbarIdleTimers.get(element);
-          if (timer !== undefined) window.clearTimeout(timer);
-          scrollbarIdleTimers.delete(element);
-          element.classList.remove("is-scrolling");
-        };
-        document.addEventListener("scroll", (event) => {
-          const element = event.target;
-          if (!(element instanceof HTMLElement)) return;
-          element.classList.add("is-scrolling");
-          if (typeof element.onscrollend !== "undefined") return;
-          const timer = scrollbarIdleTimers.get(element);
-          if (timer !== undefined) window.clearTimeout(timer);
-          scrollbarIdleTimers.set(element, window.setTimeout(
-            () => hideScrollbar(element), scrollbarIdleDelayMs,
-          ));
-        }, { capture: true, passive: true });
-        document.addEventListener("scrollend", (event) => {
-          if (event.target instanceof HTMLElement) hideScrollbar(event.target);
-        }, { capture: true, passive: true });
       });
       window.addEventListener("resize", () => {
         closeSessionMenus();
@@ -811,7 +791,7 @@
           "aria-label",
           t("Session actions for {title}", { title: session.title || session.scope.label }),
         );
-        menuButton.textContent = "⋯";
+        menuButton.append(createIcon("M5 12h.01 M12 12h.01 M19 12h.01"));
 
         const menu = document.createElement("div");
         menu.className = "session-action-menu";
@@ -1324,7 +1304,7 @@
             if (selectionPromise) return selectionPromise;
             pendingSessionSwitchId = session.id;
             syncSessionPresentation(session.id);
-            selectionPromise = runCommand(
+            selectionPromise = navigateSession(
               "select_session",
               { sessionId: session.id },
             ).finally(() => {
@@ -1420,7 +1400,7 @@
               event.stopPropagation();
               clearSessionSelection();
               sessionSelectionAnchorId = session.id;
-              return runCommand("restore_session", { sessionId: session.id });
+              return navigateSession("restore_session", { sessionId: session.id });
             };
           }
           entry.append(row, selectionStatus);
@@ -1489,22 +1469,9 @@
           edit: "m16 3 5 5-12 12H4v-5z M13 6l5 5",
           check: "m5 12 4 4L19 6",
         };
-        let svg = button.querySelector("svg");
-        if (!svg) {
-          svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-          svg.setAttribute("viewBox", "0 0 24 24");
-          svg.setAttribute("width", "14");
-          svg.setAttribute("height", "14");
-          svg.setAttribute("fill", "none");
-          svg.setAttribute("stroke", "currentColor");
-          svg.setAttribute("stroke-width", "1.6");
-          svg.setAttribute("stroke-linecap", "round");
-          svg.setAttribute("stroke-linejoin", "round");
-          svg.setAttribute("aria-hidden", "true");
-          svg.append(document.createElementNS("http://www.w3.org/2000/svg", "path"));
-          button.append(svg);
-        }
-        svg.querySelector("path").setAttribute("d", paths[name]);
+        const path = button.querySelector("svg path");
+        if (path) path.setAttribute("d", paths[name]);
+        else button.append(createIcon(paths[name]));
       }
 
       function announceMessageAction(message) {

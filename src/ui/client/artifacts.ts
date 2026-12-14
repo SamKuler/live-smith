@@ -7,6 +7,7 @@ import { createNativeArtifactDragButton } from "./native-artifact-drag.js";
 import "./chat-artifact-preview.js";
 import { createMidiPreview, isScoreView } from "./midi-preview.js";
 import { createLocaleBindings, type LocalizedText } from "./locale-bindings.js";
+import { createIcon, removeIcon } from "./icon-button.js";
 import { artifactKey, type ArtifactSelection, type ArtifactRef } from "../../agent/artifact-contracts.js";
 import type { SessionArtifact, SessionArtifacts, MidiPartPreview } from "../../app/session/session-artifacts.js";
 import type { PluginResultActions } from "./plugin-results.js";
@@ -58,6 +59,14 @@ interface Dependencies {
 function createArtifactLibraryView(deps: Dependencies) {
   const bindings = createLocaleBindings();
   const t = (value: string, params?: Record<string, string>) => window.LiveSmithI18n?.t(value, params) ?? value;
+  function midiPreviewSummary({ noteCount, parts, durationBeats }: NonNullable<SessionArtifact["midi"]>) {
+    return [
+      t(noteCount === 1 ? "{count} note" : "{count} notes", { count: String(noteCount) }),
+      t(parts.length === 1 ? "{count} part" : "{count} parts", { count: String(parts.length) }),
+      t(durationBeats === 1 ? "{beats} beat" : "{beats} beats", { beats: String(durationBeats) }),
+    ].join(" · ");
+  }
+
   function scoreDownloads(sessionId:string, kind:'artifact'|'library', id:string):SavedScoreDownloads {
     const {portableScoreUrl,scoreExcerptUrl}=deps;
     const read=(url:string,signal:AbortSignal)=>readOriginalScoreFile(url,signal,'The score file is unavailable.');
@@ -102,6 +111,18 @@ function createArtifactLibraryView(deps: Dependencies) {
   const element = <T extends keyof HTMLElementTagNameMap>(tag: T, className: string, text?: LocalizedText): HTMLElementTagNameMap[T] => {
     const node = document.createElement(tag); node.className = className; if (text !== undefined) bindings.text(node, text); return node;
   };
+  function iconButton(label: () => string, path: string, action?: () => void) {
+    const node = element("button", "icon-button action-tooltip");
+    node.type = "button";
+    node.append(createIcon(path), element("span", "visually-hidden"));
+    bindIconLabel(node, label);
+    if (action) node.addEventListener("click", action);
+    return node;
+  }
+  function bindIconLabel(node: HTMLButtonElement, label: () => string) {
+    bindings.text(node.lastElementChild!, label);
+    bindings.attribute(node, "data-tooltip", label);
+  }
   const status = element("p", "field-hint"); status.setAttribute("role", "status");
   const feedback = element("div", "artifact-list-feedback");
   const retryList = element("button", "secondary", () => t("Retry")); retryList.type = "button"; retryList.hidden = true;
@@ -112,12 +133,10 @@ function createArtifactLibraryView(deps: Dependencies) {
     syncWorkspace();
   }
   const controls = element("div", "artifact-controls");
-  const searchField = element("label", "artifact-search"); searchField.htmlFor = "artifactSearch";
-  searchField.append(element("span", "", () => t("Search artifacts")));
+  const searchField = element("label", "artifact-search", () => t("Search artifacts")); searchField.htmlFor = "artifactSearch";
   const search = element("input", "artifact-search-input"); search.type = "search"; search.id = "artifactSearch";
   search.maxLength = MAX_SEARCH_QUERY_LENGTH;
   bindings.attribute(search, "placeholder", () => t("Search names, versions, or sources"));
-  searchField.append(search);
   const pages = element("div", "artifact-page-controls");
   const choices = element("div", "artifact-choices");
   const workspace = element("div", "artifact-workspace");
@@ -161,9 +180,9 @@ function createArtifactLibraryView(deps: Dependencies) {
     });
     filters.append(filter);
   }
-  const load = element("button", "secondary", () => t("Refresh artifacts")); load.type = "button";
-  const previous = element("button", "secondary", () => t("Previous page")); previous.type = "button";
-  const next = element("button", "secondary", () => t("Next page")); next.type = "button";
+  const load = iconButton(() => t("Refresh artifacts"), "M20 8a8 8 0 1 0 0 8M20 3v5h-5");
+  const previous = iconButton(() => t("Previous page"), "m15 5-7 7 7 7");
+  const next = iconButton(() => t("Next page"), "m9 5 7 7-7 7");
   previous.hidden = next.hidden = true;
   status.hidden = true;
   const capture = element("details", "artifact-details parameter-capture");
@@ -202,7 +221,7 @@ function createArtifactLibraryView(deps: Dependencies) {
     captureView.update(); captureView.setBusy(operationPending() || busy);
   });
   pages.append(load, previous, next);
-  controls.append(searchField, filters, pages);
+  controls.append(searchField, pages, search, filters);
   catalog.append(controls, feedback, choices, capture);
   detail.append(emptyDetail);
   workspace.append(catalog, detail);
@@ -380,10 +399,11 @@ function createArtifactLibraryView(deps: Dependencies) {
     for (const entry of entries) {
       let row = materialRows.get(entry.id);
       if (!row) {
-        row = element("button", "artifact-open");
+        row = element("button", "artifact-open action-tooltip");
         row.type = "button";
         row.addEventListener("click", () => { showCatalog(false); focusDetail(); void openMaterial(entry); });
         row.setAttribute("aria-label", `${entry.label} · v${entry.version}`);
+        row.dataset.tooltip = entry.label;
         row.replaceChildren(element("strong", "artifact-work-name", entry.label), element("span", "artifact-work-meta", () => `${materialKindLabel(entry)} · v${entry.version}`));
         materialRows.set(entry.id, row);
       }
@@ -409,7 +429,8 @@ function createArtifactLibraryView(deps: Dependencies) {
     heading.append(element("h2", "", entry.label), element("p", "field-hint", () => `${materialKindLabel(entry)} · v${entry.version} · ${t(entry.origin.sourceLabel)}`));
     const body = element("article", "artifact-card");
     const state = element("p", "field-hint", () => t("Loading Library item…")); state.setAttribute("role", "status");
-    detail.replaceChildren(heading, body); body.append(state);
+    const material = element("div", "artifact-body");
+    material.append(heading, body); detail.replaceChildren(material); body.append(state);
     try {
       const result = retained ? { sessionId: id, detail: retained } : await libraryRequest({ action: "inspect", sessionId: id, id: entry.id }, controller.signal);
       if (!current(id) || materialRead !== controller) return;
@@ -477,7 +498,7 @@ function createArtifactLibraryView(deps: Dependencies) {
       }
     }
     const use = button(entry.kind === "score" ? "Edit in this chat" : "Use in this chat", () => { void changeMaterial("use"); });
-    const remove = button("Remove from Library", () => { void changeMaterial("remove"); });
+    const remove = iconButton(() => t("Remove from Library"), removeIcon, () => { void changeMaterial("remove"); });
     use.dataset.artifactWrite = ""; remove.dataset.artifactWrite = "";
     if (entry.kind !== "passage") actions.append(use);
     actions.append(remove);
@@ -492,8 +513,7 @@ function createArtifactLibraryView(deps: Dependencies) {
       body.append(element("p", "field-hint", () => t("{events} events · {lanes} voices", { events: String(entry.passage.eventCount), lanes: String(entry.passage.laneCount) })),
         element("p", "field-hint", () => t("In a score, choose Edit → Passages → Insert passage from Library…")));
     } else if (entry.kind === "audio") {
-      body.append(element("h3", "artifact-preview-heading", () => t("Audio preview")), element("p", "field-hint",
-        `${entry.audio.durationSeconds.toFixed(1)} s · ${entry.audio.mediaType === "audio/wav" ? "WAV" : "MP3"}`));
+      body.append(audioHeading(entry.audio));
       materialPlayer = deps.createAudioPlayer(owner, { ...entry.audio, fileName: entry.label }, deps.libraryAudioUrl(owner, entry.id),
         { waveformEnabled: entry.audio.mediaType === "audio/wav" });
       body.append(materialPlayer.element);
@@ -501,10 +521,7 @@ function createArtifactLibraryView(deps: Dependencies) {
       const midi = value.midi;
       const heading = element("h3", "artifact-preview-heading", () => t("MIDI preview"));
       const metadata = element("div", "");
-      metadata.append(element("p", "field-hint",
-        () => t("{notes} notes · {parts} parts · {beats} beats", {
-          notes: String(midi.noteCount), parts: String(midi.parts.length), beats: String(midi.durationBeats),
-        })));
+      metadata.append(element("p", "field-hint", () => midiPreviewSummary(midi)));
       let partSelect: HTMLSelectElement | undefined;
       const materialRoll = createMidiPreview({ id: `library-midi-${entry.id}`, label: () => t("Saved MIDI note preview"), title: () => entry.label, heading, metadata,
         onViewChange() { renderNotes(); } });
@@ -550,6 +567,12 @@ function createArtifactLibraryView(deps: Dependencies) {
       }
     }
     syncBusy();
+  }
+  function audioHeading(audio: NonNullable<SessionArtifact["audio"]>) {
+    const heading = element("div", "artifact-audio-heading");
+    heading.append(element("h3", "artifact-preview-heading", () => t("Audio preview")),
+      element("p", "field-hint", `${audio.durationSeconds.toFixed(1)} s · ${audio.mediaType === "audio/wav" ? "WAV" : "MP3"}`));
+    return heading;
   }
   function createCard(artifact: SessionArtifact) {
       let toolOpen: HTMLButtonElement | undefined;
@@ -620,17 +643,19 @@ function createArtifactLibraryView(deps: Dependencies) {
       importRecord.append(element("h3", "", () => t("Last import")));
       const importSummary = element("p", "field-hint"); importRecord.append(importSummary);
       if (artifact.ref.kind === "midi" || artifact.ref.kind === "audio") card.append(importRecord);
-      const transfers = actions;
-      transfers.append(button("Attach to message", () => { void transfer("attach_artifact", artifact); }),
-        button("Export", () => { void transfer("export_artifact", artifact); }));
-      const drag = artifact.ref.kind !== "midi" && artifact.ref.kind !== "audio" ? undefined : createNativeArtifactDragButton(() => current()
-        ? { sessionId: sessionId!, artifact: artifact.ref } : undefined);
-      if (drag) transfers.append(drag);
-      for (const button of transfers.querySelectorAll<HTMLButtonElement>("button:not([data-artifact-write])")) button.dataset.artifactTransfer = "";
-      if (artifact.ref.kind !== "midi" && artifact.ref.kind !== "audio") for (const button of transfers.querySelectorAll("[data-artifact-transfer]")) button.remove();
+      if (artifact.ref.kind === "midi" || artifact.ref.kind === "audio") {
+        const attach = iconButton(() => t("Attach to message"), "M20 11 11 20a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7L8 17.4a2 2 0 0 1-2.8-2.8L14 5.8",
+          () => { void transfer("attach_artifact", artifact); });
+        const download = iconButton(() => t("Export"), "M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5",
+          () => { void transfer("export_artifact", artifact); });
+        const drag = createNativeArtifactDragButton(() => current() ? { sessionId: sessionId!, artifact: artifact.ref } : undefined);
+        for (const control of [attach, download, drag]) {
+          if (!control) continue;
+          control.dataset.artifactTransfer = ""; actions.append(control);
+        }
+      }
       let syncFavoriteButton: (() => void) | undefined;
       let invalidateFavorite: (() => void) | undefined;
-      let favoriteButton: HTMLButtonElement | undefined;
       let favoriteId: string | undefined;
       let favoritePending = false;
       let favoriteRead: AbortController | undefined;
@@ -650,9 +675,9 @@ function createArtifactLibraryView(deps: Dependencies) {
           } catch { /* The action can retry when status is unavailable. */ }
           finally { if (favoriteRead === controller) { favoriteRead = undefined; syncFavorite(); } }
         };
-        favoriteButton = button("Save to Library", async () => {
+        const favoriteButton = iconButton(favoriteStatus, "M6 3h12v18l-6-4-6 4z", async () => {
           if (!canUpdate() || favoritePending || operationPending()) return;
-          if (favoriteId && !await confirmLibraryRemoval(owner, artifact.label, favoriteButton!)) return;
+          if (favoriteId && !await confirmLibraryRemoval(owner, artifact.label, favoriteButton)) return;
           if (!canUpdate() || favoritePending || operationPending()) return;
           favoritePending = true; syncFavorite();
           actionStatus.hidden = true;
@@ -673,9 +698,8 @@ function createArtifactLibraryView(deps: Dependencies) {
         });
         actions.append(favoriteButton);
         function syncFavorite() {
-          if (!favoriteButton) return;
           if (favoriteDirty && visible && canUpdate() && !favoritePending && !favoriteRead) void readFavorite();
-          bindings.text(favoriteButton, favoriteStatus);
+          bindIconLabel(favoriteButton, favoriteStatus);
           favoriteButton.setAttribute("aria-pressed", String(Boolean(favoriteId)));
           favoriteButton.disabled = favoritePending || Boolean(favoriteRead) || operationPending();
         }
@@ -716,7 +740,7 @@ function createArtifactLibraryView(deps: Dependencies) {
       let diff: ReturnType<typeof createMidiArtifactDiffView | typeof createScoreArtifactDiffView> | undefined;
       let midiPreview: HTMLElement | undefined;
       if (artifact.audio) {
-        card.append(element("h3", "artifact-preview-heading", () => t("Audio preview")), element("p", "field-hint", `${artifact.audio.durationSeconds.toFixed(1)} s · ${artifact.audio.mediaType === "audio/wav" ? "WAV" : "MP3"}`));
+        card.append(audioHeading(artifact.audio));
         player = deps.createAudioPlayer(sessionId!, { ...artifact.audio, fileName: artifact.label }, deps.audioUrl(sessionId!, artifact.ref.id));
         card.append(player.element);
         const importAudio = button("Prepare import", () => {
@@ -855,8 +879,7 @@ function createArtifactLibraryView(deps: Dependencies) {
             previewStatus.hidden = !previewLoading && !previewError;
             bindings.text(previewStatus, () => previewLoading ? t("Loading MIDI part…") : previewError);
             retryPreview.hidden = !previewError;
-            bindings.text(midiSummary!, () => t("{notes} notes · {parts} parts · {beats} beats", {
-              notes: String(midi.noteCount), parts: String(midi.parts.length), beats: String(midi.durationBeats) }));
+            bindings.text(midiSummary!, () => midiPreviewSummary(midi));
             omitted!.hidden = previewLoading || Boolean(previewError) || !midi.omittedNoteCount;
             bindings.text(omitted!, () => t("{count} notes omitted from this preview.", { count: String(midi.omittedNoteCount) }));
           }
@@ -900,7 +923,7 @@ function createArtifactLibraryView(deps: Dependencies) {
     const expand = button(initial.version?.groupLabel ?? initial.label, () => {
       activate(key); showCatalog(false); focusDetail();
     });
-    expand.className = "artifact-open"; expand.dataset.artifactKey = key;
+    expand.className = "artifact-open action-tooltip"; expand.dataset.artifactKey = key;
     const body = element("div", "artifact-body"); body.id = `artifact-group-${initial.ref.kind}-${initial.version?.groupId ?? initial.ref.id}`;
     expand.setAttribute("aria-controls", body.id);
     const heading = element("header", "artifact-detail-heading");
@@ -908,7 +931,8 @@ function createArtifactLibraryView(deps: Dependencies) {
     const description = element("p", "field-hint");
     const headingText = element("div", "artifact-detail-heading-text"); headingText.append(title, description);
     const actions = element("div", "artifact-menu-shell");
-    const more = element("button", "artifact-menu-button", "⋯"); more.type = "button";
+    const more = iconButton(() => t("Artifact actions"), "M5 12h.01M12 12h.01M19 12h.01");
+    more.classList.add("artifact-menu-button");
     more.setAttribute("aria-haspopup", "menu"); more.setAttribute("aria-expanded", "false");
     bindings.attribute(more, "aria-label", () => t("Artifact actions"));
     const menu = element("div", "artifact-action-menu");
@@ -1030,6 +1054,7 @@ function createArtifactLibraryView(deps: Dependencies) {
       expand.replaceChildren(element("strong", "artifact-work-name", name), element("span", "artifact-work-meta", () =>
         `${t(artifactKindLabel(head.ref.kind))} · ${t(versionCount === 1 ? "{count} version" : "{count} versions", { count: String(versionCount) })}`));
       if (head.deviceParameters) expand.append(element("span", "artifact-work-target", `${head.deviceParameters.target.trackName} · ${head.deviceParameters.target.deviceName}`));
+      expand.dataset.tooltip = name;
       expand.setAttribute("aria-label", name); expand.setAttribute("aria-current", String(opened));
       expand.setAttribute("aria-expanded", String(opened)); body.hidden = !opened;
       if (!opened) return;

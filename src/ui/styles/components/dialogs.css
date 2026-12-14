@@ -1,0 +1,36 @@
+@layer components {
+  :is(.attachment-viewer, .audio-parameter-dialog, .plugin-app-dialog, .midi-import-dialog) {
+    @apply overflow-hidden rounded-panel border border-border bg-pane p-0 text-text;
+    max-height: calc(100dvh - 32px);
+  }
+
+  dialog::backdrop {
+    background: var(--color-scrim);
+  }
+
+  :is(.attachment-viewer-header, .audio-parameter-header, .plugin-app-header, .midi-import-header) {
+    @apply flex min-w-0 shrink-0 items-center justify-between gap-3 border-b border-divider px-4 py-3;
+  }
+
+  :is(.attachment-viewer-header, .audio-parameter-header, .plugin-app-header, .midi-import-header) > :is(h2, h3) {
+    @apply m-0 min-w-0 text-heading font-semibold;
+    overflow-wrap: anywhere;
+  }
+
+  dialog .icon-button {
+    flex: none;
+  }
+
+  dialog :is(header, .attachment-viewer-header, .midi-import-header) > .icon-button:not(:hover) {
+    @apply border-transparent bg-transparent;
+  }
+
+  :is(.attachment-viewer-actions, .audio-parameter-footer, .midi-import-footer) {
+    @apply flex min-w-0 shrink-0 flex-wrap items-center justify-end gap-2 border-t border-divider px-4 py-3;
+  }
+
+  :is(.attachment-viewer-actions, .app-confirmation-actions, .audio-parameter-footer, .midi-import-footer) button {
+    @apply min-h-control max-w-full h-auto py-1;
+    overflow-wrap: anywhere;
+  }
+}

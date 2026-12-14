@@ -126,6 +126,67 @@ test("outside touch closes floating Sessions while the docked list remains open"
   } finally { h.close(); }
 });
 
+test("a narrow chat isolates its Sessions drawer and remembers the docked layout across resizes", async () => {
+  const h = await outsideHarness(800);
+  const resize = (width: number) => {
+    Object.defineProperty(h.window, "innerWidth", { configurable: true, value: width });
+    h.window.dispatchEvent(new h.window.Event("resize"));
+  };
+  try {
+    const sessions = h.document.getElementById("sessionsPane")!;
+    const chat = h.document.getElementById("chatPage")!;
+    h.input("#prompt", "Keep this draft");
+    resize(390);
+    assert.equal(sessions.hidden, true);
+    h.click("#sessionsToggleButton");
+    assert.equal(chat.hasAttribute("inert"), true);
+    assert.equal(h.document.activeElement?.id, "sessionSearch");
+    resize(400);
+    assert.equal(sessions.hidden, false);
+    pointer(h, "#sendButton");
+    assert.equal(click(h, "#sendButton").defaultPrevented, true);
+    assert.equal(sessions.hidden, true);
+    assert.equal(chat.hasAttribute("inert"), false);
+    assert.equal(h.document.activeElement?.id, "sessionsToggleButton");
+    resize(800);
+    assert.equal(sessions.hidden, false);
+    h.click("#sessionsToggleButton");
+    resize(390);
+    h.click("#sessionsToggleButton");
+    resize(800);
+    assert.equal(sessions.hidden, true);
+    assert.equal(chat.hasAttribute("inert"), false);
+    assert.equal(h.document.querySelector<HTMLTextAreaElement>("#prompt")!.value, "Keep this draft");
+    assert.deepEqual(h.sendIds, []);
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
+test("switching Sessions in a narrow chat restores the conversation unless focus returned to search", async () => {
+  const h = await outsideHarness(390);
+  try {
+    const sessions = h.document.getElementById("sessionsPane")!;
+    h.click("#sessionsToggleButton");
+    const row = (id: string) => h.document.querySelector<HTMLButtonElement>(`[data-session-id="${id}"] .session-row`)!;
+    row("session-2").focus();
+    row("session-2").click();
+    await h.settle();
+    assert.equal(sessions.hidden, true);
+    assert.equal(h.document.activeElement?.id, "prompt");
+    h.click("#sessionsToggleButton");
+    h.holdNextCommand();
+    row("session-1").focus();
+    row("session-1").click();
+    h.document.getElementById("sessionSearch")!.focus();
+    h.releaseHeldCommand();
+    await h.settle();
+    assert.equal(row("session-1").getAttribute("aria-pressed"), "true");
+    assert.equal(sessions.hidden, false);
+    assert.equal(h.document.activeElement?.id, "sessionSearch");
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
 test("outside header controls and docked Session selection still act on their first click", async () => {
   const h = await outsideHarness();
   try {

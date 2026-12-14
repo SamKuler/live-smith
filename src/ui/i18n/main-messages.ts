@@ -434,7 +434,6 @@ export const mainMessages: Record<string, string> = {
   "End (seconds)": "结束（秒）",
   "Loop selection": "循环试听选区",
   "Excerpts are saved as WAV. The original file is kept.": "片段将保存为 WAV，原文件会保留。",
-  "The original file is kept.": "原文件会保留。",
   "Use whole file": "使用完整文件",
   "Export selection as WAV and attach": "将选区导出为 WAV 并附加",
   "Use selected excerpt": "使用所选片段",

@@ -1,4 +1,5 @@
 import type { AudioParameterPanel, AudioParameterSuggestions } from "../../plugins/builtins/parameter-panel.js";
+import { createCloseButton } from "./icon-button.js";
 import { createLocaleBindings, type LocalizedText } from "./locale-bindings.js";
 export type { AudioParameterPanel } from "../../plugins/builtins/parameter-panel.js";
 
@@ -262,18 +263,20 @@ export function createAudioParameterPanels(deps: Dependencies): AudioParameterPa
       const dialog = node("dialog", "audio-parameter-dialog"); const focus = document.activeElement;
       active = { dialog, owner, focus }; const opened = active;
       const heading = node("h3", "", tool.title ?? (() => label(tool.name))); heading.id = "audio-parameter-title"; dialog.setAttribute("aria-labelledby", heading.id);
-      const dismiss = node("button", "secondary", () => t("Close")); dismiss.type = "button"; dismiss.addEventListener("click", close);
+      const dismiss = createCloseButton(bindings, () => t("Close"));
+      dismiss.addEventListener("click", close);
       const header = node("header", "audio-parameter-header"); header.append(heading, dismiss); dialog.append(header);
-      if (connectionLabel) dialog.append(node("p", "audio-parameter-connection", connectionLabel));
-      if (tool.description) { const details = node("details", "audio-parameter-description"); details.append(node("summary", "", () => t("Tool details")), node("p", "", tool.description)); dialog.append(details); }
       const form = node("form", "audio-parameter-form"); form.noValidate = true; dialog.append(form);
-      if (!isAudioParameterPanel(tool.audioPanel)) form.append(node("p", "error", () => t("This tool's parameters cannot be edited here.")));
+      const content = node("div", "audio-parameter-content"); form.append(content);
+      if (connectionLabel) content.append(node("p", "audio-parameter-connection", connectionLabel));
+      if (tool.description) { const details = node("details", "audio-parameter-description"); details.append(node("summary", "", () => t("Tool details")), node("p", "", tool.description)); content.append(details); }
+      if (!isAudioParameterPanel(tool.audioPanel)) content.append(node("p", "error", () => t("This tool's parameters cannot be edited here.")));
       else {
         const panel = tool.audioPanel; offeredSuggestions = panel.suggestions ?? {}; const key = JSON.stringify([panel.toolName, panel.signature, panel.connectionId, panel.schema]);
         if (!drafts.has(key)) drafts.set(key, initial(panel.schema)); const draft = drafts.get(key)!;
-        const checks: (() => boolean)[] = []; const fields = render(panel.schema, draft, "Parameters", "", true, checks); fields.classList.add("audio-parameter-root"); form.append(fields);
-        form.append(node("p", "field-hint", () => t("Running this tool may use your connection's paid allowance.")));
-        const run = node("button", "primary", () => t("Run tool")); run.type = "submit"; run.disabled = busy; const footer = node("footer", "audio-parameter-footer"); footer.append(run); form.append(footer);
+        const checks: (() => boolean)[] = []; const fields = render(panel.schema, draft, "Parameters", "", true, checks); fields.classList.add("audio-parameter-root"); content.append(fields);
+        const costNotice = node("p", "field-hint", () => t("Running this tool may use your connection's paid allowance."));
+        const run = node("button", "primary", () => t("Run tool")); run.type = "submit"; run.disabled = busy; const footer = node("footer", "audio-parameter-footer"); footer.append(costNotice, run); form.append(footer);
         form.addEventListener("submit", async (event) => {
           event.preventDefault(); if (busy || active !== opened || owner !== currentOwner()) return;
           const okay = checks.map((check) => check()).every(Boolean); if (!okay) { form.reportValidity(); return; }

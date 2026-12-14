@@ -10,7 +10,8 @@
       }) {
       const t = (message, params) => window.LiveSmithI18n.t(message, params);
       const m = window.LiveSmithI18n.message;
-      const audioLocale = window.LiveSmithFactories.createLocaleBindings();
+      const { createLocaleBindings, createCloseButton } = window.LiveSmithFactories;
+      const viewerLocale = createLocaleBindings();
       let active = null;
       let activeAudio = null;
       const inlineMedia = new Set();
@@ -228,7 +229,6 @@
       function render(view) {
         view.dialog.setAttribute("aria-label", t("Image preview: {fileName}", { fileName: view.fileName }));
         view.dialog.setAttribute("aria-busy", String(view.phase === "loading"));
-        view.closeButton.setAttribute("aria-label", t("Close preview"));
         view.openButton.textContent = t("Open in default app");
         view.retry.textContent = t("Retry");
         view.retry.hidden = view.phase !== "failed";
@@ -243,7 +243,8 @@
 
       function sync() {
         if (activeAudio && activeAudio.sessionId !== getState().activeSessionId) closeAudio(false);
-        if (activeAudio) audioLocale.refresh(activeAudio.dialog);
+        if (activeAudio) viewerLocale.refresh(activeAudio.dialog);
+        if (active) viewerLocale.refresh(active.dialog);
         for (const preview of inlineMedia) {
           if (!preview.container.isConnected || preview.sessionId !== getState().activeSessionId) {
             disposeInlineMedia(preview);
@@ -335,10 +336,8 @@
         const heading = document.createElement("h2");
         heading.textContent = attachment.fileName;
         heading.setAttribute("translate", "no");
-        const closeButton = document.createElement("button");
-        closeButton.type = "button";
-        closeButton.className = "icon-button attachment-viewer-close";
-        closeButton.textContent = "×";
+        const closeButton = createCloseButton(viewerLocale, () => t("Close preview"));
+        closeButton.classList.add("attachment-viewer-close");
         const content = document.createElement("div");
         content.className = "attachment-viewer-content";
         const status = document.createElement("p");
@@ -363,7 +362,7 @@
         openButton.className = "secondary";
         const view = {
           sessionId, attachmentId, fileName: attachment.fileName, dialog,
-          closeButton, openButton, retry, status, openStatus, image,
+          openButton, retry, status, openStatus, image,
           previousFocus: document.activeElement, controller: null,
           objectUrl: null, phase: "loading", openFailed: false,
         };
@@ -553,21 +552,22 @@
         close({ restoreFocus: false });
         const dialog = document.createElement("dialog");
         dialog.className = "attachment-viewer attachment-audio-editor";
-        audioLocale.attribute(dialog, "aria-label", () => t("Audio preview: {fileName}", { fileName: attachment.fileName }));
+        viewerLocale.attribute(dialog, "aria-label", () => t("Audio preview: {fileName}", { fileName: attachment.fileName }));
         const make = (tag, className, source) => {
           const node = document.createElement(tag);
           node.className = className;
-          if (source) audioLocale.text(node, () => t(source));
+          if (source) viewerLocale.text(node, () => t(source));
           return node;
         };
         const header = make("div", "attachment-viewer-header");
         const title = make("h2", ""); title.textContent = attachment.fileName; title.setAttribute("translate", "no");
-        const closeButton = make("button", "icon-button attachment-viewer-close", "×"); closeButton.type = "button"; audioLocale.attribute(closeButton, "aria-label", () => t("Close preview"));
+        const closeButton = createCloseButton(viewerLocale, () => t("Close preview"));
+        closeButton.classList.add("attachment-viewer-close");
         header.append(title, closeButton);
         const content = make("div", "attachment-audio-editor-content");
         const status = make("p", "attachment-viewer-status", "Loading waveform…"); status.setAttribute("role", "status");
         const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-        svg.classList.add("attachment-waveform"); svg.setAttribute("viewBox", "0 0 480 120"); svg.setAttribute("preserveAspectRatio", "none"); audioLocale.attribute(svg, "aria-label", () => t("Audio waveform")); svg.setAttribute("role", "img");
+        svg.classList.add("attachment-waveform"); svg.setAttribute("viewBox", "0 0 480 120"); svg.setAttribute("preserveAspectRatio", "none"); viewerLocale.attribute(svg, "aria-label", () => t("Audio waveform")); svg.setAttribute("role", "img");
         const region = document.createElementNS(svg.namespaceURI, "rect"); region.setAttribute("y", "0"); region.setAttribute("height", "120"); region.classList.add("attachment-waveform-selection");
         const path = document.createElementNS(svg.namespaceURI, "path"); svg.append(region, path);
         const fields = make("div", "attachment-selection-fields");
@@ -588,16 +588,15 @@
         const media = player.media;
         media.classList.add("attachment-selection-audio");
         media.preload = "metadata";
-        const note = make("p", "attachment-selection-note", attachment.mediaType === "audio/mpeg"
-          ? "Excerpts are saved as WAV. The original file is kept."
-          : "The original file is kept.");
         const actions = make("div", "attachment-viewer-actions");
         const openStatus = make("p", "attachment-viewer-open-status", "The file could not be opened. Try again."); openStatus.hidden = true; openStatus.setAttribute("role", "status");
         const openFile = make("button", "secondary attachment-open-external", "Open in default app"); openFile.type = "button";
         const whole = make("button", "secondary attachment-use-whole", "Use whole file"); whole.type = "button";
-        const excerpt = make("button", "secondary attachment-use-excerpt", attachment.mediaType === "audio/mpeg" ? "Export selection as WAV and attach" : "Use selected excerpt"); excerpt.type = "button"; excerpt.disabled = true;
+        const excerpt = make("button", "primary attachment-use-excerpt", attachment.mediaType === "audio/mpeg" ? "Export selection as WAV and attach" : "Use selected excerpt"); excerpt.type = "button"; excerpt.disabled = true;
         const original = make("button", "secondary attachment-use-original", "Use original file"); original.type = "button"; original.hidden = attachment.provenance?.startSeconds === undefined;
-        actions.append(openStatus, openFile, original, whole, excerpt); content.append(status, svg, fields, player.element, note); dialog.append(header, content, actions);
+        actions.append(openStatus, openFile, original, whole, excerpt); content.append(status, svg, fields, player.element);
+        if (attachment.mediaType === "audio/mpeg") content.append(make("p", "attachment-selection-note", "Excerpts are saved as WAV. The original file is kept."));
+        dialog.append(header, content, actions);
         const view = { sessionId, attachmentId: attachment.id, dialog, media, player, controller: new window.AbortController(), previousFocus: document.activeElement, decoded: null, context: null, frame: null, duration: attachment.durationSeconds, busy: false, ready: false,
           replace: getComposerAttachments().some((item) => item.id === attachment.id) };
         activeAudio = view;
@@ -610,7 +609,7 @@
           region.setAttribute("x", String(valid ? start / view.duration * 480 : 0)); region.setAttribute("width", String(valid ? (end - start) / view.duration * 480 : 0));
           if (valid && (media.currentTime < start || media.currentTime >= end)) media.currentTime = start;
           if (view.ready && !view.busy) {
-            audioLocale.text(status, () => valid
+            viewerLocale.text(status, () => valid
               ? t("Selection: {duration} s", { duration: (end - start).toFixed(3) })
               : t("Enter a start and end within the audio duration."));
           }
@@ -652,7 +651,7 @@
         const apply = async (useExcerpt, useOriginal = false) => {
           if (view.busy || useExcerpt && excerpt.disabled) return;
           setBusy(true); media.pause();
-          audioLocale.text(status, () => t("Preparing the next request…"));
+          viewerLocale.text(status, () => t("Preparing the next request…"));
           try {
             checkAudioView(view);
             if (view.replace && !getComposerAttachments().some((item) => item.id === attachment.id)) {
@@ -670,7 +669,7 @@
             }
             if (activeAudio === view) { closeAudio(); showStatus(t("Added to the next request.")); }
           } catch (error) {
-            if (activeAudio === view) { setBusy(false); audioLocale.text(status, error.localizedMessage ?? (error.message || String(error))); }
+            if (activeAudio === view) { setBusy(false); viewerLocale.text(status, error.localizedMessage ?? (error.message || String(error))); }
           }
         };
         original.addEventListener("click", () => { void apply(false, true); });
@@ -684,7 +683,7 @@
           startInput.disabled = endInput.disabled = false; view.ready = true; update();
         } catch (error) {
           view.decoded = null;
-          if (audioViewIsCurrent(view)) audioLocale.text(status, error.localizedMessage ?? (error.message || String(error)));
+          if (audioViewIsCurrent(view)) viewerLocale.text(status, error.localizedMessage ?? (error.message || String(error)));
         }
       }
 

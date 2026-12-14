@@ -1,7 +1,7 @@
 @layer components {
   .connection-auth-panel {
     --connection-auth-state: var(--color-quiet);
-    @apply grid min-w-0 gap-2 rounded-panel border-0 bg-surface-subtle p-3 text-compact text-muted;
+    @apply grid min-w-0 gap-2 rounded-panel bg-surface-subtle p-3 text-small text-muted;
     line-height: 1.4;
   }
 
@@ -27,12 +27,11 @@
   }
 
   .connection-auth-heading {
-    @apply flex min-w-0 items-center gap-[5px];
+    @apply flex min-w-0 items-center gap-1;
   }
 
   .connection-auth-experimental {
-    @apply ml-1 text-[8px] text-quiet font-control uppercase;
-    letter-spacing: 0.09em;
+    @apply ml-1 text-small text-quiet font-medium;
   }
 
   .connection-auth-panel h4 {
@@ -49,10 +48,8 @@
   }
 
   .connection-auth-state-badge {
-    @apply max-w-[120px] flex-none overflow-hidden text-ellipsis whitespace-nowrap rounded-none border-0 bg-transparent p-0 text-[8px] font-control uppercase;
+    @apply shrink-0 text-right text-small font-medium;
     color: var(--connection-auth-state);
-    letter-spacing: 0.08em;
-    line-height: 1.2;
   }
 
   .connection-auth-status {
@@ -60,7 +57,7 @@
   }
 
   .connection-auth-state {
-    @apply grid min-w-0 gap-[2px] border-0 bg-transparent p-0;
+    @apply grid min-w-0 gap-1;
   }
 
   .connection-auth-state-title {
@@ -72,39 +69,19 @@
     overflow-wrap: anywhere;
   }
 
-  .connection-auth-actions button {
-    @apply w-full min-w-0 self-stretch px-[9px] py-0;
-  }
-
   .connection-auth-panel .connection-auth-quiet-action {
-    @apply border-transparent bg-transparent px-[9px] py-0 text-quiet;
+    @apply border-transparent bg-transparent px-2 py-0 text-muted;
   }
 
-  .connection-auth-panel .connection-auth-quiet-action:not(:disabled):hover,
-  .connection-auth-panel .connection-auth-quiet-action:not(:disabled):focus-visible {
-    color: #ff9e8f;
-    background: rgba(255, 110, 87, 0.09);
-    border-color: rgba(255, 110, 87, 0.22);
+  .connection-auth-panel .connection-auth-quiet-action:not(:disabled):hover {
+    @apply bg-surface-hover text-danger-hover;
   }
 
   .connection-auth-panel button[hidden] {
     @apply hidden;
   }
 
-  .connection-auth-credential-details {
-    @apply min-w-0 pt-px text-quiet;
-  }
-
-  .connection-auth-credential-details > summary,
-  .connection-auth-credential-details[open] > summary {
-    @apply min-h-0 w-fit bg-transparent p-0 text-[9px] text-quiet;
-  }
-
-  .connection-auth-credential-details[open] > summary {
-    @apply text-muted;
-  }
-
-  .connection-auth-credential-details > .field {
-    @apply mt-2;
+  .connection-auth-actions:not(:has(> button:not([hidden]))) {
+    @apply hidden;
   }
 }

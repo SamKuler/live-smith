@@ -13,6 +13,7 @@
       const formats = __ATTACHMENT_REFERENCE_FORMATS__;
       const inputTransportSupport = __MODEL_INPUT_TRANSPORT_SUPPORT__;
       const media = window.LiveSmithFactories.createAttachmentMedia();
+      const { createIcon, closeIcon } = window.LiveSmithFactories;
       const macroEnabledExtensions = new Set([
         "docm",
         "dotm",
@@ -143,7 +144,7 @@
           const restoresSource = attachment.provenance?.replacedIds?.length > 0;
           remove.setAttribute("aria-label", restoresSource ? t("Undo selection and restore the source file") : t("Remove attached file {fileName}", { fileName: attachment.fileName }));
           remove.dataset.tooltip = t(restoresSource ? "Undo selection and restore the previous file" : "Remove attachment");
-          remove.textContent = "×";
+          remove.append(createIcon(closeIcon));
           remove.addEventListener("click", () => {
             void removePending(attachment.id);
           });

@@ -1,3 +1,5 @@
+import { createCloseButton } from "./icon-button.js";
+import { createLocaleBindings } from "./locale-bindings.js";
 import type { UiMessage } from "../../i18n/ui-message.js";
 import {
   AppBridge,
@@ -78,6 +80,7 @@ interface OpenApp {
 }
 
 function createPluginApps(deps: PluginAppsDependencies): PluginApps {
+  const bindings = createLocaleBindings();
   let active: OpenApp | undefined;
   let busy = false;
   let sequence = 0;
@@ -156,10 +159,10 @@ function createPluginApps(deps: PluginAppsDependencies): PluginApps {
       heading.textContent = tool.name;
       heading.setAttribute("translate", "no");
       dialog.setAttribute("aria-labelledby", heading.id);
-      const closeButton = document.createElement("button");
-      closeButton.type = "button";
-      closeButton.className = "secondary plugin-app-close";
-      closeButton.textContent = t("Close App");
+      const header = document.createElement("header");
+      header.className = "plugin-app-header";
+      const closeButton = createCloseButton(bindings, () => t("Close App"));
+      closeButton.classList.add("plugin-app-close");
       closeButton.addEventListener("click", closeFromUi);
       const status = document.createElement("p");
       status.className = "plugin-app-status";
@@ -170,7 +173,8 @@ function createPluginApps(deps: PluginAppsDependencies): PluginApps {
       frame.title = tool.name;
       frame.setAttribute("sandbox", "allow-scripts allow-same-origin");
       frame.referrerPolicy = "no-referrer";
-      dialog.append(heading, closeButton);
+      header.append(heading, closeButton);
+      dialog.append(header);
       if (tool.description) {
         const description = document.createElement("p");
         description.className = "plugin-app-description";
@@ -290,7 +294,10 @@ function createPluginApps(deps: PluginAppsDependencies): PluginApps {
       }
     },
     close,
-    sync() { if (active && owner() !== active.owner) closeFromUi(); },
+    sync() {
+      if (active && owner() !== active.owner) closeFromUi();
+      else if (active) bindings.refresh(active.dialog);
+    },
     setBusy(value) {
       busy = value;
       if (active) {

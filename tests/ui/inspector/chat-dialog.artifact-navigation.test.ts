@@ -28,7 +28,9 @@ test('narrow artifact navigation overlays the detail, dismisses with Escape and 
     assert.equal(h.document.activeElement?.id, 'sessionsToggleButton');
     assert.equal(pane.hidden, true); assert.equal(page.hidden, false);
     h.click('#closeArtifactsButton');
-    assert.equal(pane.hidden, false);
+    assert.equal(pane.hidden, true);
+    assert.equal(h.document.getElementById('chatPage')!.hasAttribute('inert'), false);
+    assert.equal(h.document.activeElement?.id, 'prompt');
     assert.equal(h.document.querySelector<HTMLTextAreaElement>('#prompt')!.value, 'Keep the draft');
     assert.deepEqual(h.errors, []);
   } finally { h.close(); }
@@ -58,7 +60,7 @@ test('artifact resize closes navigation and keeps inspector and session overlays
 });
 
 test('returning from artifacts preserves a previously collapsed chat Session list', async () => {
-  const {h,open} = await setup(360);
+  const {h,open} = await setup(586);
   try {
     h.click('#sessionsToggleButton'); open(); h.click('#sessionsToggleButton');
     h.window.LiveSmithUI.returnToChat();
@@ -69,7 +71,7 @@ test('returning from artifacts preserves a previously collapsed chat Session lis
 
 
 test('a narrow Inspector isolates the covered Session list and releases it on close', async () => {
-  const {h} = await setup(360);
+  const {h} = await setup(500);
   try {
     h.click('#artifactsShortcut');
     assert.equal(h.document.getElementById('sessionsPane')!.hasAttribute('inert'),true);

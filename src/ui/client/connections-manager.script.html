@@ -386,7 +386,7 @@
           let fields = form;
           if (current.kind === "plugin" && draftPluginServer(current).server?.oauth) {
             const details = document.createElement("details");
-            details.className = "mcp-oauth-settings";
+            details.className = "mcp-oauth-settings settings-disclosure";
             details.open = settingsOpen;
             const summary = document.createElement("summary");
             summary.textContent = t("Advanced sign-in settings");
@@ -423,7 +423,10 @@
             ownSignIn ? "secondary mcp-oauth-cancel" : "secondary mcp-oauth-sign-out",
             () => ownSignIn ? stopCommand() : accountCommand("logout_mcp_oauth"));
           signOut.disabled = ownSignIn ? !canCancelSignIn : !current.saved?.oauth;
-          panel.append(signIn, signOut);
+          const actions = document.createElement("div");
+          actions.className = "settings-peer-actions";
+          actions.append(signIn, signOut);
+          panel.append(actions);
           form.append(panel);
         }
 

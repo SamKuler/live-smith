@@ -60,6 +60,10 @@ appear in the relevant view or confirmation.
 
 ### Finding a Session
 
+In narrow windows, **Show Sessions** opens the list over the conversation.
+Press Escape with an empty search field or click outside the list to close it.
+Widening the window restores your previous sidebar layout.
+
 **Search sessions** finds displayed Session names and saved user/assistant messages
 across current, historical and archived Sessions. Untitled Sessions use their
 saved Live context label. Message matches show an excerpt. Search ignores
@@ -207,7 +211,7 @@ restores the full catalog. Search runs locally.
 
 ### Material Library
 
-Select **Save to Library** in a MIDI, score, audio or tool version to keep that exact
+Select the **Save to Library** bookmark on a MIDI, score, audio or tool version to keep that exact
 version in **Material Library** across chats and Live Sets. A tool favorite
 includes the presets saved to that version at the time. Open the Library to
 search by name, filter by type and preview a saved item. MIDI and audio
@@ -238,9 +242,9 @@ when you resume a job or download it later. Stems are listed as separate
 components of their source audio. MIDI and audio have separate version groups,
 including when one was generated from the other.
 
-**Attach to message** and **Export** are available for both MIDI and audio.
-They use the selected version's saved file. Attaching the same file again
-reuses its pending attachment; distinct versions and outputs stay separate.
+For MIDI and audio, use the paperclip to **Attach to message** or the download
+arrow to **Export**. Both use the selected version's saved file. Attaching the same
+file again reuses its pending attachment. Distinct versions and outputs stay separate.
 Model input support and attachment limits still apply when sending.
 
 **Generation parameters** appears when the original tool call is available. Refreshing the list retains the
@@ -1640,9 +1644,9 @@ requires **Track and Set structure**.
   the track’s devices and Live’s native loop settings. If the slot changes, select it
   again.
 
-For **Existing Arrangement track** or **Existing Take Lane**, select
-**Remember this part’s track** to save the track before sending. You can also use the
-bookmark and clear buttons next to the track to set or clear the default independently.
+For **Existing Arrangement track** or **Existing Take Lane**, choose a MIDI track
+and check **Default track for this part** to save it immediately. Uncheck the box
+to clear the default, even if the saved track is unavailable.
 Within a draft, all staves of a source part and all parts arranged from it in the full
 score share this setting. If the track becomes unavailable, the form shows its last known
 name to help you select it again. Changing the default leaves the current selection,

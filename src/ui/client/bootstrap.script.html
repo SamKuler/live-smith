@@ -28,7 +28,8 @@
         let panePointerGesture = null;
         let mainView = "chat";
         let chatSessionsPaneCollapsed = false;
-        let compactArtifactLayout = window.innerWidth <= 640;
+        const compactInspectorLayout = () => window.innerWidth <= 640;
+        const sessionsUseOverlay = () => mainView === "artifacts" ? compactInspectorLayout() : window.innerWidth <= 480;
         let selectedExtensionCategory = "audio";
         const extensionPages = { audio: "audioServicesSettings", mcp: "mcpSettings", skills: "skillLibrary", plugins: "pluginManager" };
         let statusUnderlay = {
@@ -525,6 +526,7 @@
           isConfirmationLocked: bridgeClient.isConfirmationLocked,
           resolveConfirm: bridgeClient.resolveConfirm,
           revealTimeline,
+          navigateSession,
           onInspectorTabChange: syncInspectorPanelVisibility,
           runCommand: bridgeClient.runCommand,
           showStatus: bridgeClient.showStatus,
@@ -1006,7 +1008,13 @@
         }
 
         function isSessionOverlayOpen() {
-          return mainView === "artifacts" && compactArtifactLayout && !sessionsPaneCollapsed;
+          return sessionsUseOverlay() && !sessionsPaneCollapsed;
+        }
+
+        function updateSessionsLayout() {
+          const overlay = sessionsUseOverlay();
+          document.querySelector(".app").classList.toggle("sessions-overlay", overlay);
+          setSessionsPaneCollapsed(overlay || (mainView === "chat" ? chatSessionsPaneCollapsed : sessionsPaneCollapsed));
         }
 
         function initializePaneOutsideDismissal() {
@@ -1047,16 +1055,16 @@
         }
 
         function toggleSessionsPane() {
-          if (mainView === "artifacts" && compactArtifactLayout && sessionsPaneCollapsed) setInspectorOpen(false);
+          if (sessionsUseOverlay() && sessionsPaneCollapsed) setInspectorOpen(false);
           setSessionsPaneCollapsed(!sessionsPaneCollapsed);
+          if (mainView === "chat" && !sessionsUseOverlay()) chatSessionsPaneCollapsed = sessionsPaneCollapsed;
+          if (isSessionOverlayOpen()) document.getElementById("sessionSearch").focus({ preventScroll: true });
         }
 
         function setMainView(nextView) {
           if (mainView !== nextView) {
-            if (nextView === "artifacts") chatSessionsPaneCollapsed = sessionsPaneCollapsed;
             mainView = nextView;
-            document.querySelector(".app").classList.toggle("compact-artifacts", mainView === "artifacts" && compactArtifactLayout);
-            setSessionsPaneCollapsed(mainView === "artifacts" ? compactArtifactLayout || sessionsPaneCollapsed : chatSessionsPaneCollapsed);
+            updateSessionsLayout();
           }
           for (const page of document.querySelectorAll("[data-main-view]")) page.hidden = page.dataset.mainView !== mainView;
           artifactLibrary.setVisible(mainView === "artifacts");
@@ -1086,7 +1094,7 @@
           if (!inspector) return;
           const sessions = document.getElementById("sessionsPane");
           const sessionsOverlayOpen = isSessionOverlayOpen();
-          const sessionsCovered = compactArtifactLayout && !inspector.hidden;
+          const sessionsCovered = compactInspectorLayout() && !inspector.hidden;
           let focusWasCovered = sessionsCovered && sessions.contains(document.activeElement);
           sessions.toggleAttribute("inert", sessions.hidden || sessionsCovered);
           for (const page of document.querySelectorAll("[data-main-view]")) {
@@ -1102,7 +1110,7 @@
         }
 
         function setInspectorOpen(open) {
-          if (open && mainView === "artifacts" && compactArtifactLayout && !sessionsPaneCollapsed) setSessionsPaneCollapsed(true);
+          if (open && isSessionOverlayOpen()) setSessionsPaneCollapsed(true);
           const inspector = document.getElementById("inspectorPane");
           if (inspector.hidden === Boolean(open)) panePointerGesture = null;
           const focusWasInside = !open && inspector.contains(document.activeElement);
@@ -1179,15 +1187,24 @@
           document.getElementById(`${category}ExtensionTab`).focus();
         }
 
+        async function navigateSession(kind, input) {
+          const selected = await bridgeClient.runCommand(kind, input);
+          if (selected && mainView === "chat" && isSessionOverlayOpen() && document.activeElement?.id !== "sessionSearch") {
+            returnToChat();
+          }
+          return selected;
+        }
+
         function returnToChat() {
           setMainView("chat");
+          if (isSessionOverlayOpen()) setSessionsPaneCollapsed(true);
           setInspectorOpen(false);
           const prompt = document.getElementById("prompt");
           (prompt.disabled ? document.getElementById("chatPage") : prompt).focus({ preventScroll: true });
         }
 
         function revealTimeline() {
-          if (mainView !== "chat") returnToChat();
+          if (mainView !== "chat" || isSessionOverlayOpen()) returnToChat();
           else setInspectorOpen(false);
         }
 
@@ -1684,7 +1701,7 @@
             status: t("Ending the account session…"),
           },
           new_session: {
-            busyLabel: "…",
+            busyAriaLabel: t("Creating Session…"),
             controlId: "newSessionButton",
             status: t("Creating Session…"),
           },
@@ -2054,6 +2071,7 @@
           refreshOAuthAccount: profileEditor.refreshOAuthAccount,
           requestClose,
           retryBridgeConnection: bridgeClient.retryEventStreamRefresh,
+          newSession: () => navigateSession("new_session"),
           runCommand: bridgeClient.runCommand,
           saveApprovalMode: profileEditor.saveApprovalMode,
           saveContextUsageVisibility: bridgeClient.saveContextUsageVisibility,
@@ -2096,7 +2114,7 @@
           profileEditor.renderSettingsForm();
           renderApplication();
           hostAdapter.refreshLocale?.();
-          setSessionsPaneCollapsed(false);
+          updateSessionsLayout();
           setInspectorOpen(!getState().mcpApprovals?.length && Boolean(getState().openSettingsOnLoad || !activeProfile()));
           sessionTimeline.switchInspectorGroup(getState().openSettingsOnLoad || !activeProfile() ? "settings" : "session");
           window.addEventListener("languagechange", () => {
@@ -2107,11 +2125,7 @@
           prompt.addEventListener("input", bridgeClient.handleComposerInput);
           bridgeClient.startEventStream();
           window.addEventListener("resize", () => {
-            const compact = window.innerWidth <= 640;
-            if (compact === compactArtifactLayout) return;
-            compactArtifactLayout = compact;
-            document.querySelector(".app").classList.toggle("compact-artifacts", mainView === "artifacts" && compact);
-            if (mainView === "artifacts") setSessionsPaneCollapsed(compact || sessionsPaneCollapsed);
+            if (sessionsUseOverlay() !== document.querySelector(".app").classList.contains("sessions-overlay")) updateSessionsLayout();
             else synchronizeInspectorIsolation();
           });
           document.addEventListener("keydown", (event) => {

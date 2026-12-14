@@ -51,12 +51,12 @@
               <span id="sessionSelectionCount" class="session-selection-count" aria-live="polite" hidden></span>
             </span>
             <div class="session-actions">
-              <button id="newSessionButton" class="icon-button" type="button" title="New Session" aria-label="New Session" data-idle-label="+" onclick="LiveSmithUI.runCommand('new_session')" data-i18n-title="New Session" data-i18n-aria-label="New Session">+</button>
+              <button id="newSessionButton" class="icon-button" type="button" title="New Session" aria-label="New Session" onclick="LiveSmithUI.newSession()" data-i18n-title="New Session" data-i18n-aria-label="New Session"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14 M5 12h14"></path></svg></button>
             </div>
           </div>
           <div class="session-search">
             <label for="sessionSearch" class="visually-hidden" data-i18n="Search sessions">Search sessions</label>
-            <input id="sessionSearch" type="search" maxlength="200" placeholder="Search titles and messages" data-i18n-placeholder="Search titles and messages" autocomplete="off" aria-controls="sessions" />
+            <input id="sessionSearch" type="search" maxlength="200" placeholder="Search sessions" data-i18n-placeholder="Search sessions" title="Search titles and messages" data-i18n-title="Search titles and messages" autocomplete="off" aria-controls="sessions" />
             <p id="sessionSearchStatus" class="field-hint" role="status" hidden></p>
             <div id="sessionSearchControls" class="session-search-controls" hidden>
               <button id="sessionSearchPrevious" class="secondary" type="button" data-i18n="Previous page">Previous page</button>
@@ -94,14 +94,14 @@
             </div>
             <div id="composerArtifactSource" class="composer-artifact-source" hidden>
               <span class="composer-artifact-source-label" role="status"></span>
-              <button type="button" class="attachment-remove action-tooltip" aria-label="Remove source" data-tooltip="Remove source" data-i18n-aria-label="Remove source" data-i18n-data-tooltip="Remove source">×</button>
+              <button type="button" class="attachment-remove action-tooltip" aria-label="Remove source" data-tooltip="Remove source" data-i18n-aria-label="Remove source" data-i18n-data-tooltip="Remove source"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6 6 18"></path></svg></button>
             </div>
             <label class="visually-hidden" for="prompt" data-i18n="Message Live Smith">Message Live Smith</label>
             <textarea id="prompt" name="prompt" rows="1" aria-label="Message Live Smith" aria-autocomplete="list" aria-controls="composerAutocomplete" aria-expanded="false" autocomplete="off" spellcheck="true" placeholder="Describe your idea…" data-i18n-placeholder="Describe your idea…" data-i18n-aria-label="Message Live Smith"></textarea>
             <div class="composer-toolbar">
               <div class="composer-live-controls">
                 <div id="attachmentMenuShell" class="attachment-menu-shell">
-                  <button id="attachmentMenuButton" class="attachment-menu-button composer-icon-control" type="button" aria-label="Add attachment" aria-controls="attachmentMenu" aria-describedby="attachmentCapabilityHint" aria-expanded="false" data-i18n-aria-label="Add attachment">+</button>
+                  <button id="attachmentMenuButton" class="attachment-menu-button composer-icon-control action-tooltip" type="button" aria-label="Add attachment" data-tooltip="Add attachment" data-i18n-data-tooltip="Add attachment" aria-controls="attachmentMenu" aria-describedby="attachmentCapabilityHint" aria-expanded="false" data-i18n-aria-label="Add attachment"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14 M5 12h14"></path></svg></button>
                   <div id="attachmentMenu" class="attachment-menu floating-surface" aria-label="Attachment options" hidden data-i18n-aria-label="Attachment options">
                     <div class="attachment-drop-hint">
                       <strong data-i18n="Drop or paste files">Drop or paste files</strong>
@@ -177,11 +177,11 @@
             <button id="artifactsTab" type="button" role="tab" aria-selected="false" aria-controls="artifactsPanel" tabindex="-1" onclick="LiveSmithUI.openInspector('artifacts')" onkeydown="LiveSmithUI.handleInspectorTabKeydown(event)" hidden data-i18n="Artifacts">Artifacts</button>
             <button id="skillsTab" type="button" role="tab" aria-selected="false" aria-controls="skillsPanel" tabindex="-1" onclick="LiveSmithUI.openInspector('skills')" onkeydown="LiveSmithUI.handleInspectorTabKeydown(event)" hidden data-i18n="Skills">Skills</button>
             <button id="toolsTab" type="button" role="tab" aria-selected="false" aria-controls="toolsPanel" tabindex="-1" onclick="LiveSmithUI.openInspector('tools')" onkeydown="LiveSmithUI.handleInspectorTabKeydown(event)" hidden data-i18n="Tools">Tools</button>
-            <button id="agentTab" class="active" type="button" role="tab" aria-selected="true" aria-controls="agentPanel" tabindex="0" onclick="LiveSmithUI.openInspector('agent')" onkeydown="LiveSmithUI.handleInspectorTabKeydown(event)" data-i18n="Agent">Agent</button>
+            <button id="agentTab" type="button" role="tab" aria-selected="true" aria-controls="agentPanel" tabindex="0" onclick="LiveSmithUI.openInspector('agent')" onkeydown="LiveSmithUI.handleInspectorTabKeydown(event)" data-i18n="Agent">Agent</button>
             <button id="extensionsTab" type="button" role="tab" aria-selected="false" aria-controls="extensionsPanel" tabindex="-1" onclick="LiveSmithUI.openInspector('extensions')" onkeydown="LiveSmithUI.handleInspectorTabKeydown(event)" data-i18n="Extensions">Extensions</button>
             <button id="appTab" type="button" role="tab" aria-selected="false" aria-controls="appPanel" tabindex="-1" onclick="LiveSmithUI.openInspector('app')" onkeydown="LiveSmithUI.handleInspectorTabKeydown(event)" data-i18n="App">App</button>
           </div>
-          <div id="agentPanel" class="tab-panel agent-panel" role="tabpanel" aria-labelledby="agentTab" tabindex="0">
+          <div id="agentPanel" class="tab-panel agent-panel" role="tabpanel" aria-labelledby="agentTab" tabindex="-1">
             <div class="settings">
               <section id="modelProfileSettings" class="settings-scope settings-scope-profile" aria-labelledby="modelProfileSettingsHeading">
                 <div class="inspector-scope-header">
@@ -296,7 +296,7 @@
                     <button id="oauthCheckAccountButton" class="secondary" type="button" aria-describedby="oauthAuthState" data-idle-label="Check existing session" data-i18n-data-idle-label="Check existing session" onclick="LiveSmithUI.refreshOAuthAccount()" data-i18n="Check existing session">Check existing session</button>
                     <button id="oauthLogoutButton" class="connection-auth-quiet-action" type="button" aria-describedby="oauthAuthState" data-idle-label="Sign out" data-i18n-data-idle-label="Sign out" onclick="LiveSmithUI.logoutOAuth()" hidden data-i18n="Sign out">Sign out</button>
                   </div>
-                  <details class="subscription-auth-details">
+                  <details class="subscription-auth-details settings-disclosure">
                     <summary data-i18n="Requirements">Requirements</summary>
                     <ul>
                       <li data-i18n="Sign in with your account. No API key is needed.">Sign in with your account. No API key is needed.</li>
@@ -329,14 +329,15 @@
                       <pre id="providerCapabilityDetailsText" class="provider-capability-details"></pre>
                     </details>
                   </div>
-                  <div class="model-config-actions settings-peer-actions">
+                  <div class="settings-peer-actions">
                     <button id="removeModelConfigButton" class="secondary" type="button" onclick="LiveSmithUI.removeModelConfig()" data-i18n="Remove">Remove</button>
                     <button id="setDefaultModelButton" class="secondary" type="button" onclick="LiveSmithUI.setDefaultModel()" data-i18n="Make Default">Make Default</button>
                   </div>
                 </div>
-                <details id="manualModelEntry" class="manual-model-entry">
-                  <summary data-i18n="Add model ID manually">Add model ID manually</summary><div class="field-label-row"><span data-i18n="Model ID">Model ID</span><button id="manualModelHelp" type="button" class="inline-help" aria-label="Model ID help" data-tooltip="For models missing from the provider list." data-i18n-aria-label="Model ID help" data-i18n-data-tooltip="For models missing from the provider list.">?</button></div>
+                <details id="manualModelEntry" class="manual-model-entry settings-disclosure">
+                  <summary data-i18n="Add model ID manually">Add model ID manually</summary>
                   <div class="manual-model-entry-body">
+                    <div class="field-label-row"><label for="manualModelId" data-i18n="Model ID">Model ID</label><button id="manualModelHelp" type="button" class="inline-help" aria-label="Model ID help" data-tooltip="For models missing from the provider list." data-i18n-aria-label="Model ID help" data-i18n-data-tooltip="For models missing from the provider list.">?</button></div>
                     <input id="manualModelId" name="manualModelId" autocomplete="off" spellcheck="false" translate="no" placeholder="Exact model ID" aria-label="Exact model ID to add" aria-describedby="manualModelIdHint" oninput="LiveSmithUI.updateManualModelActions()" onkeydown="LiveSmithUI.handleManualModelIdKeydown(event)"  data-i18n-placeholder="Exact model ID" data-i18n-aria-label="Exact model ID to add"/>
                     <button id="addManualModelButton" class="secondary" type="button" onclick="LiveSmithUI.addManualModel()" data-i18n="Add">Add</button>
                     <span id="manualModelIdHint" class="field-hint" role="status" aria-live="polite" hidden></span>
@@ -484,7 +485,7 @@
                   </div>
                 </details>
               </section>
-              <div class="settings-actions-status editor-status">
+              <div class="editor-status">
                   <span id="settingsProfileActionsLabel" class="visually-hidden" data-i18n="Profile">Profile</span>
                   <span id="draftStatus" class="draft-status"></span>
               </div>
@@ -516,7 +517,7 @@
               </section>
             </div>
           </div>
-          <div id="appPanel" class="tab-panel app-panel" role="tabpanel" aria-labelledby="appTab" tabindex="0" hidden>
+          <div id="appPanel" class="tab-panel app-panel" role="tabpanel" aria-labelledby="appTab" tabindex="-1" hidden>
             <div class="settings">
               <section id="appPreferencesSettings" class="settings-scope settings-scope-app settings-sections" aria-labelledby="appPreferencesSettingsHeading">
                 <div id="appPreferencesOverview" class="settings-sections">
@@ -550,7 +551,7 @@
                     <option value="steer" data-i18n="Steer current response">Steer current response</option>
                   </select>
                 </div>
-                <label class="context-usage-setting settings-switch" for="showContextUsage">
+                <label class="settings-switch" for="showContextUsage">
                   <span data-i18n="Show context meter">Show context meter</span>
                   <input id="showContextUsage" name="showContextUsage" type="checkbox" role="switch" onchange="LiveSmithUI.saveContextUsageVisibility()" />
                   <span class="settings-switch-track" aria-hidden="true"></span>
@@ -614,7 +615,7 @@
                       <label class="visually-hidden" for="networkProxyUrl" data-i18n="Proxy URL">Proxy URL</label>
                       <input id="networkProxyUrl" name="networkProxyUrl" type="url" maxlength="2048" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Enter proxy URL…" aria-describedby="networkProxyUrlHint" oninput="LiveSmithUI.handleNetworkProxyUrlInput()"  data-i18n-placeholder="Enter proxy URL…"/>
                     </div>
-                    <button id="applyNetworkProxyButton" class="network-proxy-apply" type="button" data-busy-label="Applying…" onclick="LiveSmithUI.saveNetworkProxySettings()" disabled data-i18n="Apply Proxy">Apply Proxy</button>
+                    <button id="applyNetworkProxyButton" class="primary network-proxy-apply" type="button" data-busy-label="Applying…" onclick="LiveSmithUI.saveNetworkProxySettings()" disabled data-i18n="Apply Proxy">Apply Proxy</button>
                     <span id="networkProxyUrlHint" class="field-hint network-proxy-url-hint" hidden data-i18n="HTTP(S) or SOCKS(5), without credentials.">HTTP(S) or SOCKS(5), without credentials.</span>
                   </div>
                 </div>
@@ -675,7 +676,7 @@
                 </div>
                 <div id="storageConversations" class="storage-conversations" hidden>
                   <div class="storage-view-heading">
-                    <button id="storageConversationsBackButton" class="secondary storage-back" type="button" aria-label="Back to storage overview" data-i18n-aria-label="Back to storage overview"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m11.5 5-5 5 5 5M7 10h9" /></svg></button>
+                    <button id="storageConversationsBackButton" class="icon-button storage-back" type="button" aria-label="Back to storage overview" data-i18n-aria-label="Back to storage overview"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m11.5 5-5 5 5 5M7 10h9" /></svg></button>
                     <h4 data-i18n="Conversations">Conversations</h4>
                     <button type="button" class="inline-help" aria-label="Conversation storage help" data-i18n-aria-label="Conversation storage help" data-tooltip="Size includes messages, attachments and artifacts. Shared files count toward each conversation. Files to free counts each removable file once. After deleting conversations, use Free up space to finish reclaiming storage." data-i18n-data-tooltip="Size includes messages, attachments and artifacts. Shared files count toward each conversation. Files to free counts each removable file once. After deleting conversations, use Free up space to finish reclaiming storage.">?</button>
                   </div>
@@ -703,7 +704,7 @@
               </section>
             </div>
           </div>
-          <div id="extensionsPanel" class="tab-panel" role="tabpanel" aria-labelledby="extensionsTab" tabindex="0" hidden>
+          <div id="extensionsPanel" class="tab-panel" role="tabpanel" aria-labelledby="extensionsTab" tabindex="-1" hidden>
             <div class="settings">
               <section class="settings-scope settings-sections" aria-labelledby="extensionsHeading">
                 <div class="inspector-scope-header"><h2 id="extensionsHeading" data-i18n="Extensions">Extensions</h2></div>
@@ -711,7 +712,7 @@
                   <button id="audioExtensionTab" type="button" role="tab" aria-selected="true" aria-controls="audioServicesSettings" tabindex="0" onclick="LiveSmithUI.openExtensionCategory('audio')" onkeydown="LiveSmithUI.handleExtensionCategoryKeydown(event)" data-i18n="Audio services">Audio services</button>
                   <button id="mcpExtensionTab" type="button" role="tab" aria-selected="false" aria-controls="mcpSettings" tabindex="-1" onclick="LiveSmithUI.openExtensionCategory('mcp')" onkeydown="LiveSmithUI.handleExtensionCategoryKeydown(event)">MCP</button>
                   <button id="skillsExtensionTab" type="button" role="tab" aria-selected="false" aria-controls="skillLibrary" tabindex="-1" onclick="LiveSmithUI.openExtensionCategory('skills')" onkeydown="LiveSmithUI.handleExtensionCategoryKeydown(event)" data-i18n="Skills">Skills</button>
-                  <button id="pluginsExtensionTab" class="extension-source-tab" type="button" role="tab" aria-selected="false" aria-controls="pluginManager" tabindex="-1" onclick="LiveSmithUI.openExtensionCategory('plugins')" onkeydown="LiveSmithUI.handleExtensionCategoryKeydown(event)" data-i18n="Plugins">Plugins</button>
+                  <button id="pluginsExtensionTab" type="button" role="tab" aria-selected="false" aria-controls="pluginManager" tabindex="-1" onclick="LiveSmithUI.openExtensionCategory('plugins')" onkeydown="LiveSmithUI.handleExtensionCategoryKeydown(event)" data-i18n="Plugins">Plugins</button>
                 </div>
               <section id="audioServicesSettings" class="settings-section extension-page" data-extension-page="audio" role="tabpanel" aria-labelledby="audioExtensionTab" tabindex="-1">
                 <div class="plugin-section-heading">
@@ -721,7 +722,7 @@
                 <div id="audioServiceSelector" class="connection-list" role="list" aria-labelledby="audioSettingsHeading"></div>
                 <p id="audioConnectionsEmpty" class="field-hint" data-i18n="Add an audio service account to use its tools.">Add an audio service account to use its tools.</p>
                 <div id="audioSettingsSection" class="audio-settings-editor">
-                <details id="audioServiceFields" class="audio-connection-editor settings-disclosure" hidden>
+                <details id="audioServiceFields" class="settings-disclosure" hidden>
                   <summary id="audioServiceEditorSummary" data-i18n="Connection settings">Connection settings</summary>
                   <div class="audio-editor-body">
                   <div class="field">
@@ -770,7 +771,7 @@
                       <button id="openSunoWebsiteButton" class="secondary" type="button" title="Open Suno in default browser" aria-label="Open Suno in default browser" aria-describedby="sunoAuthState" data-i18n-title="Open Suno in default browser" data-i18n-aria-label="Open Suno in default browser" data-i18n="Open Suno">Open Suno</button>
                       <button id="refreshSunoLoginButton" class="secondary" type="button" aria-describedby="sunoAuthState" data-i18n="Refresh connection" disabled>Refresh connection</button>
                     </div>
-                    <details id="sunoCookieEditor" class="connection-auth-credential-details settings-disclosure audio-settings-details">
+                    <details id="sunoCookieEditor" class="settings-disclosure audio-settings-details">
                     <summary data-i18n="Connect or replace Cookie">Connect or replace Cookie</summary>
                     <div class="field">
                       <div class="field-label-row">
@@ -795,7 +796,7 @@
                         <span id="sunoModelStatus" class="field-hint" role="status" aria-live="polite"></span>
                       </div>
                   </div>
-                  <details class="audio-model-options settings-disclosure audio-settings-details" id="audioServiceModelField">
+                  <details class="settings-disclosure audio-settings-details" id="audioServiceModelField">
                     <summary id="audioServiceModelSummary" data-i18n="Model override (optional)">Model override (optional)</summary>
                     <div class="field">
                       <label for="audioServiceModel" data-i18n="Music model (optional)">Music model (optional)</label>
@@ -804,7 +805,7 @@
                       <span id="audioServiceModelHint" class="field-hint"></span>
                     </div>
                   </details>
-                  <section id="audioServiceKeyField" class="audio-key-auth-panel connection-auth-panel" data-auth-state="signed-out" aria-labelledby="audioServiceKeyHeading">
+                  <section id="audioServiceKeyField" class="connection-auth-panel" data-auth-state="signed-out" aria-labelledby="audioServiceKeyHeading">
                     <div class="connection-auth-header">
                       <h4 id="audioServiceKeyHeading" data-i18n="API access">API access</h4>
                       <span id="audioServiceKeyBadge" class="connection-auth-state-badge" data-i18n="Needs setup">Needs setup</span>
@@ -827,14 +828,14 @@
                     </div>
                   </section>
                   <p id="audioServiceConflict" class="field-hint" role="status" hidden data-i18n="Connections changed since this draft opened. Your fields are retained; reload the saved connection before editing.">Connections changed since this draft opened. Your fields are retained; reload the saved connection before editing.</p>
-                  <label id="audioServiceEnabledField" class="context-usage-setting settings-switch" for="audioServiceEnabled">
+                  <label id="audioServiceEnabledField" class="settings-switch" for="audioServiceEnabled">
                     <span data-i18n="Enable connection">Enable connection</span>
                     <input id="audioServiceEnabled" name="audioConnectionEnabled" type="checkbox" role="switch"  onchange="LiveSmithUI.handleAudioSettingsInput()" />
                     <span class="settings-switch-track" aria-hidden="true"></span>
                   </label>
                   </div>
                 </details>
-                <div class="settings-actions-status editor-status audio-editor-status">
+                <div class="editor-status audio-editor-status">
                     <span id="audioConnectionActionsLabel" class="visually-hidden" data-i18n="Connection">Connection</span>
                     <span id="audioDraftStatus" class="draft-status" role="status" aria-live="polite"></span>
                 </div>
@@ -865,16 +866,28 @@
                 <details id="mcpOutwardService" class="section-disclosure" aria-labelledby="mcpOutwardHeading" hidden>
                   <summary class="plugin-section-heading"><div class="field-label-row"><h3 id="mcpOutwardHeading" data-i18n="Allow external clients to connect">Allow external clients to connect</h3><button id="mcpOutwardHelp" type="button" class="inline-help" aria-label="External client access help" data-tooltip="Connect an external AI client to this Live Smith Session. Live edits use the Session&#x27;s Scope and approval policy." data-i18n-aria-label="External client access help" data-i18n-data-tooltip="Connect an external AI client to this Live Smith Session. Live edits use the Session&#x27;s Scope and approval policy.">?</button></div><svg class="section-disclosure-chevron" viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="m4.5 2.5 3.5 3.5-3.5 3.5"></path></svg></summary>
                   <div class="section-disclosure-body">
-                    <label class="checkbox-row"><input id="mcpServerEnabled" type="checkbox" /><span data-i18n="Enable local MCP service">Enable local MCP service</span></label>
+                    <label class="settings-switch" for="mcpServerEnabled">
+                      <span data-i18n="Enable local MCP service">Enable local MCP service</span>
+                      <input id="mcpServerEnabled" type="checkbox" role="switch" />
+                      <span class="settings-switch-track" aria-hidden="true"></span>
+                    </label>
                     <div class="field"><label for="mcpServerPort" data-i18n="Port">Port</label><input id="mcpServerPort" type="number" min="1024" max="65535" value="17853" /></div>
-                    <button id="saveMcpServer" type="button" class="secondary" data-i18n="Save service settings">Save service settings</button>
-                    <p id="mcpServerStatus" class="field-hint" role="status" aria-live="polite"></p>
+                    <div class="mcp-service-actions">
+                      <p id="mcpServerStatus" class="field-hint" role="status" aria-live="polite"></p>
+                      <button id="saveMcpServer" type="button" class="secondary" data-i18n="Save service settings">Save service settings</button>
+                    </div>
                     <div class="field"><label for="mcpServerUrl" data-i18n="MCP address">MCP address</label><input id="mcpServerUrl" type="text" readonly /></div>
-                    <details id="mcpClientCreator"><summary data-i18n="Add external client">Add external client</summary>
-                      <div class="field"><label for="mcpClientName" data-i18n="Client name">Client name</label><input id="mcpClientName" type="text" maxlength="120" autocomplete="off" /></div>
-                      <div class="field"><label for="mcpClientSession" data-i18n="Session">Session</label><select id="mcpClientSession"></select></div>
-                      <p id="mcpClientScope" class="field-hint"></p>
-                      <button id="createMcpClient" type="button" class="primary" data-i18n="Create access credential">Create access credential</button>
+                    <details id="mcpClientCreator" class="settings-disclosure">
+                      <summary data-i18n="Add external client">Add external client</summary>
+                      <div class="advanced-fields">
+                        <div class="field"><label for="mcpClientName" data-i18n="Client name">Client name</label><input id="mcpClientName" type="text" maxlength="120" autocomplete="off" /></div>
+                        <div class="field">
+                          <label for="mcpClientSession" data-i18n="Session">Session</label>
+                          <select id="mcpClientSession" aria-describedby="mcpClientScope"></select>
+                          <p id="mcpClientScope" class="field-hint"></p>
+                        </div>
+                        <button id="createMcpClient" type="button" class="primary" data-i18n="Create access credential">Create access credential</button>
+                      </div>
                     </details>
                     <div id="mcpClientCredential" hidden>
                       <p class="field-hint" data-i18n="Copy this configuration now. The access credential is shown once.">Copy this configuration now. The access credential is shown once.</p>
@@ -902,7 +915,7 @@
                 </div>
                 <div id="pluginList" class="plugin-list" role="list" aria-labelledby="pluginsHeading"></div>
               </section>
-              <section id="skillLibrary" class="settings-section skill-library extension-page" data-extension-page="skills" role="tabpanel" aria-labelledby="skillsExtensionTab" aria-busy="false" tabindex="-1" hidden>
+              <section id="skillLibrary" class="settings-section extension-page" data-extension-page="skills" role="tabpanel" aria-labelledby="skillsExtensionTab" aria-busy="false" tabindex="-1" hidden>
                 <div id="skillLibraryContent" class="skill-library-content">
                 <div class="plugin-section-heading">
                   <div class="field-label-row"><h3 id="skillLibraryHeading" data-i18n="Skills">Skills</h3><button type="button" class="inline-help" aria-label="Skill library help" data-tooltip="View Skill sources here. Choose which Skills to use in the Session view." data-i18n-aria-label="Skill library help" data-i18n-data-tooltip="View Skill sources here. Choose which Skills to use in the Session view.">?</button></div>
@@ -911,30 +924,32 @@
 
                 <div class="skill-group"><h3 data-i18n="Built-in Skills">Built-in Skills</h3><div id="builtInSkillLibraryList" class="skill-list" role="list" data-i18n-aria-label="Built-in Skills" aria-label="Built-in Skills"></div><p id="builtInSkillLibraryEmptyState" class="skill-empty" data-i18n="No Skills available.">No Skills available.</p></div>
                 <div class="skill-group"><h3 data-i18n="Plugin Skills">Plugin Skills</h3><div id="pluginSkillLibraryList" class="skill-list" role="list" data-i18n-aria-label="Plugin Skills" aria-label="Plugin Skills"></div><p id="pluginSkillLibraryEmptyState" class="skill-empty" data-i18n="No Skills available.">No Skills available.</p></div>
-                <h3 data-i18n="User Skills">User Skills</h3>
-                <div id="userSkillLibraryList" class="skill-list" role="list" aria-labelledby="skillLibraryHeading"></div>
-                <p id="userSkillLibraryEmptyState" class="skill-empty" data-i18n="No user Skills.">No user Skills.</p>
-                  <details class="skill-paste">
-                    <summary data-i18n="Import Skill">Import Skill</summary>
-                    <div class="skill-import-body">
-                      <div id="skillDropZone" class="skill-drop-zone">
-                        <strong data-i18n="Drop SKILL.md">Drop SKILL.md</strong>
-                      </div>
-                      <div class="skill-paste-fields">
-                        <div class="field">
-                          <label for="skillPasteText" data-i18n="Paste SKILL.md">Paste SKILL.md</label>
-                          <textarea id="skillPasteText" name="skillMarkdown" autocomplete="off" spellcheck="false" placeholder="---&#10;name: my-skill&#10;description: What this Skill does&#10;---&#10;Instructions…" data-i18n-placeholder="---&#10;name: my-skill&#10;description: What this Skill does&#10;---&#10;Instructions…"></textarea>
-                        </div>
-                        <button id="installPastedSkillButton" class="secondary" type="button" disabled data-i18n="Install Skill">Install Skill</button>
-                      </div>
+                <div class="skill-group">
+                  <h3 id="userSkillLibraryHeading" data-i18n="User Skills">User Skills</h3>
+                  <div id="userSkillLibraryList" class="skill-list" role="list" aria-labelledby="userSkillLibraryHeading"></div>
+                  <p id="userSkillLibraryEmptyState" class="skill-empty" data-i18n="No user Skills.">No user Skills.</p>
+                </div>
+                <details class="skill-paste settings-disclosure">
+                  <summary data-i18n="Import Skill">Import Skill</summary>
+                  <div class="skill-import-body">
+                    <div id="skillDropZone" class="skill-drop-zone">
+                      <strong data-i18n="Drop SKILL.md">Drop SKILL.md</strong>
                     </div>
-                  </details>
+                    <div class="skill-paste-fields">
+                      <div class="field">
+                        <label for="skillPasteText" data-i18n="Paste SKILL.md">Paste SKILL.md</label>
+                        <textarea id="skillPasteText" name="skillMarkdown" autocomplete="off" spellcheck="false" placeholder="---&#10;name: my-skill&#10;description: What this Skill does&#10;---&#10;Instructions…" data-i18n-placeholder="---&#10;name: my-skill&#10;description: What this Skill does&#10;---&#10;Instructions…"></textarea>
+                      </div>
+                      <button id="installPastedSkillButton" class="secondary" type="button" disabled data-i18n="Install Skill">Install Skill</button>
+                    </div>
+                  </div>
+                </details>
                 </div>
               </section>
               </section>
             </div>
           </div>
-          <div id="skillsPanel" class="tab-panel" role="tabpanel" aria-labelledby="skillsTab" tabindex="0" hidden>
+          <div id="skillsPanel" class="tab-panel" role="tabpanel" aria-labelledby="skillsTab" tabindex="-1" hidden>
             <div class="settings">
               <section id="skillManager" class="settings-scope skill-manager" aria-labelledby="skillsHeading" aria-busy="false" tabindex="-1">
                 <div class="inspector-scope-header">
@@ -969,13 +984,13 @@
               </section>
             </div>
           </div>
-          <div id="artifactsPanel" class="tab-panel" role="tabpanel" aria-labelledby="artifactsTab" tabindex="0" hidden>
+          <div id="artifactsPanel" class="tab-panel" role="tabpanel" aria-labelledby="artifactsTab" tabindex="-1" hidden>
             <div class="settings"><section class="settings-scope" aria-labelledby="artifactSummaryHeading">
               <div class="inspector-scope-header"><h2 id="artifactSummaryHeading" data-i18n="Artifacts">Artifacts</h2><button id="openArtifactsButton" type="button" class="secondary inspector-heading-action" onclick="LiveSmithUI.openAllArtifacts()" data-i18n="Open artifact library">Open artifact library</button></div>
               <section id="artifactSummary" aria-label="Saved artifacts" data-i18n-aria-label="Saved artifacts"></section>
             </section></div>
           </div>
-          <div id="toolsPanel" class="tab-panel" role="tabpanel" aria-labelledby="toolsTab" tabindex="0" hidden>
+          <div id="toolsPanel" class="tab-panel" role="tabpanel" aria-labelledby="toolsTab" tabindex="-1" hidden>
             <div class="settings">
               <section id="sessionTools" class="settings-scope session-tools" aria-labelledby="sessionToolsHeading" aria-busy="false">
                 <div class="inspector-scope-header">
@@ -994,7 +1009,7 @@
               </section>
             </div>
           </div>
-          <div id="contextPanel" class="tab-panel" role="tabpanel" aria-labelledby="contextTab" tabindex="0" hidden>
+          <div id="contextPanel" class="tab-panel" role="tabpanel" aria-labelledby="contextTab" tabindex="-1" hidden>
             <div class="settings context-settings">
               <section id="creativeBriefSection" class="settings-scope creative-brief-settings" aria-labelledby="creativeBriefHeading">
                 <details id="creativeBriefDisclosure" class="section-disclosure">
