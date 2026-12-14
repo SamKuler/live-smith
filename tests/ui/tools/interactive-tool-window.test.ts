@@ -733,7 +733,7 @@ for (const chinese of [false, true]) test(`transformer requires input and preser
   assert.deepEqual(errors, []);
 });
 
-test('shared save notifications refresh SDK history and preserve a valid selected run', async t => {
+test('tool history preserves the selected run through language changes and shared saves', async t => {
   const { fixture, dom, button, errors } = await setup(t);
   const document = dom.window.document;
   const runs = document.getElementById('runs') as HTMLSelectElement;
@@ -741,6 +741,11 @@ test('shared save notifications refresh SDK history and preserve a valid selecte
   await fixture.state.operate('save', { resultId: first.resultId });
   await waitForCondition(() => runs.options.length === 2);
   runs.value = first.resultId; runs.dispatchEvent(new dom.window.Event('change'));
+  const saved = (await fixture.state.page()).runs[0]!;
+  fixture.state.updateLanguage('zh-CN');
+  await waitForCondition(() => document.documentElement.lang === 'zh-CN');
+  assert.equal(runs.value, first.resultId);
+  assert.equal(runs.selectedOptions[0]!.label, `${new Date(saved.createdAt).toLocaleString('zh-CN')} · 已保存`);
   const next = await saveMidiArtifact(fixture.directory, fixture.session.id, { source: { kind: 'model', profileId: 'p', model: 'm' },
     serverId: 'host', toolName: 'source', label: 'New phrase', signal: createHostAbortController().signal, bytes: midiBytes({ tracks: [noteTrack()] }) });
   await fixture.state.reconcileArtifacts();

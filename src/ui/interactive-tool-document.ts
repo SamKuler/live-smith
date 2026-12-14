@@ -20,18 +20,14 @@ ${__LIVE_SMITH_TOOL_STYLES__}</style></head>
   <header class="tool-header">
     <div class="tool-heading">
       <h1 id="toolName"></h1>
-      <label><span data-text="Version"></span><select id="version" disabled></select></label>
       <button id="revise" class="secondary" data-text="Continue in chat"></button>
     </div>
     <div class="tool-controls">
+      <label><span data-text="Version"></span><select id="version" disabled></select></label>
       <label id="inputField" hidden><span data-text="Input MIDI"></span><select id="input"></select></label>
       <div class="tool-preset">
         <label><span data-text="Preset"></span><select id="preset" disabled></select></label>
-        <button id="presetOptionsButton" class="icon-button" type="button" aria-expanded="false" aria-controls="presetOptions" disabled>
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-            <circle cx="3.5" cy="8" r="1.15"/><circle cx="8" cy="8" r="1.15"/><circle cx="12.5" cy="8" r="1.15"/>
-          </svg>
-        </button>
+        <button id="presetOptionsButton" class="icon-button action-tooltip" type="button" aria-expanded="false" aria-controls="presetOptions" disabled></button>
         <div id="presetOptions" class="floating-surface tool-preset-options" role="group" aria-labelledby="presetOptionsButton" hidden>
           <div id="presetActions" class="tool-preset-actions">
             <button id="createPreset" type="button"></button>
@@ -60,8 +56,8 @@ ${__LIVE_SMITH_TOOL_STYLES__}</style></head>
     <section class="tool-result">
       <button id="recover" class="secondary" hidden data-text="Finish saving result"></button>
       <div id="preview" hidden></div>
-      <details id="savedResults" class="motion-disclosure" hidden>
-        <summary data-text="Saved results"></summary>
+      <details id="savedResults" class="settings-disclosure motion-disclosure" hidden>
+        <summary><span class="settings-disclosure-title" data-text="Saved results"></span></summary>
         <div class="tool-controls">
           <label><span data-text="Saved runs"></span><select id="runs"></select></label>
           <button id="restore" class="secondary" data-text="Open saved result" disabled></button>
@@ -71,11 +67,13 @@ ${__LIVE_SMITH_TOOL_STYLES__}</style></head>
   </div>
   <footer class="tool-footer">
     <div class="tool-actions">
-      <button id="run" class="primary" data-text="Run" disabled></button>
-      <button id="save" class="secondary" data-text="Save MIDI" disabled></button>
-      <a id="export" class="button secondary" hidden data-text="Export"></a>
-      <span id="drag" hidden></span>
       <span id="status" role="status"></span>
+      <span id="drag" hidden></span>
+      <a id="export" class="button secondary" hidden data-text="Export"></a>
+      <div class="tool-buttons">
+        <button id="run" class="primary" data-text="Run" disabled></button>
+        <button id="save" class="secondary" data-text="Save MIDI" disabled></button>
+      </div>
     </div>
     <p id="error" role="alert"></p>
     <div id="uiStatus" class="tool-ui-status" hidden>

@@ -13,7 +13,8 @@
 .tool-window .tool-header {
   display: grid;
   gap: var(--spacing-2);
-  padding: var(--spacing-3) var(--spacing-4);
+  padding: var(--spacing-2) var(--spacing-3);
+  background: var(--color-chrome);
   border-bottom: 1px solid var(--color-divider);
   grid-template-columns: minmax(0, 1fr);
 }
@@ -22,50 +23,89 @@
 .tool-controls,
 .tool-preset,
 .tool-actions,
+.tool-buttons,
 .tool-ui-status {
   display: flex;
   align-items: center;
   gap: var(--spacing-2);
 }
 
-.tool-heading,
-.tool-controls,
+.tool-result .tool-controls,
 .tool-actions,
 .tool-ui-status {
   flex-wrap: wrap;
 }
 
-.tool-window h1 {
-  flex: 1 1 140px;
+.tool-heading h1 {
+  flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.tool-window label {
+.tool-controls label {
   display: inline-flex;
   align-items: center;
   gap: var(--spacing-2);
   min-width: 0;
 }
 
-.tool-window label > span {
+.tool-controls label > span {
   flex: 0 0 auto;
   color: var(--color-muted);
   font-size: var(--text-label);
 }
 
-.tool-window select {
-  width: auto;
+.tool-controls select {
+  flex: 1;
   min-width: 0;
-  max-width: 220px;
   text-overflow: ellipsis;
+}
+
+.tool-controls {
+  column-gap: var(--spacing-3);
+}
+
+.tool-header .tool-controls > label,
+.tool-preset {
+  flex: 1;
+  max-width: 300px;
 }
 
 .tool-preset {
   min-width: 0;
+  flex-basis: calc(var(--spacing-control-compact) + var(--spacing-1));
   gap: var(--spacing-1);
+}
+
+.tool-preset > label {
+  flex: 1;
+}
+
+#presetOptionsButton {
+  flex: none;
+}
+
+@media (max-width: 640px) {
+  .tool-header .tool-controls {
+    column-gap: var(--spacing-2);
+  }
+
+  .tool-header .tool-controls > label,
+  .tool-preset > label {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--spacing-1);
+  }
+
+  .tool-preset {
+    align-items: end;
+  }
+
+  #presetOptionsButton {
+    margin-bottom: calc((var(--spacing-control) - var(--spacing-control-compact)) / 2);
+  }
 }
 
 .tool-preset-options {
@@ -80,6 +120,7 @@
 
 #presetOptionsButton[aria-expanded="true"] {
   background: var(--color-surface-hover);
+  color: var(--color-accent);
 }
 
 .tool-preset-actions,
@@ -96,7 +137,7 @@
   text-align: start;
 }
 
-.tool-preset-actions button:not(:disabled):is(:hover, :focus-visible) {
+.tool-preset-actions button:not(:disabled):hover {
   background: var(--color-surface-hover);
 }
 
@@ -136,18 +177,13 @@
   font-variant-numeric: tabular-nums;
 }
 
-.tool-window :is(input, select):focus-visible {
-  outline: 2px solid var(--color-focus);
-  outline-offset: 1px;
-}
-
 .tool-scroll {
   display: flex;
   flex-direction: column;
   gap: var(--spacing-3);
   min-height: 0;
   overflow: auto;
-  padding: var(--spacing-3) var(--spacing-4) var(--spacing-4);
+  padding: var(--spacing-2);
 }
 
 .tool-author iframe {
@@ -173,21 +209,31 @@
 
 .tool-result {
   display: grid;
-  justify-items: start;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--spacing-3);
+  margin: 0 var(--spacing-1) var(--spacing-1);
 }
+
+.tool-result #recover { justify-self: end; }
 
 .tool-result .tool-controls {
   margin-top: var(--spacing-2);
 }
 
+.tool-result .tool-controls label {
+  flex: 1 1 228px;
+}
+
+.tool-result #restore {
+  margin-inline-start: auto;
+}
+
 .tool-result #preview {
-  width: 100%;
   min-width: 0;
 }
 
 .tool-footer {
-  padding: var(--spacing-2) var(--spacing-4);
+  padding: var(--spacing-2) var(--spacing-3);
   border-top: 1px solid var(--color-divider);
   background: var(--color-chrome);
 }
@@ -199,11 +245,18 @@
   border-radius: var(--radius-control);
 }
 
+.tool-actions {
+  justify-content: flex-end;
+}
+
+.tool-buttons :is(#run, #save) {
+  min-width: 88px;
+}
+
 .tool-actions #status {
-  flex: 1 1 110px;
+  flex: 1 1 auto;
   color: var(--color-muted);
   font-size: var(--text-label);
-  text-align: end;
   overflow-wrap: anywhere;
 }
 
@@ -221,16 +274,4 @@
 
 .tool-window [hidden] {
   display: none !important;
-}
-
-@media (max-width: 600px) {
-  .tool-window .tool-header,
-  .tool-scroll,
-  .tool-footer {
-    padding-inline: var(--spacing-3);
-  }
-
-  .tool-window select {
-    max-width: 160px;
-  }
 }

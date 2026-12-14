@@ -1,3 +1,4 @@
+import { installScrollFeedback } from './scroll-feedback.js';
 import type { ScoreShortcutPreferences } from '../../score/shortcuts.js';
 import { isWireRecord, isWireUiMessage } from './wire-contracts/primitives.js';
 import { readScoreClipboard, writeScoreClipboard } from './score/clipboard-adapter.js';
@@ -7,6 +8,8 @@ import { autoUpdate, computePosition, flip, offset, shift, size } from '@floatin
 import type { ToolDocumentConfiguration } from '../interactive-tool-document.js';
 import type { InteractiveToolState } from '../../tools/author-contract.js';
 import { isImeKeyboardEvent } from './ime-keyboard.js';
+import { createIcon } from './icon-button.js';
+import { createInlineHelp } from './inline-help.js';
 import { createToolMidiPreview } from './tool-midi-preview.js';
 import { exportToolScore } from './tool-score-export.js';
 import { isToolScoreExportRequest } from './wire-contracts/tool-score-export.js';
@@ -15,6 +18,7 @@ import { createNativeArtifactDragButton } from './native-artifact-drag.js';
 type Preset = { id: string; name: string };
 type Page = { toolAvailable?: boolean; unresolvedRunId?: string; uiLanguage?: 'system' | 'en' | 'zh-CN'; state: InteractiveToolState; html: string; inputKind: 'none' | 'midi'; versions: { id: string; name: string; version: number }[]; inputs: { id: string; label: string }[]; presets: Preset[]; runs: { id: string; createdAt: string; saved: boolean }[] };
 const browser = window as typeof window & { __LIVE_SMITH_TOOL__: ToolDocumentConfiguration & { sdk: string; authorStyles: string; i18n: string }; LiveSmithUI?: { requestClose(): Promise<void> }; LiveSmithNativeDrag?: { refreshLocale(): void } };
+installScrollFeedback();
 const config = browser.__LIVE_SMITH_TOOL__;
 const localization = window.LiveSmithI18n as NonNullable<typeof window.LiveSmithI18n> & { configure(value: string): boolean; locale: 'en' | 'zh-CN' };
 const host = (window as typeof window & { LiveSmithHostAdapter?: { refreshLocale(): void; updateDocumentTitle(name: string): void; closeWithResult(result: unknown): void } }).LiveSmithHostAdapter;
@@ -121,6 +125,8 @@ let frame = get<HTMLIFrameElement>('generated');
 const versionPicker = get<HTMLSelectElement>('version');
 const presetPicker = get<HTMLSelectElement>('preset');
 const presetOptionsButton = get<HTMLButtonElement>('presetOptionsButton');
+presetOptionsButton.append(createIcon('M3 7h5m4 0h9M3 17h9m4 0h5M12 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M16 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0'));
+const inlineHelp = createInlineHelp();
 const presetOptions = get('presetOptions');
 const presetActions = get('presetActions');
 const presetEditor = get<HTMLFormElement>('presetEditor');
@@ -154,18 +160,25 @@ function call<T = unknown>(method: string, params: unknown = {}): Promise<T> {
 const error = (reason: unknown) => { get('error').textContent = t(typeof reason === 'string' ? reason : reason instanceof Error ? reason.message : 'The operation could not finish. Refresh the tool or try again.'); };
 const act = (operation: () => Promise<unknown>) => { get('error').textContent = ''; void operation().catch(error); };
 const post = (value: unknown) => frame.contentWindow?.postMessage(value, frameOrigin);
-function render(next: InteractiveToolState) {
+function render(next: InteractiveToolState, selectedRun?: string) {
   if (state?.status === 'running' && next.status === 'idle') ++runRequest;
   if (state && state.tool.id !== next.tool.id) closePresetOptions();
-  localization.configure(page?.uiLanguage ?? next.locale);
+  const languageChanged = localization.configure(page?.uiLanguage ?? next.locale);
   for (const view of componentViews.values()) if (!view.closed) view.port?.postMessage({ type: 'locale', locale: localization.locale });
-  next.locale = localization.locale as 'en' | 'zh-CN'; state = next; host?.refreshLocale(); host?.updateDocumentTitle(next.tool.name); browser.LiveSmithNativeDrag?.refreshLocale();
+  next.locale = localization.locale; state = next; host?.refreshLocale(); host?.updateDocumentTitle(next.tool.name);
   for (const element of document.querySelectorAll<HTMLElement>('[data-text]')) element.textContent = t(element.dataset.text!);
   if (document.activeElement !== seedField) seedField.value = String(next.seed);
   frame.title = t('Interactive MIDI tool');
   get<HTMLSelectElement>('input').title = next.input?.label ?? t('Choose MIDI');
   get<HTMLSelectElement>('version').title = `${next.tool.name} · v${next.tool.version.number}`;
-  for (const [id, text] of [['input', 'Choose MIDI'], ['preset', 'No preset'], ['runs', 'Choose saved run']]) { const empty = get<HTMLSelectElement>(id!).querySelector('option[value=""]'); if (empty) empty.textContent = t(text!); }
+  for (const [id, text] of [['input', 'Choose MIDI'], ['preset', 'No preset']]) { const empty = get<HTMLSelectElement>(id!).querySelector('option[value=""]'); if (empty) empty.textContent = t(text!); }
+  if (page && (languageChanged || selectedRun !== undefined)) {
+    const selected = selectedRun ?? get<HTMLSelectElement>('runs').value;
+    choices('runs', page.runs.map(run => ({
+      id: run.id,
+      label: `${new Date(run.createdAt).toLocaleString(next.locale)} · ${t(run.saved ? 'Saved' : 'Save needs confirmation')}`,
+    })), page.runs.some(run => run.id === selected) ? selected : '', 'Choose saved run');
+  }
   renderPresetControls(); renderRunSelection();
   get('toolName').textContent = get('toolName').title = next.tool.name; document.title = `${next.tool.name} — Live Smith`;
   const run = get<HTMLButtonElement>('run'); run.textContent = t(next.status === 'running' ? 'Stop' : 'Run'); run.disabled = page?.toolAvailable === false || next.status === 'saving' || page?.inputKind === 'midi' && !next.input; run.classList.toggle('stop', next.status === 'running');
@@ -187,6 +200,7 @@ function render(next: InteractiveToolState) {
 function updateExport() {
   const link = get<HTMLAnchorElement>('export'); link.hidden = !savedId; link.href = savedId ? `/midi/${encodeURIComponent(savedId)}?token=${encodeURIComponent(config.token)}` : '';
   link.download = ''; get('drag').hidden = !savedId || !drag;
+  browser.LiveSmithNativeDrag?.refreshLocale();
 }
 function choices(id: string, items: { id: string; label: string }[], value = '', empty?: string) {
   const select = get<HTMLSelectElement>(id); const options = empty ? [{ id: '', label: t(empty) }, ...items] : items;
@@ -200,7 +214,7 @@ function renderPresetControls() {
     control.disabled = !enabled || presetBusy;
   }
   const label = t('Preset and seed options');
-  presetOptionsButton.title = label;
+  presetOptionsButton.dataset.tooltip = label;
   presetOptionsButton.setAttribute('aria-label', label);
   presetPicker.title = selected?.name ?? t('No preset');
   createPreset.textContent = t(selected ? 'Save as new preset' : 'New preset');
@@ -242,7 +256,10 @@ function closePresetOptions(restoreFocus = false) {
   presetOptions.hidden = true;
   presetOptionsButton.setAttribute('aria-expanded', 'false');
   resetPresetEditor();
-  if (restoreFocus) presetOptionsButton.focus({ preventScroll: true });
+  if (restoreFocus) {
+    presetOptionsButton.focus({ preventScroll: true });
+    inlineHelp.close();
+  }
 }
 function openPresetOptions() {
   presetOptions.hidden = false;
@@ -269,15 +286,13 @@ function editPreset(preset?: Preset) {
 function loadPage(value: Page, reload: boolean) {
   if (!reload && value.state.tool.id !== state?.tool.id) return;
   const selectedRun = !reload && page?.state.tool.id === value.state.tool.id ? get<HTMLSelectElement>('runs').value : '';
-  page = value; unresolvedRunId = value.unresolvedRunId; get('recover').hidden = !unresolvedRunId; render(value.state);
-  choices('version', value.versions.map(item => ({ id: item.id, label: `${item.name} · v${item.version}` })), value.state.tool.id);
+  page = value; unresolvedRunId = value.unresolvedRunId; get('recover').hidden = !unresolvedRunId; render(value.state, selectedRun);
+  choices('version', value.versions.map(item => ({ id: item.id, label: `v${item.version} · ${item.name}` })), value.state.tool.id);
   versionPicker.disabled = switchingVersion || value.toolAvailable === false;
   if (value.toolAvailable === false) { for (const id of ['run', 'save', 'input', 'revise', 'restore']) get<HTMLButtonElement>(id).disabled = true; }
   choices('input', value.inputs, value.state.input?.ref.id ?? '', 'Choose MIDI'); get('inputField').hidden = value.inputKind !== 'midi';
   presetChoices(reload ? '' : selectedPreset);
-  choices('runs', value.runs.map(item => ({ id: item.id, label: `${new Date(item.createdAt).toLocaleString(value.state.locale)} · ${t(item.saved ? 'Saved' : 'Save needs confirmation')}` })), value.runs.some(item => item.id === selectedRun) ? selectedRun : '', 'Choose saved run');
   get('savedResults').hidden = value.runs.length === 0;
-  renderRunSelection();
   if (reload) reloadFrame();
 }
 function reloadFrame() {
@@ -581,7 +596,9 @@ get('restore').addEventListener('click', () => act(async () => {
   const result = await call<{ artifactRef: string }>('recover', { runId: selected.id }); savedId = result.artifactRef; updateExport();
 }));
 function renderRunSelection() {
-  const selected = page?.runs.find(run => run.id === get<HTMLSelectElement>('runs').value);
+  const runs = get<HTMLSelectElement>('runs');
+  const selected = page?.runs.find(run => run.id === runs.value);
+  runs.title = runs.selectedOptions[0]?.label ?? '';
   get<HTMLButtonElement>('restore').disabled = page?.toolAvailable === false || !selected;
   get('restore').textContent = t(selected?.saved ? 'Open saved result' : 'Finish saving result');
 }
