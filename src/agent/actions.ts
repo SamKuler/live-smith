@@ -1,6 +1,5 @@
 import {
   agentActionExample,
-  agentActionPromptExamples,
   parseAgentAction,
   type AgentAction,
 } from "./action-schema.js";
@@ -485,8 +484,7 @@ export function actionSystemPrompt(): string {
     "To modify Live, call apply_live_actions. The user will confirm before the extension executes those actions.",
     "After a tool result comes back, continue the loop: inspect more, apply actions, or provide a final concise answer.",
     "Use inspect_song_info to check tempo, scale, Session View Scene layout, and Arrangement Cue Points before making song-level changes.",
-    "Allowed apply_live_actions action types:",
-    ...agentActionPromptExamples(),
+    "Call load_tool_details with the needed action types before proposing Live edits. Live beat positions start at 0 in tool calls and at 1 in the interface. Durations are unchanged.",
     "Notes use MIDI pitch 0-127, startTime/duration in beats, velocity 1-127.",
     "Parameter values must be normalized/internal values within the parameter min/max range shown in context.",
     "Do not output unsupported actions, realtime audio/MIDI routing, Live Browser or preset search, direct third-party plugin loading, or filesystem paths.",

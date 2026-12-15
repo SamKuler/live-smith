@@ -118,3 +118,49 @@ test("selected exact source binds revision admission, chunk inspection reconstru
   assert.equal((await listToolArtifacts(h.directory, h.session.id)).length, 2);
   assert.deepEqual(await listMidiArtifacts(h.directory, h.session.id), []);
 });
+
+test("tool details expand only requested operations for one send and leave the execution validators intact", async t => {
+  const h = await setup(t);
+  let turn = 0;
+  let initial = 0;
+  const { sessionNativeTools } = await import("../../../src/app/tools/tool-runtime.js");
+  const full = sessionNativeTools(true, false, "model");
+  const sdk = full.find(tool => tool.function.name === "save_interactive_tool")!.function.description;
+  const baseline = JSON.stringify(full).length;
+  await h.run(async request => {
+    turn++;
+    const tools = new Map(request.tools.filter(tool => tool.type === "function").map(tool => [tool.function.name, tool.function]));
+    const size = JSON.stringify(request.tools).length;
+    if (turn === 1) {
+      initial = size;
+      assert.ok(initial < baseline / 3, `sent ${initial} of ${baseline} characters`);
+      assert.ok(tools.has("save_midi_artifact") && tools.has("inspect_score_artifact"));
+      return call("load_tool_details", { names: ["insert-annotation", "unknown-edit"] });
+    }
+    if (turn === 2) {
+      assert.equal(size, initial);
+      return call("load_tool_details", { names: ["create_midi_clip", "add-part", "save_interactive_tool"] });
+    }
+    if (turn === 3) {
+      assert.equal(tools.get("save_interactive_tool")!.description, sdk);
+      const properties = (name: string) => tools.get(name)!.parameters!.properties as Record<string, { items: Record<string, unknown[]> }>;
+      const live = properties("apply_live_actions").actions!.items.anyOf!;
+      const score = properties("save_score_artifact").edits!.items.oneOf!;
+      assert.equal(live.length, 1);
+      assert.equal(score.length, 2);
+      const fields = (live[0] as { properties: Record<string, unknown> }).properties;
+      assert.ok(fields.notes && fields.startBeat);
+      return call("save_score_artifact", { label: "Invalid", expectedRevision: 1, edits: [{ type: "add-part" }] });
+    }
+    assert.equal(turn, 4);
+    const results = (await loadSessionEvents(h.directory, h.session.id)).filter(e => e.kind === "tool_result");
+    assert.deepEqual(results.map(e => e.outcome), ["failed", "success", "failed"]);
+    return done();
+  });
+  await h.run(async request => {
+    assert.equal(JSON.stringify(request.tools).length, initial);
+    return done();
+  });
+  assert.equal(turn, 4);
+  h.assertUnchanged();
+});

@@ -3262,7 +3262,12 @@ resolve Fetch and Abort capabilities from the host.
    the canonical-storage-keyed, reference-counted native OAuth backend for its
    explicit OpenAI, Anthropic, or Google provider. Model names never select or
    change this connection boundary.
-7. A Direct API transport maps normalized client function tools and
+7. Each chat send starts with a compact catalog. `load_tool_details` expands
+   requested Live actions, score edits and authoring guides on the next model
+   turn. The selection belongs to that send. Context estimation and delivery
+   use the same projection. The full validators, Session tool browser and MCP
+   catalog are independent of this selection.
+   A Direct API transport maps normalized client function tools and
    provider-hosted tools, messages, and parameters to its wire protocol. OAuth
    backends obtain a refreshed credential and map the same normalized request
    directly to ChatGPT Codex Responses, Anthropic Messages, or Google

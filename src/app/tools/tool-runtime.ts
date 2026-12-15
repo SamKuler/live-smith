@@ -3,6 +3,7 @@ import { createInteractiveToolset, interactiveTools } from "./interactive-toolse
 import type { ToolActor } from "../../agent/tool-actor.js";
 import { liveSmithTools } from "../../agent/tool-definitions.js";
 import { midiArtifactImportActionSchema } from "../../plugins/artifacts.js";
+import { createModelToolDetails } from "./model-tool-details.js";
 import { ToolRegistry } from "../../plugins/registry.js";
 import { createRequestAudioTools } from "../audio/request-audio-tools.js";
 import { creativeBriefProposalTool, proposeCreativeBrief } from "../context/creative-brief.js";
@@ -34,7 +35,10 @@ export async function createSessionToolRuntime(input: {
   try {
     audio = await createRequestAudioTools({ ...input.audio, hasPluginAudioOutputs: plugins.hasAudioOutputs });
     const { context, storageDirectory, sessionId, signal, target, assertLiveSetCurrent, artifactSource } = input.audio;
+    const available = sessionNativeTools(Boolean(storageDirectory), true, input.actor.kind);
+    const details = input.actor.kind === "model" ? createModelToolDetails(available) : undefined;
     const native = new ToolRegistry([
+      ...(details ? [details.toolset] : []),
       { id: "live-smith.creative-brief", tools: () => [creativeBriefProposalTool],
         callTool: async (call) => proposeCreativeBrief(call.arguments, input.creativeBrief) },
       ...(storageDirectory ? [createInteractiveToolset({ storageDirectory, sessionId, signal, actor: input.actor, projectKey: input.projectKey, assertLiveSetCurrent, runner: algorithm.runner,
@@ -51,7 +55,8 @@ export async function createSessionToolRuntime(input: {
     return {
       plugins, externalTools,
       tools(readArrangementAudio: boolean) {
-        return [...sessionNativeTools(Boolean(storageDirectory), readArrangementAudio, input.actor.kind),
+        const nativeTools = readArrangementAudio ? available : available.filter(tool => tool.function.name !== "read_arrangement_audio");
+        return [...(details?.project(nativeTools) ?? nativeTools),
           ...audio.toolsets.flatMap((toolset) => toolset.tools()), ...plugins.tools()];
       },
       close: async () => { try { await externalTools.close(); } finally { await algorithm.close(); } },

@@ -777,7 +777,17 @@ test('the shared native runtime lists and executes score tools with the host-sel
     audio: { ...h.input, context: live.context, requestId: 'request', attachmentRefs: [], target: {},
       artifactSource: { kind: 'score', id: source }, onProgress() {}, onAssets() {} } });
   t.after(() => runtime.close());
-  for (const definition of scoreArtifactTools) assert.deepEqual(runtime.tools(false).find(tool => tool.function.name === definition.function.name), definition);
+  for (const definition of scoreArtifactTools) {
+    const name = definition.function.name;
+    assert.deepEqual(runtime.externalTools.tools().find(tool => tool.function.name === name), definition);
+    assert.ok(runtime.tools(false).some(tool => tool.function.name === name));
+  }
+  const details = await runtime.externalTools.callTool({ id: 'expand', name: 'load_tool_details', arguments: JSON.stringify({ names: ['set-pitch'] }) });
+  assert.ok(!details.failed);
+  const save = runtime.tools(false).find(tool => tool.function.name === 'save_score_artifact')!;
+  const schema = new Validator(save.function.parameters as Schema);
+  assert.equal(schema.validate({ expectedRevision: 0, edits: [pitchEdit()] }).valid, true);
+  assert.equal(schema.validate({ expectedRevision: 0, edits: [{ type: 'set-pitch' }] }).valid, false);
   const rejected = await runtime.externalTools.callTool({ id: 'replace', name: 'save_score_artifact', arguments: JSON.stringify({ label: 'Replace', xml: annotatedScore }) });
   assert.equal(rejected.invalidArguments, true);
   const saved = await runtime.externalTools.callTool({ id: 'save', name: 'save_score_artifact', arguments: JSON.stringify({ expectedRevision: 0, edits: [pitchEdit()] }) });
