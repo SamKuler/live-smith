@@ -214,7 +214,11 @@ test("part mapping previews common starts and source boundaries, rejects overlap
     const preview = h.document.querySelector('[aria-label="Clip preview"]')!.textContent!;
     assert.match(preview, /Lead · Channel 1 → Lead · from beat 9 for 12 beats/);
     assert.match(preview, /Bass · Channel 2 → Bass · from beat 9 for 8 beats/);
-    assert.equal(h.document.querySelector(".midi-import-summary")!.textContent, "2 Clips · 0 new tracks");
+    const review = h.document.querySelector<HTMLDetailsElement>(".midi-import-review")!;
+    assert.equal(review.open, false);
+    h.click(".midi-import-summary");
+    assert.equal(review.open, true);
+    assert.equal(review.querySelectorAll("li").length, 2);
     assert.equal(commandCalls(h).length, 0);
     h.click(".plugin-result-apply"); await h.settle();
     assert.deepEqual(commandCalls(h)[0]!.body, { kind: "import_midi_artifact", sessionId: state.activeSessionId,
@@ -377,9 +381,13 @@ test("refreshing a removed destination requires an explicit replacement instead 
     await waitForCondition(() => Boolean(h.document.querySelector(".plugin-result-track")), "Expected refreshed mapping");
     assert.equal(h.document.querySelector<HTMLSelectElement>(".plugin-result-track")!.value, "2");
     assert.equal(h.document.querySelector<HTMLButtonElement>(".plugin-result-apply")!.disabled, true);
-    assert.match(h.document.querySelector(".midi-import-status")!.textContent!, /Choose an available destination/);
+    const missing = h.document.querySelector<HTMLSelectElement>(".plugin-result-track")!;
+    assert.equal(missing.getAttribute("aria-invalid"), "true");
+    assert.equal(missing.selectedOptions[0]!.disabled, true);
+    assert.equal(h.document.getElementById(missing.getAttribute("aria-errormessage")!)!.hidden, false);
     h.click(".plugin-result-apply"); assert.equal(commandCalls(h).length, 0);
     h.select(".plugin-result-track", "3");
+    assert.equal(missing.getAttribute("aria-invalid"), "false");
     h.click(".plugin-result-apply"); await h.settle();
     assert.equal((commandCalls(h)[0]!.body as { mappings: { trackId: string }[] }).mappings[0]!.trackId, "3");
     assert.deepEqual(h.errors, []);
@@ -408,5 +416,29 @@ test("a tool reference with audio-shaped metadata cannot gain file transfer acti
   try {
     assert.equal(h.document.querySelectorAll(".plugin-result-file").length, 0);
     assert.deepEqual(commandCalls(h), []); assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
+test("a failed MIDI import keeps its placement on retry and rechecks the chosen track", async () => {
+  const preview = { ...midiPreview, targets: [...midiPreview.targets] };
+  const { h } = await fixture(false, undefined, preview);
+  try {
+    await loadMidiPreview(h);
+    h.select(".plugin-result-track", "3"); h.input(".plugin-result-beat", "17");
+    h.failNextCommand("The Live track changed.");
+    h.click(".plugin-result-apply"); await h.settle();
+    preview.targets.pop();
+    await loadMidiPreview(h);
+    const track = h.document.querySelector<HTMLSelectElement>(".plugin-result-track")!;
+    assert.equal(track.value, "3");
+    assert.equal(h.document.querySelector<HTMLInputElement>(".plugin-result-beat")!.value, "17");
+    assert.equal(h.document.querySelector<HTMLButtonElement>(".plugin-result-apply")!.disabled, true);
+    assert.equal(commandCalls(h).length, 1);
+    h.select(".plugin-result-track", "2");
+    h.click(".plugin-result-apply"); await h.settle();
+    assert.equal(commandCalls(h).length, 2);
+    await loadMidiPreview(h);
+    assert.equal(h.document.querySelector<HTMLInputElement>(".plugin-result-beat")!.value, "1");
+    assert.deepEqual(h.errors, []);
   } finally { h.close(); }
 });

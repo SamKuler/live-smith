@@ -7,7 +7,7 @@ import { createNativeArtifactDragButton } from "./native-artifact-drag.js";
 import "./chat-artifact-preview.js";
 import { createMidiPreview, isScoreView } from "./midi-preview.js";
 import { createLocaleBindings, type LocalizedText } from "./locale-bindings.js";
-import { createIcon, removeIcon } from "./icon-button.js";
+import { createIcon, refreshIcon, removeIcon } from "./icon-button.js";
 import { artifactKey, type ArtifactSelection, type ArtifactRef } from "../../agent/artifact-contracts.js";
 import type { SessionArtifact, SessionArtifacts, MidiPartPreview } from "../../app/session/session-artifacts.js";
 import type { PluginResultActions } from "./plugin-results.js";
@@ -180,7 +180,7 @@ function createArtifactLibraryView(deps: Dependencies) {
     });
     filters.append(filter);
   }
-  const load = iconButton(() => t("Refresh artifacts"), "M20 8a8 8 0 1 0 0 8M20 3v5h-5");
+  const load = iconButton(() => t("Refresh artifacts"), refreshIcon);
   const previous = iconButton(() => t("Previous page"), "m15 5-7 7 7 7");
   const next = iconButton(() => t("Next page"), "m9 5 7 7-7 7");
   previous.hidden = next.hidden = true;

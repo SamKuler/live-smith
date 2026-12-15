@@ -4041,6 +4041,11 @@ SDK handle IDs travel as exact decimal strings without numeric coercion or a
 fixed digit limit. Live object IDs and local storage IDs have separate validators.
 Destination names must be unique in Live.
 
+The import dialog retains the most recent unsuccessful placement in memory,
+scoped to the Session, MIDI artifact and initial part. Reopening fetches a new
+target inventory. A missing target stays unassigned until the user replaces it.
+Only explicit submission starts another command and its approval flow.
+
 `create_midi_clip_from_artifact` materializes one exact `partId` into an ordinary
 validated `create_midi_clip` action. A multitrack source requires `partId` or
 explicit `mergeParts: true`; a single-part source retains its legacy whole-file

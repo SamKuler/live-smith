@@ -2003,7 +2003,6 @@ details.timeline-item > .timeline-content {
 }
 .artifact-midi-preview-section { @apply grid min-w-0 gap-2; }
 .artifact-midi-preview-section[hidden] { @apply hidden; }
-.plugin-result-load { @apply justify-self-start; }
 .plugin-result-preview { @apply m-0 grid gap-1 pl-4 text-small text-muted; overflow-wrap: anywhere; }
 .app-confirmation-details { @apply text-label; }
 .app-confirmation-details h3 { @apply my-2 text-label font-medium; }
@@ -3152,20 +3151,36 @@ label {
 .midi-import-dialog { width: min(640px, calc(100vw - 32px)); }
 .midi-import-dialog[open] { @apply flex flex-col; }
 .midi-import-form { @apply flex min-h-0 flex-col overflow-hidden; }
-.midi-import-body { @apply min-h-0 overflow-auto; }
+.midi-import-body { @apply min-h-0 overflow-auto; container-type: inline-size; }
 .midi-import-fields { @apply m-0 grid min-w-0 gap-3 border-0 p-4; }
-.midi-import-fields > p { @apply m-0; }
-.midi-import-source { @apply text-label font-medium; overflow-wrap: anywhere; }
-.midi-import-placement { @apply grid gap-3; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); }
+.midi-import-source { @apply flex flex-wrap items-center justify-between gap-x-3 gap-y-1; }
+.midi-import-source > strong { @apply min-w-0 text-body font-semibold; overflow-wrap: anywhere; }
+.midi-import-source > label { @apply grow; flex-basis: 12rem; }
+.midi-import-destination { @apply flex items-center gap-1 text-label text-muted; }
+.midi-import-destination > .icon-button:not(:hover) { @apply border-transparent bg-transparent; }
+.midi-import-placement { @apply grid min-w-0 grid-cols-3 gap-2; }
+.midi-import-placement > :last-child { grid-column: span 2; }
 .midi-import-field { @apply grid min-w-0 gap-1 text-label; }
-.midi-import-field > input { max-width: 10rem; }
-.midi-import-mapping { @apply grid min-w-0 gap-3; }
-.midi-import-part { @apply grid min-w-0 gap-2 border-t border-divider pt-3; grid-template-columns: minmax(0, 1fr) minmax(120px, 1fr); }
-.midi-import-part-label { @apply col-span-2 flex min-w-0 items-center gap-2 text-label; overflow-wrap: anywhere; }
+.midi-import-field > :is(input, select) { @apply min-w-0 w-full; }
+.midi-import-mapping { @apply grid min-w-0 gap-2; }
+.midi-import-part { @apply grid min-w-0 items-center gap-2; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.midi-import-part-label { @apply flex min-h-control min-w-0 items-center gap-2 text-label; overflow-wrap: anywhere; }
 .midi-import-part-label > input { @apply m-0 size-[14px] shrink-0; accent-color: var(--color-accent); }
 .midi-import-part select, .midi-import-track-name { @apply min-w-0 w-full; }
-.midi-import-summary { @apply m-0 text-label; }
-.midi-import-status { @apply m-0 grow; flex-basis: 200px; overflow-wrap: anywhere; }
+.midi-import-part [aria-invalid="true"] { box-shadow: inset 0 0 0 1px var(--color-warning); }
+.midi-import-part:has(.midi-import-track-name[hidden]) select { grid-column: 2 / -1; }
+.midi-import-review { @apply min-w-0 border-t border-divider pt-2; }
+.midi-import-summary { @apply w-fit cursor-pointer text-label text-muted; }
+.midi-import-summary:hover { @apply text-text; }
+.midi-import-review > ul { @apply mt-2; }
+.midi-import-status { @apply m-0 min-w-0 grow; flex-basis: 10rem; overflow-wrap: anywhere; }
+.midi-import-status:empty, .midi-import-mapping:empty { display: none; }
+@container (max-width: 31rem) {
+  .midi-import-part { @apply gap-y-1 border-t border-divider pt-1; grid-template-columns: minmax(min(8.5rem, 55%), 1fr) minmax(0, 1fr); }
+  .midi-import-part-label { grid-column: 1 / -1; }
+  .midi-import-part:has(.midi-import-track-name[hidden]) select { grid-column: 1 / -1; }
+  .midi-import-source > .midi-import-field { flex-basis: 100%; }
+}
 .midi-import-dialog [hidden] { display: none !important; }
 
 .artifact-preview-part, .artifact-version-field { @apply grid min-w-0 max-w-full items-center gap-2 text-label text-muted; grid-template-columns: auto minmax(0, 1fr); }

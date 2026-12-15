@@ -386,12 +386,19 @@ that reads the file's source parts and current Live tracks automatically. Select
 the parts to import, use new MIDI tracks or map them to existing destinations,
 and choose a common Arrangement start beat. A single part can use the Session's
 bound MIDI track; a bound Arrangement range supplies the suggested start.
-**Merge all parts into one Clip** combines the complete file explicitly. The
+**Merge all parts** combines the entire file into one Clip. The
 preview shows new tracks, each Clip's start beat and its duration before
 Session approval. New tracks require the corresponding Edit Scope.
 Tempo, meter and controller events remain in the saved file; import writes notes
 only and leaves the Set's tempo and meter unchanged. An interrupted import
 preserves recovery information and must be inspected before retrying.
+
+Expand the Clip count to check each part’s destination, start beat and length.
+
+If an import fails, reopen **Import into Live** for the same source and part
+in that window. Live Smith restores the start beat, import mode and mappings
+from the last attempt. Check the refreshed destinations and replace missing
+tracks before choosing **Import** again.
 
 ### MIDI export and revisions
 

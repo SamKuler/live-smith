@@ -1,4 +1,4 @@
-import { createCloseButton } from "./icon-button.js";
+import { createCloseButton, createLocalizedIconButton, refreshIcon } from "./icon-button.js";
 import { createLocaleBindings, type LocalizedText } from "./locale-bindings.js";
 import type { MidiArtifactImportCommand } from "../../app/midi-artifact-import.js";
 import type { MidiArtifactImportPreview, MidiImportDestination, MidiImportMapping } from "../../app/midi-artifact-preview.js";
@@ -17,7 +17,11 @@ interface Dependencies {
   importMidi(input: Omit<MidiArtifactImportCommand, "kind">): Promise<boolean>;
 }
 
+type MappingDraft = Map<string, { included: boolean; targetId: string; targetLabel: string; name: string }>;
+
 export function createMidiImportDialog(deps: Dependencies) {
+  let retry: { sessionId: string; artifactRef: string; partId: string | undefined;
+    start: string; mode: string; mappings: Map<string, MappingDraft> } | undefined;
   let busy = false;
   let active: { sessionId: string; dialog: HTMLDialogElement; fields: HTMLFieldSetElement;
     abort: AbortController | undefined; previousFocus: Element | null; refresh(): void } | undefined;
@@ -49,7 +53,7 @@ export function createMidiImportDialog(deps: Dependencies) {
     const body = element("div", "midi-import-body");
     const fields = element("fieldset", "midi-import-fields");
     const footer = element("div", "midi-import-footer");
-    const status = element("p", "field-hint midi-import-status"); status.setAttribute("role", "status");
+    const status = element("p", "field-hint midi-import-status"); status.setAttribute("role", "status"); status.id = "midi-import-status";
     const submit = element("button", "primary plugin-result-apply", () => t("Import")); submit.type = "submit"; submit.disabled = true;
     footer.append(status, submit); body.append(fields); form.append(body, footer); dialog.append(header, form);
     const view = { sessionId: input.sessionId, dialog, fields, previousFocus: document.activeElement,
@@ -66,30 +70,40 @@ export function createMidiImportDialog(deps: Dependencies) {
     for (const artifact of input.artifacts) {
       const option = element("option", "", artifact.label); option.value = artifact.artifactRef; source.append(option);
     }
-    if (input.artifacts.length > 1) fields.append(field("Saved MIDI", source));
-    else fields.append(element("p", "midi-import-source", input.artifacts[0]!.label));
-    fields.append(element("p", "field-hint", () => t("Destination: Arrangement")));
+    const previous = retry?.sessionId === input.sessionId && retry.partId === input.initialPartId &&
+      input.artifacts.some(item => item.artifactRef === retry?.artifactRef) ? retry : undefined;
+    if (previous) source.value = previous.artifactRef;
+    const sourceRow = element("div", "midi-import-source");
+    const destinationInfo = element("div", "midi-import-destination");
+    const help = element("button", "inline-help", "?");
+    help.type = "button";
+    help.setAttribute("aria-expanded", "false");
+    bindings.attribute(help, "aria-label", () => t("{label} help", { label: t("Import into Live") }));
+    bindings.attribute(help, "data-tooltip", () => t("Only MIDI notes are imported. Live keeps its tempo, time signature and instruments. Controller events are skipped."));
+    const reload = createLocalizedIconButton(bindings, () => t("Refresh Live tracks"), refreshIcon);
+    reload.classList.add("plugin-result-load");
+    destinationInfo.append(element("span", "", () => t("Destination: Arrangement")), help, reload);
+    sourceRow.append(input.artifacts.length > 1 ? field("Saved MIDI", source) : element("strong", "", input.artifacts[0]!.label), destinationInfo);
+    fields.append(sourceRow);
     const placement = element("div", "midi-import-placement");
     const start = element("input", "plugin-result-beat"); start.type = "number"; start.min = "1"; start.step = "any"; start.required = true;
-    start.value = "1";
+    start.value = previous?.start ?? "1";
+    startEdited = Boolean(previous);
     const mode = element("select", "plugin-result-mode");
-    for (const [value, label] of [["parts", "Separate source parts"], ["merge", "Merge all parts into one Clip"]]) {
+    for (const [value, label] of [["parts", "Separate source parts"], ["merge", "Merge all parts"]]) {
       const option = element("option", "", () => t(label!)); option.value = value!; mode.append(option);
     }
+    if (previous) mode.value = previous.mode;
     const modeField = field("Import mode", mode);
-    placement.append(field("Start beat (1-based)", start), modeField); fields.append(placement);
+    placement.append(field("Start beat", start), modeField); fields.append(placement);
     const mapping = element("div", "midi-import-mapping");
     const preview = element("ul", "plugin-result-preview"); bindings.attribute(preview, "aria-label", () => t("Clip preview"));
-    const summary = element("p", "midi-import-summary");
-    const reload = element("button", "secondary plugin-result-load", () => t("Refresh Live tracks")); reload.type = "button";
-    const importDetails = element("details", "help-details");
-    importDetails.append(
-      element("summary", "", () => t("Only notes are imported. Live keeps its tempo and time signature.")),
-      element("p", "field-hint", () => t("The import skips instruments and controller events.")),
-    );
-    fields.append(mapping, summary, preview, importDetails, reload);
+    const review = element("details", "midi-import-review");
+    const summary = element("summary", "midi-import-summary");
+    review.append(summary, preview);
+    fields.append(mapping, review);
     let rows: { id: string; label: () => string; duration: number; include: HTMLInputElement; target: HTMLSelectElement; name: HTMLInputElement }[] = [];
-    const mappingDrafts = new Map<string, Map<string, { included: boolean; targetId: string; targetLabel: string; name: string }>>();
+    const mappingDrafts = new Map(previous?.mappings);
     let renderedMappingKey = "";
     function destination(row: typeof rows[number]): MidiImportDestination | undefined {
       if (!row.include.checked) return;
@@ -99,15 +113,24 @@ export function createMidiImportDialog(deps: Dependencies) {
     function updatePreview() {
       preview.replaceChildren();
       const chosen = rows.flatMap((row) => { const target = destination(row); return target ? [{ row, target }] : []; });
-      const existing = chosen.flatMap(({ target }) => target.createTrack ? [] : [target.trackId]);
-      const duplicate = new Set(existing).size !== existing.length;
-      const missingDestination = rows.some((row) => row.include.checked && !destination(row));
-      const newTracks = chosen.filter(({ target }) => target.createTrack).length;
+      const existing = new Set<string>();
+      const duplicates = new Set<string>();
+      let newTracks = 0;
+      for (const { target } of chosen) {
+        if (target.createTrack) newTracks++;
+        else if (existing.has(target.trackId)) duplicates.add(target.trackId);
+        else existing.add(target.trackId);
+      }
+      const duplicate = duplicates.size > 0;
+      let missingDestination = false;
       const actionCount = chosen.length + newTracks;
       const validNames = chosen.every(({ target }) => target.trackName.length > 0 && target.trackName.length <= 256);
       const beat = start.valueAsNumber;
       const validStart = Number.isFinite(beat) && beat >= 1;
       for (const row of rows) {
+        const missing = row.include.checked && !destination(row);
+        missingDestination ||= missing;
+        row.target.setAttribute("aria-invalid", String(missing || row.include.checked && duplicates.has(row.target.value)));
         row.target.disabled = !row.include.checked;
         row.target.hidden = !row.include.checked;
         row.name.hidden = !row.include.checked || row.target.value !== "new";
@@ -119,24 +142,27 @@ export function createMidiImportDialog(deps: Dependencies) {
           start: String(beat), duration: t(row.duration === 1 ? "{beats} beat" : "{beats} beats", { beats: String(row.duration) }),
         })));
       }
-      summary.hidden = !prepared;
-      bindings.text(summary, () => [
-        t(chosen.length === 1 ? "{count} Clip" : "{count} Clips", { count: String(chosen.length) }),
-        t(newTracks === 1 ? "{count} new track" : "{count} new tracks", { count: String(newTracks) }),
-      ].join(" · "));
-      submit.disabled = busy || loading || !current() || !prepared || !chosen.length || duplicate || missingDestination || !validNames ||
-        actionCount > prepared.maxActions || !validStart;
+      const validMapping = chosen.length > 0 && !missingDestination && !duplicate && validNames && validStart;
+      review.hidden = !validMapping;
+      bindings.text(summary, () => {
+        const clips = t(chosen.length === 1 ? "{count} Clip" : "{count} Clips", { count: String(chosen.length) });
+        return newTracks ? clips + " · " + t(newTracks === 1 ? "{count} new track" : "{count} new tracks", { count: String(newTracks) }) : clips;
+      });
+      submit.disabled = busy || loading || !current() || !prepared || !validMapping || actionCount > prepared.maxActions;
       const maxActions = prepared?.maxActions ?? 0;
       if (prepared) bindings.text(status, () => missingDestination ? t("Choose an available destination for each selected part.")
         : duplicate ? t("Choose a different destination for each part, or use Merge all parts.")
         : !validNames ? t("Enter a name for each new track.")
         : actionCount > maxActions ? t("Too many track and Clip creations. Select fewer parts for this import.") : "");
     }
-    function renderMapping() {
+    function rememberMapping() {
       if (rows.length) mappingDrafts.set(renderedMappingKey, new Map(rows.map((row) => [row.id, {
         included: row.include.checked, targetId: row.target.value,
         targetLabel: row.target.selectedOptions[0]?.textContent ?? row.target.value, name: row.name.value,
       }])));
+    }
+    function renderMapping() {
+      rememberMapping();
       mapping.replaceChildren(); rows = [];
       if (prepared) {
         renderedMappingKey = `${source.value}:${mode.value}`;
@@ -152,11 +178,13 @@ export function createMidiImportDialog(deps: Dependencies) {
           include.checked = saved?.included ?? (mode.value === "merge" || !input.initialPartId || part.id === input.initialPartId);
           const label = element("label", "midi-import-part-label"); label.append(include, element("span", "", part.label));
           const target = element("select", "plugin-result-track"); bindings.attribute(target, "aria-label", () => t("Destination for {part}", { part: part.label() }));
+          target.setAttribute("aria-errormessage", status.id);
           const create = element("option", "", () => t("New MIDI track")); create.value = "new"; target.append(create);
           for (const track of prepared.targets) { const option = element("option", "", track.trackName); option.value = track.trackId; target.append(option); }
           if (saved) {
             if (saved.targetId !== "new" && !prepared.targets.some((track) => track.trackId === saved.targetId)) {
               const unavailable = element("option", "", saved.targetLabel); unavailable.value = saved.targetId;
+              bindings.attribute(unavailable, "label", () => t("{track} (unavailable)", { track: saved.targetLabel }));
               unavailable.disabled = true; target.append(unavailable);
             }
             target.value = saved.targetId;
@@ -204,8 +232,14 @@ export function createMidiImportDialog(deps: Dependencies) {
       const selected = rows.flatMap((row): MidiImportMapping[] => { const target = destination(row); return target ? [{ partId: row.id, ...target }] : []; });
       const command: Omit<MidiArtifactImportCommand, "kind"> = { sessionId: input.sessionId, artifactRef: source.value,
         startBeat: Number(start.value) - 1, ...(mode.value === "merge" ? { ...destination(rows[0]!)!, mergeParts: true } : { mappings: selected }) };
+      rememberMapping();
+      const draft = { sessionId: input.sessionId, artifactRef: source.value, partId: input.initialPartId,
+        start: start.value, mode: mode.value, mappings: mappingDrafts };
       close(false);
       const completed = await deps.importMidi(command);
+      // Reopen only on an explicit user action. load() will re-observe all destinations.
+      if (!completed) retry = draft;
+      else if (retry === previous) retry = undefined;
       if (input.sessionId === deps.getState().activeSessionId) input.onComplete?.(completed);
     });
     document.body.append(dialog);
