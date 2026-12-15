@@ -1,17 +1,43 @@
 @layer components {
+  details > summary {
+    list-style: none;
+  }
+
+  details > summary::-webkit-details-marker {
+    display: none;
+  }
+
+  :where(details:not(.settings-disclosure, .section-disclosure)) > summary::before,
+  :is(.settings-disclosure, .section-disclosure) > summary::after {
+    content: "";
+    display: inline-block;
+    flex-shrink: 0;
+    width: 14px;
+    height: 14px;
+    vertical-align: middle;
+    background: var(--control-chevron) center / contain no-repeat;
+    transform: rotate(-90deg);
+    transition: transform var(--motion-movement) var(--motion-easing);
+  }
+
+  :where(details:not(.settings-disclosure, .section-disclosure)) > summary::before {
+    margin-inline-end: var(--spacing-1);
+  }
+
+  details[open] > summary::before,
+  details[open] > summary::after {
+    transform: rotate(0deg);
+  }
+
   .settings-disclosure,
   .section-disclosure {
     @apply m-0 min-w-0 border-0 bg-transparent;
   }
 
   .settings-disclosure > summary {
-    @apply m-0 grid min-h-control cursor-pointer list-none items-center gap-2 rounded-control p-2 text-small text-muted font-medium;
+    @apply m-0 grid min-h-control cursor-pointer items-center gap-2 rounded-control p-2 text-small text-muted font-medium;
     grid-template-columns: minmax(0, 1fr) auto;
     transition: background-color var(--motion-feedback) var(--motion-easing), color var(--motion-feedback) var(--motion-easing);
-  }
-
-  .settings-disclosure > summary::-webkit-details-marker {
-    @apply hidden;
   }
 
   .settings-disclosure > summary:hover {
@@ -20,16 +46,6 @@
 
   .settings-disclosure[open] > summary {
     @apply bg-surface-subtle text-text;
-  }
-
-  .settings-disclosure > summary:not(:has(.settings-disclosure-chevron))::after {
-    content: "›";
-    @apply text-heading;
-    transition: transform var(--motion-movement) var(--motion-easing);
-  }
-
-  .settings-disclosure[open] > summary:not(:has(.settings-disclosure-chevron))::after {
-    transform: rotate(90deg);
   }
 
   .settings-disclosure-copy {
@@ -42,27 +58,12 @@
     text-transform: none;
   }
 
-  .settings-disclosure-chevron {
-    @apply grid size-[18px] place-items-center border-0 text-[18px] text-muted;
-    line-height: 1;
-    transform: rotate(0deg);
-    transition: transform var(--motion-movement) var(--motion-easing);
-  }
-
-  .settings-disclosure[open] > summary > .settings-disclosure-chevron {
-    transform: rotate(90deg);
-  }
-
   .settings-disclosure > .advanced-fields {
     @apply p-2;
   }
 
   .section-disclosure > summary {
-    @apply m-0 cursor-pointer list-none p-0;
-  }
-
-  .section-disclosure > summary::-webkit-details-marker {
-    @apply hidden;
+    @apply m-0 cursor-pointer p-0;
   }
 
   .section-disclosure > summary > .field-label-row {
@@ -71,17 +72,5 @@
 
   .section-disclosure-body {
     @apply grid min-w-0 gap-3 pt-2;
-  }
-
-  .section-disclosure-chevron {
-    @apply size-3 shrink-0 fill-none stroke-current text-muted;
-    stroke-width: 1.5;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    transition: transform var(--motion-movement) var(--motion-easing);
-  }
-
-  .section-disclosure[open] > summary > .section-disclosure-chevron {
-    transform: rotate(90deg);
   }
 }

@@ -207,7 +207,7 @@ export function createScoreActionMenu(label: string, initialItems: readonly Scor
   }
   function translate(value = label) {
     const t = (text: string) => window.LiveSmithI18n?.t(text) ?? text;
-    button.textContent = `${t(value)} ▾`; menu.setAttribute('aria-label', t(label));
+    button.textContent = t(value); menu.setAttribute('aria-label', t(label));
     groups.forEach(translateSubmenu);
   }
   function setBusy(value: boolean) {

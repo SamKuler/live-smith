@@ -31,10 +31,16 @@
 .piano-roll-row.accidental { fill: var(--color-field); }
 .piano-roll-grid { stroke: var(--color-border); stroke-width: 1; vector-effect: non-scaling-stroke; }
 .piano-roll-grid.minor { stroke: var(--color-divider); }
-.piano-roll-note { fill: var(--color-accent); }
+.piano-roll-note {
+  fill: var(--color-accent);
+  paint-order: stroke fill;
+  stroke: var(--color-border-strong);
+  vector-effect: non-scaling-stroke;
+  pointer-events: fill;
+}
 .piano-roll-note:focus-visible { outline: var(--focus-ring); outline-offset: 3px; }
 .piano-roll-scale { @apply text-small text-muted; grid-column: 1 / -1; }
-.piano-roll-note.before { fill: transparent; stroke: var(--color-muted); stroke-width: 1; stroke-dasharray: 3 2; vector-effect: non-scaling-stroke; }
+.piano-roll-note.before { fill: transparent; stroke: var(--color-muted); stroke-width: 1; stroke-dasharray: 3 2; }
 .piano-roll-note.after { fill: var(--color-accent); opacity: .85; }
 
 @layer components {

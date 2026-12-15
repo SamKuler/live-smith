@@ -898,29 +898,7 @@ details.timeline-item {
 
 details.timeline-item > summary {
   @apply relative block cursor-pointer overflow-hidden text-ellipsis whitespace-nowrap rounded-control;
-  padding: 4px 8px 4px 22px;
-}
-
-details.timeline-item > summary::-webkit-details-marker {
-  display: none;
-}
-
-details.timeline-item > summary::before {
-  content: "";
-  position: absolute;
-  left: 8px;
-  top: 50%;
-  width: 0;
-  height: 0;
-  margin-top: -3px;
-  border-left: 5px solid currentColor;
-  border-top: 4px solid transparent;
-  border-bottom: 4px solid transparent;
-  transition: transform var(--motion-movement) var(--motion-easing);
-}
-
-details.timeline-item[open] > summary::before {
-  transform: rotate(90deg);
+  padding: 4px 8px 4px 20px;
 }
 
 details.timeline-item > summary:hover {
@@ -938,45 +916,16 @@ details.timeline-item > summary:hover {
 .timeline-activity-tool-details > summary,
 .parameter-artifact-details > summary,
 .timeline-item.reasoning > summary {
-  @apply relative cursor-pointer list-none rounded-control normal-case;
+  @apply relative cursor-pointer rounded-control normal-case;
   letter-spacing: normal;
 }
 
-.timeline-activity-group > summary::-webkit-details-marker,
-.timeline-activity-step > summary::-webkit-details-marker,
-.timeline-activity-input > summary::-webkit-details-marker,
-.timeline-activity-tool-details > summary::-webkit-details-marker,
-.parameter-artifact-details > summary::-webkit-details-marker,
-.timeline-item.reasoning > summary::-webkit-details-marker {
-  display: none;
-}
-
-.timeline-activity-group > summary::before,
-.timeline-activity-step > summary::before,
-.timeline-activity-input > summary::before,
-.timeline-activity-tool-details > summary::before,
-.parameter-artifact-details > summary::before,
-.timeline-item.reasoning > summary::before {
-  content: "";
+:is(.timeline-item, .timeline-activity-group, .timeline-activity-step,
+    .timeline-activity-input, .timeline-activity-tool-details, .parameter-artifact-details) > summary::before {
   position: absolute;
-  left: 6px;
+  left: var(--spacing-1);
   top: 50%;
-  width: 0;
-  height: 0;
-  margin-top: -3px;
-  border-left: 4px solid currentColor;
-  border-top: 3px solid transparent;
-  border-bottom: 3px solid transparent;
-  transition: transform var(--motion-movement) var(--motion-easing);
-}
-
-.timeline-activity-group[open] > summary::before,
-.timeline-activity-step[open] > summary::before,
-.timeline-activity-input[open] > summary::before,
-.timeline-activity-tool-details[open] > summary::before,
-.parameter-artifact-details[open] > summary::before,
-.timeline-item.reasoning[open] > summary::before {
-  transform: rotate(90deg);
+  translate: 0 -50%;
 }
 
 .timeline-activity-group > summary:hover,
@@ -1009,13 +958,13 @@ details.timeline-item.reasoning > summary {
 
 .timeline-activity-group-summary,
 .timeline-item.reasoning > .timeline-activity-summary {
-  padding: 4px 8px 4px 18px;
+  padding: 4px 8px 4px 20px;
 }
 
 .timeline-activity-step-summary,
 .timeline-activity-input > summary,
 .timeline-activity-tool-details > summary {
-  padding: 4px 6px 4px 17px;
+  padding: 4px 6px 4px 20px;
 }
 
 .timeline-activity-title,
@@ -1402,7 +1351,7 @@ details.timeline-item > .timeline-content {
 .parameter-artifact-view[aria-busy="true"] .parameter-candidate-choices button:disabled { opacity: 1; }
 .parameter-candidate-choices button { @apply h-control-compact min-w-0 max-w-48 overflow-hidden text-ellipsis whitespace-nowrap border px-3 py-0; flex: 0 1 auto; }
 .parameter-candidate-choices button[aria-pressed="true"] { @apply border-border bg-field text-text opacity-100; }
-.parameter-artifact-details > summary { @apply flex min-h-6 items-center py-1 pl-[17px] pr-1 text-small text-muted; }
+.parameter-artifact-details > summary { @apply flex min-h-6 items-center py-1 pl-5 pr-1 text-small text-muted; }
 .parameter-artifact-details > label { @apply grid min-w-0 gap-1 mt-3 text-small text-muted; }
 .parameter-artifact-details > .parameter-table-view { @apply mt-3; }
 .parameter-artifact-details > .artifact-actions, .parameter-artifact-details > details { @apply mt-3; }
@@ -2090,11 +2039,9 @@ details.timeline-item > .timeline-content {
 .session-results[open] { @apply border-border-hover; }
 .session-results[hidden] { @apply hidden; }
 .session-results > summary {
-  @apply flex min-h-control list-none items-center gap-2 px-2 py-1 text-label text-muted cursor-pointer;
+  @apply flex min-h-control items-center gap-2 px-2 py-1 text-label text-muted cursor-pointer;
 }
-.session-results > summary::-webkit-details-marker { @apply hidden; }
-.session-results > summary::before { content: "›"; @apply text-heading; transform-origin: center; transition: transform var(--motion-movement) var(--motion-easing); }
-.session-results[open] > summary::before { transform: rotate(90deg); }
+.session-results > summary::before { margin-inline-end: 0; }
 .session-results > summary:hover { @apply bg-surface-hover text-text; }
 .session-results .result-count { @apply text-quiet; font-variant-numeric: tabular-nums; }
 #sessionAudioResultsStatus { @apply ml-auto; }

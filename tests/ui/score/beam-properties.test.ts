@@ -8,7 +8,12 @@ test('edit menu applies a secondary break to the selected events in one revision
   const h=await scoreWorkspaceHarness(t,score);
   await h.view.whenIdle();
   await h.clickNote('a'); await h.clickNote('d',{shiftKey:true});
-  Array.from(h.view.element.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="menu"]')).find(b=>b.textContent?.startsWith('Edit '))!.click(); h.control('Beaming…').click();
+  const menus = [...h.view.element.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="menu"]')];
+  menus.find(button => button.textContent === 'Edit')!.click();
+  menus.find(button => button.textContent === 'Notes')!.click();
+  const beaming = h.control('Beaming…');
+  assert.equal(beaming.closest('[hidden]'), null);
+  beaming.click();
   const mode=h.view.element.querySelector<HTMLSelectElement>('[name="beam-action"]')!;
   assert.equal(h.dom.window.document.activeElement,mode);
   mode.value='split-secondary'; mode.dispatchEvent(new h.dom.window.Event('change',{bubbles:true}));

@@ -20,31 +20,6 @@
     animation: ui-reveal var(--motion-disclosure) var(--motion-easing);
   }
 
-  :where(details:not(.settings-disclosure, .section-disclosure, .session-results)) > summary {
-    list-style: none;
-  }
-
-  :where(details:not(.settings-disclosure, .section-disclosure, .session-results)) > summary::-webkit-details-marker {
-    display: none;
-  }
-
-  :where(details:not(.settings-disclosure, .section-disclosure, .session-results)) > summary::before {
-    content: "";
-    display: inline-block;
-    width: 0;
-    height: 0;
-    margin-inline-end: 6px;
-    border-top: 3px solid transparent;
-    border-bottom: 3px solid transparent;
-    border-left: 4px solid currentColor;
-    transform: rotate(0deg);
-    transition: transform var(--motion-movement) var(--motion-easing);
-  }
-
-  :where(details[open]:not(.settings-disclosure, .section-disclosure, .session-results)) > summary::before {
-    transform: rotate(90deg);
-  }
-
   .main-page:not([hidden]),
   .inspector-pane .tab-panel:not([hidden], #extensionsPanel),
   .extension-page:not([hidden]) {

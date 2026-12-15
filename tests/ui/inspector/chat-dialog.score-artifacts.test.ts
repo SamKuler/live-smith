@@ -183,8 +183,7 @@ test('saved score MusicXML export preserves the full canonical document and wait
   const s = await setup('zh-CN'); const { h } = s;
   try {
     s.open(); await waitForPreview(h); await s.waitButton('打开乐谱编辑器');
-    const exportButton = h.document.querySelector<HTMLButtonElement>('.artifact-score-preview .score-export > button')!;
-    assert.equal(exportButton.textContent, '导出乐谱 ▾');
+    const exportButton = s.button('导出乐谱')!;
     exportButton.click();
     const musicXml = [...h.document.querySelectorAll<HTMLButtonElement>('.artifact-score-preview .score-export-menu button')]
       .find(button => button.textContent === 'MusicXML')!;

@@ -109,8 +109,12 @@ function renderMidiPreview(svg: SVGSVGElement, midi: MidiPianoRollData, scale: M
       pitch: `${midiNoteName(note.pitch)} (${note.pitch})`, beat: number(note.startTime + 1), length: number(note.duration),
     });
     const key = JSON.stringify([index, note.pitch, note.startTime, note.duration, note.layer ?? null]);
-    const rectangle = node("rect", { x: x(left), y: y(note.pitch) + row * .1,
-      width: Math.min(640 - x(left), Math.max(1, (right - left) / scale.beats * 640)), height: Math.max(1, row * .8), rx: 1,
+    const onset = x(left);
+    const width = Math.min(640 - onset, Math.max(1, (right - left) / scale.beats * 640));
+    const rectangle = node("rect", { x: onset, y: y(note.pitch) + row * .1,
+      width, height: Math.max(1, row * .8), rx: 1,
+      // Keep the outline from obscuring adjacent short notes in a zoomed-out view.
+      "stroke-width": Math.min(2.5, width * .4),
       class: `piano-roll-note${note.layer ? ` ${note.layer}` : ""}`, "data-pitch": note.pitch,
       role: "img", tabindex: 0, "aria-label": description, "data-note-key": key });
     (rectangle as SVGElement).style.opacity = String(note.muted ? .25 : note.velocity === undefined ? .8 : .3 + note.velocity / 127 * .7);

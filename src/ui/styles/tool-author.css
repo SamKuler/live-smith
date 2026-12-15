@@ -4,6 +4,7 @@
 @import "tailwindcss/utilities.css" layer(utilities) source(none);
 @import "./components/focus.css";
 @import "./components/controls.css";
+@import "./components/disclosures.css";
 @import "./components/midi-preview.css";
 @import "./components/motion.css";
 
