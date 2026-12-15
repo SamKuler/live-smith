@@ -91,7 +91,9 @@ test('fractional panning displays whole-beat ticks and bounds while retaining ex
   assert.equal(h.view.element.querySelector('.piano-roll-scale')!.textContent, '第 6–22 拍 · C3–B3');
   for (let index = 0; index < 6; index++) h.view.element.querySelector<HTMLButtonElement>('.piano-roll-zoom-in')!.click();
   assert.equal(h.view.element.querySelector('.piano-roll-span')!.textContent, '0.25 拍');
-  assert.ok([...h.view.element.querySelectorAll('.piano-roll-beats span')].every(tick => Number.isInteger(Number(tick.textContent))));
+  const subdivisions = [...h.view.element.querySelectorAll('.piano-roll-beats span')].map(tick => tick.textContent);
+  assert.ok(new Set(subdivisions).size > 1);
+  assert.ok(subdivisions.includes('6¼'));
   assert.equal(h.note(60).getAttribute('aria-label'), '音高 C3 (60) · 拍位置 6.125 · 时长 0.375');
   assert.deepEqual(data.notes, [{ pitch: 60, startTime: 5.125, duration: .375, velocity: 90 }]);
 });
@@ -133,4 +135,44 @@ test('a fractional explicit source range fits its entire domain without expandin
   h.view.element.querySelector<HTMLButtonElement>('.piano-roll-full')!.click();
   assert.equal(position.min, '-0.25'); assert.equal(position.max, '-0.25');
   assert.equal(h.view.element.querySelector('.piano-roll-span')!.textContent, '0.125 beats');
+});
+
+test('zoom keeps an isolated note in view and exposes the sub-beat range to the keyboard', t => {
+  const h = harness(t, { durationBeats: 32, notes: [{ pitch: 60, startTime: 12, duration: .25 }] });
+  const zoom = h.view.element.querySelector<HTMLButtonElement>('.piano-roll-zoom-in')!;
+  for (const beats of [8, 4, 2, 1, .5, .25]) {
+    zoom.click();
+    assert.ok(h.note(60));
+    assert.equal(h.view.element.querySelector('.piano-roll-span')!.textContent, beats === 1 ? '1 beat' : beats + ' beats');
+  }
+  assert.equal(zoom.disabled, true);
+  const position = h.view.element.querySelector<HTMLInputElement>('.piano-roll-position')!;
+  assert.equal(position.value, '12');
+  assert.equal(position.getAttribute('aria-valuetext'), 'Beats 13–13¼');
+  assert.equal(h.view.element.querySelector('.piano-roll-scale')!.textContent, 'Beats 13–13¼ · C3–B3');
+});
+
+test('one Tab stop follows chronological keyboard navigation, including chords and offscreen notes', t => {
+  const h = harness(t, { durationBeats: 48, notes: [60, 52, 70, 67].map((pitch, i) =>
+    ({ pitch, startTime: [2, 2, 39, 12][i]!, duration: 1 })) });
+  const stops = () => [...h.view.element.querySelectorAll<SVGRectElement>('.piano-roll-note')].filter(note => note.tabIndex === 0);
+  const step = (key: string, pitch: number) => {
+    h.dom.window.document.activeElement!.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key, bubbles: true }));
+    assert.ok(h.note(pitch));
+    assert.equal(h.dom.window.document.activeElement, h.note(pitch));
+    assert.deepEqual(stops(), [h.note(pitch)]);
+  };
+  assert.deepEqual(stops(), [h.note(52)]);
+  h.note(52).focus();
+  step('ArrowRight', 60);
+  step('ArrowRight', 67);
+  const old = h.note(67);
+  h.view.element.querySelector<HTMLButtonElement>('.piano-roll-zoom-in')!.click();
+  assert.equal(h.note(67), old);
+  step('ArrowRight', 70);
+  step('ArrowLeft', 67);
+  step('Home', 52);
+  step('End', 70);
+  h.view.element.querySelector<HTMLButtonElement>('.piano-roll-full')!.click();
+  assert.deepEqual(stops(), [h.note(70)]);
 });

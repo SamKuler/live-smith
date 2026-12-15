@@ -108,16 +108,16 @@ test("MIDI confirmation switches an accessible shared piano roll between the obs
   await harness.settle();
 
   const article = element(harness, "article.action-preview");
-  const svg = element<SVGSVGElement>(harness, ".action-preview svg[role=img]");
+  const svg = element<SVGSVGElement>(harness, ".action-preview svg[role=group]");
   assert.ok(article.closest(".confirm-card"));
   assert.ok(article.textContent?.includes(preview.targetLabel));
   assert.equal(article.querySelector("img, take, script"), null);
-  assert.equal(article.querySelectorAll("svg[role=img]").length, 1);
+  assert.equal(article.querySelectorAll("svg[role=group]").length, 1);
   assert.match(svg.getAttribute("aria-label") ?? "", /^Proposed after:/);
   assert.equal(element(harness, '.midi-preview-switch [data-side="after"]').getAttribute("aria-pressed"), "true");
   for (const name of ["before", "after"] as const) {
     harness.click(`.midi-preview-switch [data-side="${name}"]`);
-    assert.equal(element(harness, ".action-preview svg[role=img]"), svg);
+    assert.equal(element(harness, ".action-preview svg[role=group]"), svg);
     assert.equal(element(harness, `.midi-preview-switch [data-side="${name}"]`).getAttribute("aria-pressed"), "true");
     assert.match(svg.getAttribute("aria-label") ?? "", new RegExp(`\\b${preview[name].totalNoteCount} notes?\\b`, "i"));
     assert.match(svg.getAttribute("aria-label") ?? "", /clip beats/i);
@@ -181,7 +181,7 @@ test("an older truncated MIDI preview still reports its missing notes honestly",
 
   harness.click('.midi-preview-switch [data-side="before"]');
   harness.click('.action-preview .piano-roll-full');
-  const svg = element(harness, ".action-preview svg[role=img]");
+  const svg = element(harness, ".action-preview svg[role=group]");
   const limits = element(harness, ".preview-limits");
   assert.equal(svg.querySelectorAll(".piano-roll-note").length, 256);
   assert.match(svg.getAttribute("aria-label") ?? "", /\b300 notes\b/);
@@ -204,7 +204,7 @@ test("empty MIDI sides remain accessible without inventing note marks", async (t
   preview.after = { notes: [], totalNoteCount: 0, omittedNoteCount: 0 };
   harness.emitServerEvent(confirmation(harness, { previews: [preview] }));
   await harness.settle();
-  const svg = element(harness, ".action-preview svg[role=img]");
+  const svg = element(harness, ".action-preview svg[role=group]");
   for (const name of ["before", "after"]) {
     harness.click(`.midi-preview-switch [data-side="${name}"]`);
     assert.match(svg.getAttribute("aria-label") ?? "", /\b0 notes\b/);
@@ -223,7 +223,7 @@ test("MIDI note endpoints within the floating-point tolerance remain visible on 
   }
   harness.emitServerEvent(confirmation(harness, { previews: [preview] }));
   await harness.settle();
-  const svg = element(harness, ".action-preview svg[role=img]");
+  const svg = element(harness, ".action-preview svg[role=group]");
   for (const name of ["before", "after"] as const) {
     harness.click(`.midi-preview-switch [data-side="${name}"]`);
     assert.equal(svg.querySelectorAll(".piano-roll-note").length, preview[name].notes.length);
@@ -244,7 +244,7 @@ test("switching MIDI sides retains the pitch domain and the zoomed, panned viewp
   await harness.settle();
   harness.click('.action-preview .piano-roll-zoom-in');
   harness.input('.action-preview .piano-roll-position', '36');
-  const svg = element(harness, ".action-preview svg[role=img]");
+  const svg = element(harness, ".action-preview svg[role=group]");
   const chart = svg.parentElement!;
   const position = element<HTMLInputElement>(harness, '.action-preview .piano-roll-position');
   const bounds = chart.querySelector('.piano-roll-scale')?.textContent;

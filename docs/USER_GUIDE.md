@@ -317,8 +317,11 @@ horizontally, focus the first notes or changes, or choose **Full view**. Long
 files initially show a 16-beat window near the first relevant note. **Preview
 part** selects one MIDI track/channel part to display. The saved file and export
 keep every part; **Import into Live** carries the part choice into the import dialog.
-Timeline ticks and visible-range summaries use whole beats; note details retain
-their precise positions and durations.
+Click a note or focus it with the keyboard to keep it in view as you zoom.
+At one beat or closer the ruler shows subdivisions. Note details retain the
+original position and duration. Press Tab to enter the notes, then use the
+arrow keys to move between them in time order. Home and End jump to the
+first and last notes. Tab again moves to the next control.
 
 Live action reviews show the proposed notes for each explicit MIDI write,
 including plans that create a track and its Clips together. Saved operation

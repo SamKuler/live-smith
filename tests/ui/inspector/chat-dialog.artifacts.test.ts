@@ -263,7 +263,7 @@ test("artifact browsing keeps source selection out of the timeline and prepares 
   const s = await setup(); const { h } = s;
   try {
     await s.open(); h.click('button.artifact-open[data-artifact-key="midi:midi-a"]');
-    assert.equal(h.document.querySelector('[aria-label="Saved MIDI note preview"]')!.getAttribute("role"), "img");
+    assert.equal(h.document.querySelector('[aria-label="Saved MIDI note preview"]')!.getAttribute("role"), "group");
 
     assert.match(h.document.querySelector("#artifactLibrary")!.textContent!, /"seed":12/);
     const generationSections = [...h.document.querySelectorAll<HTMLDetailsElement>(".artifact-card details")].filter((details) => details.querySelector("summary")?.textContent === "Generation parameters");

@@ -4304,9 +4304,10 @@ uses `ui/client/midi-piano-roll.ts` for before/after overlays; it retains the
 canonical source relationship separately from the comparison baseline. Ordinary
 previews use `ui/client/midi-preview.ts` to select piano-roll, guitar or staff views.
 
-The piano-roll component owns beat zoom and horizontal navigation, clips drawing
-to its visible beat interval, and accepts notes and presentation labels without
-storage, Session or Live dependencies.
+The piano roll clips notes to the visible beat interval. Panning reuses the
+keyboard, pitch rows and retained SVG notes in source order. A separate time
+and pitch index drives keyboard navigation through a single Tab stop, including
+notes outside the viewport. Zooming keeps the focused note in view.
 
 `ui/client/artifact-version-comparison.ts` handles baseline selection, collapsing,
 retry, cancellation and locale refreshes for both MIDI and score comparisons. If the

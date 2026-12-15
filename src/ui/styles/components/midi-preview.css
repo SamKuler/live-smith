@@ -45,11 +45,11 @@
 
 @layer components {
 .midi-piano-roll { @apply grid min-w-0 gap-2; }
-.piano-roll-controls { @apply flex flex-wrap items-center gap-1; }
-.piano-roll-controls button { @apply px-2 py-0 text-label; }
+.piano-roll-controls { @apply flex min-w-0 flex-wrap items-center justify-between gap-1; }
+.piano-roll-controls > div { @apply flex min-w-0 items-center gap-1; }
+.piano-roll-controls button { @apply min-h-control-compact h-auto px-2 py-1 text-label; }
 .piano-roll-controls :is(.piano-roll-zoom-out, .piano-roll-zoom-in) { @apply size-control-compact shrink-0 p-0 text-heading; }
 .piano-roll-span { @apply min-w-12 text-center text-small text-muted; font-variant-numeric: tabular-nums; }
-.piano-roll-focus { margin-left: auto; }
 input.piano-roll-position { @apply m-0 h-4 w-full min-w-0 border-0 bg-transparent p-0; appearance: none; cursor: grab; }
 input.piano-roll-position:active { cursor: grabbing; }
 .piano-roll-position::-webkit-slider-runnable-track { height: 8px; border-radius: 3px; background: var(--color-field); }
