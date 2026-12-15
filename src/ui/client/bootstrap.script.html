@@ -496,6 +496,8 @@
 
         const actionPreview = factories.createActionPreview();
         const creativeBriefEditor = factories.createCreativeBriefEditor({
+          chatDrafts: bridgeClient.chatDrafts,
+          isDraftEditLocked: bridgeClient.isDraftEditLocked,
           getState,
           confirmAction,
           isBusy: () => Boolean(composerOperationState.commandKind) ||
@@ -519,7 +521,7 @@
           pendingEditEventId: bridgeClient.pendingEditEventId,
           editMessageDraft: bridgeClient.editMessageDraft,
           isMessageEditLocked: bridgeClient.isDraftEditLocked,
-          hasSessionLocalWork: (sessionId) => bridgeClient.hasSessionLocalWork(sessionId) || creativeBriefEditor.hasDraft(sessionId),
+          hasSessionLocalWork: bridgeClient.hasSessionLocalWork,
           readSessionSearch: bridgeClient.readSessionSearch,
           readSessionEvents: bridgeClient.readSessionEvents,
           isCommandInProgress: bridgeClient.isCommandInProgress,
@@ -1223,10 +1225,12 @@
 
         async function requestClose() {
           if (!hostAdapter.canClose) return;
+          const pendingWrites = bridgeClient.chatDrafts.flushAll();
+          if (pendingWrites) await pendingWrites;
           const operationActive = bridgeClient.isOperationInProgress() ||
             bridgeClient.hasAnySendInProgress();
           const profileDirty = profileEditor.getDraftState().dirty;
-          const otherDraftDirty = creativeBriefEditor.hasUnsavedChanges() || bridgeClient.hasUnsavedChanges() ||
+          const otherDraftDirty = bridgeClient.hasUnsavedChanges() ||
             connectionsManager.hasUnsavedChanges() || skillManager.hasUnsavedChanges() ||
             pluginUserConfig.hasUnsavedChanges();
           const draftDirty = profileDirty || otherDraftDirty;
@@ -1267,6 +1271,7 @@
             bridgeClient.setCloseDecisionPending(false);
             return;
           }
+          bridgeClient.chatDrafts.discard();
           hostAdapter.closeWithResult({ kind: "close" });
         }
 
@@ -2107,6 +2112,7 @@
           initializeAppConfirmation();
           initializePaneOutsideDismissal();
           storageManagement.initialize();
+          bridgeClient.restoreComposer(getState());
           creativeBriefEditor.initialize();
           initializeEditScopes();
           composerInput.initialize();
@@ -2129,7 +2135,6 @@
             if (i18n.preference === "system") renderApplication({ preserveStatus: true });
           });
           const prompt = document.getElementById("prompt");
-          prompt.value = "";
           prompt.addEventListener("input", bridgeClient.handleComposerInput);
           document.getElementById("cancelMessageEdit").addEventListener("click", bridgeClient.cancelMessageEdit);
           prompt.addEventListener("keydown", (event) => {

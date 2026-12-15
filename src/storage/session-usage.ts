@@ -1,3 +1,4 @@
+import { CHAT_DRAFT_ROOT } from "./chat-drafts.js";
 import { SCORE_ARTIFACT_ROOT } from './score-artifacts.js';
 import { ARTIFACT_DELETION_ROOT } from "./artifact-deletions.js";
 import { Buffer } from "node:buffer";
@@ -20,7 +21,7 @@ export type SessionStorageUsage = { available: false } | {
 const sessionTrees = new Set([
   "live-smith-attachments", "live-smith-audio", "live-smith-audio-artifacts",
   "live-smith-midi", "live-smith-device-parameters",
-  TOOL_ARTIFACT_ROOT, ARTIFACT_DELETION_ROOT, SCORE_DRAFT_ROOT, SCORE_ARTIFACT_ROOT,
+  CHAT_DRAFT_ROOT, TOOL_ARTIFACT_ROOT, ARTIFACT_DELETION_ROOT, SCORE_DRAFT_ROOT, SCORE_ARTIFACT_ROOT,
 ]);
 
 // These keys follow the associated-data boundary in Session lifecycle deletion.

@@ -1,3 +1,4 @@
+import { isChatDraft, type ChatDraft } from "../../model/chat-draft.js";
 import { isMaterialLibraryRequest, type MaterialLibraryRequest } from "../session/material-library-contracts.js";
 import type { MaterialLibraryResponse } from "../session/material-library-view.js";
 import { createEventStreamClient } from "./event-stream-client.js";
@@ -419,6 +420,7 @@ export interface ChatBridgeOptions {
   readAudioWaveform?(sessionId: string, id: string, signal: AbortSignal): Promise<{ peaks: number[]; durationSeconds: number } | undefined>;
   readSessionEvents?(input: { sessionId: string; before?: number; after?: number; historyId?: string; anchorEventId?: string; afterEventId?: string }, signal: AbortSignal): Promise<unknown>;
   handleAttachmentStreamUpload?(input: { sessionId: string; fileName: string; claimedMediaType?: string; chunks: AsyncIterable<Uint8Array>; expectedByteLength?: number }, signal: AbortSignal): Promise<ChatDialogState>;
+  saveChatDraft?(sessionId: string, revision: string | null, draft: ChatDraft): Promise<string | null | false>;
   searchSessions?(input: SessionSearchInput, signal: AbortSignal): Promise<SessionSearchResult>;
   materialLibrary?(input: MaterialLibraryRequest, signal: AbortSignal): Promise<MaterialLibraryResponse>;
   readLibraryAudio?(sessionId: string, id: string, signal: AbortSignal): Promise<SessionFileExport>;
@@ -1720,6 +1722,7 @@ export async function createChatBridge(
         "/material-library",
         "/session-events",
         "/send-receipt",
+        "/session-draft",
         "/session-search",
         "/session-artifact",
         "/midi-artifact-diff",
@@ -2424,6 +2427,20 @@ export async function createChatBridge(
             ...(scope === undefined ? {} : { scope }) }, beginReadOnlyBuild(response, handlerTerminal));
         }
         if (!closing && !response.destroyed) sendJson(response, result);
+        return;
+      }
+
+      if (request.method === "POST" && url.pathname === "/session-draft") {
+        if (!options.saveChatDraft) { request.resume(); response.writeHead(404).end("Not found"); return; }
+        assertExactQueryParameters(url, ["token"], "Session draft");
+        const input = await readRequestBody<Record<string, unknown>>(request);
+        if (!input || !isSafeStorageId(input.sessionId) || (input.revision !== null && !isSafeStorageId(input.revision)) ||
+            !isChatDraft(input.draft) || Object.keys(input).some(key => !["sessionId", "revision", "draft"].includes(key))) {
+          throw new ChatBridgeRequestValidationError("Invalid Session draft.");
+        }
+        const revision = await options.saveChatDraft(input.sessionId, input.revision, input.draft);
+        if (revision === false) throw new ChatBridgeConflictError("The Session or its draft changed in another window.");
+        sendJson(response, { revision });
         return;
       }
 
@@ -3148,7 +3165,7 @@ export async function createChatBridge(
       if (pluginBodyMayBeUnread) request.resume();
       if (
         request.method === "POST" &&
-        ["/command", "/session-model-capabilities", "/session-tools", "/midi-import-preview", "/session-artifacts", "/session-events", "/send-receipt", "/session-search", "/session-artifact", "/midi-artifact-diff", "/score-artifact-diff", "/score-artifact-diff-location", "/midi-artifact-preview", "/confirm", "/send", "/steer", "/stop",
+        ["/command", "/session-model-capabilities", "/session-tools", "/midi-import-preview", "/session-artifacts", "/session-events", "/send-receipt", "/session-draft", "/session-search", "/session-artifact", "/midi-artifact-diff", "/score-artifact-diff", "/score-artifact-diff-location", "/midi-artifact-preview", "/confirm", "/send", "/steer", "/stop",
           "/plugin-apps/open", "/plugin-apps/call", "/plugin-apps/resource", "/plugin-apps/close", "/plugin-apps/resources", "/plugin-apps/resource-templates"].includes(
           requestPath,
         )

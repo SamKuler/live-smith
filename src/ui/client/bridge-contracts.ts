@@ -1,3 +1,4 @@
+import { createChatDrafts } from "./chat-drafts.js";
 import { hashFileContent } from "./file-hash.js";
 import { createSessionHistory } from "./session-history.js";
 import { createStorageManagement } from "./storage-management.js";
@@ -24,7 +25,7 @@ import { pendingArtifactParentFromEvents } from "../../agent/artifact-contracts.
 installScrollFeedback();
 
 const browser = window as typeof window & {
-  LiveSmithFactories?: { hashFileContent?: typeof hashFileContent; createSessionHistory?: typeof createSessionHistory; isImeKeyboardEvent?: typeof isImeKeyboardEvent; setPaneOpen?: typeof setPaneOpen; installDisclosureMotion?: typeof installDisclosureMotion; createIcon?: typeof createIcon; closeIcon?: typeof closeIcon; createCloseButton?: typeof createCloseButton; createInlineHelp?: typeof createInlineHelp; createArtifactSummary?: typeof createArtifactSummary; createActionDetails?: typeof createActionDetails; sessionActivityAt?: typeof sessionActivityAt; createSessionSearch?: typeof createSessionSearch; createSessionAttachments?: typeof createSessionAttachments; createActionPreview?: typeof createActionPreview; sessionInspectorTabs?: typeof sessionInspectorTabs; sessionShortcutIds?: typeof sessionShortcutIds; createCreativeBriefEditor?: typeof createCreativeBriefEditor; createAudioConnectionEditor?: typeof createAudioConnectionEditor; createWireValidators?: typeof createWireValidators; createConnectionState?: typeof createConnectionState };
+  LiveSmithFactories?: { createChatDrafts?: typeof createChatDrafts; hashFileContent?: typeof hashFileContent; createSessionHistory?: typeof createSessionHistory; isImeKeyboardEvent?: typeof isImeKeyboardEvent; setPaneOpen?: typeof setPaneOpen; installDisclosureMotion?: typeof installDisclosureMotion; createIcon?: typeof createIcon; closeIcon?: typeof closeIcon; createCloseButton?: typeof createCloseButton; createInlineHelp?: typeof createInlineHelp; createArtifactSummary?: typeof createArtifactSummary; createActionDetails?: typeof createActionDetails; sessionActivityAt?: typeof sessionActivityAt; createSessionSearch?: typeof createSessionSearch; createSessionAttachments?: typeof createSessionAttachments; createActionPreview?: typeof createActionPreview; sessionInspectorTabs?: typeof sessionInspectorTabs; sessionShortcutIds?: typeof sessionShortcutIds; createCreativeBriefEditor?: typeof createCreativeBriefEditor; createAudioConnectionEditor?: typeof createAudioConnectionEditor; createWireValidators?: typeof createWireValidators; createConnectionState?: typeof createConnectionState };
 };
 browser.LiveSmithFactories ??= {};
 browser.LiveSmithFactories.setPaneOpen = setPaneOpen;
@@ -42,6 +43,7 @@ browser.LiveSmithFactories.createSessionAttachments = createSessionAttachments;
 browser.LiveSmithFactories.sessionActivityAt = sessionActivityAt;
 browser.LiveSmithFactories.createActionDetails = createActionDetails;
 browser.LiveSmithFactories.createActionPreview = createActionPreview;
+browser.LiveSmithFactories.createChatDrafts = createChatDrafts;
 browser.LiveSmithFactories.createCreativeBriefEditor = createCreativeBriefEditor;
 browser.LiveSmithFactories.createWireValidators = createWireValidators;
 browser.LiveSmithFactories.createConnectionState = createConnectionState;

@@ -125,7 +125,32 @@
       const webSearchUpdatesBySession = new Map();
       const webSearchEventIdsAtSendStartBySession = new Map();
       const assistantDraftRenderFramesBySession = new Map();
+      const chatDrafts = window.LiveSmithFactories.createChatDrafts(async input => {
+        const body = JSON.stringify(input);
+        const response = await fetch(bridgeUrl("/session-draft"), {
+          method: "POST", headers: { "Content-Type": "application/json" }, body,
+          keepalive: wireUtf8ByteLength(body) <= 65536,
+        });
+        if (response.status === 409) return false;
+        if (!response.ok) throw new Error("Draft save failed");
+        const { revision } = await response.json();
+        if (revision !== null && !isWireStorageId(revision)) throw new Error("Invalid draft revision");
+        return revision;
+      }, async sessionId => {
+        const state = await fetchSessionState(sessionId);
+        if (state?.activeSessionId !== sessionId || state.chatDraft === undefined) throw new Error("Draft unavailable");
+        return state.chatDraft;
+      }, conflict => showStatus(conflict
+        ? t("Draft changed in another window. Copy your edits before reloading.")
+        : t("Draft could not be saved. Copy your changes before reloading."), true));
       const composerDraftsBySession = new Map();
+      function restoreComposer(state) {
+        const prompt = document.getElementById("prompt");
+        const saved = chatDrafts.open(state);
+        const draft = composerDraftsBySession.get(state.activeSessionId) ?? saved.prompt;
+        composerDraftsBySession.set(state.activeSessionId, draft);
+        prompt.value = draft;
+      }
       const messageEditsBySession = new Map();
       const composerDraftRevisionsBySession = new Map();
       const pendingConfirmationsBySession = new Map();
@@ -2322,6 +2347,7 @@
 
       function recordComposerDraft(sessionId, value) {
         composerDraftsBySession.set(sessionId, value);
+        if (!messageEditsBySession.has(sessionId)) chatDrafts.setPrompt(sessionId, value);
         composerDraftRevisionsBySession.set(
           sessionId,
           nextComposerDraftRevision++,
@@ -2454,7 +2480,7 @@
 
       function hasSessionLocalWork(sessionId) {
         return Boolean(
-          composerDraftsBySession.get(sessionId)?.trim() ||
+          composerDraftsBySession.get(sessionId)?.trim() || chatDrafts.hasBrief(sessionId) ||
           queuedFollowUpsBySession.get(sessionId)?.length ||
           failedSendRecoveriesBySession.has(sessionId) ||
           sendAttemptsBySession.has(sessionId),
@@ -3047,6 +3073,7 @@
           return false;
         };
         try {
+          if (kind === "archive_session" && !await chatDrafts.flushSession(targetSessionId)) return false;
           const httpOutcome = postBridge(
             viewNavigation ? "/view-session" : "/command",
             payload,
@@ -3313,6 +3340,7 @@
           queuedFollowUpsBySession.delete(sessionId);
           pausedFollowUpSessions.delete(sessionId);
           failedSendRecoveriesBySession.delete(sessionId);
+          chatDrafts.forget(sessionId);
           composerDraftsBySession.delete(sessionId);
           messageEditsBySession.delete(sessionId);
           composerDraftRevisionsBySession.delete(sessionId);
@@ -3595,9 +3623,7 @@
           );
         }
         if (prompt && reconciledState.activeSessionId !== previousSessionId) {
-          prompt.value = composerDraftsBySession.get(
-            reconciledState.activeSessionId,
-          ) || "";
+          restoreComposer(reconciledState);
         }
         requireView().render();
         return true;
@@ -5379,6 +5405,7 @@
         queuedFollowUpsBySession.delete(attempt.sessionId);
         pausedFollowUpSessions.delete(attempt.sessionId);
         failedSendRecoveriesBySession.delete(attempt.sessionId);
+        chatDrafts.forget(attempt.sessionId);
         composerDraftsBySession.delete(attempt.sessionId);
         messageEditsBySession.delete(attempt.sessionId);
         composerDraftRevisionsBySession.delete(attempt.sessionId);
@@ -6707,6 +6734,13 @@
         });
       }
 
+      async function fetchSessionState(sessionId) {
+        const response = await fetch(bridgeUrl("/state?sessionId=" + encodeURIComponent(sessionId)));
+        if (!response.ok) return null;
+        const state = await response.json();
+        return isWireChatBridgeState(state) ? state : null;
+      }
+
       function refreshInvalidatedSessionState(sessionId, requiredRevision) {
         const pending = sessionStateRefreshesBySession.get(sessionId);
         if (pending) {
@@ -6786,15 +6820,8 @@
         void (async () => {
           for (;;) {
             requestedRevision = refresh.requiredRevision;
-            const response = await fetch(bridgeUrl(
-              `/state?sessionId=${encodeURIComponent(sessionId)}`,
-            ));
-            if (!response.ok) {
-              markFailed();
-              return;
-            }
-            const state = await response.json();
-            if (!isWireChatBridgeState(state)) {
+            const state = await fetchSessionState(sessionId);
+            if (!state) {
               markFailed();
               return;
             }
@@ -8059,8 +8086,9 @@
         getPendingConfirmation: activePendingConfirmation,
         getPendingUserMessage: activePendingUserMessage,
         getComposerAttachments: composerAttachments,
-        hasUnsavedChanges: () => Boolean(currentComposerDraft(activeSessionId()).trim()) ||
-          [...composerDraftsBySession.values()].some((value) => value.trim()) ||
+        chatDrafts, restoreComposer,
+        hasUnsavedChanges: () => chatDrafts.hasUnsavedChanges() || messageEditsBySession.size > 0 ||
+          [...composerDraftsBySession].some(([id, value]) => value.trim() && !chatDrafts.saved(id)) ||
           hasNetworkProxyChanges() || hasCustomInstructionsChanges() || audioConnectionEditor.hasUnsavedChanges(),
         isDraftEditLocked,
         hasSessionLocalWork,

@@ -6065,6 +6065,25 @@ Full state advances target-Session coverage only when that Session is the
 state's `activeSessionId`, although an authoritative summary may prove that a
 deleted or archived target is no longer sendable.
 
+### Chat drafts
+
+The active Session snapshot includes the local message and brief draft when
+persistent storage is available. The client checkpoints pending edits in the
+tab's session storage and coalesces writes to `/session-draft`. The host
+validates the project and Session under the storage transaction and compares
+the expected revision before replacing the draft. Replaying an identical
+write returns the existing revision. If a receipt is lost, the client checks
+the Session snapshot before writing different text or clearing the draft.
+It adopts a newer revision only when the saved content matches the unconfirmed
+write. The tab keeps that write alongside any newer edits across reloads.
+Archiving waits for the target Session's pending writes and stops on a save
+failure or revision conflict.
+
+SQLite stores drafts separately from conversation events and the saved creative
+brief. The draft participates in Session visibility, storage accounting and
+deletion. Restoring text is local to the composer and brief editor. Sending,
+editing an earlier turn and publishing a brief retain their own handlers.
+
 ### Session creative brief
 
 `AgentSession.creativeBrief` is optional private Session metadata, bounded to
@@ -6724,8 +6743,9 @@ alive and covers only the current run.
 Live modal dialogs and native windows use `requestClose` to confirm closure. It checks
 in-flight operations, queued messages and draft owners, including drafts from other
 Sessions and write-only credential inputs. Once native chat is ready, system requests
-to close the window or quit the app follow the same process. The current page retains
-ownership of drafts and credential inputs.
+to close the window or quit the app follow the same process. The current page
+flushes pending chat draft writes before making the close decision. Unsubmitted
+credential inputs and queued follow-ups stay local to the page.
 
 Repeated browser invocations with the same Set, object and exact selection reuse
 the runtime. Each newly opened page starts from the invocation Session; existing

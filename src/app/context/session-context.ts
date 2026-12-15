@@ -1,3 +1,4 @@
+import { hasSessionChatDraft } from "../../storage/chat-drafts.js";
 import { hasSessionScoreArtifactContent } from '../../storage/score-artifacts.js';
 import type { ExtensionContext } from "@ableton-extensions/sdk";
 
@@ -236,7 +237,8 @@ export async function sessionSummaries(
           (await listSessionAttachments(storageDirectory, session.id)).length > 0 ||
           storageDirectory !== undefined && (await listAudioJobs(storageDirectory, session.id)).length > 0;
         if (!hasContent) {
-          hasContent = await hasSessionMidiContent(storageDirectory, session.id) ||
+          hasContent = await hasSessionChatDraft(storageDirectory, session.id) ||
+            await hasSessionMidiContent(storageDirectory, session.id) ||
             await hasSessionToolContent(storageDirectory, session.id) ||
             await hasSessionScoreContent(storageDirectory, session.id) ||
             await hasSessionScoreArtifactContent(storageDirectory, session.id);

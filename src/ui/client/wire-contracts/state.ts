@@ -1,3 +1,4 @@
+import { isSavedChatDraft } from "../../../model/chat-draft.js";
 import { isWireMcpService, isWireMcpCredential, isWireMcpOperations, isWireMcpApprovals } from "./mcp-server.js";
 import { isArtifactRef, artifactKey } from "../../../agent/artifact-contracts.js";
 import type { ChatBridgeState } from "../../chat-state.js";
@@ -60,6 +61,7 @@ export function createStateValidators({ isWireIntegrationConnections, isWireSuno
         "previousSessions",
         "archivedSessions",
         "activeSessionId",
+        "chatDraft",
         "approvalMode",
         "events",
         "deletedArtifacts",
@@ -179,6 +181,7 @@ export function createStateValidators({ isWireIntegrationConnections, isWireSuno
         !includes(["openai", "anthropic", "google"], value.oauthAuthProvider)) ||
       !isSafeInteger(value.oauthAuthGeneration) ||
       value.oauthAuthGeneration < 0 ||
+      (value.chatDraft != null && !isSavedChatDraft(value.chatDraft)) ||
       typeof value.openSettingsOnLoad !== "boolean" ||
       (value.status !== undefined && !isWireUiMessage(value.status)) ||
       !isDecimalRevision(value.bridgeStateRevision) ||

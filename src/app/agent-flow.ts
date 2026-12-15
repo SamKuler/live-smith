@@ -1,3 +1,4 @@
+import { hasSessionChatDraft, readChatDraft, saveChatDraft } from "../storage/chat-drafts.js";
 import { readPassagePreview } from './score/passage-library.js';
 import { Buffer } from 'node:buffer';
 import { mutateMaterialLibrary, subscribeMaterialLibraryInvalidations } from "./session/material-library-events.js";
@@ -870,6 +871,7 @@ export async function createAgentRuntime(
       const sunoAccounts = await sunoSessions.views(settings.integrationConnections?.connections ?? []);
       const catalog = await sunoModelCatalog.view(settings.integrationConnections?.revision);
       throwIfAborted(signal);
+      const chatDraft = storageDirectory ? await readChatDraft(storageDirectory, activeSession.id).catch(() => undefined) : undefined;
       const state: ChatDialogState = {
         contextSummary: conversationContextForSession(activeSession, activeInteraction).summary,
         liveContext: activeInteraction
@@ -891,6 +893,7 @@ export async function createAgentRuntime(
         previousSessions,
         archivedSessions,
         activeSessionId: activeSession.id,
+        ...(chatDraft === undefined ? {} : { chatDraft }),
         approvalMode: activeSession.approvalMode ?? "manual",
         events, deletedArtifacts, pendingArtifactSource,
         ...(eventHistory ? {eventHistory} : {}),
@@ -2902,7 +2905,8 @@ export async function createAgentRuntime(
               : (await loadSessionEventSummary(storageDirectory,current.id)).hasEvents;
             if (hasEvents) return undefined;
             if (storageDirectory !== undefined && (await listAudioJobs(storageDirectory, current.id)).length) return undefined;
-            if (await hasSessionMidiContent(storageDirectory, current.id) ||
+            if (await hasSessionChatDraft(storageDirectory, current.id) ||
+                await hasSessionMidiContent(storageDirectory, current.id) ||
                 await hasSessionToolContent(storageDirectory, current.id) ||
                 await hasSessionScoreContent(storageDirectory, current.id) ||
                 await hasSessionScoreArtifactContent(storageDirectory, current.id)) return undefined;
@@ -3612,6 +3616,10 @@ export async function createAgentRuntime(
         await resourceSession(sessionId,signal);
         return result;
       },
+      ...(storageDirectory ? { saveChatDraft: (sessionId, revision, draft) => {
+        assertLiveSetCurrent();
+        return saveChatDraft(storageDirectory, projectKey, sessionId, revision, draft);
+      } } : {}),
       searchSessions: (input, signal) => searchSessions({ ...input, storageDirectory, signal }),
       handlePluginAppRequest: (input, signal) => pluginApps.request(input, signal),
       prepareMidiImport: async (input, signal) => {

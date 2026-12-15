@@ -135,7 +135,7 @@ several Undo steps to reverse.
 
 ### Privacy
 
-Live Smith stores your Sessions, attachments and Material Library locally.
+Live Smith stores your Sessions, unsent drafts, attachments and Material Library locally.
 Your model provider receives your prompt, relevant Live context and any
 included instructions or supported attachments. Audio analysis can send
 an Arrangement render or saved audio to the provider. Connected audio

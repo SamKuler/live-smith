@@ -1285,7 +1285,7 @@ interactive tools, Material Library favorites and device parameter snapshots
 require persistent storage.
 
 Live Smith stores persistent data in `live-smith.sqlite3` and `live-smith-media/`.
-The database holds Profiles, Integration Connections, Session metadata and events,
+The database holds Profiles, Integration Connections, Session metadata, events and drafts,
 the model cache, credentials, parameter records, User Skills, Plugin ZIP archives
 and configuration, and media references. The separate media directory holds original
 attachments, audio and MIDI files. Treat the entire storage directory as private.

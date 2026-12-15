@@ -1,3 +1,4 @@
+import { deleteSessionChatDraft, listSessionChatDraftDirectoryIds } from "../../storage/chat-drafts.js";
 import { deleteSessionScoreArtifacts, listSessionScoreArtifactDirectoryIds } from '../../storage/score-artifacts.js';
 import { deleteSessionPluginAudioArtifacts, listSessionPluginAudioDirectoryIds } from "../../storage/audio-artifacts.js";
 import { deleteSessionArtifactDeletions, listSessionArtifactDeletionDirectoryIds } from "../../storage/artifact-deletions.js";
@@ -40,6 +41,7 @@ export function createSessionLifecycle(dependencies: SessionLifecycleOptions) {
     (await listSessions(storageDirectory)).some((session) => session.id === sessionId);
 
   const deleteAssociatedData = async (sessionId: string): Promise<void> => {
+    await deleteSessionChatDraft(storageDirectory, sessionId);
     await deleteSessionEvents(storageDirectory, sessionId);
     await deleteSessionAttachments(storageDirectory, sessionId);
     await deleteSessionAudio(storageDirectory, sessionId);
@@ -116,6 +118,7 @@ export function createSessionLifecycle(dependencies: SessionLifecycleOptions) {
       ),
     );
     const orphanCandidates = new Set([
+      ...await listSessionChatDraftDirectoryIds(storageDirectory),
       ...await listSessionAudioDirectoryIds(storageDirectory),
       ...await listSessionPluginAudioDirectoryIds(storageDirectory),
       ...await listSessionMidiArtifactDirectoryIds(storageDirectory),

@@ -785,6 +785,8 @@ export const mainMessages: Record<string, string> = {
   "Close Live Smith? The current operation will stop where possible; completed changes stay saved.{queuedFollowUpWarning}": "关闭 Live Smith？当前操作将尽可能停止；已完成的更改会保留。{queuedFollowUpWarning}",
   "Discard unsaved Profile changes and close Live Smith?": "放弃未保存的配置档案更改并关闭 Live Smith？",
   "Close Live Smith and discard unsaved drafts? The current operation will stop where possible; completed changes stay saved.{queuedFollowUpWarning}": "关闭 Live Smith 并放弃未保存的草稿？当前操作将尽可能停止；已完成的更改会保留。{queuedFollowUpWarning}",
+  "Draft changed in another window. Copy your edits before reloading.": "另一窗口已更改草稿，请先复制当前内容再刷新。",
+  "Draft could not be saved. Copy your changes before reloading.": "草稿未能保存，请在刷新前复制修改的内容。",
   "Discard unsaved drafts and close Live Smith?": "放弃未保存的草稿并关闭 Live Smith？",
   "Close Live Smith?": "关闭 Live Smith？",
   "Close": "关闭",

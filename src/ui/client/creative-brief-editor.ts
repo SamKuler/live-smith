@@ -1,12 +1,14 @@
+import type { ChatDrafts } from "./chat-drafts.js";
 import { isCreativeBrief, isCreativeBriefProposal, MAX_CREATIVE_BRIEF_CODE_POINTS, type CreativeBriefProposal } from "../../agent/creative-brief.js";
 import type { ChatBridgeState } from "../chat-state.js";
 import { uiMessage, type UiMessage } from "../../i18n/ui-message.js";
 import { revealDisclosure } from "./disclosure-motion.js";
 
-interface BriefDraft { value: string; base: string }
 interface Dependencies {
+  chatDrafts: ChatDrafts;
   getState(): ChatBridgeState;
   isBusy(): boolean;
+  isDraftEditLocked(): boolean;
   confirmAction(input: { title: UiMessage; message: UiMessage; acceptLabel: UiMessage }): Promise<boolean>;
   runCommand(kind: string, input: { sessionId: string; creativeBrief: string; expectedCreativeBrief: string }, options: { cancellable: boolean }): Promise<boolean>;
 }
@@ -21,7 +23,6 @@ export function createCreativeBriefEditor(deps: Dependencies) {
   let save: HTMLButtonElement;
   let rebase: HTMLButtonElement;
   let useProposal: HTMLButtonElement;
-  const drafts = new Map<string, BriefDraft>();
   let pendingSessionId: string | undefined;
   let proposal: CreativeBriefProposal | undefined;
   let renderedSessionId: string | undefined;
@@ -30,26 +31,23 @@ export function createCreativeBriefEditor(deps: Dependencies) {
     const state = deps.getState();
     const session = state.sessions.find((entry) => entry.id === state.activeSessionId);
     const saved = session?.creativeBrief ?? "";
-    let draft = drafts.get(state.activeSessionId);
-    if (!draft || draft.value === draft.base || draft.value === saved) {
-      draft = { value: saved, base: saved };
-      drafts.set(state.activeSessionId, draft);
-    }
-    return { session, draft, saved };
+    const draft = deps.chatDrafts.open(state).brief;
+    if (draft && draft.value !== draft.base && draft.value !== saved) return { session, draft, saved };
+    if (draft) deps.chatDrafts.setBrief(state.activeSessionId, undefined);
+    return { session, draft: { value: saved, base: saved }, saved };
   }
 
   function render() {
     const state = deps.getState();
-    const ids = new Set([...state.sessions, ...state.previousSessions, ...state.archivedSessions].map((entry) => entry.id));
-    for (const id of drafts.keys()) if (!ids.has(id)) drafts.delete(id);
     const { session, draft, saved } = current();
     const dirty = draft.value !== saved;
     const conflict = dirty && draft.base !== saved;
-    const busy = deps.isBusy() || pendingSessionId !== undefined || !session;
+    const locked = deps.isDraftEditLocked() || pendingSessionId !== undefined || !session;
+    const busy = locked || deps.isBusy();
     set(input, "value", draft.value);
-    set(input, "disabled", pendingSessionId !== undefined || !session);
+    set(input, "disabled", locked);
     set(save, "disabled", busy || !dirty || conflict || !isCreativeBrief(draft.value));
-    set(rebase, "disabled", pendingSessionId !== undefined);
+    set(rebase, "disabled", locked);
     set(rebase, "hidden", !conflict);
     const conflictPanel = element("creativeBriefConflict");
     set(conflictPanel, "hidden", !conflict);
@@ -72,7 +70,7 @@ export function createCreativeBriefEditor(deps: Dependencies) {
     }
     set(element("creativeBriefProposal"), "hidden", !proposal);
     set(element("creativeBriefProposalText"), "textContent", proposal?.creativeBrief || t("Empty brief"));
-    set(useProposal, "disabled", pendingSessionId !== undefined || !proposal);
+    set(useProposal, "disabled", locked || !proposal);
     const disclosure = element<HTMLDetailsElement>("creativeBriefDisclosure");
     if (renderedSessionId !== state.activeSessionId) {
       disclosure.open = Boolean(saved || draft.value || proposal);
@@ -96,14 +94,15 @@ export function createCreativeBriefEditor(deps: Dependencies) {
     rebase = element<HTMLButtonElement>("rebaseCreativeBriefButton");
     useProposal = element<HTMLButtonElement>("useCreativeBriefProposalButton");
     input.addEventListener("input", () => {
-      const state = deps.getState();
-      const draft = drafts.get(state.activeSessionId) ?? { value: "", base: "" };
-      drafts.set(state.activeSessionId, { ...draft, value: input.value });
+      const { draft, saved } = current();
+      const value = input.value;
+      deps.chatDrafts.setBrief(deps.getState().activeSessionId,
+        value === saved || value === draft.base ? undefined : { base: draft.base, value });
       render();
     });
     rebase.addEventListener("click", () => {
       const { draft, saved } = current();
-      draft.base = saved;
+      deps.chatDrafts.setBrief(deps.getState().activeSessionId, { base: saved, value: draft.value });
       render();
     });
     useProposal.addEventListener("click", async () => {
@@ -117,11 +116,11 @@ export function createCreativeBriefEditor(deps: Dependencies) {
         message: uiMessage("Your unsaved changes will be replaced. The saved brief stays unchanged until you save."),
         acceptLabel: uiMessage("Use suggestion"),
       })) return;
-      if (deps.getState().activeSessionId !== sessionId || pendingSessionId !== undefined ||
+      if (deps.getState().activeSessionId !== sessionId || useProposal.disabled ||
           proposal?.creativeBrief !== choice.creativeBrief || proposal.expectedCreativeBrief !== choice.expectedCreativeBrief) return;
       const latest = current();
       if (latest.saved !== saved || latest.draft.value !== value || latest.draft.base !== base) return;
-      drafts.set(sessionId, { value: choice.creativeBrief, base: choice.expectedCreativeBrief });
+      deps.chatDrafts.setBrief(sessionId, { value: choice.creativeBrief, base: choice.expectedCreativeBrief });
       render();
       input.focus();
     });
@@ -141,19 +140,12 @@ export function createCreativeBriefEditor(deps: Dependencies) {
       }
     });
   }
-  function hasDraft(sessionId: string) {
-    const draft = drafts.get(sessionId);
-    const state = deps.getState();
-    const session = [...state.sessions, ...state.previousSessions, ...state.archivedSessions].find((entry) => entry.id === sessionId);
-    return Boolean(draft && session && draft.value !== draft.base && draft.value !== (session.creativeBrief ?? ""));
-  }
-  return { initialize, render, hasDraft,
+  return { initialize, render,
     open() {
       const disclosure = element<HTMLDetailsElement>("creativeBriefDisclosure");
       revealDisclosure(disclosure);
       disclosure.open = true;
       input.focus({ preventScroll: true });
     },
-    hasUnsavedChanges: () => [...drafts.keys()].some(hasDraft),
   };
 }

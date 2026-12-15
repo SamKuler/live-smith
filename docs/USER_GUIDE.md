@@ -93,14 +93,24 @@ and compact its conversation. Its context is marked unavailable. Choose an
 available Live object explicitly when asking for an operation that needs a
 target.
 
-A Session is saved when you send a message, change its settings or add an
-attachment. Opening a new, untouched conversation keeps it temporary. With
+A Session is saved when you write a draft, send a message, change its settings
+or add an attachment. Opening a new, untouched conversation keeps it temporary. With
 search cleared, Current and History keep empty Sessions you opened in the
 current window visible until you close it. Other empty entries in those groups
 are hidden, with saved data preserved. Archived entries and Sessions with
 conversations or unsent drafts stay visible.
-The Live dialog's **Close** button asks before discarding unsaved drafts, including
-messages and creative briefs from other Sessions used in that window.
+
+Live Smith saves unsent messages and creative brief edits locally when persistent
+storage is available. Reopen the same Session to continue typing. Only **Send**
+submits a message, and only **Save brief** changes the instructions used for
+future requests. Archiving waits for the latest draft to save. If the save
+fails, the Session stays open for editing. Clearing the text clears its draft.
+Deleting the Session also removes its drafts.
+
+If two windows edit the same draft, the first save wins. Copy your changes
+before reloading if you see a save error. The Live dialog and separate macOS
+window ask before discarding changes that could not be saved.
+
 Previous Sessions can be restored explicitly; matching names alone do not make
 an old conversation the same Live object.
 
@@ -2595,8 +2605,10 @@ an idle browser runtime; finish or Stop its work first when it is busy.
 Each page can display a different Session. Pages showing the same Session share
 messages, approvals, Edit Scope and task status. Reloading or duplicating a page
 opens a new view of the Session in the URL when available. A brief disconnect
-keeps the current view. Unsent drafts and queued messages belong to that page
-and are discarded when you close it. Once all work finishes, Live Smith holds
+keeps the current view. [Message and brief drafts](#saved-context-and-drafts)
+reopen with the Session. Queued follow-ups and edits to previously sent
+messages belong to the current page and expire when it closes.
+Once all work finishes, Live Smith holds
 the closed view's temporary resources for five minutes. A fresh launch opens
 the Session for the selected context.
 

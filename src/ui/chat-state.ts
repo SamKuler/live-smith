@@ -1,3 +1,4 @@
+import type { SavedChatDraft } from "../model/chat-draft.js";
 import type { AudioParameterPanel } from "../plugins/builtins/parameter-panel.js";
 import type { ArtifactRef } from "../agent/artifact-contracts.js";
 import { safeAttachmentDisplayFileName } from "../attachments/contracts.js";
@@ -96,6 +97,7 @@ export interface ChatDialogState {
   previousSessions: ChatSessionSummary[];
   archivedSessions: ChatSessionSummary[];
   activeSessionId: string;
+  chatDraft?: SavedChatDraft | null;
   approvalMode: ApprovalMode;
   events: ChatSessionEvent[];
   deletedArtifacts?: ArtifactRef[];
