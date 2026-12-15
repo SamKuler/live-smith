@@ -2869,7 +2869,7 @@
             controller.signal.addEventListener("abort", () => { resolve(false); requireView().renderTimeline(); }, { once: true });
             requireView().renderTimeline();
           }) : confirmAction({ title: window.LiveSmithI18n.message("Confirm action"),
-            message: payload.message, groups: payload.groups, previews: payload.previews, plan: payload.plan,
+            message: window.LiveSmithI18n.message(payload.message), groups: payload.groups, previews: payload.previews, plan: payload.plan,
             acceptLabel: window.LiveSmithI18n.message("Apply"), signal: controller.signal }));
           if (controller.signal.aborted || activeCommandAttempt !== attempt) return;
           try {

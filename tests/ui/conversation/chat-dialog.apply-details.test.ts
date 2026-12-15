@@ -88,7 +88,7 @@ test("approval summaries keep complete long target names and deletion positions"
     const summary = details.querySelector<HTMLElement>("summary")!;
     assert.ok(summary.textContent!.includes(trackName));
     assert.ok(summary.textContent!.includes(clipName));
-    assert.match(summary.textContent!, /64/);
+    assert.match(summary.textContent!, /beat 65/);
     summary.click();
     assert.deepEqual(JSON.parse(details.querySelector("pre")!.textContent!), plan.actions[0]);
     assert.deepEqual(h.errors, []);
@@ -274,5 +274,53 @@ test("legacy Apply history folds its proposal and keeps the execution result dir
     proposal.querySelector<HTMLElement>(":scope > summary")!.click();
     assert.match(proposal.textContent!, /33\. Set track 33/);
     assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
+test("MIDI import approval displays the form beat and localized command without modifying the Live payload", async () => {
+  const state = stateFixture();
+  state.settings.uiLanguage = "zh-CN";
+  const h = await createDialogHarness(state);
+  const command = { id: "midi-import", sessionId: "session-1", stopping: false };
+  const plan = { ...orderedPlan, message: "Import saved MIDI artifact" };
+  try {
+    h.emitServerEvent({ type: "command_activity", command, bridgeStateRevision: "100" });
+    await h.settle();
+    h.emitServerEvent({ type: "command_confirm_request", commandId: command.id, sessionId: command.sessionId,
+      id: "direct-confirm", kind: "apply", operationId: "import-operation", message: plan.message,
+      plan, groups: actionDiffGroups(plan.actions, plan.targets) });
+    await h.settle();
+    const review = h.document.querySelector<HTMLElement>('[data-operation-id="import-operation"]')!;
+    assert.equal(review.getAttribute("aria-label"), "导入已保存的 MIDI");
+    const row = review.querySelector('details[data-action-index="3"]')!;
+    assert.match(row.querySelector("summary")!.textContent!, /第 1 拍.*8 拍/);
+    assert.equal(JSON.parse(row.querySelector("pre")!.textContent!).startBeat, 0);
+  } finally { h.close(); }
+});
+
+test("importing to an existing track localizes the observed preview and history without losing notes", async () => {
+  const state = stateFixture();
+  state.settings.uiLanguage = "zh-CN";
+  state.openSettingsOnLoad = false;
+  const notes = [{ pitch: 60, startTime: 0, duration: 1, velocity: 90 }];
+  const plan: AgentPlan = { message: "Import saved MIDI artifact", targets: { dest: { trackName: "Lead" } },
+    actions: [{ type: "create_midi_clip", trackRef: "dest", startBeat: 4.5, durationBeats: 8, notes }] };
+  const proposal = event("import", "apply_requested", plan.message, "proposed");
+  state.events = [{ ...proposal, applyOperation: { ...proposal.applyOperation!, plan,
+    artifacts: [{ kind: "midi", id: "midi-lead" }], previews: [{
+      kind: "midi-notes", actionIndex: 0, targetLabel: 'MIDI clip on track "Lead"', status: "proposed",
+      range: { coordinate: "clip-beats", start: 0, end: 8 },
+      before: { notes: [], totalNoteCount: 0, omittedNoteCount: 0 },
+      after: { notes, totalNoteCount: 1, omittedNoteCount: 0 },
+    }] } }, event("import-result", "apply_result", "Applied", "applied")];
+  const h = await createDialogHarness(state);
+  try {
+    const card = h.document.querySelector('[data-operation-id="batch-operation"]')!;
+    const step = card.closest<HTMLDetailsElement>(".timeline-activity-step")!;
+    assert.match(step.querySelector(":scope > summary")!.textContent!, /导入已保存的 MIDI/);
+    step.open = true;
+    const preview = card.querySelector(".action-preview")!;
+    assert.match(preview.querySelector("p")!.textContent!, /Lead.*第 5\.5 拍/);
+    assert.equal(preview.querySelectorAll("button[data-side]").length, 2);
   } finally { h.close(); }
 });

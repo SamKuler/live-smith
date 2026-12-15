@@ -2758,8 +2758,10 @@
 
       function activityStepExcerpt(step) {
         if (step.operationId) {
-          return step.events.find((event) => event.applyOperation?.previews?.length)?.applyOperation.previews[0].targetLabel ||
-            step.events.find((event) => event.kind === "apply_requested")?.content.split("\n")[0] || "";
+          const proposal = step.events.find(event => event.kind === "apply_requested");
+          const title = proposal?.content.split("\n")[0] || "";
+          if (proposal?.applyOperation?.artifacts?.some(ref => ref.kind === "midi")) return t(title);
+          return proposal?.applyOperation?.previews?.[0]?.targetLabel || title;
         }
         if (isSavedPreviewArtifactStep(step)) return "";
         const call = step.events.find((event) => event.kind === "tool_call");
@@ -2856,6 +2858,7 @@
           "apply_live_actions": t("Apply live actions"),
           "resolve_live_recovery": t("Resolve live recovery"),
           "propose_creative_brief": t("Propose creative brief"),
+          "load_tool_details": t("Load tool details"),
           "save_interactive_tool": t("Save interactive tool"),
           "inspect_interactive_tool": t("Inspect interactive tool"),
           "run_interactive_tool": t("Run interactive tool"),
@@ -2908,6 +2911,10 @@
         return resolveConfirm(confirm.id, approve);
       }
 
+      function confirmationMessage(confirm) {
+        return confirm.type === "command_confirm_request" ? t(confirm.message) : confirm.message;
+      }
+
       function renderOperationReview(id, events, confirm) {
         let view = operationReviews.get(id);
         if (!view) {
@@ -2935,7 +2942,7 @@
         if (view.previewKey !== previewKey) { view.previews.replaceChildren(...renderActionPreviews(previews, actionPlan)); view.previewKey = previewKey; }
         view.previews.hidden = view.previews.childElementCount === 0;
         refreshActionPreviews?.(view.previews);
-        view.description.textContent = proposed?.content || confirm?.message || "";
+        view.description.textContent = proposed?.content || (confirm ? confirmationMessage(confirm) : "");
         view.description.hidden = Boolean(actionPlan) || !view.description.textContent || Boolean(confirm?.groups?.length);
         view.groups.replaceChildren();
         for (const group of actionPlan ? [] : confirm?.groups || []) {
@@ -2960,7 +2967,7 @@
         view.cancel.disabled = view.apply.disabled = Boolean(confirm && (confirm.externalOperationId ? isCommandInProgress?.() : isConfirmationLocked?.()));
         view.root.toggleAttribute("data-pending-confirmation", Boolean(confirm));
         if (confirm) {
-          view.root.setAttribute("role", "alertdialog"); view.root.setAttribute("aria-label", confirm.message);
+          view.root.setAttribute("role", "alertdialog"); view.root.setAttribute("aria-label", confirmationMessage(confirm));
           view.cancel.onclick = () => resolveConfirmation(confirm, false); view.apply.onclick = () => resolveConfirmation(confirm, true);
         } else {
           view.root.removeAttribute("role"); view.root.removeAttribute("aria-label"); view.root.removeAttribute("aria-busy");
@@ -2992,7 +2999,7 @@
         const message = document.createElement("p");
         message.id = "pendingConfirmationMessage";
         message.className = "confirm-message";
-        message.textContent = confirm.message || "";
+        message.textContent = confirmationMessage(confirm);
         card.setAttribute("aria-describedby", message.id);
 
         card.append(title);

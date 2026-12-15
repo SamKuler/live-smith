@@ -74,6 +74,8 @@ export function progressLabelForToolCall(toolCall: ModelToolCall): string {
   if (toolName === "listen_to_audio_asset") {
     return "Listening to saved Session audio";
   }
+  if (toolName === "save_midi_artifact") return "Saving MIDI artifact";
+  if (toolName === "load_tool_details") return "Loading tool details";
   if (toolName === "list_session_artifacts") return "Listing Session artifacts";
 
   if (toolName === "inspect_live_set") {

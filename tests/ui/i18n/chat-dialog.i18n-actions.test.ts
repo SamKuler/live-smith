@@ -69,7 +69,7 @@ test("composed action confirmation translates destructive details and preserves 
 
   await language(harness, "zh-CN", "1");
   assert.deepEqual([...harness.document.querySelectorAll(".confirm-group-title")].map((node) => node.textContent), ["删除", "写入音频", "删除", "Delete"]);
-  assert.equal(rows(harness)[0], `1. - 清除 轨道 "${name}" 上第 32 拍到第 64 拍的编曲内容；跨越边界的片段会被截短`);
+  assert.equal(rows(harness)[0], `1. - 清除 轨道 "${name}" 上第 33 拍到第 65 拍的编曲内容；跨越边界的片段会被截短`);
   assert.match(rows(harness)[1]!, /选中的 Live 对象.*删除并重新创建该槽位中的片段/);
   assert.ok(rows(harness)[1]!.includes('"Untitled"'));
   assert.equal(rows(harness)[2], '3. - 删除 轨道 "Delete"');
@@ -136,13 +136,13 @@ test("composed confirmation localizes nested refs, sample locators and lane scop
   assert.match(rendered[1]!, /主轨道 "Song".*发送 0 = 0\.25/);
   assert.match(rendered[2]!, /设备 2 → 链\/设备 0\/1/);
   assert.match(rendered[3]!, /Source 上槽位 0 的会话片段 "Song"/);
-  assert.match(rendered[4]!, /Source 上第 16 拍的编曲片段 "Delete"/);
+  assert.match(rendered[4]!, /Source 上第 17 拍的编曲片段 "Delete"/);
   assert.match(rendered[5]!, /当前请求的音频输入 1/);
   assert.doesNotMatch(rendered[5]!, /private-event-id/);
   assert.match(rendered[6]!, /录音分轨 0 "Take Lane".*创建时要求目标范围为空/);
   assert.match(rendered[7]!, /原始时长.*选中的 Live 对象.*Warp：关.*循环范围：0–2.*起止标记：0–4.*循环：关.*要求分轨的目标范围为空/);
   assert.match(rendered[8]!, /会话槽位 0 中的片段 "Untitled".*Warp：关.*complex_pro/);
-  assert.match(rendered[9]!, /编曲中第 8 拍的片段 "Delete".*所有音符力度乘以 0\.5/);
+  assert.match(rendered[9]!, /编曲中第 9 拍的片段 "Delete".*所有音符力度乘以 0\.5/);
   assert.match(rendered[10]!, /已处理的音频资源 audio-result-opaque-1/);
   assert.match(rendered[13]!, /轨道 "Layer"（在步骤 12 新建）.*"Lead"/);
   assert.match(rendered[14]!, /轨道 "Lead"（在步骤 12 新建）/);

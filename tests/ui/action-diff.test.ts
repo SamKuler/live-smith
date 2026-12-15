@@ -26,8 +26,8 @@ test("action confirmations bind destructive details separately from raw track na
         source: "- Clear arrangement on {track} from beat {startBeat} to {endBeat}; boundary clips truncate",
         values: {
           track: { source: 'track "{name}"', values: { name } },
-          startBeat: 4,
-          endBeat: 12,
+          startBeat: 5,
+          endBeat: 13,
         },
       },
     },
@@ -62,8 +62,8 @@ test("Arrangement MIDI confirmation identifies creation-only ranges on the main 
   const action = { type: "create_midi_clip" as const, trackRef: "lead", startBeat: 8, durationBeats: 4, name: "Solo", notes: [], requireEmpty: true };
   const groups = actionDiffGroups([action, { ...action, laneIndex: 2, laneName: "Second" }], { lead: { trackName: "Lead" } });
   assert.deepEqual(groups[0]?.rows, [
-    '1. + Create MIDI clip "Solo" in the empty range on track "Lead" at beat 8 (0 notes, 4 beats)',
-    '2. + Create MIDI clip "Solo" in Take Lane 2 "Second" on track "Lead" at beat 8 (0 notes, 4 beats; empty range required for creation)',
+    '1. + Create MIDI clip "Solo" in the empty range on track "Lead" at beat 9 (0 notes, 4 beats)',
+    '2. + Create MIDI clip "Solo" in Take Lane 2 "Second" on track "Lead" at beat 9 (0 notes, 4 beats; empty range required for creation)',
   ]);
 });
 
@@ -164,14 +164,14 @@ test("actionDiffGroups includes every supported mutating action", () => {
   );
   assert.match(
     groups.find((group) => group.title === "Write MIDI")?.rows[0] ?? "",
-    /create or replace.*beat 0.*1 notes.*8 beats/i,
+    /create or replace.*beat 1.*1 notes.*8 beats/i,
   );
   assert.match(
     groups.find((group) => group.title === "Write MIDI")?.rows[1] ?? "",
-    /replace.*Full arrangement.*relative beats 16-32.*1 notes/i,
+    /replace.*Full arrangement.*relative beats 17-33.*1 notes/i,
   );
   assert.deepEqual(groups.at(-1)?.rows, [
-    '11. - Arrangement clip "Draft" on track "Bass" at beat 16',
+    '11. - Arrangement clip "Draft" on track "Bass" at beat 17',
     '12. - track "Scratch"',
   ]);
 });
@@ -347,7 +347,7 @@ test("actionDiffGroups discloses whole-Clip MIDI transforms", () => {
   ]);
 
   assert.equal(groups[0]?.title, "Transform MIDI");
-  assert.match(groups[0]?.rows[0] ?? "", /Verse.*arrangement beat 8.*-12 semitones/i);
+  assert.match(groups[0]?.rows[0] ?? "", /Verse.*arrangement beat 9.*-12 semitones/i);
   assert.match(groups[0]?.rows[1] ?? "", /Session slot 0.*0\.25-beat grid.*0\.75/i);
 });
 
@@ -512,15 +512,15 @@ test("actionDiffGroups discloses Arrangement and Session clip writes and destruc
   );
   assert.match(
     groups.find((group) => group.title === "Write MIDI")?.rows[1] ?? "",
-    /Lead alt.*Take Lane 2.*Alternate.*beat 8.*empty range/i,
+    /Lead alt.*Take Lane 2.*Alternate.*beat 9.*empty range/i,
   );
   assert.match(
     groups.find((group) => group.title === "Write Audio")?.rows[0] ?? "",
-    /Vocal.*beat 16.*8 beats.*selected/i,
+    /Vocal.*beat 17.*8 beats.*selected/i,
   );
   assert.match(
     groups.find((group) => group.title === "Write Audio")?.rows[1] ?? "",
-    /Take Lane 1.*Double.*Vocal double.*beat 24.*empty lane range/i,
+    /Take Lane 1.*Double.*Vocal double.*beat 25.*empty lane range/i,
   );
   assert.match(
     groups.find((group) => group.title === "Write Audio")?.rows[2] ?? "",
@@ -536,7 +536,7 @@ test("actionDiffGroups discloses Arrangement and Session clip writes and destruc
   );
   assert.match(
     groups.find((group) => group.title === "Delete")?.rows[1] ?? "",
-    /32.*64.*truncate/i,
+    /33.*65.*truncate/i,
   );
 });
 
@@ -584,7 +584,7 @@ test("actionDiffGroups shows exact arrangement and Simpler sample-source locator
   ]);
 
   const rows = groups.find((group) => group.title === "Rack & Samples")?.rows ?? [];
-  assert.match(rows[0] ?? "", /Kick Source.*beat 64.*Audio/i);
+  assert.match(rows[0] ?? "", /Kick Source.*beat 65.*Audio/i);
   assert.match(rows[1] ?? "", /Source Simpler.*device 2 → chain\/device 0\/1/i);
   assert.match(rows[2] ?? "", /current request audio input 2/i);
   assert.doesNotMatch(rows[2] ?? "", /event-current/);

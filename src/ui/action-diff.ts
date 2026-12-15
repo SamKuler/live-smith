@@ -113,7 +113,7 @@ function actionDiffRow(
       }) };
     case "create_cue_point":
       return { title: "Create", row: m('+ Arrangement Cue Point "{name}" at beat {timeBeat}', {
-        name: action.name ?? m("Cue Point"), timeBeat: action.timeBeat,
+        name: action.name ?? m("Cue Point"), timeBeat: action.timeBeat + 1,
       }) };
     case "create_take_lane":
       return { title: "Create", row: m('+ Take Lane "{name}" on {track}', {
@@ -167,7 +167,7 @@ function actionDiffRow(
     case "create_midi_clip":
       if (action.requireEmpty && action.laneIndex === undefined) {
         return { title: "Write MIDI", row: m('+ Create MIDI clip "{name}" in the empty range on {track} at beat {startBeat} ({noteCount} notes, {durationBeats} beats)', {
-          name: action.name ?? m("Untitled"), track: trackLabel(action, refLabels), startBeat: action.startBeat,
+          name: action.name ?? m("Untitled"), track: trackLabel(action, refLabels), startBeat: action.startBeat + 1,
           noteCount: action.notes.length, durationBeats: action.durationBeats,
         }) };
       }
@@ -175,12 +175,12 @@ function actionDiffRow(
         title: "Write MIDI",
         row: action.laneIndex === undefined
           ? m('± Create or replace MIDI clip "{name}" on {track} at beat {startBeat} ({noteCount} notes, {durationBeats} beats)', {
-            name: action.name ?? m("Untitled"), track: trackLabel(action, refLabels), startBeat: action.startBeat,
+            name: action.name ?? m("Untitled"), track: trackLabel(action, refLabels), startBeat: action.startBeat + 1,
             noteCount: action.notes.length, durationBeats: action.durationBeats,
           })
           : m('{operation} MIDI clip "{name}" in {lane} on {track} at beat {startBeat} ({noteCount} notes, {durationBeats} beats; empty range required for creation)', {
             operation: m(action.name && !action.requireEmpty ? "± Create or update exact" : "+ Create"), name: action.name ?? m("Untitled"),
-            lane: laneLabel(action.laneIndex, action.laneName), track: trackLabel(action, refLabels), startBeat: action.startBeat,
+            lane: laneLabel(action.laneIndex, action.laneName), track: trackLabel(action, refLabels), startBeat: action.startBeat + 1,
             noteCount: action.notes.length, durationBeats: action.durationBeats,
           }),
       };
@@ -192,8 +192,8 @@ function actionDiffRow(
       }) };
     case "replace_midi_clip_segment":
       return { title: "Write MIDI", row: m('± Replace MIDI clip "{clipName}" on {track} at beat {startBeat}, relative beats {segmentStartTime}-{segmentEndTime} ({noteCount} notes)', {
-        clipName: action.clipName, track: trackLabel(action, refLabels), startBeat: action.startBeat,
-        segmentStartTime: action.segmentStartTime, segmentEndTime: action.segmentStartTime + action.segmentDurationBeats,
+        clipName: action.clipName, track: trackLabel(action, refLabels), startBeat: action.startBeat + 1,
+        segmentStartTime: action.segmentStartTime + 1, segmentEndTime: action.segmentStartTime + action.segmentDurationBeats + 1,
         noteCount: action.notes.length,
       }) };
     case "transpose_midi_notes":
@@ -215,7 +215,7 @@ function actionDiffRow(
     case "create_arrangement_audio_clip":
       return { title: "Write Audio", row: m('+ {location} audio clip "{name}" on {track} at beat {startBeat}{duration} from {source}{settings}{consequence}', {
         location: action.laneIndex === undefined ? m("Arrangement") : laneLabel(action.laneIndex, action.laneName),
-        name: action.name ?? m("Untitled"), track: trackLabel(action, refLabels), startBeat: action.startBeat,
+        name: action.name ?? m("Untitled"), track: trackLabel(action, refLabels), startBeat: action.startBeat + 1,
         duration: action.durationBeats ? m(" ({durationBeats} beats)", { durationBeats: action.durationBeats }) : m(" (natural duration)"),
         source: sourceLabel(action.source), settings: audioSettingsLabel(action),
         consequence: action.laneIndex === undefined ? "" : m("; empty lane range required"),
@@ -251,7 +251,7 @@ function actionDiffRow(
       }) };
     case "rename_cue_point":
       return { title: "Song", row: m('~ Arrangement Cue Point{name} at beat {timeBeat} → "{newName}"', {
-        name: nameSuffix(action.cueName), timeBeat: action.timeBeat, newName: action.newName,
+        name: nameSuffix(action.cueName), timeBeat: action.timeBeat + 1, newName: action.newName,
       }) };
     case "rename_track":
       return { title: "Track Changes", row: m('~ {track} → "{newName}"', {
@@ -281,7 +281,7 @@ function actionDiffRow(
       }) };
     case "delete_clip":
       return { title: "Delete", row: m('- Arrangement clip "{name}" on {track} at beat {startBeat}', {
-        name: action.clipName ?? m("any name"), track: trackLabel(action, refLabels), startBeat: action.startBeat,
+        name: action.clipName ?? m("any name"), track: trackLabel(action, refLabels), startBeat: action.startBeat + 1,
       }) };
     case "delete_session_clip":
       return { title: "Delete", row: m('- Session clip "{name}" in slot {slotIndex} on {track}', {
@@ -289,7 +289,7 @@ function actionDiffRow(
       }) };
     case "clear_arrangement_range":
       return { title: "Delete", row: m("- Clear arrangement on {track} from beat {startBeat} to {endBeat}; boundary clips truncate", {
-        track: trackLabel(action, refLabels), startBeat: action.startBeat, endBeat: action.endBeat,
+        track: trackLabel(action, refLabels), startBeat: action.startBeat + 1, endBeat: action.endBeat + 1,
       }) };
     case "delete_track":
       return { title: "Delete", row: m("- {track}", { track: trackLabel(action, refLabels) }) };
@@ -303,7 +303,7 @@ function actionDiffRow(
       }) };
     case "delete_cue_point":
       return { title: "Delete", row: m("- Arrangement Cue Point{name} at beat {timeBeat}", {
-        name: nameSuffix(action.cueName), timeBeat: action.timeBeat,
+        name: nameSuffix(action.cueName), timeBeat: action.timeBeat + 1,
       }) };
     default:
       return assertNever(action);
@@ -344,7 +344,7 @@ function sourceLabel(source: import("../agent/action-schema.js").SampleSource): 
       return m("processed audio asset {assetRef}", { assetRef: source.assetRef });
     case "arrangement_audio_clip":
       return m("arrangement clip{name} at beat {startBeat} on {trackName}", {
-        name: nameSuffix(source.clipName), startBeat: source.startBeat, trackName: source.trackName,
+        name: nameSuffix(source.clipName), startBeat: source.startBeat + 1, trackName: source.trackName,
       });
     case "session_audio_clip":
       return m("Session clip{name} in slot {slotIndex} on {trackName}", {
@@ -389,7 +389,7 @@ function clipLocation(action: {
 }): UiMessage {
   const clip = action.clipName ? m('clip "{name}"', { name: action.clipName }) : m("clip");
   return action.slotIndex === undefined
-    ? m("{clip} at arrangement beat {startBeat}", { clip, startBeat: action.startBeat! })
+    ? m("{clip} at arrangement beat {startBeat}", { clip, startBeat: action.startBeat! + 1 })
     : m("{clip} in Session slot {slotIndex}", { clip, slotIndex: action.slotIndex });
 }
 

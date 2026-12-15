@@ -90,7 +90,7 @@ test("agent request rebuilds only the current model turn while reconnecting", {
         acceptedUsage.push(usage);
       },
       onProgress: (message) => {
-        events.push(`progress:${message}`);
+        events.push(`progress:${formatUiMessage(message)}`);
       },
       onWebSearchUpdate: (update) => {
         events.push(`search:${update.id}`);

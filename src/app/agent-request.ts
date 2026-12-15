@@ -430,7 +430,7 @@ export async function handleAgentRequest(
           );
       if (activeTokens < autoCompactTokenLimit) return;
 
-      await callbacks.onProgress("Compacting conversation context");
+      await callbacks.onProgress(uiMessage("Compacting Session context…"));
       const checkpoint = await createConversationCheckpoint({
         prompt: activePrompt,
         liveContext: requestLiveContext,
@@ -481,7 +481,7 @@ export async function handleAgentRequest(
       await callbacks.onModelTurnAccepted?.(undefined);
     };
     scopeAuthority.subscribe();
-    await callbacks.onProgress("Starting agent loop");
+    await callbacks.onProgress(uiMessage("Starting Live Smith…"));
     if (pluginTools.unavailableMidiArtifacts) {
       await callbacks.onProgress(uiMessage(
         "{count} saved MIDI artifacts are unavailable; their metadata was preserved.",
@@ -620,7 +620,7 @@ export async function handleAgentRequest(
       askModel: async (input) => {
         pendingAcceptedProjectionTokens = undefined;
         await callbacks.onProgress(
-          `Thinking with ${profile.name} / ${runtimeProfile.model.model}`,
+          uiMessage("Thinking with {profile} / {model}", { profile: profile.name, model: runtimeProfile.model.model }),
         );
         const editScopes = await readEditScopes();
         const toolsForCurrentState = () => modelToolsForProfile(
@@ -755,7 +755,7 @@ export async function handleAgentRequest(
           throw new AgentSteeringInterruptError();
         }
         if (!reconnected) {
-          await callbacks.onProgress("Reading model response");
+          await callbacks.onProgress(uiMessage("Reading model response"));
         }
         return turn;
       },
@@ -853,7 +853,7 @@ export async function handleAgentRequest(
         knownEventIds.add(sessionEvent.id);
         await callbacks.onSessionEvent(sessionEvent);
       },
-      onProgress: callbacks.onProgress,
+      onProgress: message => callbacks.onProgress(uiMessage(message)),
     });
     return loopResult.message;
   } catch (error) {

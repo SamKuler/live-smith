@@ -7,14 +7,14 @@ import { createMidiPianoRoll } from "./midi-piano-roll.js";
 import { createParameterTable } from "./parameter-table.js";
 
 let nextPreviewId = 0;
-type ProposedMidiNotes = Omit<MidiActionPreview, "before" | "targetLabel"> & { targetLabel: LocalizedText };
+type MidiPreviewView = Omit<MidiActionPreview, "before" | "targetLabel"> & { before?: MidiActionPreview["before"]; targetLabel: LocalizedText };
 
 export function createActionPreview() {
   const refreshers = new WeakMap<Element, () => void>();
   const t = (text: string, values?: Record<string, string>) => window.LiveSmithI18n?.t(text, values) ?? text;
   const number = (value: number) => new Intl.NumberFormat(document.documentElement.lang || undefined, { maximumSignificantDigits: 8 }).format(value);
 
-  function render(preview: AgentActionPreview | ProposedMidiNotes) {
+  function render(preview: AgentActionPreview | MidiPreviewView) {
     const bindings = createLocaleBindings();
     const node = <K extends keyof HTMLElementTagNameMap>(tag: K, text?: LocalizedText, className = "") => {
       const element = document.createElement(tag); element.className = className;
@@ -26,7 +26,7 @@ export function createActionPreview() {
     card.append(node("h3", () => t("Proposed changes")), node("p", preview.targetLabel));
     let refreshMidi: (() => void) | undefined;
     if (preview.kind === "midi-notes") {
-      const before = "before" in preview ? preview.before : undefined;
+      const before = preview.before;
       let selected: "before" | "after" = "after";
       const selectedNotes = () => selected === "before" && before ? before : preview.after;
       let low = 127, high = 0;
@@ -104,13 +104,19 @@ export function createActionPreview() {
       const labels = actionDiffGroups(plan.actions, plan.targets, "summary").flatMap(group => group.rows);
       return plan.actions.flatMap((action, actionIndex) => {
         const observed = previews.find(preview => preview.actionIndex === actionIndex);
-        if (observed) return [render(observed)];
+        const targetLabel = () => window.LiveSmithI18n?.format(labels[actionIndex]!) ?? formatUiMessage(labels[actionIndex]!);
+        if (observed) {
+          // Keep the actual observed name when the plan only refers to the current selection.
+          const namedTrack = action.type === "create_midi_clip" && action.laneIndex === undefined &&
+            (action.trackName || (action.trackRef && plan.targets?.[action.trackRef]?.trackName));
+          return [render(observed.kind === "midi-notes" && namedTrack ? { ...observed, targetLabel } : observed)];
+        }
         // Explicit writes remain reviewable even when the target will be created by an earlier action.
         if (action.type !== "create_midi_clip" && action.type !== "create_session_midi_clip" && action.type !== "replace_midi_clip_segment") return [];
         const start = action.type === "replace_midi_clip_segment" ? action.segmentStartTime : 0;
         const end = action.type === "replace_midi_clip_segment" ? start + action.segmentDurationBeats : action.durationBeats;
         return [render({ kind: "midi-notes", actionIndex, status: "proposed",
-          targetLabel: () => window.LiveSmithI18n?.format(labels[actionIndex]!) ?? formatUiMessage(labels[actionIndex]!),
+          targetLabel,
           range: { coordinate: "clip-beats", start, end },
           after: { notes: action.notes, totalNoteCount: action.notes.length, omittedNoteCount: 0 },
         })];
