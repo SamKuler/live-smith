@@ -483,6 +483,11 @@ provider states (`in_progress`, `searching`, `incomplete`, `completed`, or
 `failed`); non-terminal states are replayed but are not reported as completed
 search activity.
 
+Both Direct API OpenAI modes expose a root property map for function tools.
+For a union of closed object variants, the map lists the fields an endpoint
+can offer to the model. Each branch retains its constraints. Arguments stay
+flat through tool execution and replay.
+
 ### OpenAI Chat Completions
 
 Chat Completions maps local messages and function tools to delta streams. It

@@ -3,6 +3,7 @@ import {
   type ModelReasoningStreamUpdate,
   type ModelTurn,
 } from "../contracts.js";
+import { isDeepStrictEqual } from "node:util";
 import { ModelConnectionError } from "../connection-error.js";
 import { cloneJsonValue } from "../json-clone.js";
 import {
@@ -29,6 +30,7 @@ import { openAIProviderFailure } from "./openai-errors.js";
 import {
   buildOpenAIChatMessages,
   listOpenAIModels,
+  openAIToolParameters,
   requireOpenAIChatAssistantMessage,
   requireOpenAIChatToolCalls,
 } from "./openai-shared.js";
@@ -181,7 +183,9 @@ function buildChatBody(
       : {}),
     ...(request.tools.length && capabilities.tools
       ? {
-          tools: request.tools.filter((tool) => tool.type === "function"),
+          tools: request.tools.filter((tool) => tool.type === "function").map(tool => ({
+            ...tool, function: { ...tool.function, parameters: openAIToolParameters(tool.function.parameters) },
+          })),
           tool_choice: "auto",
         }
       : {}),
@@ -304,10 +308,7 @@ async function streamChatTurn(
           throw new Error("OpenAI Chat Completions returned an invalid tool call index.");
         }
         const index = typeof entry.index === "number" ? entry.index : position;
-        rawToolCalls.set(
-          index,
-          mergeStreamRecord(rawToolCalls.get(index) ?? {}, entry, new Set(["index"])),
-        );
+        rawToolCalls.set(index, mergeToolCallDelta(rawToolCalls.get(index) ?? {}, entry));
       }
     }
   }
@@ -787,14 +788,39 @@ function reasoningDetailIndex(value: unknown): number | undefined {
     : undefined;
 }
 
+// A server can repeat the call header on every argument chunk. Only payload
+// fragments concatenate. Never combine two different identities at one index.
+function mergeToolCallDelta(base: Record<string, unknown>, delta: Record<string, unknown>) {
+  const { index: _index, type, id, function: fn, ...extra } = delta;
+  const result = { ...base };
+  for (const [key, value] of Object.entries(extra)) {
+    if (!isDeepStrictEqual(base[key], value)) result[key] = mergeStreamValue(base[key], value);
+  }
+  for (const [key, value] of Object.entries({ type, id })) {
+    if (value === undefined) continue;
+    if (base[key] !== undefined && base[key] !== value) {
+      throw new Error(`OpenAI Chat Completions returned a tool call with invalid ${key}.`);
+    }
+    result[key] = value;
+  }
+  if (fn !== undefined) {
+    if (isRecord(fn) && isRecord(base.function) && fn.name === base.function.name) {
+      const { name: _name, ...fragments } = fn;
+      result.function = mergeStreamRecord(base.function, fragments);
+    } else {
+      result.function = mergeStreamValue(base.function, fn);
+    }
+  }
+  return result;
+}
+
 function mergeStreamRecord(
   base: Record<string, unknown>,
   delta: Record<string, unknown>,
-  ignoredKeys: ReadonlySet<string> = new Set(),
 ): Record<string, unknown> {
   const result = cloneJsonValue(base);
   for (const [key, value] of Object.entries(delta)) {
-    if (ignoredKeys.has(key) || value === undefined) continue;
+    if (value === undefined) continue;
     result[key] = mergeStreamValue(result[key], value);
   }
   return result;

@@ -36,6 +36,48 @@ const outputLimitContinuationText =
 const outputLimitToolError =
   "Tool call was not executed because the response reached its output-token limit.";
 
+// Expose parameter shapes without copying scoped references or resource IDs.
+function parameterShape(schema: unknown): Record<string, unknown> {
+  if (!isRecord(schema)) return {};
+  if (schema.type === "array") return { type: "array", items: parameterShape(schema.items) };
+  if (schema.type === "object" && isRecord(schema.properties)) {
+    const properties = Object.fromEntries(Object.entries(schema.properties).map(([key, child]) => [key, parameterShape(child)]));
+    return { type: "object", properties };
+  }
+  return typeof schema.type === "string" ? { type: schema.type } : {};
+}
+
+// Some compatible servers read only the root property map when registering a tool.
+// A union of closed objects can expose its fields there without changing valid calls.
+export function openAIToolParameters(parameters: Record<string, unknown> = { type: "object" }) {
+  if (parameters.properties !== undefined) return parameters;
+  const branches = parameters.oneOf ?? parameters.anyOf;
+  const fields = new Map<string, Set<unknown>>();
+  if (Array.isArray(branches) && branches.every(branch =>
+    isRecord(branch) && branch.type === "object" && branch.additionalProperties === false && isRecord(branch.properties)
+  )) {
+    for (const branch of branches) {
+      for (const [key, schema] of Object.entries(branch.properties)) {
+        const choices = fields.get(key) ?? new Set();
+        choices.add(schema);
+        fields.set(key, choices);
+      }
+    }
+  }
+  const properties = Object.fromEntries(Array.from(fields, ([key, choices]) => {
+    const values = [...choices];
+    const literals = values.map(value => isRecord(value) ? value.const : undefined);
+    if (literals.every(value => typeof value === "string")) {
+      return [key, { type: "string", enum: literals }];
+    }
+    if (values.length === 1) return [key, parameterShape(values[0])];
+    const types = values.map(value => isRecord(value) ? value.type : undefined);
+    const type = types[0];
+    return [key, types.every(value => value === type) ? parameterShape({ type }) : {}];
+  }));
+  return { ...parameters, properties };
+}
+
 export async function listOpenAIModels(
   profile: DraftProfile,
   fetchImpl: typeof fetch,

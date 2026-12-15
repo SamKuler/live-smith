@@ -28,6 +28,7 @@ import type {
   OpenAIDirectApiConnection,
 } from "../../../src/model/profile.js";
 import type { RuntimeModelSource, TransportRequest } from "../../../src/model/provider.js";
+import { passageTool } from "../../../src/app/score/passage-library.js";
 import { createOpenAIChatTransport } from "../../../src/model/transports/openai-chat.js";
 import { createOpenAIResponsesTransport } from "../../../src/model/transports/openai-responses.js";
 import { MAX_DIRECT_JSON_RESPONSE_BYTES } from "../../../src/model/transports/response-body.js";
@@ -2875,4 +2876,74 @@ test("OpenAI transport errors redact credentials embedded in URLs", async () => 
       return true;
     },
   );
+});
+
+for (const apiMode of ["chat-completions", "responses"] as const) {
+  test(`${apiMode} exposes object parameters for branched tools and replays flat arguments`, async () => {
+    const schema = { type: "object", oneOf: ["list", "read"].map(action => ({
+      type: "object", properties: { action: { const: action } }, required: ["action"], additionalProperties: false,
+    })) };
+    const input = request(profile({ apiMode }));
+    input.tools = [{ type: "function", function: { name: "library", description: "Read", parameters: schema } }, passageTool];
+    const bodies: string[] = [];
+    const args = JSON.stringify({ action: "list" });
+    const create = apiMode === "responses" ? createOpenAIResponsesTransport : createOpenAIChatTransport;
+    const transport = create({ fetchImpl: async (_, init) => {
+      bodies.push(String(init?.body));
+      return Response.json(apiMode === "responses" ? {
+        id: "resp-1", object: "response", status: "completed", model: "custom-model",
+        output: [{ id: "fc-1", type: "function_call", call_id: "call-1", name: "library", arguments: args, status: "completed" }],
+      } : { choices: [{ index: 0, finish_reason: "tool_calls", message: { role: "assistant", content: null,
+        tool_calls: [{ id: "call-1", type: "function", function: { name: "library", arguments: args } }] } }] });
+    } });
+    const turn = await transport.createToolTurn(input);
+    assert.equal(turn.toolCalls[0]?.arguments, args);
+    await transport.createToolTurn({ ...input, agentMessages: [
+      { role: "assistant", content: turn.content, toolCalls: turn.toolCalls, providerState: turn.providerState },
+      { role: "tool", toolCallId: "call-1", content: "[]" },
+    ] });
+    const { tools } = JSON.parse(bodies[0]!);
+    const [sent, passage] = tools;
+    const fields = (passage.function ?? passage).parameters.properties;
+    assert.equal(fields.noteIds.items.type, "string");
+    assert.equal(fields.lanes.items.properties.lane.type, "string");
+    const parameters = (sent.function ?? sent).parameters;
+    assert.deepEqual(parameters.properties.action.enum, ["list", "read"]);
+    assert.deepEqual(parameters.oneOf, schema.oneOf);
+    assert.ok(!("properties" in schema));
+    const followUp = JSON.parse(bodies[1]!);
+    const replay = apiMode === "responses"
+      ? followUp.input.find((item: { type: string }) => item.type === "function_call").arguments
+      : followUp.messages.find((item: { role: string }) => item.role === "assistant").tool_calls[0].function.arguments;
+    assert.equal(replay, args);
+  });
+}
+
+test("streaming keeps repeated call identity stable while concatenating even identical argument fragments", async () => {
+  const extra_content = { google: { thought_signature: "signature-a" } };
+  const deltas = [
+    { id: "call-1", type: "function", extra_content, function: { name: "inspect", arguments: "" } },
+    { type: "function", function: { arguments: '{"trackName":"' } },
+    { id: "call-1", type: "function", extra_content, function: { name: "inspect", arguments: "A" } },
+    { type: "function", function: { arguments: "A" } },
+    { type: "function", function: { arguments: '"}' } },
+  ];
+  const transport = createOpenAIChatTransport({ fetchImpl: async () => {
+    const chunks = deltas.map((delta, i) => ({ choices: [{ index: 0,
+      finish_reason: i === deltas.length - 1 ? "tool_calls" : null,
+      delta: { role: "assistant", tool_calls: [{ index: 0, ...delta }] },
+    }] }));
+    return new Response(chunks.map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n",
+      { headers: { "Content-Type": "text/event-stream" } });
+  } });
+  const req = request(profile());
+  req.onDelta = () => {};
+  const turn = await transport.createToolTurn(req);
+  assert.deepEqual(turn.toolCalls, [{ id: "call-1", name: "inspect", arguments: '{"trackName":"AA"}' }]);
+  const replay = turn.providerState as { message: { tool_calls: unknown[] } };
+  assert.deepEqual(replay.message.tool_calls, [
+    { id: "call-1", type: "function", extra_content, function: { name: "inspect", arguments: '{"trackName":"AA"}' } },
+  ]);
+  deltas[1]!.type = "custom";
+  await assert.rejects(transport.createToolTurn(req), /invalid type/);
 });

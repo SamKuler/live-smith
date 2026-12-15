@@ -45,6 +45,7 @@ import {
 } from "./openai-errors.js";
 import {
   listOpenAIModels,
+  openAIToolParameters,
 } from "./openai-shared.js";
 import {
   assertBinaryInputWithinLimits,
@@ -264,7 +265,7 @@ function mappedResponsesTools(
         type: "function",
         name: tool.function.name,
         description: tool.function.description,
-        parameters: tool.function.parameters ?? { type: "object", properties: {} },
+        parameters: openAIToolParameters(tool.function.parameters),
         strict: false,
       });
       continue;
