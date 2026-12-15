@@ -4,6 +4,7 @@ import { appendAgentLoopTraceEvent } from "./tools/tool-events.js";
 import { createSessionToolRuntime } from "./tools/tool-runtime.js";
 import { createLiveMutationExecution } from "./tools/live-tool-execution.js";
 import { createLiveSetGuard } from "../live/set-identity.js";
+import { assistantTextStream } from "../model/assistant-text.js";
 import { ModelInputTooLargeError } from "../model/connection-error.js";
 import { artifactSourceInstructions,pendingArtifactParentFromEvents } from "../agent/artifact-contracts.js";
 import { isSessionArtifactDeleted } from "../storage/artifact-deletions.js";
@@ -639,7 +640,7 @@ export async function handleAgentRequest(
         let turn: ModelTurn;
         let reconnected = false;
         try {
-          if (!input.continuation) {
+          if (input.continuationPrefix === undefined) {
             await maybeCompactContext(input.messages, tools, editScopes, turnSignal);
           }
           await callbacks.onModelRequestStarted?.();
@@ -653,6 +654,7 @@ export async function handleAgentRequest(
               ? { waitForDelay: waitForReconnectDelay }
               : {}),
             request: async ({ markResponseStarted, reconnectState }) => {
+              const text = assistantTextStream(input.continuationPrefix);
               const requestInput: Omit<ModelTurnRequestInput, "turnExecutor"> = {
                 prompt: activePrompt,
                 liveContext: requestLiveContext,
@@ -677,7 +679,8 @@ export async function handleAgentRequest(
                 signal: turnSignal,
                 onDelta: async (delta) => {
                   await markResponseStarted();
-                  await callbacks.onDelta(delta);
+                  const visible = text.push(delta);
+                  if (visible) await callbacks.onDelta(visible);
                 },
                 onReasoning: async (update) => {
                   await markResponseStarted();
@@ -703,6 +706,10 @@ export async function handleAgentRequest(
                 },
               };
               const value = await requestTurn(requestInput);
+              if (value.continuation?.reason !== "output_limit") {
+                const tail = text.finish();
+                if (tail) await callbacks.onDelta(tail);
+              }
               pendingAcceptedProjectionTokens = estimateTransportContextTokens(
                 buildModelRequest({
                   ...requestInput,

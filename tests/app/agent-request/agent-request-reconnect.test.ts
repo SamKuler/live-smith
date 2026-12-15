@@ -174,10 +174,11 @@ test("output-limit continuation retries preserve completed transient prefixes", 
   });
   const lifecycle: string[] = [];
   let modelCalls = 0;
+  let streamed = "";
 
   const callbacks = {
     signal: new AbortController().signal,
-    onDelta: () => {},
+    onDelta: (text: string) => { streamed += text; },
     onReasoningUpdate: () => {},
     onModelRequestStarted: () => {
       lifecycle.push("request-started");
@@ -205,10 +206,10 @@ test("output-limit continuation retries preserve completed transient prefixes", 
       modelCalls += 1;
       if (modelCalls === 1) {
         await input.onReasoning?.({ type: "delta", delta: "First thought" });
-        await input.onDelta("First ");
+        await input.onDelta("<think>hidden</thi");
         return {
           reasoning: { content: "First thought" },
-          content: "First ",
+          content: "<think>hidden</thi",
           toolCalls: [],
           continuation: { reason: "output_limit" },
           providerState: { kind: "test-output-limit", attempt: 1 },
@@ -220,10 +221,10 @@ test("output-limit continuation retries preserve completed transient prefixes", 
         throw new ModelConnectionError();
       }
       await input.onReasoning?.({ type: "delta", delta: "Final thought" });
-      await input.onDelta("answer.");
+      await input.onDelta("nk>First answer.");
       return {
         reasoning: { content: "Final thought" },
-        content: "answer.",
+        content: "nk>First answer.",
         toolCalls: [],
       };
     },
@@ -234,6 +235,7 @@ test("output-limit continuation retries preserve completed transient prefixes", 
   );
 
   assert.equal(result, "First answer.");
+  assert.equal(streamed, result);
   assert.equal(modelCalls, 3);
   assert.deepEqual(lifecycle, [
     "request-started",

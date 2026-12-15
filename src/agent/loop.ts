@@ -1,3 +1,4 @@
+import { visibleAssistantText } from "../model/assistant-text.js";
 import { normalizeModelCitations } from "../model/citations.js";
 import { requireModelContextUsage,type ModelCitation,type ModelContextUsage,type ModelConversationMessage,type ModelHostedWebSearch,type ModelReasoning,type ModelToolCall,type ModelTurn } from "../model/contracts.js";
 import { mergeModelReasoning,requireModelReasoning } from "../model/reasoning.js";
@@ -16,8 +17,8 @@ export * from "./tool-execution.js";
 export interface AgentLoopModelInput {
   messages: ModelConversationMessage[];
   iteration: number;
-  /** True only while replaying an output-limit continuation chain. */
-  continuation: boolean;
+  /** Accepted text before a continuation, including any split delimiters. */
+  continuationPrefix?: string;
 }
 
 export interface AgentLoopResult {
@@ -105,7 +106,7 @@ export async function runAgentLoop(
       turn = await options.askModel({
         messages: [...messages],
         iteration,
-        continuation: consecutiveModelContinuations > 0,
+        ...(consecutiveModelContinuations > 0 ? { continuationPrefix: pendingContinuationContent } : {}),
       });
     } catch (error) {
       if (!(error instanceof AgentSteeringInterruptError)) throw error;
@@ -201,7 +202,7 @@ export async function runAgentLoop(
         turn.citations ?? [],
       );
       if (consecutiveModelContinuations > maxModelContinuations) {
-        const partialText = pendingContinuationContent.trim();
+        const partialText = visibleAssistantText(pendingContinuationContent).trim();
         if (pendingContinuationReasoning) {
           await emitTraceEvent(options, {
             kind: "reasoning",
@@ -256,7 +257,7 @@ export async function runAgentLoop(
         );
     await options.onModelTurnAccepted?.(acceptedContextUsage);
 
-    const completedTurnContent = pendingContinuationContent + (turn.content ?? "");
+    const completedTurnContent = visibleAssistantText(pendingContinuationContent + (turn.content ?? ""));
     const completedTurnReasoning = mergeModelReasoning([
       pendingContinuationReasoning,
       turnReasoning,
