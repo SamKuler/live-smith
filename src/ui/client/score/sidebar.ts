@@ -50,7 +50,11 @@ export function createScoreSidebar(options: {
       control.id = `${panel.id}-tab`; control.setAttribute('aria-controls', panel.id); panel.setAttribute('aria-labelledby', control.id);
     }
   }
-  const toggle = () => show(!open);
+  const overlaysScore = () => open && getComputedStyle(element).position === 'absolute';
+  const toggle = (event: MouseEvent) => {
+    show(!open);
+    if (event.detail === 0 && overlaysScore()) (tab === 'project' ? projectTab : symbolsTab).focus();
+  };
   options.button.addEventListener('click', toggle);
   projectTab.addEventListener('click', () => show(true, 'project')); symbolsTab.addEventListener('click', () => show(true, 'symbols'));
   tabs.addEventListener('keydown', event => {
@@ -97,7 +101,7 @@ export function createScoreSidebar(options: {
   }
   function translate() { palette.translate(); tabs.setAttribute('aria-label', t('Score panels')); }
   translate(); show(false);
-  return { element, update, updateLayouts, translate, setPending: palette.setSelected, show,
+  return { element, update, updateLayouts, translate, setPending: palette.setSelected, show, overlaysScore,
     dispose() { disposed = true; options.button.removeEventListener('click', toggle); palette.dispose(); element.remove(); },
   };
 }

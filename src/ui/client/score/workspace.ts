@@ -504,6 +504,12 @@ export function createScoreWorkspace(options: {
     onLayout: selectLayout,
     onTiming(id) { const target = uniqueTarget(id); if (target) { revealAnnotation = id; openSymbol('words', target); } },
   });
+  function dismissOverlay(event: Event) {
+    if (event.target instanceof Node && !sidebar.element.contains(event.target) &&
+        !symbolsButton.contains(event.target) && sidebar.overlaysScore()) sidebar.show(false);
+  }
+  element.addEventListener('pointerdown', dismissOverlay);
+  element.addEventListener('focusin', dismissOverlay);
   scoreBody.append(sidebar.element, canvas.element);
   element.append(toolbar, scoreBody, propertyRow, footer, shortcutDialog);
   const arrangementForm = createArrangementProperties({
@@ -3890,6 +3896,9 @@ export function createScoreWorkspace(options: {
   element.addEventListener('keydown', event => {
     if (shortcutDialog.open || midiControls?.element.open || event.target instanceof Element
       && (commandSearch.element.contains(event.target) || event.target.closest('[role=menu]'))) return;
+    if (event.key === 'Escape' && !event.defaultPrevented && !isImeKeyboardEvent(event) && sidebar.overlaysScore()) {
+      event.preventDefault(); event.stopPropagation(); sidebar.show(false); symbolsButton.focus(); return;
+    }
     if (!symbolPicker.hidden && event.key === 'Escape' && !event.defaultPrevented && !isImeKeyboardEvent(event) && event.target instanceof Node && symbolPicker.contains(event.target)) {
       event.preventDefault(); event.stopPropagation(); dismissSymbol(); return;
     }

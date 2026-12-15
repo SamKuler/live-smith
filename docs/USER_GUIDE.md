@@ -688,7 +688,9 @@ Enter to run it, and Escape to return to your previous position.
 The toolbar provides note values, dots, accidentals, rests, chord input, and voice
 selection. Open **More note values** for additional durations. Hover over a button to see
 its name. The sidebar switches between **Project** and **Symbols**. Use **Project** to
-select sources, parts, and project timing events.
+select sources, parts, and project timing events. In narrow windows the sidebar
+opens over the score. Press Escape or click outside it to return to the full
+width of the score.
 
 Properties for selected notes and markings appear below the score. The File and Edit
 menus stay at the top, and the top of the score stays in place when properties expand.
