@@ -1,4 +1,4 @@
-import { normalizeMcpServerConfig, type McpServerConfig } from "../../model/mcp-server.js";
+import { isMcpDesktop, isMcpPort, normalizeMcpServerConfig, type McpDesktop, type McpServerConfig } from "../../model/mcp-server.js";
 import { isInterfaceMode, type InterfaceMode } from "../../model/interface-mode.js";
 import { UiMessageError, type UiMessage } from "../../i18n/ui-message.js";
 import { isSessionTabs, type SessionShortcutId } from "../../model/session-tabs.js";
@@ -275,6 +275,8 @@ export type ChatBridgeCommandInput =
       integrationConnections?: never;
     }
   | { kind: "save_global_settings"; mcpServer: McpServerConfig; sessionTabs?: never; customInstructions?: never; interfaceMode?: never; uiLanguage?: never; defaultFollowUpBehavior?: never; showContextUsage?: never; networkProxy?: never; integrationConnections?: never }
+  | { kind: "connect_mcp_desktop"; desktop: McpDesktop; port: number; projectKey: string }
+  | { kind: "authorize_mcp_client"; clientId: string; generation: string; port: number; projectKey: string }
   | { kind: "create_mcp_client"; name: string; sessionId?: string }
   | { kind: "rotate_mcp_client"; clientId: string; generation: string }
   | { kind: "revoke_mcp_client"; clientId: string; generation: string }
@@ -1194,6 +1196,17 @@ export function parseCommandInput(value: unknown): ChatBridgeCommandInput {
     assertOnlyInputKeys(input, ["kind", "revision"], `${kind} command`);
     if (typeof input.revision !== "string" || !/^[a-f0-9]{64}$/u.test(input.revision)) throw new ChatBridgeRequestValidationError("Storage backup revision is invalid.");
     return { kind, revision: input.revision };
+  }
+  if (kind === "connect_mcp_desktop" || kind === "authorize_mcp_client") {
+    assertOnlyInputKeys(input, kind === "connect_mcp_desktop"
+      ? ["kind", "desktop", "port", "projectKey"] : ["kind", "clientId", "generation", "port", "projectKey"], kind);
+    const { port, projectKey, desktop, clientId, generation } = input;
+    if (!isMcpPort(port) || !isProfileId(projectKey))
+      throw new ChatBridgeRequestValidationError("Invalid MCP connection target.");
+    if (kind === "connect_mcp_desktop" && isMcpDesktop(desktop)) return { kind, desktop, port, projectKey };
+    if (kind === "authorize_mcp_client" && isProfileId(clientId) && isProfileId(generation))
+      return { kind, clientId, generation, port, projectKey };
+    throw new ChatBridgeRequestValidationError("Invalid MCP client reference.");
   }
   if (kind === "create_mcp_client") {
     assertOnlyInputKeys(input, ["kind", "name", "sessionId"], kind);

@@ -23,7 +23,7 @@ import { sessionAudioArtifactExport } from "../storage/audio-artifacts.js";
 import type { McpService } from "./mcp/service.js";
 import { decidePlanApproval } from "./tools/tool-approvals.js";
 import { sessionMutationFence,attachmentMutationFence,sessionIntentFence,globalSettingsMutationFence,requestConfigurationFence } from "./session/session-fences.js";
-import { createLiveSetGuard } from "../live/set-identity.js";
+import { createLiveSetGuard, LiveSetChangedError } from "../live/set-identity.js";
 import type { InterfaceMode } from "../model/interface-mode.js";
 import { Readable } from "node:stream";
 import { readMidiArtifactFile } from "./midi/artifact-file.js";
@@ -1119,6 +1119,15 @@ export async function createAgentRuntime(
           ? "Old backup cleanup could not be completed. Refresh storage usage and try again."
           : "Database space could not be reclaimed. Try again."));
       } finally { notifyGlobalStateChanged({ target: "all" }); }
+      return buildStateAfterCommandMutation();
+    }
+    if (commandInput.kind === "connect_mcp_desktop" || commandInput.kind === "authorize_mcp_client") {
+      const service = dependencies.mcpService;
+      if (!service) throw new ChatBridgeRequestValidationError("MCP service requires the Extension host and private storage.");
+      if (commandInput.projectKey !== projectKey || projectKeyForContext(context) !== projectKey) throw new LiveSetChangedError();
+      if (commandInput.kind === "connect_mcp_desktop")
+        await service.connectDesktop(commandInput.desktop, commandInput.port, projectKey);
+      else await service.authorizeClient(commandInput.clientId, commandInput.generation, projectKey, commandInput.port);
       return buildStateAfterCommandMutation();
     }
     if (commandInput.kind === "create_mcp_client" || commandInput.kind === "rotate_mcp_client" || commandInput.kind === "revoke_mcp_client" || commandInput.kind === "resolve_mcp_approval" || commandInput.kind === "cancel_mcp_operation") {

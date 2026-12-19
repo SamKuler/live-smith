@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { isSafeStorageId } from "./id.js";
 import { isMissingFileError } from "./errors.js";
 import { withStorageTransaction } from "./persistence.js";
+import { MAX_MCP_CLIENTS, isMcpInstallation, type McpInstallation } from "../model/mcp-server.js";
 
 export interface McpServerClient {
   id: string;
@@ -13,10 +14,10 @@ export interface McpServerClient {
   sessionId: string;
   generation: string;
   createdAt: string;
+  installation?: McpInstallation;
 }
 interface StoredClient extends McpServerClient { digest: string }
 const fileName = "live-smith-mcp-server-clients.json";
-const maxClients = 64;
 const invalid = () => new Error("MCP server client storage is invalid. Repair the private client record before changing access.");
 const text = (value: unknown, maximum: number): value is string => typeof value === "string" && value.trim().length > 0 && value.length <= maximum && !/[\u0000-\u001f\u007f]/u.test(value);
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
@@ -29,12 +30,14 @@ async function readClients(directory: string): Promise<StoredClient[]> {
     const store: unknown = JSON.parse(await readStoredText(directory, file));
     if (!store || typeof store !== "object" || Array.isArray(store)) throw invalid();
     const record = store as Record<string, unknown>;
-    if (record.version !== 1 || Object.keys(record).length !== 2 || !Array.isArray(record.clients) || record.clients.length > maxClients) throw invalid();
+    if (record.version !== 1 || Object.keys(record).length !== 2 || !Array.isArray(record.clients) || record.clients.length > MAX_MCP_CLIENTS) throw invalid();
     const ids = new Set<string>();
     for (const raw of record.clients) {
       if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw invalid();
       const client = raw as Record<string, unknown>;
-      if (Object.keys(client).length !== 7 || !isSafeStorageId(client.id) || !isSafeStorageId(client.sessionId) ||
+      if (Object.keys(client).length !== (client.installation === undefined ? 7 : 8) ||
+        (client.installation !== undefined && !isMcpInstallation(client.installation)) ||
+        !isSafeStorageId(client.id) || !isSafeStorageId(client.sessionId) ||
         !text(client.name, 120) || !text(client.projectKey, 2048) || !isSafeStorageId(client.generation) ||
         typeof client.createdAt !== "string" || !Number.isFinite(Date.parse(client.createdAt)) ||
         typeof client.digest !== "string" || !/^[a-f0-9]{64}$/u.test(client.digest) || ids.has(client.id)) throw invalid();
@@ -51,14 +54,17 @@ export async function listMcpServerClients(directory: string): Promise<McpServer
   return (await readClients(directory)).map(view);
 }
 
-export async function createMcpServerClient(directory: string, input: Pick<McpServerClient, "name" | "projectKey" | "sessionId">): Promise<{ client: McpServerClient; token: string }> {
+export async function createMcpServerClient(directory: string, input: Pick<McpServerClient, "name" | "projectKey" | "sessionId" | "installation">): Promise<{ client: McpServerClient; token: string }> {
   if (!text(input.name, 120) || !text(input.projectKey, 2048) || !isSafeStorageId(input.sessionId)) throw new Error("Choose a client name and an existing Session.");
   return withStorageTransaction(directory, async () => {
     const clients = await readClients(directory);
-    if (clients.length >= maxClients) throw new Error("Remove an unused MCP client before creating another.");
+    if (clients.length >= MAX_MCP_CLIENTS) throw new Error("Remove an unused MCP client before creating another.");
+    if (input.installation && (!isMcpInstallation(input.installation) ||
+      clients.some(client => client.installation?.desktop === input.installation!.desktop))) throw invalid();
     const id = randomUUID();
     const token = `${id}.${randomBytes(32).toString("base64url")}`;
     const client: StoredClient = { id, name: input.name.trim(), projectKey: input.projectKey, sessionId: input.sessionId,
+      ...(input.installation && { installation: input.installation }),
       generation: randomUUID(), createdAt: new Date().toISOString(), digest: digest(token) };
     await writeStoredJson(directory, path.resolve(directory, fileName), { version: 1, clients: [...clients, client] });
     return { client: view(client), token };
@@ -88,6 +94,19 @@ export async function rotateMcpServerClient(directory: string, id: string, gener
     client.generation = randomUUID();
     await writeStoredJson(directory, path.resolve(directory, fileName), { version: 1, clients });
     return { client: view(client), token };
+  });
+}
+
+export async function bindMcpServerClient(directory: string, id: string, generation: string, projectKey: string, sessionId: string) {
+  return withStorageTransaction(directory, async () => {
+    const clients = await readClients(directory);
+    const client = clients.find(entry => entry.id === id);
+    if (!client || client.generation !== generation) throw new Error("This MCP client changed. Refresh its access settings.");
+    client.projectKey = projectKey;
+    client.sessionId = sessionId;
+    client.generation = randomUUID();
+    await writeStoredJson(directory, path.resolve(directory, fileName), { version: 1, clients });
+    return view(client);
   });
 }
 

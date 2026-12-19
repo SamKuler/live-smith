@@ -186,6 +186,7 @@ function verifySourceRuntimeBoundaries(sourceDirectory: string): void {
     "src/runtime/system-proxy.ts",
     "src/runtime/suno-human-verification.ts",
     "src/runtime/native-chat-window.ts",
+    "src/runtime/mcp-desktop.ts",
     "src/runtime/tool-algorithm.ts",
   ].map(path.normalize));
   for (const file of sourceFiles(sourceDirectory)) {

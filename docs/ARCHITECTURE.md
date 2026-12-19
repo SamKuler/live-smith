@@ -3165,9 +3165,17 @@ provides an exit if a page becomes unresponsive.
 catalog cache. `server-transport.ts` uses the official MCP Server and Node Adapter to
 handle the protocol, validate Host and Origin, and enforce a 4 MiB limit on JSON
 requests. Resources and attachments use the same authorization entry point. The
-service issues random Bearer credentials as client secrets. Private storage retains
-only their digests. Rotation and revocation use the credential generation to verify
-the target.
+service issues random Bearer credentials. Its authorization table stores digests.
+Each request checks the active project key. Rotation, revocation and rebinding
+check the credential generation. Rebinding moves the client to a fresh Session
+with Manual approval, cancels pending operations and preserves the client token.
+
+`src/runtime/mcp-desktop.ts` registers a loopback endpoint and a header helper
+through the client's CLI. The helper reads a private JSON file for that client
+and port. The managed token stays out of process arguments and chat state.
+Revocation removes the file. A managed grant only authenticates on the configured
+port. The service records successful tool discovery per grant generation until
+the listener restarts.
 
 `src/agent/tool-execution.ts` handles individual tool calls and owns the state
 machine for recovery from partial Live failures. The model loop and MCP call the

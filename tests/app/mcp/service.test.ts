@@ -4,7 +4,7 @@ import { sessionMutationFenceKey } from "../../../src/app/session/session-mutati
 import { interceptStoredWrites } from "../../storage/support/sqlite-fault-test-helpers.js";
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
-import { mkdtemp, rm, readdir, stat } from "node:fs/promises";
+import { mkdtemp, rm, readFile, readdir, stat } from "node:fs/promises";
 import { createServer, connect } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { URL } from "node:url";
@@ -47,7 +47,7 @@ import type { ScoreAnnotation } from "../../../src/score/annotation-types.js";
 import type { ScoreStaffRoleInspection } from "../../../src/score/staff-role-types.js";
 import { annotatedScore, twoNotePhrase } from "../../score/support/musicxml.js";
 
-async function setup(t: import("node:test").TestContext) {
+async function setup(t: import("node:test").TestContext, configureDesktop?: NonNullable<Parameters<typeof createMcpService>[0]["configureDesktop"]>) {
   const directory = await mkdtemp("/private/tmp/live-smith-service-");
   const h = deviceParameterFixture();
   Object.assign(h.song, { scaleIntervals: [], cuePoints: [], signatureNumerator: 4, signatureDenominator: 4 });
@@ -57,7 +57,9 @@ async function setup(t: import("node:test").TestContext) {
   await saveGlobalSettings(directory, { mcpServer: { enabled: true, port } });
   const opened: string[] = [];
   const liveMutationQueue = new LiveMutationQueue();
-  const service = createMcpService({ context: h.context, storageDirectory: directory, liveMutationQueue, openSession: async id => { opened.push(id); } });
+  const service = createMcpService({ context: h.context, storageDirectory: directory, liveMutationQueue,
+    configureDesktop: configureDesktop ?? (async () => assert.fail("Unexpected client installation")),
+    openSession: async id => { opened.push(id); } });
   await service.start(); assert.equal((await service.state()).status, "running");
   const grant = await service.createClient("Composer");
   const client = new Client({ name: "integration", version: "1" }, { versionNegotiation: { mode: "auto" } });
@@ -75,6 +77,50 @@ async function setup(t: import("node:test").TestContext) {
   }
   return { ...h, directory, service, grant, client, result, opened, liveMutationQueue };
 }
+
+test("desktop setup isolates the Session, verifies real discovery and renews Set access without reinstalling", async t => {
+  const installed: unknown[] = [];
+  const h = await setup(t, async (_, installation) => { installed.push(installation); });
+  const { settings: { port }, projectKey, url } = await h.service.state();
+  await h.service.connectDesktop("codex", port, projectKey);
+  const state = await h.service.state();
+  const grant = state.clients.find(client => client.installation)!;
+  assert.notEqual(grant.sessionId, h.grant.client.sessionId);
+  assert.equal(grant.verified, false);
+  const path = join(h.directory, "mcp-clients", "codex-" + port + ".json");
+  const headers = JSON.parse(await readFile(path, "utf8"));
+  assert.equal((await stat(path)).mode & 0o077, 0);
+  assert.equal(JSON.stringify(state).includes(headers.Authorization.slice(7)), false);
+  const client = new Client({ name: "desktop", version: "1" }, { versionNegotiation: { mode: "auto" } });
+  t.after(() => client.close());
+  await client.connect(new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers } }));
+  await client.listTools();
+  assert.equal((await h.service.state()).clients.find(c => c.id === grant.id)?.verified, true);
+  const session = async () => (await client.callTool({ name: "livesmith_get_context", arguments: {} }))
+    .structuredContent as { session: { id: string; approvalMode: string } };
+  assert.equal((await session()).session.approvalMode, "manual");
+  h.song.handle.id = 2n;
+  assert.equal((await fetch(url, { headers })).status, 401);
+  const current = await h.service.state();
+  await assert.rejects(h.service.authorizeClient(grant.id, grant.generation, projectKey, port));
+  await h.service.authorizeClient(grant.id, grant.generation, current.projectKey, port);
+  const renewed = (await h.service.state()).clients.find(c => c.id === grant.id)!;
+  assert.notEqual(renewed.sessionId, grant.sessionId);
+  assert.equal((await session()).session.id, renewed.sessionId);
+  assert.deepEqual(installed, [{ desktop: "codex", port }]);
+  await assert.rejects(h.service.revokeClient(grant.id, grant.generation));
+  await h.service.revokeClient(renewed.id, renewed.generation);
+  assert.equal((await fetch(url, { headers })).status, 401);
+  await assert.rejects(stat(path), { code: "ENOENT" });
+});
+
+test("a changed Set during client installation never receives a credential", async t => {
+  const h = await setup(t, async () => { h.song.handle.id = 2n; });
+  const { settings, projectKey } = await h.service.state();
+  await assert.rejects(h.service.connectDesktop("claude", settings.port, projectKey));
+  assert.deepEqual((await h.service.state()).clients.map(c => c.id), [h.grant.client.id]);
+  await assert.rejects(stat(join(h.directory, "mcp-clients")), { code: "ENOENT" });
+});
 
 test("actual MCP service lists full schemas and creates MIDI without a configured model", async t => {
   const h = await setup(t);
@@ -445,7 +491,7 @@ test("accepted calls survive disconnect; changed Live Set keeps history and reje
   assert.equal(h.song.tempo, 120);
 });
 
-test("operation query and cancellation stay available while an upstream MCP tool holds authorization", async t => {
+for (const stop of ["cancel", "revoke"] as const) test(`operation query and ${stop} stay available while an upstream MCP tool holds authorization`, async t => {
   const h = await setup(t);
   let release!: () => void, entered!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
@@ -466,7 +512,10 @@ test("operation query and cancellation stay available while an upstream MCP tool
     const id = (accepted.structuredContent as { id: string }).id;
     const queried = await Promise.race([h.client.callTool({ name: "livesmith_get_operation", arguments: { operationId: id } }), delay(1500).then(() => null)]);
     assert(queried, "Operation query must complete before the upstream tool finishes");
-    const cancelled = await Promise.race([h.client.callTool({ name: "livesmith_cancel_operation", arguments: { operationId: id } }), delay(1500).then(() => null)]);
+    const cancel = stop === "revoke"
+      ? h.service.revokeClient(h.grant.client.id, h.grant.client.generation).then(() => true)
+      : h.client.callTool({ name: "livesmith_cancel_operation", arguments: { operationId: id } });
+    const cancelled = await Promise.race([cancel, delay(1500).then(() => null)]);
     assert(cancelled, "Cancellation must reach the operation while its upstream tool is still waiting");
     for (let i = 0; i < 100 && (await h.service.operations(h.grant.client.sessionId))[0]?.status === "running"; i++) await delay(20);
     assert.equal((await h.service.operations(h.grant.client.sessionId))[0]?.status, "cancelled");

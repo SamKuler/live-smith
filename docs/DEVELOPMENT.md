@@ -954,10 +954,14 @@ the target. Submit a small reversible change and verify both the approval in the
 and the result in Live. Stop the host and confirm that it releases the listening port.
 
 The `live-smith-mcp-server-clients.json` record in the private SQLite database stores
-Session bindings, client names, credential generations and digests. The command that
-creates a client returns the raw credential once. The corresponding Session's event
-log records operation status and authorship. Output audio uses the Session attachment
-store.
+Session bindings, client names, credential generations and digests. Manual setup
+returns the raw credential once. Quick setup writes a private header file under
+`mcp-clients/` in the Extension storage directory and registers the helper via
+Codex app-server or Claude Code's `mcp add-json --scope user`. For CLI tests,
+use a temporary home and isolated `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. Check
+tool discovery, revoke access and verify rejection of the old credential.
+The Session event log records operation status and authorship. Output audio
+uses the Session attachment store.
 
 ### Audio service verification
 

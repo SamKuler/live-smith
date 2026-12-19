@@ -1,4 +1,6 @@
 import "../../runtime/mcp-web-constructors.js";
+import manifest from "../../../manifest.json" with { type: "json" };
+import { uiMessage, UiMessageError } from "../../i18n/ui-message.js";
 import { createServer, type IncomingMessage } from "node:http";
 import { URL } from "node:url";
 import { Buffer } from "node:buffer";
@@ -15,7 +17,7 @@ export async function createMcpTransportServer(options: McpHttpServerOptions): P
   const handler = createMcpHandler(async ({ authInfo }) => {
     const client = authInfo?.extra?.client as McpServerClient | undefined;
     if (!client) throw new Error("MCP client authorization is required.");
-    const server = new McpServer({ name: "live-smith", version: "0.3.0" });
+    const server = new McpServer({ name: "live-smith", version: manifest.version });
     server.server.registerCapabilities({ tools: { listChanged: true } });
     server.server.setRequestHandler("tools/list", async request => {
       const tools = (await options.tools(client)).map(tool => ({ name: tool.function.name, description: tool.function.description,
@@ -83,7 +85,7 @@ export async function createMcpTransportServer(options: McpHttpServerOptions): P
     });
   } catch {
     shutdown.abort(); await handler.close();
-    throw new Error(`Live Smith MCP could not listen on port ${options.port}. Choose an available port.`);
+    throw new UiMessageError(uiMessage("MCP could not start on port {port}. Choose another port in Service settings.", { port: options.port }));
   }
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Live Smith MCP listener is unavailable.");

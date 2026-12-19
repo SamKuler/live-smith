@@ -1,6 +1,8 @@
-import { randomUUID } from "node:crypto";
+import { mcpClientAccess } from "./clients.js";
+import type { configureDesktop } from "../../runtime/mcp-desktop.js";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ExtensionContext } from "@ableton-extensions/sdk";
+import { uiMessage, UiMessageError, type UiMessage } from "../../i18n/ui-message.js";
 import { createAgentRecoveryState, type AgentRecoveryState } from "../../agent/tool-execution.js";
 import { resolveEditScopes } from "../../agent/edit-scopes.js";
 import { normalizeMcpServerSettings, type McpServerSettings } from "../../model/mcp-server.js";
@@ -9,12 +11,11 @@ import { createHostAbortController } from "../../runtime/host.js";
 import { registerLocalMcpEndpoint } from "../../runtime/local-mcp-endpoint.js";
 import { listSessionAttachments, sessionAttachmentRefFromStored } from "../../storage/attachments.js";
 import { loadSessionEvents } from "../../storage/events.js";
-import { authenticateMcpServerClient, createMcpServerClient, listMcpServerClients, revokeMcpServerClient, rotateMcpServerClient } from "../../storage/mcp-server-auth.js";
-import { createSession, listSessions } from "../../storage/sessions.js";
+import { authenticateMcpServerClient, listMcpServerClients } from "../../storage/mcp-server-auth.js";
 import { loadAgentSettings } from "../../storage/settings.js";
 import { activeRecoveryLedgerFromEvents, projectKeyForContext } from "../context/session-context.js";
 import type { LiveMutationQueue } from "../live-mutation-queue.js";
-import { sessionMutationFence, requestConfigurationFence } from "../session/session-fences.js";
+import { sessionMutationFence } from "../session/session-fences.js";
 import { sessionMutationFenceKey } from "../session/session-mutation-fence.js";
 import { invalidateGlobalState, subscribeGlobalStateInvalidations, subscribeSessionStateInvalidations } from "../session/session-state-events.js";
 import { ToolOperations } from "../tools/tool-operations.js";
@@ -25,14 +26,14 @@ import { jsonMcpResult, mcpHelperTools, mcpOperationResult, mcpOperationSnapshot
 
 export type McpService = ReturnType<typeof createMcpService>;
 export function createMcpService(input: { context: ExtensionContext<"1.0.0">; storageDirectory: string; liveMutationQueue: LiveMutationQueue;
-  openSession(sessionId: string): Promise<void> }) {
+  openSession(sessionId: string): Promise<void>; configureDesktop?: typeof configureDesktop }) {
   const { context, storageDirectory } = input;
   const source = Symbol("mcp-service");
   let server: Awaited<ReturnType<typeof createMcpHttpServer>> | undefined;
   let controller = createHostAbortController();
   let operations = new ToolOperations(storageDirectory, input.openSession);
   let settings: McpServerSettings = normalizeMcpServerSettings(undefined);
-  let error: string | undefined;
+  let error: UiMessage | undefined;
   let closed = false;
   let revision: string | undefined;
   let refreshTail: Promise<void> = Promise.resolve();
@@ -54,12 +55,13 @@ export function createMcpService(input: { context: ExtensionContext<"1.0.0">; st
   const forgetClientCatalog = (clientId: string) => {
     for (const [key, entry] of catalog) if (entry.clientId === clientId) catalog.delete(key);
   };
+  const verified = new Map<string, string>();
   const refresh = () => {
     refreshTail = refreshTail.catch(() => {}).then(async () => {
       if (closed) return;
       const next = normalizeMcpServerSettings((await loadAgentSettings(storageDirectory)).mcpServer);
       if (revision === next.revision) return;
-      revision = next.revision; settings = next; error = undefined;
+      revision = next.revision; settings = next; error = undefined; verified.clear();
       controller.abort(); await server?.close(); server = undefined;
       await operations.close(); unregisterEndpoint?.(); unregisterEndpoint = undefined;
       controller = createHostAbortController(); operations = new ToolOperations(storageDirectory, input.openSession); clearCatalog();
@@ -68,7 +70,12 @@ export function createMcpService(input: { context: ExtensionContext<"1.0.0">; st
           unregisterEndpoint = registerLocalMcpEndpoint(`${baseUrl()}/mcp`);
           server = await createMcpHttpServer({ port: settings.port,
             controlTools: mcpHelperTools,
-            authenticate: token => authenticateMcpServerClient(storageDirectory, token),
+            authenticate: async token => {
+              const client = await authenticateMcpServerClient(storageDirectory, token);
+              if (!client || client.projectKey !== projectKeyForContext(context)) return undefined;
+              if (client.installation && client.installation.port !== settings.port) return undefined;
+              return client;
+            },
             tools: async client => {
               await requireMcpSession(storageDirectory, client);
               const key = JSON.stringify([client.id, client.generation]);
@@ -81,7 +88,12 @@ export function createMcpService(input: { context: ExtensionContext<"1.0.0">; st
                 catalog.set(key, { clientId: client.id, sessionId: client.sessionId, tools: pending });
                 void pending.catch(() => { if (catalog.get(key)?.tools === pending) catalog.delete(key); });
               }
-              return pending;
+              const tools = await pending;
+              if (verified.get(client.id) !== client.generation) {
+                verified.set(client.id, client.generation);
+                notify();
+              }
+              return tools;
             },
             callTool: async (client, name, args) => {
               const session = await requireMcpSession(storageDirectory, client);
@@ -117,7 +129,7 @@ export function createMcpService(input: { context: ExtensionContext<"1.0.0">; st
           });
         } catch (cause) {
           unregisterEndpoint?.(); unregisterEndpoint = undefined;
-          error = cause instanceof Error ? cause.message : "MCP service could not start.";
+          error = cause instanceof UiMessageError ? cause.displayMessage : uiMessage("Could not start the local MCP service.");
         }
       }
       notify();
@@ -134,26 +146,26 @@ export function createMcpService(input: { context: ExtensionContext<"1.0.0">; st
   });
   return {
     start: refresh, refresh,
-    async state() { return { settings, status: server ? "running" as const : error ? "error" as const : "disabled" as const,
-      url: `${baseUrl()}/mcp`, ...(error ? { error } : {}), clients: await listMcpServerClients(storageDirectory) }; },
-    async createClient(name: string, sessionId?: string) {
-      return requestConfigurationFence.run(sessionMutationFenceKey(storageDirectory, "request-configuration"), async () => {
-        const projectKey = projectKeyForContext(context);
-        const session = sessionId ? (await listSessions(storageDirectory, projectKey)).find(entry => entry.id === sessionId && !entry.archivedAt)
-          : await createSession(storageDirectory, { projectKey, title: name, scope: { kind: "selection", identity: `external-${randomUUID()}`, label: "Live Set" }, approvalMode: "manual" });
-        if (!session) throw new Error("Choose an active Session in the current Live Set.");
-        const result = await createMcpServerClient(storageDirectory, { name, projectKey, sessionId: session.id });
-        notify(); return { ...result, url: `${baseUrl()}/mcp` };
-      });
+    async state() {
+      const clients = await listMcpServerClients(storageDirectory);
+      const projectKey = projectKeyForContext(context);
+      return { settings, projectKey, status: server ? "running" as const : error ? "error" as const : "disabled" as const,
+        url: baseUrl() + "/mcp", ...(error ? { error } : {}),
+        clients: clients.map(client => ({ ...client, verified: client.projectKey === projectKey && verified.get(client.id) === client.generation })) };
     },
-    async rotateClient(clientId: string, generation: string) {
-      const result = await rotateMcpServerClient(storageDirectory, clientId, generation);
-      await operations.cancelActor(clientId); forgetClientCatalog(clientId); notify(); return { ...result, url: `${baseUrl()}/mcp` };
-    },
-    async revokeClient(clientId: string, generation: string) {
-      await revokeMcpServerClient(storageDirectory, clientId, generation);
-      await operations.cancelActor(clientId); forgetClientCatalog(clientId); notify();
-    },
+    ...mcpClientAccess({
+      directory: storageDirectory, projectKey: () => projectKeyForContext(context),
+      port: () => !closed && server ? settings.port : undefined, url: () => baseUrl() + "/mcp",
+      ...(input.configureDesktop && { configure: input.configureDesktop }),
+      async changed(id) {
+        if (id) {
+          verified.delete(id);
+          forgetClientCatalog(id);
+          await operations.cancelActor(id);
+        }
+        notify();
+      },
+    }),
     approvals: (sessionId: string) => operations.approvals(sessionId),
     operations: (sessionId: string) => operations.list(sessionId),
     resolveApproval: (sessionId: string, operationId: string, approve: boolean) => operations.resolveApproval(sessionId, operationId, approve),

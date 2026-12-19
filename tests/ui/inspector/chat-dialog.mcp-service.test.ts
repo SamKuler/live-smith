@@ -6,7 +6,7 @@ import { mcpHelperTools } from "../../../src/app/mcp/tool-results.js";
 import { uiMessage } from "../../../src/i18n/ui-message.js";
 
 function state() {
-  return { ...stateFixture(), mcpServer: { settings: { enabled: false, port: 17853, revision: "0" }, status: "disabled" as const,
+  return { ...stateFixture(), mcpServer: { projectKey: "project-a", settings: { enabled: false, port: 17853, revision: "0" }, status: "disabled" as const,
     url: "http://127.0.0.1:17853/mcp", clients: [] } };
 }
 test("external-client service settings are disclosed separately and preserve an in-progress draft", async () => {
