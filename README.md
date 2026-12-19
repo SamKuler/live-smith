@@ -5,7 +5,7 @@
 [![Latest release](https://img.shields.io/github/v/release/SamKuler/live-smith?color=F59E0B&label=release&style=flat-square)](https://github.com/SamKuler/live-smith/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/SamKuler/live-smith/total?color=348665&style=flat-square)](https://github.com/SamKuler/live-smith/releases)
 [![Beta](https://img.shields.io/badge/status-beta-F59E0B?style=flat-square)](#getting-started)
-[![Ableton Extensions SDK](https://img.shields.io/badge/Ableton_Extensions_SDK-1.0.0--beta.1-252525?style=flat-square)](docs/DEVELOPMENT.md#prerequisites)
+[![Ableton Extensions SDK](https://img.shields.io/badge/Ableton_Extensions_SDK-1.0.0--beta.2-252525?style=flat-square)](docs/DEVELOPMENT.md#prerequisites)
 
 **AI chat, score editing and custom MIDI tools for Ableton&nbsp;Live**
 

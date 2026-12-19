@@ -5793,14 +5793,14 @@ temp-file consumption as owner of an activation-scoped queue. Later renders wait
 for that work to settle instead of accumulating orphan SDK work or racing a
 reused temp path. Waiting callers remain independently cancellable.
 
-SDK `1.0.0-beta.1` exposes no Automation Envelope object or automation-point
-read/write operation. Automation is therefore outside the current action and
-observation contracts; no parameter-write approximation is presented as
-Automation support.
+The [current Extensions SDK](DEVELOPMENT.md#prerequisites) exposes no Automation
+Envelope object or automation-point editing API. Live Smith can set parameter
+values directly. Envelope editing remains outside the action and observation
+contracts.
 
 ### Device and sample operations
 
-Extensions SDK 1.0.0-beta.1 accepts an exact built-in name through
+The Extensions SDK accepts an exact built-in name through
 `insertDevice`, but exposes no Browser, installed-device catalog, list, or
 search API, and its insertion failure callback carries no host detail. The
 agent therefore must not present a bundled name list as current-host truth.
@@ -5828,9 +5828,9 @@ Chain does not exist at plan admission, so later work uses an explicit
 apply/inspect/apply stage. A plan creates at most one Chain per Rack locator so
 its replay identity remains unambiguous after a later partial failure. Drum Rack
 creation uses `configure_drum_pad`, which owns receiving-note uniqueness and
-composite partial completion. SDK 1.0.0-beta.1 exposes no Chain name, delete,
-duplicate, move, zone, routing, activator, or selection API; Live Smith does not simulate
-those operations through child devices.
+composite partial completion. The SDK exposes no Chain name, delete, duplicate,
+move, zone, routing, activator, or selection API. Live Smith leaves these
+operations to Live.
 
 Drum Pad configuration also has explicit intent. Filling an empty pad refuses to
 overwrite a chain that already contains devices. Replacing a sample requires an
@@ -6779,9 +6779,9 @@ Stop and runtime shutdown still cancel work. Page-local
 drafts and queued follow-ups are not durable background jobs.
 
 ExtensionContext and the SDK Song handle establish the current project's identity.
-SDK 1.0.0 beta.1 can reuse the Song and Main Track handles when another `.als` file
-opens. It exposes neither a document generation nor load or close events. When handles
-are reused, automatic project identity checks retain the previous identity. Earlier
+Live can reuse the Song and Main Track handles when another `.als` file
+opens. The SDK exposes neither a document generation nor load or close events.
+When handles are reused, automatic project identity checks retain the previous identity. Earlier
 grants and pending plans without a specific object binding may still apply. Object
 preflight checks can detect invalid bindings. Operations such as creating tracks or
 changing tempo require a separate project lifecycle signal to guarantee isolation

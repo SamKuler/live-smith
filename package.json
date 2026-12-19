@@ -7,7 +7,7 @@
   "type": "module",
   "main": "dist/extension.js",
   "engines": {
-    "node": ">=24.16.0"
+    "node": ">=24.14.1"
   },
   "scripts": {
     "build": "tsc --noEmit && tsx build.ts --production",
@@ -23,7 +23,7 @@
     "verify:package": "tsx scripts/verify-package.ts"
   },
   "dependencies": {
-    "@ableton-extensions/sdk": "file:extensions-sdk-1/ableton-extensions-sdk-1.0.0-beta.1.tgz",
+    "@ableton-extensions/sdk": "file:extensions-sdk-1/ableton-extensions-sdk-1.0.0-beta.2.tgz",
     "@cfworker/json-schema": "4.1.6",
     "@floating-ui/dom": "1.8.0",
     "@jitl/quickjs-singlefile-cjs-release-sync": "0.32.0",
@@ -64,7 +64,7 @@
     "xml-name-validator": "5.0.0"
   },
   "devDependencies": {
-    "@ableton-extensions/cli": "file:extensions-sdk-1/ableton-extensions-cli-1.0.0-beta.1.tgz",
+    "@ableton-extensions/cli": "file:extensions-sdk-1/ableton-extensions-cli-1.0.0-beta.2.tgz",
     "@tailwindcss/postcss": "^4.3.3",
     "@types/jsdom": "^28.0.3",
     "@types/node": "^24.1.0",
@@ -82,9 +82,8 @@
     "fsevents@2.3.3": true
   },
   "overrides": {
-    "archiver-utils": {
-      "glob": "^14.0.6"
-    },
-    "minimatch": "^11.0.5"
+    "readdir-glob": {
+      "minimatch": "^11.0.8"
+    }
   }
 }

@@ -10,21 +10,15 @@ read the [repository guidelines](../AGENTS.md).
 
 ## Prerequisites
 
-- Node.js 24.16.0 or newer.
+- Node.js 24.14.1 or newer.
 - Ableton Live 12 Suite Beta 12.4.15b5 or a later build with Extensions support.
-- Ableton Extensions SDK `1.0.0-beta.1` and its Extensions CLI.
+- Ableton Extensions SDK and CLI `1.0.0-beta.2`.
 - `unzip` on `PATH` for package verification.
 
 Place the SDK and CLI archives in `extensions-sdk-1/` before installing
 dependencies. See the [SDK setup guide](../extensions-sdk-1/README.md) for the
 download link and exact filenames used by [package.json](../package.json).
 Keep the SDK archives, source, examples, documentation and license copy local.
-
-The CLI's archive dependencies use the `glob` and `minimatch` security overrides
-in `package.json`. Their CommonJS APIs are exercised by the release packaging
-test, including nested assets and exclusion patterns. Keep these overrides until
-the CLI dependency chain accepts patched versions directly. Run `npm run package`
-when changing the CLI or these overrides.
 
 ## Install and run
 
@@ -1256,11 +1250,17 @@ generator.
 npm run package
 ```
 
-The command builds the production bundle, creates `Live-Smith-<version>.ablx`
-and runs `npm run verify:package`. To recheck an existing package against
+The command builds the production bundle, validates `manifest.json` with the
+Extensions CLI, creates `Live-Smith-<version>.ablx` and runs
+`npm run verify:package`. To recheck an existing package against
 `dist/extension.js` and validate the Plugin fixtures, run just the verification
 step. It requires `unzip` on `PATH`. Keep generated bundles and packages out of
 source control.
+
+The CLI uses `archiver`, which loads `readdir-glob`. The override in
+`package.json` keeps that dependency on a patched version of `minimatch`.
+When updating the CLI, check the dependency tree with `npm ls minimatch`
+and run `npm audit` and `npm run package`.
 
 Package notices are maintained in
 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md). Build and package verification

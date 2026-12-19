@@ -8,8 +8,8 @@ archives here, keeping the filenames used by [package.json](../package.json).
 
 | Package | Path from the repository root |
 | --- | --- |
-| Extensions SDK | `extensions-sdk-1/ableton-extensions-sdk-1.0.0-beta.1.tgz` |
-| Extensions CLI | `extensions-sdk-1/ableton-extensions-cli-1.0.0-beta.1.tgz` |
+| Extensions SDK | `extensions-sdk-1/ableton-extensions-sdk-1.0.0-beta.2.tgz` |
+| Extensions CLI | `extensions-sdk-1/ableton-extensions-cli-1.0.0-beta.2.tgz` |
 
 Run `npm ci` from the repository root, then
 [start Live Smith](../docs/DEVELOPMENT.md#install-and-run).

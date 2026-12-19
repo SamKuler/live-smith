@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MidiClip, TakeLane, type MidiTrack, type NoteDescription } from "@ableton-extensions/sdk";
+import { MidiClip, MidiTrack, TakeLane, type Handle, type NoteDescription } from "@ableton-extensions/sdk";
 import { assertEditScopesAllow, type EditScope } from "../../src/agent/edit-scopes.js";
 import { createAgentRecoveryState, digestActionIdentity, executeAgentTool, type AgentLoopTraceEvent } from "../../src/agent/tool-execution.js";
 import { activeRecoveryLedgerFromEvents } from "../../src/app/context/session-context.js";
@@ -47,6 +47,9 @@ function arrangementHost(inLane = false) {
     const value: MidiClip<"1.0.0"> = Object.defineProperties(Object.create(MidiClip.prototype), {
       parent: { value: parent, writable: true }, handle: { value: { id } },
       dataModel: { value: {
+        getObjectCanonicalParent: () => parent.handle,
+        getObjectIsOfClass: (handle: Handle, name: string) =>
+          handle.id === parent.handle.id && name === (parent instanceof TakeLane ? TakeLane.className : MidiTrack.className),
         clipGetStartTime: () => bounds.get(value)!.start, clipGetEndTime: () => bounds.get(value)!.end,
         clipGetColor: () => 0n, clipGetMuted: () => false,
       } },

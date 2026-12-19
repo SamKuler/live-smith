@@ -22,8 +22,10 @@ async function fixture(t: test.TestContext, kind: 'session' | 'arrangement' = 'a
   const first = { pitch: 60, startTime: 0, duration: 1, velocity: 90 };
   const h = scoreEditFixture(kind, [first, second]);
   Object.assign(h.clipData, { startMarker: 0, loopStart: 0, endMarker: 8, loopEnd: 8 });
-  const meter = { handle: { id: 77n }, signatureNumerator: 3, signatureDenominator: 4, tempo: 98 };
-  const scene = h.object(Scene.prototype, meter);
+  const scene = h.object(Scene.prototype, {
+    handle: { id: 77n }, tempo: 98,
+    dataModel: { sceneGetSignatureNumerator: () => 3n, sceneGetSignatureDenominator: () => 4n },
+  });
   Object.defineProperties(h.song, { scenes: { value: [scene] }, tempo: { configurable: true, writable: true, value: 120 }, rootNote: { value: 7 }, scaleName: { value: 'Major' }, scaleMode: { value: true }, scaleIntervals: { value: [0, 2, 4, 5, 7, 9, 11] } });
   const dir = await mkdtemp(join(tmpdir(), 'score-refresh-'));
   const session = await createSession(dir, { projectKey: 'score', title: 'Capture', scope: { kind: 'selection', identity: 'set', label: 'Set' } });
