@@ -244,18 +244,32 @@
 }
 .score-feedback { max-height: 20dvh; overflow: auto; overflow-wrap: anywhere; }
 .score-feedback:has(> :not([hidden])) { border-top: 1px solid var(--color-divider); }
-.score-current-position {
-  display: block;
+.score-status-line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
   min-width: 0;
   min-height: var(--spacing-control-compact);
   padding-inline: var(--spacing-3);
   border-top: 1px solid var(--color-divider);
-  align-content: center;
+}
+.score-status-line:has(> h1) {
+  grid-template-columns: minmax(0, max-content) minmax(3rem, 1fr);
+  column-gap: var(--spacing-3);
+  background: var(--color-chrome);
+}
+.score-current-position, .score-status-line h1 {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--color-muted);
   font-size: var(--text-label);
+}
+.score-status-line h1 {
+  margin: 0;
+  text-align: end;
+  font-weight: var(--font-weight-medium);
 }
 .score-workspace-toolbar button, .score-workspace-toolbar select,
 .score-properties-dock button, .score-properties-dock select, .score-properties-dock input {
@@ -279,16 +293,6 @@
 .score-edit-bar button:hover:where(:not(:disabled, [aria-expanded='true'], [aria-pressed='true'])),
 :is(.score-shortcut-header, .score-midi-dialog > header, .score-properties-dock, .score-review-header) .icon-button:not(:disabled):hover {
   background: var(--color-surface-hover);
-}
-
-.score-workspace-toolbar h1 {
-  flex: 1 1 140px;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-size: var(--text-heading);
-  margin: 0 var(--spacing-2);
 }
 
 .score-workspace-toolbar output {
@@ -536,7 +540,6 @@ form.score-note-properties > .score-position:not([open]) { flex-basis: auto; }
 .tool-score-editor .score-workspace-body .score-canvas-scroll { max-height: 36rem; }
 @container (max-width: 56rem) {
   .score-document-bar, .score-edit-bar { padding: var(--spacing-1) var(--spacing-2); }
-  .score-document-bar h1 { flex-basis: 6rem; margin: 0; }
   .score-note-properties { padding: var(--spacing-2); }
   .score-property-group + .score-property-group { margin-inline-start: 0; }
 }
@@ -574,6 +577,16 @@ form.score-note-properties > .score-position:not([open]) { flex-basis: auto; }
 @container (max-width: 36rem) {
   .score-document-bar .score-menu-trigger, .score-edit-bar > .secondary { padding-inline: var(--spacing-1); }
   .score-review-navigation { flex-basis: 100%; order: 1; max-width: none; }
+}
+@container (max-width: 23rem) {
+  .score-status-line:has(> h1) {
+    grid-template-columns: minmax(0, 1fr);
+    padding: var(--spacing-1) var(--spacing-2);
+  }
+  .score-status-line:has(> h1) > * {
+    font-size: var(--text-small);
+    line-height: 1.35;
+  }
 }
 
 .score-export > button[aria-disabled='true'] { opacity: 0.45; cursor: default; }

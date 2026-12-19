@@ -668,6 +668,10 @@ preset sets the clef, transposition, and default MIDI program number.
 
 ### Toolbar and shortcuts
 
+The score title appears in the window title bar or browser tab. In an editor
+embedded in a tool, it appears at the bottom right. Hover over a shortened
+title to see the full name.
+
 The menu bar groups commands under **File**, **Edit**, **Input**, **Score**, **Live**,
 and **Help**. In the **Edit** and **Score** menus, use ↑ and ↓ to select a command,
 → to open a submenu, and ← or Escape to go back one level.

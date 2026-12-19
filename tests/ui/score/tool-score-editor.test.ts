@@ -54,6 +54,24 @@ async function harness(t: test.TestContext, twoParts = false) {
   return { dom, editor, carrier, original, calls, button, change, selected, hold, push: (snapshot: ToolScoreState) => push(snapshot) };
 }
 
+test('renaming an embedded score and undoing it update the full title while preserving the current position', async t => {
+  const { carrier, editor } = await harness(t);
+  const { handle } = carrier;
+  const heading = () => handle.element.querySelector('h1')!;
+  const position = () => handle.element.querySelector('.score-current-position')!.textContent;
+  const original = heading().textContent;
+  const location = position();
+  const title = 'Suite for piano & strings — 第二乐章';
+  const result = await handle.edit([{ type: 'set-document-info', changes: { title } }], editor.snapshot().revision);
+  await until(() => heading().textContent === title);
+  assert.equal(heading().title, title);
+  assert.equal(position(), location);
+  await handle.history('undo', result.workspace.document.revision);
+  await until(() => heading().textContent === original);
+  assert.equal(heading().title, original);
+  assert.equal(position(), location);
+});
+
 test('the embedded note property writes the selected attack through the shared score handle', async t => {
   const h = await harness(t);
   h.carrier.handle.element.querySelector<HTMLButtonElement>('[data-note-id="'+h.original+'"]')!.click();

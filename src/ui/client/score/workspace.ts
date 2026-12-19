@@ -201,6 +201,7 @@ export function createScoreWorkspace(options: {
   canvas(onSelect: (selection: ScoreCanvasSelection) => void, options?: ScoreCanvasInteractions): ScoreCanvas;
   onLayoutChange?(): void;
   toolbar?: HTMLElement;
+  titleInFooter?: boolean;
   fileMenu?: { element: HTMLElement; actions: ScoreActionMenu; refresh(): void };
   liveMenu?: ScoreActionMenu;
   liveLinked?(): boolean;
@@ -274,8 +275,6 @@ export function createScoreWorkspace(options: {
     clef: openClef, restDisplayChanged:render,
   });
   const sourcePicker = document.createElement('select'); sourcePicker.name = 'score-source'; sourcePicker.setAttribute('aria-label', t('Score source'));
-  documentBar.append(heading, sourcePicker);
-  if (options.toolbar) documentBar.append(options.toolbar);
   const swapVoices = commandButton('swapVoices', () => openVoiceExchange());
   swapVoices.prepend(createScoreIcon('M4 7h14m-4-4 4 4-4 4M20 17H6m4-4-4 4 4 4'));
   const splitVoices = distributionButton('split-voices', 'Split into voices…', 'M3 12h4c5 0 4-7 9-7h5m-3-3 3 3-3 3M7 12c5 0 4 7 9 7h5m-3-3 3 3-3 3');
@@ -436,8 +435,8 @@ export function createScoreWorkspace(options: {
   const shortcutDialog = shortcutSettings.element;
   showShortcuts.setAttribute('aria-haspopup', 'dialog');
   showShortcuts.addEventListener('click', shortcutSettings.open);
-  documentBar.replaceChildren(...(options.fileMenu ? [options.fileMenu.element] : []), editMenu.element, inputMenu.element, scoreMenu.element,
-    ...(options.liveMenu ? [options.liveMenu.element] : []), helpMenu.element, commandSearch.element, heading, ...(options.toolbar ? [options.toolbar] : []));
+  documentBar.append(...(options.fileMenu ? [options.fileMenu.element] : []), editMenu.element, inputMenu.element, scoreMenu.element,
+    ...(options.liveMenu ? [options.liveMenu.element] : []), helpMenu.element, commandSearch.element, ...(options.toolbar ? [options.toolbar] : []));
   editBar.append(undo, redo, entryToggle, insertToggle, restInput, noteList);
   const noteTools = createNoteInputTools({
     onDuration(duration) {
@@ -483,7 +482,15 @@ export function createScoreWorkspace(options: {
   const propertyRow = document.createElement('div'); propertyRow.className = 'score-properties-dock'; propertyRow.append(screenInput.element, properties);
   const currentPosition = document.createElement('output'); currentPosition.className = 'score-current-position';
   const feedback = document.createElement('div'); feedback.className = 'score-feedback'; feedback.append(diagnostic, error);
-  const footer = document.createElement('footer'); footer.append(feedback, currentPosition);
+  const statusLine = document.createElement('div'); statusLine.className = 'score-status-line';
+  statusLine.append(currentPosition);
+  const footer = document.createElement('footer'); footer.append(feedback, statusLine);
+  if (options.titleInFooter) {
+    statusLine.append(heading);
+  } else {
+    heading.className = 'visually-hidden';
+    toolbar.prepend(heading);
+  }
   const scoreBody = document.createElement('div'); scoreBody.className = 'score-workspace-body';
   const symbolsButton = iconButton('Sidebar', 'M3 4h18v16H3zM9 4v16'); editBar.insertBefore(symbolsButton, undo);
   const sidebar = createScoreSidebar({ button: symbolsButton, sourcePicker, ...(options.projectContext ? { context: options.projectContext } : {}),
@@ -1141,7 +1148,11 @@ export function createScoreWorkspace(options: {
     const currentDiagnostics = state.document.diagnostics ?? [];
     diagnostic.textContent = currentDiagnostics.map(message => window.LiveSmithI18n?.format(message) ?? formatUiMessage(message)).join('\n');
     diagnostic.hidden = !currentDiagnostics.length;
-    heading.textContent = index.title || t('Untitled score');
+    const title = index.title || t('Untitled score');
+    if (heading.textContent !== title) {
+      heading.textContent = title;
+      if (options.titleInFooter) heading.title = title;
+    }
     sourcePicker.disabled = viewNavigationBusy();
     undo.disabled = !!pendingView || (busy && !inserting) || hostReadOnly || !!historyPending || (!state.canUndo && !inserting); redo.disabled = !!pendingView || busy || hostReadOnly || !!historyPending || !state.canRedo;
     noteList.disabled = busy || readOnly;

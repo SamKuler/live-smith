@@ -69,7 +69,8 @@ export function createToolScoreEditor(options: {
       const pitchPreferences = sameDraft ? workspace?.pitchPreferences : undefined;
       workspace?.dispose();
       const { draftId, editorId } = state;
-      workspace = createScoreWorkspace({ initial: state.workspace, ...(shortcutPreferences ? { shortcutPreferences } : {}), ...(pitchPreferences ? { pitchPreferences } : {}), onLayoutChange: refresh, canvas: createScoreCanvas, toolbar: controls, fileMenu: { element: fileControl, actions: fileMenu, refresh: menu.refreshOpenExcerpt },
+      workspace = createScoreWorkspace({ initial: state.workspace, ...(shortcutPreferences ? { shortcutPreferences } : {}), ...(pitchPreferences ? { pitchPreferences } : {}), onLayoutChange: refresh, canvas: createScoreCanvas,
+        titleInFooter: true, toolbar: controls, fileMenu: { element: fileControl, actions: fileMenu, refresh: menu.refreshOpenExcerpt },
         actions: {
           async sourceView(sourceId, expectedRevision, pitchView, layoutId) {
             const result = await options.call('scoreSourceView', {
