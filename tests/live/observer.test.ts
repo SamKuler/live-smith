@@ -6,6 +6,7 @@ import {
   AudioClip,
   AudioTrack,
   Chain,
+  Clip,
   DrumChain,
   DrumRack,
   MidiClip,
@@ -1061,6 +1062,22 @@ test("Return and Main tracks are role-addressable without reading Clip or Arm st
   assert.match(mainMixer, /Volume.*current=0\.8/);
 });
 
+test("Scene inspection distinguishes inherited settings from independent overrides", async () => {
+  for (const [tempo, signatureNumerator, signatureDenominator, expectedTempo, expectedSignature] of [
+    [-1, -1, -1, "inherited", "inherited"],
+    [98, -1, -1, "98", "inherited"],
+    [-1, 3, 4, "inherited", "3/4"],
+  ] as const) {
+    const scene = sdkObject<Scene<"1.0.0">>(Scene.prototype, {
+      name: "Verse", tempo, signatureNumerator, signatureDenominator,
+    });
+    const summary = await observeLive(
+      { application: { song: { tracks: [] } } } as never, { type: "inspect_current_object" }, { object: scene },
+    );
+    assert.equal(summary, `Selected Scene "Verse" tempo=${expectedTempo} signature=${expectedSignature}`);
+  }
+});
+
 test("inspect_current_object preserves a Scene tempo value of zero", async () => {
   const scene = sdkObject<Scene<"1.0.0">>(Scene.prototype, {
     name: "No Override",
@@ -1076,6 +1093,26 @@ test("inspect_current_object preserves a Scene tempo value of zero", async () =>
   );
 
   assert.equal(result, 'Selected Scene "No Override" tempo=0 signature=3/4');
+});
+
+test("track and Clip inspection agree when Live only exposes a generic Clip", async () => {
+  const clip = sdkObject<Clip<"1.0.0">>(Clip.prototype, {
+    name: "Pattern", startTime: 0, endTime: 4, duration: 4, startMarker: 0, endMarker: 4,
+    loopStart: 0, loopEnd: 4, looping: true, muted: false, color: 1,
+  });
+  const track = sdkObject<MidiTrack<"1.0.0">>(MidiTrack.prototype, {
+    name: "Drums", mute: false, solo: false, mutedViaSolo: false, arm: false, groupTrack: null,
+    arrangementClips: [clip], clipSlots: [{ clip }], takeLanes: [], devices: [],
+  });
+  const context = { application: { song: { tracks: [track] } } } as never;
+  const summary = await observeLive(context, { type: "inspect_track", trackName: "Drums" }, { track });
+  const detail = await observeLive(context, { type: "inspect_current_object" }, { object: clip });
+  assert.deepEqual(summary.match(/\w+ clip "Pattern"/g), ['Unknown clip "Pattern"', 'Unknown clip "Pattern"']);
+  assert.match(detail, /^Unknown Clip "Pattern"/);
+  await assert.rejects(
+    observeLive(context, { type: "inspect_midi_clip", slotIndex: 0 }, { track }),
+    /does not contain a MIDI clip/,
+  );
 });
 
 test("inspect_track reports Session slot indexes in the same zero-based form used by tools", async () => {

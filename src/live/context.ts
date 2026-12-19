@@ -20,6 +20,7 @@ import {
 } from "@ableton-extensions/sdk";
 
 import {
+  clipTypeLabel,
   findTrackAncestor,
   firstSelectedSlotTrack,
   firstSelectedTrack,
@@ -471,7 +472,7 @@ function summarizeTrack(
 
 function summarizeClip(clip: Clip<"1.0.0">): string {
   const base = [
-    `${clip instanceof MidiClip ? "MIDI" : clip instanceof AudioClip ? "Audio" : "Unknown"} clip "${clip.name}"`,
+    `${clipTypeLabel(clip)} clip "${clip.name}"`,
     `start=${clip.startTime}, end=${clip.endTime}, duration=${clip.duration}`,
     `startMarker=${clip.startMarker}, endMarker=${clip.endMarker}`,
     `looping=${clip.looping}, muted=${clip.muted}, color=${clip.color}`,
@@ -503,7 +504,10 @@ export function trackStateSummary(track: Track<"1.0.0">): string {
 }
 
 export function sceneStateSummary(scene: Scene<"1.0.0">): string {
-  return `"${scene.name}" tempo=${scene.tempo} signature=${scene.signatureNumerator}/${scene.signatureDenominator}`;
+  const { tempo, signatureNumerator, signatureDenominator } = scene;
+  const signature = signatureNumerator === -1 || signatureDenominator === -1
+    ? "inherited" : `${signatureNumerator}/${signatureDenominator}`;
+  return `"${scene.name}" tempo=${tempo === -1 ? "inherited" : tempo} signature=${signature}`;
 }
 
 export function warpModeLabel(mode: WarpMode): string {

@@ -1,7 +1,9 @@
 import {
+  AudioClip,
   AudioTrack,
   ClipSlot,
   DataModelObject,
+  MidiClip,
   MidiTrack,
   Track,
   type Clip,
@@ -52,6 +54,12 @@ export function findTrackAncestor(
     current = current.parent;
   }
   return undefined;
+}
+
+export function clipTypeLabel(clip: Clip<"1.0.0">): string {
+  if (clip instanceof MidiClip) return "MIDI";
+  if (clip instanceof AudioClip) return "Audio";
+  return "Unknown";
 }
 
 export function trackTypeLabel(track: Track<"1.0.0">): string {

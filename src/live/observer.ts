@@ -42,7 +42,7 @@ import {
   songTrackEntryForTrack,
   trackHeading,
 } from "./resolve.js";
-import { trackTypeLabel, type LiveTarget } from "./target.js";
+import { clipTypeLabel, trackTypeLabel, type LiveTarget } from "./target.js";
 import {
   collectDeviceTree,
   devicePathLabel,
@@ -774,7 +774,7 @@ function summarizeClipDetail(
   request: ObservationPageRequest = {},
 ): string {
   const lines = [
-    `${clip instanceof MidiClip ? "MIDI" : clip instanceof AudioClip ? "Audio" : "Unknown"} Clip "${clip.name}"`,
+    `${clipTypeLabel(clip)} Clip "${clip.name}"`,
     `start=${clip.startTime} end=${clip.endTime} duration=${clip.duration}`,
     `startMarker=${clip.startMarker} endMarker=${clip.endMarker}`,
     `looping=${clip.looping} loopStart=${clip.loopStart} loopEnd=${clip.loopEnd}`,
@@ -1095,9 +1095,8 @@ function summarizeMidiClip(
 }
 
 function summarizeClipReference(clip: Clip<"1.0.0">): string {
-  const kind = clip instanceof MidiClip ? "MIDI" : "Audio";
   const suffix = clip instanceof MidiClip ? `, notes=${clip.notes.length}` : "";
-  return `${kind} clip "${clip.name}" start=${clip.startTime} duration=${clip.duration}${suffix}`;
+  return `${clipTypeLabel(clip)} clip "${clip.name}" start=${clip.startTime} duration=${clip.duration}${suffix}`;
 }
 
 async function summarizeDevice(
