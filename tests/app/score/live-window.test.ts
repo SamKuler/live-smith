@@ -220,6 +220,31 @@ test('linked Session note input, pitch edit and undo retain the score identity a
     [[1, 'applied', true], [2, 'applied', true], [3, 'applied', true]]);
 });
 
+test('a Session score relinks after a duration correction but stops on a changed endpoint', async t => {
+  const h = await fixture(t, 'session', undefined, {
+    startTime: 4, endTime: 16, duration: 12, startMarker: 0, endMarker: 16, loopStart: 0, loopEnd: 16,
+    notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 90 }],
+  });
+  const input = h.input();
+  await h.state.close();
+  Object.assign(h.clipData, { startTime: 24, duration: 16 });
+  const reopen = async () => {
+    const state = await createScoreWindowState({ ...h.options, initialClip: await captureWindowScoreClip(h.context, h.clip) });
+    t.after(() => state.close());
+    assert.equal(state.snapshot().draft.id, input.draftId);
+    return state;
+  };
+  const state = await reopen();
+  await state.trustedOperate('live_enable', input);
+  assert.equal(state.snapshot().live?.linked, true);
+  await state.close();
+  h.clipData.endTime = h.clipData.duration = 12;
+  const changed = await reopen();
+  await assert.rejects(changed.trustedOperate('live_enable', input), { code: 'geometry-conflict' });
+  assert.equal(changed.snapshot().live?.status, 'conflict');
+  assert.equal(h.writes(), 0);
+});
+
 test('reopening a persisted pending Session insert confirms default-valued readback without replaying the write', async t => {
   const h = await insertIntoEmptySessionClip(t, true);
   const record = (await h.liveRecord())!, pending = record.pending!, id = h.input().draftId;

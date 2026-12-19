@@ -2372,9 +2372,15 @@ actual beat origin and end beat so different ranges can reuse the same content
 and notation edits.
 
 `score-binding.ts` reads the Song tempo and scale and the Session Scene time
-signature and tempo from the live objects where available. Capture context is
-separate from the values compared for note writes. Changes to tempo or scale
-alone leave the note baseline valid. The browser gets source context from the
+signature and tempo from the live objects where available. Score import uses
+the Scene's time signature when set. In Session View, `startTime` follows
+playback and `endTime` gives the Clip length. Linked editing compares that
+length, markers and loop settings. Arrangement and Take Lane Clips also
+require matching start positions. The SDK's derived `duration` is kept for
+display and excluded from conflict checks.
+Capture context is separate from the values compared for note writes.
+Changes to tempo or scale alone leave the note baseline valid.
+The browser gets source context from the
 latest read. The current Live Set tempo is observed separately. The SDK in use
 provides neither a continuous subscription to Clip selection nor a complete
 automation timeline. The window identifies objects through explicit source

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  ClipSlot, MidiClip, MidiTrack, Song, TakeLane,
+  ClipSlot, MidiClip, MidiTrack, Song, TakeLane, type Handle,
 } from '@ableton-extensions/sdk';
 
 import {
@@ -35,6 +35,27 @@ for (const kind of ['arrangement', 'session', 'take-lane'] as const) {
     assert.equal(f.setters(), 0);
   });
 }
+
+test('Session capture keeps the full Clip duration when the start time changes', () => {
+  const f = fixture('session');
+  const { startTime, endTime, duration: _duration, ...fields } = f.clipData;
+  let start = startTime;
+  const clip = f.object(MidiClip.prototype, {
+    ...fields,
+    dataModel: {
+      getObjectCanonicalParent: () => f.slot.handle,
+      getObjectIsOfClass: (handle: Handle, name: string) => handle.id === f.slot.handle.id && name === ClipSlot.className,
+      clipGetStartTime: () => start, clipGetEndTime: () => endTime,
+    },
+  });
+  f.slotData.clip = clip;
+  const { binding, snapshot } = captureScoreClip(f.context, clip);
+  assert.equal(snapshot.duration, endTime);
+  start += 4;
+  const updated = readBoundScoreClip(f.context, binding);
+  assert.equal(updated.startTime, start);
+  assert.equal(updated.duration, snapshot.duration);
+});
 
 test('note records and arrays are detached on every observation and retain optional field presence', () => {
   const f = fixture();

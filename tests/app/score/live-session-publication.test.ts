@@ -42,9 +42,10 @@ async function fixture(t: test.TestContext, xml = repeated) {
   Object.defineProperty(slot,'createMidiClip',{value:async(duration:number)=>{
     writes.create.push(duration);
     initial.duration = duration;
-    const clip = host.object(MidiClip.prototype,{handle:{id:uniqueId++},parent:slot,startTime:0,endTime:duration,
+    const clip = host.object(MidiClip.prototype,{handle:{id:uniqueId++},parent:slot,startTime:0,
       startMarker:0,endMarker:duration,loopStart:0,loopEnd:duration,looping:true});
     Object.defineProperties(clip,{
+      endTime:{get:()=>initial.duration},
       duration:{get:()=>initial.duration},
       name:{get:()=>initial.name,set:(value:string)=>{writes.name++; if (failures.failName) throw Error('name rejected'); initial.name=value;}},
       notes:{get:()=>{if(failures.unreadable) throw Error('snapshot unavailable'); return initial.notes;},set:(value:NoteDescription[])=>{

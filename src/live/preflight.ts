@@ -167,7 +167,7 @@ async function observeActionPreflight(
           return {
             track: trackIdentity(track),
             id: requireHandleIdentity(slot, "clip slot"),
-            clip: slot.clip ? clipContentIdentity(slot.clip) : null,
+            clip: slot.clip ? clipContentIdentity(slot.clip, "session") : null,
           };
         }),
       });
@@ -215,7 +215,7 @@ async function observeActionPreflight(
         ...(!action.requireEmpty && !lane && !matchingClip
           ? {
               overlappingClips: overlappingArrangementClips(clips, action.startBeat, action.startBeat + action.durationBeats)
-                .map(clipContentIdentity),
+                .map(clip => clipContentIdentity(clip)),
             }
           : {}),
       };
@@ -250,7 +250,7 @@ async function observeActionPreflight(
           `Session slot ${action.slotIndex} on track "${track.name}" must be empty (requireEmpty: true). Inspect the current Session slots and choose an empty destination.`,
         );
       }
-      const midiClip = clip instanceof MidiClip ? clipContentIdentity(clip) : undefined;
+      const midiClip = clip instanceof MidiClip ? clipContentIdentity(clip, "session") : undefined;
       if (midiClip) {
         const current = plannedMidiClip(midiClip, midiClipStates);
         if (midiClipHasAuthoringTiming(current, action.durationBeats)) {
@@ -263,7 +263,7 @@ async function observeActionPreflight(
         track: trackIdentity(track),
         slot: {
           id: requireHandleIdentity(slot, "clip slot"),
-          clip: midiClip ?? (clip ? clipContentIdentity(clip) : null),
+          clip: midiClip ?? (clip ? clipContentIdentity(clip, "session") : null),
         },
       };
       const clipName = action.name ?? midiClip?.name;
@@ -306,7 +306,7 @@ async function observeActionPreflight(
       const state = {
         song: songIdentity,
         track: trackIdentity(track),
-        clip: clipContentIdentity(clip),
+        clip: clipContentIdentity(clip, clipView(action)),
       };
       return midiPreflightObservation(action, state, includePreview, midiClipStates);
     }
@@ -556,7 +556,7 @@ async function observeActionPreflight(
         track: trackIdentity(track),
         ...(lane
           ? { takeLane: takeLaneTargetIdentity(lane) }
-          : { arrangementClips: track.arrangementClips.map(clipContentIdentity) }),
+          : { arrangementClips: track.arrangementClips.map(clip => clipContentIdentity(clip)) }),
         source: sampleSourceIdentity(source),
       });
     }
@@ -582,7 +582,7 @@ async function observeActionPreflight(
         track: trackIdentity(track),
         slot: {
           id: requireHandleIdentity(slot, "clip slot"),
-          clip: slot.clip ? clipContentIdentity(slot.clip) : null,
+          clip: slot.clip ? clipContentIdentity(slot.clip, "session") : null,
         },
         source: sampleSourceIdentity(source),
       });
@@ -697,7 +697,7 @@ async function observeActionPreflight(
     case "set_clip_properties": {
       const track = resolveTrack(context, action.trackName, target);
       const clip = resolveClipLocator(track, action);
-      const observed = clip instanceof MidiClip ? clipContentIdentity(clip) : undefined;
+      const observed = clip instanceof MidiClip ? clipContentIdentity(clip, clipView(action)) : undefined;
       if (observed) {
         const current = plannedMidiClip(observed, midiClipStates);
         midiClipStates.set(current.id, {
@@ -707,7 +707,7 @@ async function observeActionPreflight(
       return fingerprint(action.type, {
         song: songIdentity,
         track: trackIdentity(track),
-        clip: observed ?? clipContentIdentity(clip),
+        clip: observed ?? clipContentIdentity(clip, clipView(action)),
       });
     }
     case "set_audio_clip_warp": {
@@ -719,7 +719,7 @@ async function observeActionPreflight(
       return fingerprint(action.type, {
         song: songIdentity,
         track: trackIdentity(track),
-        clip: clipContentIdentity(clip),
+        clip: clipContentIdentity(clip, clipView(action)),
       });
     }
     case "clear_arrangement_range": {
@@ -727,7 +727,7 @@ async function observeActionPreflight(
       return fingerprint(action.type, {
         song: songIdentity,
         track: trackIdentity(track),
-        arrangementClips: track.arrangementClips.map(clipContentIdentity),
+        arrangementClips: track.arrangementClips.map(clip => clipContentIdentity(clip)),
       });
     }
     case "delete_track":
@@ -758,7 +758,7 @@ async function observeActionPreflight(
         track: trackIdentity(track),
         slot: {
           id: requireHandleIdentity(slot, "clip slot"),
-          clip: clipContentIdentity(clip),
+          clip: clipContentIdentity(clip, "session"),
         },
       });
     }
@@ -793,7 +793,7 @@ function takeLaneIdentity(
   return {
     id: requireHandleIdentity(lane, "Take Lane"),
     name: lane.name,
-    clips: lane.clips.map(clipContentIdentity),
+    clips: lane.clips.map(clip => clipContentIdentity(clip)),
   };
 }
 
@@ -1007,10 +1007,10 @@ async function trackContentIdentity(track: Track<"1.0.0">): Promise<object> {
     arm: track.arm,
     mixer: await mixerContentIdentity(track, "track mixer"),
     devices: await Promise.all(track.devices.map(deviceContentIdentity)),
-    arrangementClips: track.arrangementClips.map(clipContentIdentity),
+    arrangementClips: track.arrangementClips.map(clip => clipContentIdentity(clip)),
     clipSlots: track.clipSlots.map((slot) => ({
       id: requireHandleIdentity(slot, "clip slot"),
-      clip: slot.clip ? clipContentIdentity(slot.clip) : null,
+      clip: slot.clip ? clipContentIdentity(slot.clip, "session") : null,
     })),
     takeLanes: track.takeLanes.map(takeLaneIdentity),
   };
@@ -1022,13 +1022,18 @@ interface MidiClipObservation extends MidiNoteEditClip {
   startMarker: number;
 }
 
-function clipContentIdentity(clip: MidiClip<"1.0.0">): MidiClipObservation;
-function clipContentIdentity(clip: Clip<"1.0.0">): object;
-function clipContentIdentity(clip: Clip<"1.0.0">): object {
+type ClipView = "session" | "arrangement";
+function clipView(locator: { slotIndex?: number }): ClipView {
+  return locator.slotIndex === undefined ? "arrangement" : "session";
+}
+
+function clipContentIdentity(clip: MidiClip<"1.0.0">, view?: ClipView): MidiClipObservation;
+function clipContentIdentity(clip: Clip<"1.0.0">, view?: ClipView): object;
+function clipContentIdentity(clip: Clip<"1.0.0">, view: ClipView = "arrangement"): object {
   return {
     id: requireHandleIdentity(clip, "clip"),
     name: clip.name,
-    startTime: clip.startTime,
+    ...(view === "arrangement" ? { startTime: clip.startTime } : {}),
     duration: clip.duration,
     startMarker: clip.startMarker,
     endMarker: clip.endMarker,

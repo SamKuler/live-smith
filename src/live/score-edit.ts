@@ -42,7 +42,7 @@ const editErrors = {
   'revision-conflict': 'The linked score revision changed. Refresh the score before applying this edit.',
   'invalid-changes': 'The note changes do not match the current score edit. Refresh the score and try again.',
   'source-conflict': 'The source Clip notes changed in Live. Reconcile the draft with Live before applying it.',
-  'geometry-conflict': 'The source Clip timing changed in Live. Refresh its linked score before applying it.',
+  'geometry-conflict': 'The source Clip timing changed in Live. Keep this draft or capture the Clip as a new score.',
   'ambiguous-selection': 'Identical source notes have different selection states. Clear their selection in Live and refresh the linked score before editing them.',
   'setter-failed': 'Live could not confirm the note write. Check the Clip before applying another edit.',
   'readback-mismatch': 'Live returned different notes or timing after the write. Check the Clip before applying another edit.',
@@ -140,7 +140,7 @@ function prepareScoreClipEdit(context: Api, action: ScoreClipEditAction, entry: 
   if (JSON.stringify(canonicalChanges(parsed.changes)) !== JSON.stringify(canonicalChanges(expected.changes))) throw new ScoreClipEditError('invalid-changes');
   const snapshot = readBoundScoreClip(context, entry.binding);
   if (!validNotes(snapshot.notes)) throw new ScoreClipEditError('source-conflict', false, snapshot);
-  if (midiClipGeometryKey(snapshot) !== midiClipGeometryKey(entry.baseline)) throw new ScoreClipEditError('geometry-conflict', false, snapshot);
+  if (!scoreClipGeometryMatches(snapshot, entry.baseline)) throw new ScoreClipEditError('geometry-conflict', false, snapshot);
   if (!clipMusicMatches(entry.sources, entry.baseline.notes)) throw new ScoreClipEditError('invalid-changes');
   const mapping = matchSources(entry.sources, snapshot.notes, new Set(action.changes.filter(change => change.type !== 'insert').map(change => change.sourceId)), snapshot);
   const changes = new Map(action.changes.map(change => [change.sourceId, change]));
@@ -168,7 +168,7 @@ function prepareScoreClipEdit(context: Api, action: ScoreClipEditAction, entry: 
     sources.push({ id, ...inserted });
   }
   const fingerprint = JSON.stringify({ clip: String(entry.binding.clip.handle.id), track: String(entry.binding.track.handle.id),
-    geometry: midiClipGeometryKey(snapshot), notes: clipMusicKeys(snapshot.notes),
+    geometry: scoreClipGeometryKey(snapshot), notes: clipMusicKeys(snapshot.notes),
     sources: entry.sources.map(source => [source.id, clipMusicKey(source)]).sort(),
     candidate: entry.candidateSources.map(source => {
       const change = changes.get(source.id);
@@ -227,11 +227,25 @@ function tryRead(context: Api, binding: ScoreClipBinding): ScoreClipSnapshot | u
   try { return readBoundScoreClip(context, binding); } catch { return undefined; }
 }
 
+function scoreClipGeometryKey(snapshot: ScoreClipSnapshot) {
+  return midiClipGeometryKey(snapshot, snapshot.location.kind);
+}
+
 export function scoreClipGeometryMatches(left: ScoreClipSnapshot, right: ScoreClipSnapshot) {
-  return midiClipGeometryKey(left) === midiClipGeometryKey(right);
+  return scoreClipGeometryKey(left) === scoreClipGeometryKey(right);
+}
+
+function scoreClipConflict(snapshot: ScoreClipSnapshot, baseline: ScoreClipSnapshot, sources: readonly NoteDescription[]) {
+  if (!scoreClipGeometryMatches(snapshot, baseline)) return 'geometry-conflict';
+  if (!validNotes(snapshot.notes) || !clipMusicMatches(sources, snapshot.notes)) return 'source-conflict';
+}
+
+export function assertScoreClipMatches(snapshot: ScoreClipSnapshot, baseline: ScoreClipSnapshot, sources: readonly NoteDescription[]) {
+  const conflict = scoreClipConflict(snapshot, baseline, sources);
+  if (conflict) throw new ScoreClipEditError(conflict, false, snapshot);
 }
 
 /** Shared by readback and an explicit recovery read; labels and selection are presentation state. */
-export function scoreClipSnapshotMatches(snapshot: ScoreClipSnapshot, geometry: ScoreClipSnapshot, sources: readonly NoteDescription[]): boolean {
-  return validNotes(snapshot.notes) && scoreClipGeometryMatches(snapshot,geometry) && clipMusicMatches(sources, snapshot.notes);
+export function scoreClipSnapshotMatches(snapshot: ScoreClipSnapshot, baseline: ScoreClipSnapshot, sources: readonly NoteDescription[]): boolean {
+  return scoreClipConflict(snapshot, baseline, sources) === undefined;
 }

@@ -16,7 +16,7 @@ import { assertEditScopesAllow } from '../../agent/edit-scopes.js';
 import { uiMessage, UiMessageError, type UiMessage } from '../../i18n/ui-message.js';
 import { requiredEditScopesForAction, requiredEditScopesForPlan } from '../../live/action-permissions.js';
 import { captureScoreClip, observedSetTempo, readBoundScoreClip, type ScoreClipBinding, type ScoreClipSnapshot } from '../../live/score-binding.js';
-import { deriveScoreClipEditAction, scoreClipSnapshotMatches, ScoreClipEditError, type ScoreClipEditResolver } from '../../live/score-edit.js';
+import { assertScoreClipMatches, deriveScoreClipEditAction, scoreClipSnapshotMatches, ScoreClipEditError, type ScoreClipEditResolver } from '../../live/score-edit.js';
 import { AgentPlanExecutionError, executeAgentPlanWithProgress } from '../../live/executor.js';
 import type { LiveInteractionContext } from '../../live/context.js';
 import { clipNumberFraction, clipFractionNumber } from '../../score/clip-time.js';
@@ -578,7 +578,7 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
             !isDeepStrictEqual(current.baseline, saved.baseline)) throw problem('Check the previous Live score operation before syncing again.');
           assertCurrent();
           const observed = readBoundScoreClip(context, ownedBinding);
-          if (!scoreClipSnapshotMatches(observed, current.baseline.snapshot, current.baseline.sources)) throw new ScoreClipEditError('source-conflict', false, observed);
+          assertScoreClipMatches(observed, current.baseline.snapshot, current.baseline.sources);
           updateAfterCandidate(current);
         });
         return;
@@ -714,13 +714,14 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
     }
     if (!targetAvailable(current)) throw problem('The linked score part cannot be identified. Capture the Clip again.');
     const observed = assertBinding();
-    if (!scoreClipSnapshotMatches(observed, record.baseline.snapshot, record.baseline.sources)) { status = 'conflict'; notify(); throw problem('The source Clip notes changed in Live. Reconcile the draft with Live before applying it.'); }
+    try { assertScoreClipMatches(observed, record.baseline.snapshot, record.baseline.sources); }
+    catch (reason) { status = 'conflict'; notify(); throw reason; }
     const candidateDocument = current.document();
     const candidateSources = await projectLinkedClip(candidateDocument, savedRecord.targetGroupId, savedRecord.targetPartId);
     const currentSession = await session(); authority();
     if (record !== savedRecord || binding !== owned || current.draftId !== input.current().draftId || current.revision !== input.current().revision) throw problem('The score changed. Review its current changes.');
     const latestObserved = assertBinding();
-    if (!scoreClipSnapshotMatches(latestObserved, savedRecord.baseline.snapshot, savedRecord.baseline.sources)) throw new ScoreClipEditError('source-conflict', false, latestObserved);
+    assertScoreClipMatches(latestObserved, savedRecord.baseline.snapshot, savedRecord.baseline.sources);
     const action = deriveScoreClipEditAction('score-window', record.baseline.sourceRevision, record.baseline.sources, candidateSources);
     const controller = createHostAbortController();
     const scope = createToolScope({ storageDirectory, projectKey, session: currentSession, signal: controller.signal });

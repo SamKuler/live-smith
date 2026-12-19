@@ -779,6 +779,22 @@ test("Simpler sample and mixer snapshots include source, target, range, and curr
   assert.notEqual(mixerAfter, mixerBefore);
 });
 
+test("Session review ignores launch time and still detects marker changes", async () => {
+  const clip = midiClip(702n);
+  const track = midiTrack(11n, []);
+  const slot = sdkObject<ClipSlot<"1.0.0">>(ClipSlot.prototype, { handle: { id: 701n }, clip });
+  Object.defineProperty(track, "clipSlots", { value: [slot] });
+  const context = liveContext(track);
+  const review = () => captureLiveActionPreflightSnapshot(context, {
+    type: "create_session_midi_clip", trackName: "Bass", slotIndex: 0, durationBeats: 4, notes: [],
+  }, {});
+  const before = await review();
+  Object.defineProperty(clip, "startTime", { value: 24 });
+  assert.deepEqual(await review(), before);
+  Object.defineProperty(clip, "startMarker", { value: 1 });
+  assert.notDeepEqual(await review(), before);
+});
+
 test("Session slot and audio Warp snapshots bind occupied clips and writable properties", async () => {
   const slot = sdkObject<ClipSlot<"1.0.0">>(ClipSlot.prototype, {
     handle: { id: 701n },

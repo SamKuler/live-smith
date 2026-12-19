@@ -54,12 +54,12 @@ export async function projectLiveTarget(owner:ScoreOwnerDocument,target:ProjectC
     throw new ScoreError('invalid-edit','The score extends beyond this Live Clip. Create new MIDI tracks for the longer score.');
   if(lanes.some((_notes,index)=>!availableLanes.has(index)))throw new ScoreError('invalid-edit','This part needs another MIDI track to preserve simultaneous unisons. Create MIDI tracks again.');
   const sources = lanes[laneIndex] ?? [];
-  const { duration, location, startTime } = snapshot;
-  const placement = location.kind === 'session' ? {type: 'create_session_midi_clip', slotIndex: location.slotIndex}
-    : {type: 'create_midi_clip', startBeat: startTime};
+  const { location, startTime, endTime } = snapshot;
+  const placement = location.kind === 'session'
+    ? { type: 'create_session_midi_clip', slotIndex: location.slotIndex, durationBeats: endTime }
+    : { type: 'create_midi_clip', startBeat: startTime, durationBeats: endTime - startTime };
   try {
-    parseAgentAction({ ...placement, durationBeats: duration,
-      notes: publishedClipNotes(sources) });
+    parseAgentAction({ ...placement, notes: publishedClipNotes(sources) });
   } catch {
     throw new ScoreError('invalid-edit','The notes do not fit this linked Clip. Shorten or split the part before syncing.');
   }

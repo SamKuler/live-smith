@@ -18,7 +18,7 @@ import { withProjectClipLedger, prepareProjectClipRefresh, prepareProjectClipCap
 import { readBoundScoreClip } from '../../live/score-binding.js';
 import { preparePublishedClipRefresh } from './published-clip-refresh.js';
 import { refreshClipNotation } from '../../score/clip-refresh.js';
-import { scoreClipGeometryMatches, scoreClipSnapshotMatches } from '../../live/score-edit.js';
+import { scoreClipGeometryMatches, scoreClipSnapshotMatches, ScoreClipEditError } from '../../live/score-edit.js';
 import { matchesCapturedScoreClip, prepareLeafClipRefresh, captureScoreLiveBaseline, readScoreLiveRecord } from '../../storage/score-live.js';
 import { linkedClipTargetAvailable } from '../../score/linked-clip-projection.js';
 import { mutateMaterialLibrary, subscribeMaterialLibraryInvalidations } from '../session/material-library-events.js';
@@ -972,7 +972,7 @@ export async function createScoreWindowState(options: {
           try {
             if (live!.view().status === 'unconfirmed') throw new UiMessageError(uiMessage('Check the previous Live score operation before syncing again.'));
             if (!scoreClipGeometryMatches(observed,target.baseline.snapshot)) {
-              throw new UiMessageError(uiMessage('The source Clip timing changed in Live. Keep this draft or capture the Clip as a new score.'));
+              throw new ScoreClipEditError('geometry-conflict', false, observed);
             }
             const reviews=editor.reviewSourceChanges();
             const capturedSourceId = editor.isProject ? target.sourceId : undefined;

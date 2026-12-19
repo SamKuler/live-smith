@@ -41,6 +41,16 @@ test('reordering distinguishable notes maps complete musical values and keeps ne
   assert.equal(f.writes(), 1);
 });
 
+test('launching a Session Clip between approval and write leaves the bound edit valid', () => {
+  const f = scoreEditFixture('session');
+  const action = f.action();
+  const bound = bindScoreClipEdit(f.context, action, f.resolver);
+  f.clipData.startTime = 32;
+  executeScoreClipEdit(f.context, action, bound);
+  assert.equal(f.writes(), 1);
+  assert.equal(f.clipData.notes[0]!.pitch, 62);
+});
+
 test('one accepted batch inserts, updates, deletes and preserves hidden notes without clamping inherited properties', () => {
   const f = scoreEditFixture();
   f.entry.candidateSources = [f.entry.candidateSources[0]!, f.entry.sources[2]!,
@@ -103,6 +113,7 @@ for (const invalidate of [
   (f: ReturnType<typeof scoreEditFixture>) => { f.entry.sourceRevision++; },
   (f: ReturnType<typeof scoreEditFixture>) => { f.clipData.notes[1]!.duration += 0.01; },
   (f: ReturnType<typeof scoreEditFixture>) => { f.clipData.loopStart += 0.01; },
+  (f: ReturnType<typeof scoreEditFixture>) => { f.clipData.startTime += 1; f.clipData.endTime += 1; },
   (f: ReturnType<typeof scoreEditFixture>) => { f.clipData.parent = f.slot; },
   (f: ReturnType<typeof scoreEditFixture>) => { f.trackData.arrangementClips = [f.object(MidiClip.prototype, { ...f.clipData, handle: { id: 20n } })]; },
   (f: ReturnType<typeof scoreEditFixture>) => { f.application.song = f.object(Song.prototype, { ...f.songData, handle: { id: 30n } }); },

@@ -6,7 +6,7 @@ import type { AgentPlanBindings } from '../../live/action-bindings.js';
 import { requiredEditScopesForAction, requiredEditScopesForPlan } from '../../live/action-permissions.js';
 import type { LiveInteractionContext } from '../../live/context.js';
 import { readBoundScoreClip, type ScoreClipBinding } from '../../live/score-binding.js';
-import { deriveScoreClipEditAction, executeScoreClipEdit, scoreClipSnapshotMatches, ScoreClipEditError, type ScoreClipEditContext } from '../../live/score-edit.js';
+import { assertScoreClipMatches, deriveScoreClipEditAction, executeScoreClipEdit, scoreClipSnapshotMatches, ScoreClipEditError, type ScoreClipEditContext } from '../../live/score-edit.js';
 import { projectLiveTarget, liveTargetAvailable } from './live-target.js';
 import type { StorageTransactionContext } from '../../storage/persistence.js';
 import type { ScoreOwnerDocument } from '../../score/project.js';
@@ -40,7 +40,7 @@ export async function prepareProjectClipPlan(context: Api, projectKey: string, d
     const candidateSources = await projectLiveTarget(document, target, ledger.leafSourceId, signal,availableLanes);
     assertCurrent();
     const observed = readBoundScoreClip(context, binding);
-    if (!scoreClipSnapshotMatches(observed, before.snapshot, before.sources)) throw new ScoreClipEditError('source-conflict', false, observed);
+    assertScoreClipMatches(observed, before.snapshot, before.sources);
     const action = deriveScoreClipEditAction(targetId, before.sourceRevision, before.sources, candidateSources);
     if (action.changes.length) {
       // Keep the plan binder's one-edit-per-Clip rule across plan boundaries.
@@ -62,7 +62,7 @@ export async function prepareProjectClipPlan(context: Api, projectKey: string, d
       assertCurrent();
       for (const entry of entries.values()) {
         const observed = readBoundScoreClip(context, entry.binding);
-        if (!scoreClipSnapshotMatches(observed, entry.baseline, entry.sources)) throw new ScoreClipEditError('source-conflict', false, observed);
+        assertScoreClipMatches(observed, entry.baseline, entry.sources);
       }
     },
   };

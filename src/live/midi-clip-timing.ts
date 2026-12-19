@@ -1,9 +1,14 @@
 import type { Clip } from "@ableton-extensions/sdk";
 
-const geometryFields = ["startTime", "endTime", "duration", "startMarker", "endMarker", "loopStart", "loopEnd", "looping"] as const;
+const geometryFields = ["endTime", "startMarker", "endMarker", "loopStart", "loopEnd", "looping"] as const;
 
-export function midiClipGeometryKey(clip: Pick<Clip<"1.0.0">, typeof geometryFields[number]>): string {
-  return JSON.stringify(geometryFields.map(field => clip[field]));
+// Session startTime follows playback. Its endTime already represents the full duration.
+export function midiClipGeometryKey(
+  clip: Pick<Clip<"1.0.0">, "startTime" | typeof geometryFields[number]>,
+  location: "session" | "arrangement" | "take-lane" = "arrangement",
+): string {
+  const start = location === "session" ? null : clip.startTime;
+  return JSON.stringify([start, ...geometryFields.map(field => clip[field])]);
 }
 
 interface ClipTiming {
