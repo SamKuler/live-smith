@@ -9,16 +9,73 @@ function state() {
   return { ...stateFixture(), mcpServer: { projectKey: "project-a", settings: { enabled: false, port: 17853, revision: "0" }, status: "disabled" as const,
     url: "http://127.0.0.1:17853/mcp", clients: [] } };
 }
+function runningState() {
+  const s = state();
+  return { ...s, mcpServer: { ...s.mcpServer, settings: { enabled: true, port: 18553, revision: "1" },
+    url: "http://127.0.0.1:18553/mcp", status: "running" as const } };
+}
+test("quick setup enables the saved local endpoint only after consent and targets the chosen desktop", async () => {
+  const h = await createDialogHarness(state());
+  try {
+    h.click("#extensionsTab"); h.click("#mcpExtensionTab");
+    h.click('[data-mcp-desktop="codex"] button'); h.click("#appConfirmationCancel"); await h.settle();
+    assert.deepEqual(commandCalls(h), []);
+    const running = runningState();
+    h.setServerState({ ...running, mcpServer: { ...state().mcpServer, settings: { enabled: true, port: 17853, revision: "1" }, status: "running" } });
+    h.click('[data-mcp-desktop="claude"] button'); h.click("#appConfirmationAccept"); await h.settle();
+    assert.deepEqual(commandCalls(h).map(call => call.body), [
+      { kind: "save_global_settings", mcpServer: { enabled: true, port: 17853 } },
+      { kind: "connect_mcp_desktop", desktop: "claude", port: 17853, projectKey: "project-a" },
+    ]);
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+test("a managed client can be rebound to the open Set without installing it twice", async () => {
+  const s = runningState();
+  const client = { id: "grant", name: "Codex", projectKey: "old-set", generation: "before", sessionId: "old-session",
+    installation: { desktop: "codex" as const, port: 18553 }, verified: false, createdAt: "2026-12-16T10:00:00Z" };
+  const h = await createDialogHarness({ ...s, mcpServer: { ...s.mcpServer, clients: [client] } });
+  try {
+    h.click("#extensionsTab"); h.click("#mcpExtensionTab");
+    h.click('[data-mcp-desktop="codex"] [data-mcp-action="authorize_mcp_client"]'); h.click("#appConfirmationAccept"); await h.settle();
+    assert.deepEqual(commandCalls(h).map(call => call.body), [
+      { kind: "authorize_mcp_client", clientId: "grant", generation: "before", port: 18553, projectKey: "project-a" },
+    ]);
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+test("a failed service start leaves the external client's settings untouched", async () => {
+  const h = await createDialogHarness(state());
+  try {
+    const s = state();
+    h.setServerState({ ...s, mcpServer: { ...s.mcpServer, status: "error",
+      error: uiMessage("MCP could not start on port {port}. Choose another port in Service settings.", { port: 17853 }),
+      settings: { ...s.mcpServer.settings, enabled: true, revision: "1" } } });
+    h.click("#extensionsTab"); h.click("#mcpExtensionTab");
+    h.click('[data-mcp-desktop="codex"] button'); h.click("#appConfirmationAccept"); await h.settle();
+    assert.deepEqual(commandCalls(h).map(call => call.body), [
+      { kind: "save_global_settings", mcpServer: { enabled: true, port: 17853 } },
+    ]);
+    const failure = h.document.querySelector<HTMLElement>("#mcpServiceError")!;
+    assert.equal(failure.hidden, false);
+    assert.match(failure.textContent!, /17853/);
+    assert.equal(h.document.querySelector<HTMLDetailsElement>("#mcpServiceSettings")!.open, false);
+    h.click("#appTab"); h.select("#uiLanguage", "zh-CN"); await h.settle();
+    h.click("#extensionsTab"); h.click("#mcpExtensionTab");
+    assert.match(failure.textContent!, /端口 17853/);
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
 test("external-client service settings are disclosed separately and preserve an in-progress draft", async () => {
   const h = await createDialogHarness(state());
   try {
     h.click("#extensionsTab"); h.click("#mcpExtensionTab");
-    const outward = h.document.querySelector<HTMLDetailsElement>("#mcpOutwardService")!;
-    assert.equal(outward.open, false);
-    h.click("#mcpOutwardService > summary");
-    assert.equal(outward.open, true);
+    const service = h.document.querySelector<HTMLDetailsElement>("#mcpServiceSettings")!;
+    assert.equal(service.open, false);
+    h.click("#mcpServiceSettings > summary");
+    assert.equal(service.open, true);
     h.input("#mcpServerPort", "18553");
-    h.click("#mcpOutwardService > summary"); h.click("#mcpOutwardService > summary");
+    h.click("#mcpServiceSettings > summary"); h.click("#mcpServiceSettings > summary");
     assert.equal(h.document.querySelector<HTMLInputElement>("#mcpServerPort")!.value, "18553");
     assert.deepEqual(commandCalls(h), []);
   } finally { h.close(); }
@@ -27,8 +84,11 @@ test("MCP settings save an explicit local service config and create a Session-bo
   const h = await createDialogHarness(state());
   try {
     h.click("#extensionsTab"); h.click("#mcpExtensionTab");
+    h.click("#mcpServiceSettings > summary");
+    h.setServerState(runningState());
     h.click("#mcpServerEnabled"); h.input("#mcpServerPort", "18553"); h.click("#saveMcpServer"); await h.settle();
     assert.deepEqual(commandCalls(h).at(-1)?.body, { kind: "save_global_settings", mcpServer: { enabled: true, port: 18553 } });
+    h.click("#mcpClientCreator > summary");
     h.input("#mcpClientName", "Studio assistant"); h.click("#createMcpClient"); await h.settle();
     assert.deepEqual(commandCalls(h).at(-1)?.body, { kind: "create_mcp_client", name: "Studio assistant" });
     assert.deepEqual(h.errors, []);
@@ -40,6 +100,9 @@ test("one-time client config is cleared when leaving MCP settings", async () => 
   try {
     h.click("#extensionsTab"); h.click("#mcpExtensionTab");
     assert.match(h.document.querySelector<HTMLTextAreaElement>("#mcpClientConfig")!.value, /Bearer client/);
+    h.click("#copyMcpConfig"); await h.settle();
+    const copied = JSON.parse(h.clipboardWrites.at(-1)!);
+    assert.deepEqual(copied.mcpServers["live-smith"], { url: "http://127.0.0.1:17853/mcp", headers: { Authorization: "Bearer " + token } });
     h.click("#skillsExtensionTab"); h.click("#mcpExtensionTab");
     assert.equal(h.document.querySelector<HTMLTextAreaElement>("#mcpClientConfig")!.value, "");
     assert.equal(h.document.querySelector<HTMLElement>("#mcpClientCredential")!.hidden, true);

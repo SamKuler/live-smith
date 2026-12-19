@@ -323,6 +323,9 @@
           uploadAttachments: bridgeClient.uploadAttachments,
         });
 
+        const pluginSource = factories.createPluginSource(
+          (pluginId) => openInspectorSection("extensions", `installedPlugin-${pluginId}`),
+        );
         const skillManager = factories.createSkillManager({
           confirmAction,
           deleteSkill: bridgeClient.deleteSkill,
@@ -330,11 +333,12 @@
           installSkill: bridgeClient.installSkill,
           runCommand: bridgeClient.runCommand,
           showStatus: bridgeClient.showStatus,
-          openPlugin: (pluginId) => openInspectorSection("extensions", `installedPlugin-${pluginId}`),
+          pluginSource,
           updateComposerAutocomplete: composerInput.updateAutocomplete,
         });
 
         const connectionsManager = factories.createConnectionsManager({
+          copyText: hostAdapter.copyText,
           addAudioConnection: bridgeClient.addAudioService,
           clearAudioSecrets: bridgeClient.clearAudioConnectionSecrets,
           confirmAction,
@@ -472,7 +476,7 @@
           getState,
           inspectPlugin: bridgeClient.inspectPlugin,
           installPlugin: bridgeClient.installPlugin,
-          openPlugin: (pluginId) => openInspectorSection("extensions", `installedPlugin-${pluginId}`),
+          pluginSource,
           openMcpServers: (pluginId) => openInspectorSection("extensions", `pluginMcpSource-${pluginId}`),
           openSkills: (pluginId) => openInspectorSection("extensions", `pluginSkillSource-${pluginId}`),
           openConnections: (pluginId, serverId, addNew, connectionId) => {
@@ -507,6 +511,7 @@
         });
 
         const sessionTimeline = factories.createSessionTimeline({
+          copyMessageText: hostAdapter.copyText,
           attachmentViewer,
           renderActionPreviews: actionPreview.renderAll,
           refreshActionPreviews: actionPreview.refreshLocale,

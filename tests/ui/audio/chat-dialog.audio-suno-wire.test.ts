@@ -73,7 +73,7 @@ test("an older snapshot cut cannot replace newer Suno inspection evidence even i
     assert.equal(harness.document.querySelector("#sunoAccountName")!.textContent, "");
     const row = harness.document.querySelector<HTMLElement>(`[data-audio-service-id="${website.id}"]`)!;
     assert.equal(row.querySelector(".audio-service-status")!.textContent, "Disabled");
-    assert.match(row.title, /Not connected/);
+    assert.match(row.dataset.tooltip ?? "", /Not connected/);
     assert.deepEqual(harness.errors, []);
   } finally { harness.close(); }
 });

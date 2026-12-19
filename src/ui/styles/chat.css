@@ -1807,14 +1807,11 @@ details.timeline-item > .timeline-content {
   scroll-padding-inline: var(--focus-width);
 }
 .extension-navigation > button { @apply h-control flex-auto shrink-0 whitespace-nowrap border border-transparent bg-transparent px-2 py-0 text-label text-muted; }
-.connections-manager { @apply grid min-w-0 gap-3; }
-.plugin-mcp-sources, .plugin-mcp-section { @apply grid min-w-0 gap-3; }
+.plugin-mcp-sources, .skill-plugin-sources { @apply grid min-w-0 gap-3; }
 .plugin-capability-links { @apply flex flex-wrap justify-end gap-2; }
 .plugin-capability-links > button { @apply max-w-full truncate px-2; }
-.skill-source { @apply m-0 min-w-0 text-small text-quiet; overflow-wrap: anywhere; }
-.skill-plugin-link { @apply shrink-0; }
-.skill-plugin-source { @apply grid min-w-0 gap-2; }
-.skill-plugin-source + .skill-plugin-source { @apply mt-2 border-t border-t-divider pt-3; }
+.plugin-source-link { @apply shrink-0; }
+.skill-plugin-source + .skill-plugin-source, .plugin-mcp-source + .plugin-mcp-source { @apply border-t border-t-divider pt-3; }
 
 .session-tools { @apply grid min-w-0 gap-4; }
 .tool-catalog, .tool-sources { @apply grid min-w-0 gap-3; }
@@ -1823,7 +1820,6 @@ details.timeline-item > .timeline-content {
 .tool-catalog:empty { @apply hidden; }
 
 .tool-sources { @apply border-t border-t-divider pt-3; }
-.tool-sources h3 { @apply m-0 text-label font-semibold; }
 
 .tool-source {
   @apply flex min-w-0 items-start justify-between gap-2 border-b border-b-divider py-2;
@@ -2072,14 +2068,25 @@ details.timeline-item > .timeline-content {
 #audioServiceFields:not([open]) ~ .audio-commit-actions,
 #audioServiceFields:not([open]) ~ .audio-editor-status { @apply hidden; }
 .audio-settings-actions { @apply flex flex-wrap justify-end gap-2; }
-.connection-list { @apply grid max-h-[276px] overflow-y-auto overscroll-contain rounded-control border border-border; }
-.connection-list:empty { @apply hidden; }
+.connection-list, .skill-list, .plugin-list, .plugin-server-list {
+  @apply grid min-w-0 rounded-control border border-border;
+}
+.connection-list { @apply max-h-[276px] overflow-y-auto overscroll-contain; }
+:is(.connection-list, .skill-list, .plugin-list, .plugin-server-list):empty { @apply hidden; }
+:is(.connection-list, .skill-list, .plugin-list, .plugin-server-list) > * + * { @apply border-t border-t-divider; }
 .connection-row { @apply min-w-0; }
-.connection-row + .connection-row { @apply border-t border-t-divider; }
+.connection-choice, .skill-copy, .plugin-card-identity, .plugin-server-copy,
+.storage-action-copy, .storage-conversation-copy, .tool-source-copy, .artifact-summary-row {
+  @apply leading-4;
+}
+.connection-choice, .storage-action-copy {
+  /* Keep the status line and its gap reserved during connection and usage updates. */
+  @apply content-center;
+  min-block-size: calc(2lh + var(--spacing-1));
+}
 .connection-row:has(.connection-choice[aria-pressed="true"]) { @apply bg-pane-raised; }
 .connection-row .connection-choice { @apply rounded-none border-0 bg-transparent; }
 .connection-row .connection-choice[aria-pressed="true"] { @apply bg-transparent; }
-.connections-manager [hidden] { @apply hidden; }
 .audio-settings-editor { @apply grid min-w-0; }
 .audio-service-row { @apply flex h-auto w-full items-center gap-2 p-2 text-left; }
 .audio-service-row[aria-pressed="true"] { @apply border-border-hover bg-pane-raised; }
@@ -2087,17 +2094,18 @@ details.timeline-item > .timeline-content {
 .audio-service-row:disabled { @apply opacity-[0.65] cursor-default; }
 .audio-service-label { @apply min-w-0 flex-1; }
 .audio-service-label strong { @apply block overflow-hidden text-ellipsis whitespace-nowrap text-label; }
-.connection-meta { @apply mt-1 flex min-w-0 items-center gap-1 text-small text-quiet; line-height: 1.4; }
+.connection-meta { @apply mt-1 flex min-w-0 items-center gap-1 text-small text-quiet; }
 .connection-source { @apply min-w-0 overflow-hidden text-ellipsis whitespace-nowrap; }
 .connection-meta .activity-state::before { @apply hidden; }
-.audio-service-status { @apply shrink-0 whitespace-nowrap; }
-.connection-edit { @apply shrink-0 text-label text-muted; }
+.connection-meta .activity-state { @apply shrink-0; line-height: inherit; }
+.connection-edit { @apply grid size-control-compact shrink-0 place-items-center text-muted; }
+.connection-choice:not(:disabled):hover .connection-edit { @apply text-text; }
 .audio-editor-body { @apply grid min-w-0 gap-3 pt-3; }
 #sunoAccountName { overflow-wrap: anywhere; }
 .field-with-action { @apply grid items-start gap-2; grid-template-columns: minmax(0, 1fr) auto; }
 .field-with-action button { @apply px-2; }
 #audioServiceModel { @apply font-code; }
-.danger-action { @apply text-danger; }
+.danger-action:not(.row-action) { @apply text-danger; }
 .audio-output-meta { @apply text-small text-quiet; font-variant-numeric: tabular-nums; }
 
 .plugin-manager [hidden] { @apply hidden; }
@@ -2142,48 +2150,24 @@ details.timeline-item > .timeline-content {
   @apply text-label text-text;
 }
 
-.plugin-list {
-  @apply grid min-w-0 gap-3;
+.plugin-card { @apply grid min-w-0 gap-3 p-2; }
+.plugin-mcp-source, .skill-plugin-source { @apply grid min-w-0 gap-2; }
+.plugin-card-header { @apply flex min-w-0 items-center justify-between gap-2; }
+:is(.plugin-mcp-source, .skill-plugin-source) > .plugin-card-header {
+  /* Match the action column inside the bordered list below. */
+  padding-inline-end: calc(var(--spacing-2) + 1px);
 }
-
-.plugin-list:empty {
-  @apply hidden;
-}
-
-.plugin-card, .plugin-mcp-source {
-  @apply grid min-w-0 gap-3 rounded-control border border-border bg-transparent p-3;
-}
-
-.plugin-card-header {
-  @apply flex min-w-0 items-center justify-between gap-2;
-}
-
-.plugin-card-identity,
-.plugin-server-copy {
-  @apply grid min-w-0 gap-1;
-}
-
-.plugin-card-identity strong,
-.plugin-server-copy strong {
+.plugin-card-identity, .plugin-server-copy { @apply grid min-w-0; }
+.plugin-card-identity strong, .plugin-server-copy strong {
   @apply overflow-hidden text-ellipsis whitespace-nowrap text-label text-text;
 }
-
-.plugin-card-identity span,
-.plugin-server-copy span,
-.plugin-description,
-.plugin-summary {
+.plugin-description, .plugin-summary {
   @apply m-0 text-small text-quiet;
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
-
-.plugin-description {
-  @apply text-muted;
-}
-
-.plugin-server-copy span {
-  @apply min-w-0 overflow-hidden text-ellipsis whitespace-nowrap;
-}
+.plugin-card-identity > span { @apply mt-1 text-small text-quiet; overflow-wrap: anywhere; }
+.plugin-description { @apply text-muted; }
 
 .plugin-enabled-toggle {
   @apply shrink-0;
@@ -2196,42 +2180,37 @@ details.timeline-item > .timeline-content {
   line-height: 1.4;
 }
 
-.plugin-server-list {
-  @apply grid min-w-0 gap-3;
-}
-
-.plugin-server-row {
-  @apply grid min-w-0 gap-2 border-t border-t-divider pt-2;
-}
-
-.plugin-server-details dl { @apply m-2 grid min-w-0 gap-1; }
-.plugin-server-details dt { @apply mt-1 text-small text-quiet; }
-.plugin-server-details dd { @apply m-0 whitespace-pre-wrap font-code text-label text-muted; overflow-wrap: anywhere; }
+.plugin-server-details > summary { font-weight: normal; }
+.plugin-server-details > summary:focus-visible { outline-offset: -1px; }
+.plugin-server-row { @apply grid min-w-0 gap-2 px-2 pb-2; }
+.plugin-server-details dl { @apply m-0 grid min-w-0 gap-1; }
+.plugin-server-details dt { @apply mt-1 text-small text-quiet leading-4; }
+.plugin-server-details dd { @apply m-0 whitespace-pre-wrap font-code text-label text-muted leading-4; overflow-wrap: anywhere; }
 
 .plugin-server-controls, .plugin-server-permissions, .plugin-server-connections {
   @apply flex flex-wrap items-center justify-end gap-2;
 }
 
-.plugin-server-controls button { @apply px-2; }
-.plugin-server-connections > button { @apply max-w-full truncate; }
+.plugin-server-controls .secondary { @apply px-2; }
+.plugin-manage-connections { @apply inline-flex min-w-0 max-w-full items-center gap-2; }
+.plugin-manage-connections > svg { @apply shrink-0; }
+.plugin-manage-connections > span { @apply min-w-0 truncate; }
 
-.plugin-server-group { @apply grid min-w-0 gap-2; }
-.plugin-connection-state,
-.plugin-connection-unbound { @apply text-small text-quiet; overflow-wrap: anywhere; }
+.plugin-connection-unbound { @apply text-small text-quiet leading-4; overflow-wrap: anywhere; }
 .plugin-connection-editor { @apply grid min-w-0 gap-3; }
 .plugin-connection-editor h4 { @apply m-0 text-label text-text font-control; }
-.plugin-connection-editor > label:not(.settings-switch):not(.plugin-clear-secret) { @apply grid min-w-0 gap-1; }
+.plugin-connection-editor > label:not(.settings-switch, .plugin-clear-secret),
+.mcp-secret-row > label:not(.plugin-clear-secret),
+.mcp-oauth-fields > label { @apply grid min-w-0 gap-1 leading-6; }
 .plugin-connection-editor > .plugin-clear-secret { @apply flex items-center gap-2 cursor-pointer; }
 .mcp-secret-fields { @apply grid gap-2 border-t border-t-divider pt-3; }
 .mcp-secret-fields > .field-hint { @apply m-0; }
 .mcp-secret-row { @apply grid grid-cols-2 items-end gap-2; }
-.mcp-secret-row > label { @apply grid min-w-0 gap-1; }
 .mcp-secret-row > .plugin-clear-secret { @apply col-span-full flex items-center gap-2; }
-.mcp-secret-row > button { @apply col-span-full justify-self-end px-2; }
+.mcp-secret-row > button { @apply col-span-full justify-self-end; }
 .mcp-oauth-settings { @apply min-w-0 text-label text-muted; }
 .mcp-oauth-state { @apply m-0; }
 .mcp-oauth-fields { @apply mt-3 grid min-w-0 grid-cols-1 gap-3; overflow-wrap: anywhere; }
-.mcp-oauth-fields > label { @apply grid min-w-0 gap-1; }
 .mcp-oauth-fields input { @apply w-full min-w-0; }
 .mcp-oauth-fields > .field-hint { @apply m-0; }
 .plugin-connection-editor textarea { @apply min-h-[68px] font-code; }
@@ -2241,12 +2220,9 @@ details.timeline-item > .timeline-content {
   @apply border-accent bg-accent-soft text-accent;
 }
 
-.plugin-card-actions {
-  @apply grid justify-items-end gap-1;
-}
+.plugin-card-actions { @apply flex shrink-0 items-center gap-2; }
 
 .plugin-card-actions button:disabled { @apply opacity-[0.65]; }
-.plugin-delete-reason { @apply text-right text-small text-muted; line-height: 1.4; }
 
 @media (max-width: 680px) {
   #audioJobs [data-audio-results] { @apply grid-cols-1; }
@@ -2287,8 +2263,7 @@ details.timeline-item > .timeline-content {
 }
 
 .field-label-row {
-  @apply relative flex w-full items-center;
-  gap: 5px;
+  @apply relative flex w-full items-center gap-1;
 }
 
 .settings-lock-notice {
@@ -2312,10 +2287,11 @@ details.timeline-item > .timeline-content {
   @apply mt-3 border-t border-t-divider pt-3;
 }
 
-.settings-scope .settings-section h3 {
-  @apply m-0 text-label text-text font-control normal-case;
+.settings-scope .settings-section h3,
+.skill-group h3,
+.tool-sources h3 {
+  @apply m-0 text-label text-text font-control normal-case leading-4;
   letter-spacing: 0;
-  line-height: 1.3;
 }
 
 .storage-settings-header {
@@ -2387,7 +2363,7 @@ details.timeline-item > .timeline-content {
 }
 
 .storage-usage-breakdown {
-  @apply m-0 grid grid-cols-[minmax(0,1fr)_auto] gap-x-2 gap-y-1 text-small text-muted;
+  @apply m-0 grid grid-cols-[minmax(0,1fr)_auto] gap-x-2 gap-y-1 text-small text-muted leading-4;
 }
 
 .storage-usage-breakdown dd {
@@ -2484,6 +2460,18 @@ details.timeline-item > .timeline-content {
 .field {
   @apply grid gap-1;
 }
+
+.settings .field > label:not(.visually-hidden, [hidden]),
+.settings .field-label-row > label:not([hidden]),
+.settings .plugin-parameter-heading {
+  @apply flex min-h-6 items-center leading-4;
+}
+
+.settings .settings-disclosure > summary,
+.settings .toggle-hint,
+.settings .editor-status,
+.settings .draft-status,
+.settings .custom-instructions-meta { @apply leading-4; }
 
 label {
   @apply text-label text-muted;
@@ -2775,21 +2763,8 @@ label {
 
 .skill-group[hidden] { display: none; }
 
-.skill-group h3 {
-  @apply m-0 text-label text-text font-control normal-case;
-  letter-spacing: 0;
-}
-
-.skill-list {
-  @apply grid min-w-0 gap-2;
-}
-
-.skill-list:empty {
-  @apply hidden;
-}
-
 .skill-row {
-  @apply grid min-w-0 items-center gap-2 rounded-control border border-border p-2 text-label;
+  @apply grid min-w-0 items-center gap-2 p-2 text-label;
   grid-template-columns: minmax(0, 1fr) auto;
 }
 
@@ -2815,15 +2790,13 @@ label {
 .skill-copy span,
 .skill-empty {
   @apply text-small text-quiet;
-  line-height: 1.35;
 }
 
 .skill-empty {
   @apply m-0;
+  line-height: 1.35;
 }
 
-.skill-delete,
-.skill-view,
 .skill-viewer-header button {
   @apply px-2;
 }
@@ -3251,7 +3224,7 @@ label {
 .help-details { margin: 8px 0; font-size: 12px; line-height: 1.6; }
 .help-details summary { cursor: pointer; color: var(--color-muted); }
 .help-details p { user-select: text; overflow-wrap: anywhere; }
-.inspector-scope-header:has(> .inline-help) { justify-content: flex-start; gap: 4px; }
+.inspector-scope-header:has(> .inline-help) { @apply justify-start gap-1; }
 .audio-results-heading { margin-bottom: 8px; }
 .audio-results-heading > span { margin: 0; font-size: 12px; }
 

@@ -95,7 +95,16 @@
     line-height: 1;
   }
 
-  .icon-button > svg {
+  .row-action {
+    @apply shrink-0 border-transparent bg-transparent text-muted;
+  }
+
+  .row-action:not(:disabled):hover { @apply text-text; }
+  .row-action.danger-action:not(:disabled):hover { @apply text-danger; }
+
+  .icon-button > svg,
+  .connection-edit > svg,
+  .plugin-manage-connections > svg {
     @apply block size-4 fill-none stroke-current;
     stroke-linecap: round;
     stroke-linejoin: round;

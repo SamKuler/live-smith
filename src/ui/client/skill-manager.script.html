@@ -17,13 +17,13 @@
         deleteSkill,
         getState,
         installSkill,
-        openPlugin,
+        pluginSource,
         runCommand,
         showStatus,
         updateComposerAutocomplete,
       }) {
       const t = (message, params) => window.LiveSmithI18n.t(message, params);
-      const { skillPresentation } = window.LiveSmithFactories;
+      const { skillPresentation, createRowAction } = window.LiveSmithFactories;
       const maxActiveSkills = __MAX_ACTIVE_SKILL_COUNT__;
       const maxSkillFileBytes = __MAX_SKILL_FILE_BYTES__;
       const builtInDefinitions = new Map(
@@ -53,10 +53,10 @@
 
       function focusedSkillControl() {
         const element = document.activeElement;
-        if (!element?.matches?.('input[type="checkbox"], .skill-delete, .skill-view, .skill-plugin-link')) return null;
+        if (!element?.matches?.('input[type="checkbox"], .skill-delete, .skill-view, .plugin-source-link')) return null;
         const row = element.closest(".skill-row");
         const skillId = row?.dataset.skillId;
-        const pluginId = element.matches(".skill-plugin-link")
+        const pluginId = element.matches(".plugin-source-link")
           ? element.closest(".skill-plugin-source")?.dataset.pluginId : undefined;
         if (!skillId && !pluginId) return null;
         return {
@@ -65,7 +65,7 @@
           containerId: element.closest("#skillManager, #skillLibrary")?.id,
           control: element.matches(".skill-view") ? "view"
             : element.matches(".skill-delete") ? "manage"
-            : element.matches(".skill-plugin-link") ? "plugin" : "toggle",
+            : element.matches(".plugin-source-link") ? "plugin" : "toggle",
         };
       }
 
@@ -78,12 +78,12 @@
         );
         const selector = target.control === "view" ? ".skill-view"
           : target.control === "manage" ? ".skill-delete"
-          : target.control === "plugin" ? ".skill-plugin-link" : 'input[type="checkbox"]';
+          : target.control === "plugin" ? ".plugin-source-link" : 'input[type="checkbox"]';
         const fallback = [
           row?.querySelector(selector),
           row?.querySelector('input[type="checkbox"]'),
           target.control === "view" ? container.querySelector(".skill-view") : null,
-          target.control === "plugin" ? container.querySelector(".skill-plugin-link") : null,
+          target.control === "plugin" ? container.querySelector(".plugin-source-link") : null,
           container.querySelector('input[type="checkbox"], .skill-delete'),
           container.querySelector(".skill-paste > summary"),
           container,
@@ -188,22 +188,10 @@
       }
 
       function skillViewButton(skillId, containerId) {
-        const view = document.createElement("button");
-        view.type = "button";
-        view.className = "skill-view secondary";
-        view.textContent = t("View");
-        view.setAttribute("aria-label", t("View Skill {id}", { id: skillId }));
-        view.addEventListener("click", () => openSkillViewer(skillId, containerId));
+        const view = createRowAction("view", t("View Skill {id}", { id: skillId }), () => openSkillViewer(skillId, containerId));
+        view.classList.add("skill-view");
+        view.dataset.tooltip = t("View");
         return view;
-      }
-
-      function pluginManagementButton(pluginId) {
-        const manage = document.createElement("button");
-        manage.type = "button";
-        manage.className = "skill-plugin-link secondary";
-        manage.textContent = t("Manage Plugin");
-        manage.addEventListener("click", () => openPlugin(pluginId));
-        return manage;
       }
 
       function renderPluginLibrarySource(plugin, availablePluginSkills) {
@@ -213,16 +201,7 @@
         group.dataset.pluginId = plugin.id;
         group.setAttribute("role", "listitem");
         group.tabIndex = -1;
-        const header = document.createElement("div");
-        header.className = "plugin-card-header";
-        const source = document.createElement("p");
-        source.className = "skill-source";
-        source.textContent = t("Plugin {pluginId} · {status}", {
-          pluginId: plugin.id,
-          status: t(plugin.enabled ? "Enabled" : "Disabled"),
-        });
-        header.append(source, pluginManagementButton(plugin.id));
-        group.append(header);
+        group.append(pluginSource.header(plugin));
         const skills = plugin.skills ?? availablePluginSkills.filter((skill) => skill.pluginId === plugin.id);
         if (skills.length) {
           const list = document.createElement("div");
@@ -245,24 +224,13 @@
 
       function renderLibrarySkillRow(skill, usedSkillIds) {
         const { row, copy } = createSkillRow(skill);
-        const remove = document.createElement("button");
-        remove.type = "button";
-        remove.className = "skill-delete secondary";
         const inUse = usedSkillIds.has(skill.id);
-        remove.textContent = inUse ? t("Disable in all Sessions") : t("Delete");
-        remove.title = inUse
-          ? t("Disable this Skill in every Session before deleting it.")
-          : t("Delete Skill {id}", { id: skill.id });
-        remove.setAttribute(
-          "aria-label",
-          inUse
-            ? `${remove.textContent} · ${skill.id}`
-            : t("Delete Skill {id}", { id: skill.id }),
-        );
-        remove.addEventListener("click", () => {
-          if (inUse) void disableSkillEverywhere(skill.id);
-          else void removeSkill(skill.id);
-        });
+        const label = inUse ? t("Disable in all Sessions") : t("Delete");
+        const remove = createRowAction(inUse ? "disable" : "remove",
+          inUse ? label + " · " + skill.id : t("Delete Skill {id}", { id: skill.id }),
+          () => { if (inUse) void disableSkillEverywhere(skill.id); else void removeSkill(skill.id); });
+        remove.classList.add("skill-delete");
+        remove.dataset.tooltip = label;
         row.append(copy, remove);
         return row;
       }

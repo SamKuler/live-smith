@@ -1,15 +1,14 @@
 @layer components {
-  #mcpOutwardService {
-    @apply min-w-0 border-t border-t-divider pt-3;
-  }
-  #mcpOutwardService[hidden] { @apply hidden; }
+  .mcp-section { @apply grid min-w-0 gap-3; }
+  .mcp-section:not([hidden]) ~ .mcp-section { @apply border-t border-t-divider pt-3; }
+  #mcpServiceError { @apply m-0 text-small text-danger leading-4; overflow-wrap: anywhere; }
   .mcp-service-actions { @apply flex flex-wrap items-center justify-end gap-2; }
   #mcpServerStatus { @apply min-w-0; flex: 1 1 8rem; overflow-wrap: anywhere; }
-  #mcpServerStatus.error { @apply text-danger; }
-  #createMcpClient, #dismissMcpCredential { @apply justify-self-end; }
+  #createMcpClient { @apply justify-self-end; }
   #mcpClientCredential:not([hidden]) { @apply grid gap-2; }
   #mcpClientConfig { @apply h-[176px] resize-y font-code text-small; }
-  #mcpClientList .connection-row { @apply flex flex-wrap justify-end gap-2 p-2; }
-  #mcpClientList .connection-choice { @apply grid min-w-0 basis-full gap-1; overflow-wrap: anywhere; }
+  #mcpClientList .connection-row { @apply flex flex-wrap items-center justify-end gap-2 p-2; }
+  #mcpClientList .connection-choice { @apply grid min-w-0; flex: 1 1 6rem; overflow-wrap: anywhere; }
   #mcpClientList .connection-choice strong { @apply text-label; }
+  #mcpClientList .secondary { @apply px-2; }
 }

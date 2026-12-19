@@ -54,7 +54,7 @@ test("Session Skill selection and global Skill management have separate controls
     assert.equal(libraryRow?.querySelector(".skill-copy span")?.textContent,
       "Remember the user's mix process");
     assert.equal(libraryRow?.querySelector("input"), null);
-    assert.equal(libraryRow?.querySelector<HTMLButtonElement>(".skill-delete")?.textContent, "Delete");
+    assert.equal(libraryRow?.querySelector<HTMLButtonElement>(".skill-delete")?.getAttribute("aria-label"), "Delete Skill user-mix-notes");
     assert.equal(harness.document.querySelector("#skillManager")?.contains(
       harness.document.getElementById("skillDropZone"),
     ), false);
@@ -128,11 +128,11 @@ test("global Skill inventory includes disabled package contents without Session 
     assert.equal(library?.querySelector("#pluginSkillLibraryList .skill-view"), null);
     assert.equal(library?.querySelector("#pluginSkillLibraryList .skill-delete"), null);
     const disabled = harness.document.getElementById("pluginSkillSource-offline-tools");
-    assert.match(disabled?.textContent ?? "", /Plugin offline-tools.*Disabled/u);
+    assert.match(disabled?.textContent ?? "", /offline-tools.*Disabled/u);
     assert.equal(disabled?.querySelector(".skill-copy strong")?.textContent, disabledSkill.id);
     assert.equal(disabled?.querySelector(".skill-copy span")?.textContent, disabledSkill.description);
     assert.equal(disabled?.querySelector(".skill-copy span")?.children.length, 0);
-    assert.equal(disabled?.querySelectorAll(".skill-plugin-link").length, 1);
+    assert.equal(disabled?.querySelectorAll(".plugin-source-link").length, 1);
     assert.equal(disabled?.querySelector(".skill-row button"), null);
     assert.equal(harness.document.querySelector("#pluginSkillSource-active-tools .skill-copy strong")?.textContent, enabledSkill.id);
     assert.match(harness.document.querySelector("#pluginSkillSource-older-tools")?.textContent ?? "", /Skill metadata is unavailable/u);
@@ -496,7 +496,7 @@ test("Skill import, activation, and deletion keep bodies off JSON command paths"
       "#userSkillLibraryList [data-skill-id='mix-review'] .skill-delete",
     );
     assert.equal(deleteButton?.disabled, false);
-    assert.equal(deleteButton?.textContent, "Disable in all Sessions");
+    assert.equal(deleteButton?.getAttribute("aria-label"), "Disable in all Sessions · mix-review");
     deleteButton?.focus();
     deleteButton?.click();
     await harness.acceptAppConfirmation();
@@ -911,7 +911,7 @@ test("visible Extensions Skills returns focus through archived disable and delet
     const disable = harness.document.querySelector<HTMLButtonElement>(
       "#userSkillLibraryList [data-skill-id='history-guide'] .skill-delete",
     );
-    assert.equal(disable?.textContent, "Disable in all Sessions");
+    assert.equal(disable?.getAttribute("aria-label"), "Disable in all Sessions · history-guide");
     disable?.focus();
     harness.holdNextCommand();
     commandHeld = true;
@@ -937,7 +937,7 @@ test("visible Extensions Skills returns focus through archived disable and delet
     const deletion = harness.document.querySelector<HTMLButtonElement>(
       "#userSkillLibraryList [data-skill-id='history-guide'] .skill-delete",
     );
-    assert.equal(deletion?.textContent, "Delete");
+    assert.equal(deletion?.getAttribute("aria-label"), "Delete Skill history-guide");
     assert.equal(harness.document.activeElement, deletion);
     assert.equal(deletion!.closest("[hidden], [inert]"), null);
     deletion?.click();
@@ -1010,9 +1010,9 @@ for (const completion of ["cancel", "failure", "complete"] as const) {
         completion !== "complete");
       if (completion === "complete") {
         const removeButton = harness.document.querySelector<HTMLButtonElement>('#userSkillLibraryList [data-skill-id="remove-me"] .skill-delete')!;
-        assert.equal(removeButton.textContent, "Delete");
+        assert.equal(removeButton.getAttribute("aria-label"), "Delete Skill remove-me");
         const keepButton = harness.document.querySelector<HTMLButtonElement>('#userSkillLibraryList [data-skill-id="keep-me"] .skill-delete')!;
-        assert.equal(keepButton.textContent, "Disable in all Sessions");
+        assert.equal(keepButton.getAttribute("aria-label"), "Disable in all Sessions · keep-me");
       }
       assert.deepEqual(harness.errors, []);
     } finally { harness.close(); }

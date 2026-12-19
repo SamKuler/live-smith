@@ -2667,7 +2667,7 @@
         return Boolean(
           kind &&
           kind !== "save_global_settings" &&
-          !["create_mcp_client", "rotate_mcp_client", "revoke_mcp_client"].includes(kind) &&
+          !["connect_mcp_desktop", "authorize_mcp_client", "create_mcp_client", "rotate_mcp_client", "revoke_mcp_client"].includes(kind) &&
           !sessionCommandKinds.has(kind)
         );
       }

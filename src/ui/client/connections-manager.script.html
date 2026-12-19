@@ -7,12 +7,36 @@
         if (envNames.length) fields.push(["Environment variables", envNames.map(literal).join("\n")]);
         return fields;
       };
+      window.LiveSmithFactories.createConnectionMeta = function ({ source, label, status, kind }) {
+        const meta = document.createElement("small");
+        meta.className = "connection-meta";
+        if (source) {
+          const text = document.createElement("span");
+          text.className = "connection-source";
+          text.textContent = source;
+          meta.append(text);
+        }
+        if (source && label) {
+          const separator = document.createElement("span");
+          separator.textContent = "·";
+          separator.setAttribute("aria-hidden", "true");
+          meta.append(separator);
+        }
+        if (label) {
+          const state = document.createElement("span");
+          state.className = kind === "audio" ? "activity-state audio-service-status" : "activity-state plugin-connection-state";
+          state.textContent = label;
+          state.dataset.status = status;
+          meta.append(state);
+        }
+        return meta;
+      };
       window.LiveSmithFactories.createConnectionsManager = function createConnectionsManager({
-        addAudioConnection, clearAudioSecrets, confirmAction, getAudioConnections,
+        addAudioConnection, clearAudioSecrets, confirmAction, copyText, getAudioConnections,
         getState, openSection, runCommand, selectAudioConnection, stopCommand,
       }) {
-        const { createMcpLaunchFields, createMcpServiceSettings } = window.LiveSmithFactories;
-        const outwardService = createMcpServiceSettings({ getState, runCommand });
+        const { createMcpLaunchFields, createMcpServiceSettings, createConnectionMeta, createRowAction, createIcon, editIcon } = window.LiveSmithFactories;
+        const outwardService = createMcpServiceSettings({ confirmAction, copyText, getState, runCommand });
         const t = (message, params) => window.LiveSmithI18n.t(message, params);
         const m = window.LiveSmithI18n.message;
         function validationError(message) {
@@ -259,12 +283,11 @@
               label.append(clear, document.createTextNode(t("Clear on save")));
               fields.append(label);
             } else {
-              const remove = button("Remove", "secondary danger-action", () => {
+              const remove = createRowAction("remove", t("Remove credential row {number}", { number: index + 1 }), () => {
                 current.secretRows.splice(index, 1);
                 renderSecretFields(container);
                 updateEditorActions();
               });
-              remove.setAttribute("aria-label", t("Remove credential row {number}", { number: index + 1 }));
               fields.append(remove);
             }
             container.append(fields);
@@ -651,12 +674,14 @@
             const needsSetup = !connection.mcp && (!server || connection.configuration.pluginDigest !== plugin.sha256 ||
               server.credentialFields.some((field) => field.required && !connection.configuredSecrets.includes(field.name)));
             const blocked = !connection.mcp && !needsSetup && (!plugin.enabled || !server.approved);
+            const enabled = connection.enabled && !needsSetup && !blocked;
+            const auth = enabled && connection.oauth ? authState(connection.id) : null;
             return { id: connection.id, name: connection.name, kind: "mcp", connection, plugin, server,
               source: connection.mcp ? t("Standalone MCP") + " · " + t(connection.mcp.type === "stdio" ? "Local process" : "Streamable HTTP")
                 : `${connection.pluginId} · ${connection.configuration.serverId}`,
-              label: connection.oauth && connection.enabled && !needsSetup && !blocked ? authLabel(authState(connection.id))
+              label: auth ? authLabel(auth)
                 : t(needsSetup ? "Needs setup" : !connection.enabled ? "Disabled" : blocked ? "Not available" : "Enabled"),
-              status: needsSetup || blocked ? "needs-attention" : connection.enabled ? "ready" : "disabled",
+              status: enabled && (!auth || auth === "signed-in") ? "complete" : "stopped",
             };
           })];
         }
@@ -667,7 +692,7 @@
           row.setAttribute("role", "listitem");
           const choice = row.querySelector(".connection-choice") || document.createElement("button");
           choice.type = "button";
-          choice.className = "secondary connection-choice audio-service-row";
+          choice.className = "secondary connection-choice audio-service-row action-tooltip";
           choice.onclick = () => {
             if (entry.kind === "audio") selectAudio(entry.id);
             else if (entry.connection.mcp) openStandalone(entry.connection);
@@ -675,7 +700,7 @@
           };
           if (entry.kind === "audio") choice.dataset.audioServiceId = entry.id;
           else delete choice.dataset.audioServiceId;
-          choice.title = entry.title || [entry.name, entry.source, entry.label].join(" · ");
+          choice.dataset.tooltip = t("Edit") + " · " + (entry.title || entry.name);
           choice.setAttribute("aria-label", t("Edit connection {name}", { name: entry.name }));
           choice.setAttribute("aria-pressed", String(entry.kind === "audio" ? entry.selected : draft?.id === entry.id));
           choice.disabled = saving || (entry.kind === "audio" ? entry.disabled : busy);
@@ -684,27 +709,14 @@
           const name = copy.querySelector("strong") || document.createElement("strong");
           name.className = "plugin-connection-name";
           name.textContent = entry.name || t("New connection");
-          const meta = copy.querySelector(".connection-meta") || document.createElement("small");
-          meta.className = "connection-meta";
-          const source = meta.querySelector(".connection-source") || document.createElement("span");
-          source.className = "connection-source";
-          source.textContent = entry.source;
-          const status = meta.querySelector(".audio-service-status") || document.createElement("span");
-          status.className = "audio-service-status activity-state plugin-connection-state";
-          status.textContent = entry.label;
-          status.dataset.status = entry.status;
-          if (!meta.childElementCount) {
-            const separator = document.createElement("span");
-            separator.textContent = "·";
-            separator.setAttribute("aria-hidden", "true");
-            meta.append(source, separator, status);
+          copy.replaceChildren(name, createConnectionMeta(entry));
+          if (!choice.childElementCount) {
+            const edit = document.createElement("span");
+            edit.className = "connection-edit";
+            edit.setAttribute("aria-hidden", "true");
+            edit.append(createIcon(editIcon));
+            choice.append(copy, edit);
           }
-          if (!copy.childElementCount) copy.append(name, meta);
-          const edit = choice.querySelector(".connection-edit") || document.createElement("span");
-          edit.className = "connection-edit";
-          edit.textContent = t("Edit");
-          edit.setAttribute("aria-hidden", "true");
-          if (!choice.childElementCount) choice.append(copy, edit);
           if (!row.childElementCount) row.append(choice);
           return row;
         }
@@ -767,8 +779,11 @@
         };
       };
 
-      window.LiveSmithFactories.createMcpServiceSettings = function ({ getState, runCommand }) {
-        const t = (key, values) => window.LiveSmithI18n.t(key, values);
+      window.LiveSmithFactories.createMcpServiceSettings = function ({ confirmAction, copyText, getState, runCommand }) {
+        const { createRowAction, createConnectionMeta } = window.LiveSmithFactories;
+        const t = window.LiveSmithI18n.t;
+        const m = window.LiveSmithI18n.message;
+        const desktops = __MCP_DESKTOP_NAMES__;
         let busy = false, rendered = "", lastToken = "", draftSettings = null;
         let feedback = { message: "", error: false };
         const byId = id => document.getElementById(id);
@@ -794,6 +809,92 @@
           clearSecrets(); report("");
           return runCommand(kind, fields, { statusPresenter: report });
         }
+        async function startService(service) {
+          const { port } = service.settings;
+          if (draftSettings && (draftSettings.port !== port || draftSettings.enabled !== service.settings.enabled)) {
+            byId("mcpServiceSettings").open = true;
+            report(m("Save your service settings first."), true);
+            return false;
+          }
+          if (service.status !== "running" &&
+              !await command("save_global_settings", { mcpServer: { enabled: true, port } })) return false;
+          const current = getState().mcpServer;
+          if (current?.status !== "running" || current.settings.port !== port || current.projectKey !== service.projectKey) {
+            if (current?.status !== "error") report(m("The MCP settings changed. Reopen MCP settings and try again."), true);
+            return false;
+          }
+          return true;
+        }
+        async function grant(service, desktop, client) {
+          const app = client?.name || desktops[desktop];
+          const accepted = await confirmAction({
+            title: m(client ? "Authorize {app} for this Live Set?" : "Connect {app}?", { app }),
+            message: client
+              ? m("Move access to a new Session in this Live Set. Live edits require manual approval.")
+              : m("Enable local MCP access and add live-smith to {app}’s user settings. Live edits require manual approval in a separate Session.", { app }),
+            acceptLabel: m(client ? "Authorize this Set" : "Connect"),
+          });
+          if (!accepted || !await startService(service)) return;
+          const target = { port: service.settings.port, projectKey: service.projectKey };
+          if (client) await command("authorize_mcp_client", { ...target, clientId: client.id, generation: client.generation });
+          else await command("connect_mcp_desktop", { ...target, desktop });
+        }
+        function clientRow(service, desktop, client) {
+          const row = document.createElement("div");
+          row.className = "connection-row";
+          row.setAttribute("role", "listitem");
+          if (desktop) row.dataset.mcpDesktop = desktop;
+          const detail = document.createElement("div");
+          detail.className = "connection-choice";
+          const title = document.createElement("strong");
+          title.textContent = client?.name || desktops[desktop];
+          detail.append(title);
+          row.append(detail);
+          function action(kind, label, handle, icon) {
+            const button = icon ? createRowAction(icon, t(label) + " · " + client.name, handle) : document.createElement("button");
+            if (!icon) {
+              button.type = "button";
+              button.className = "secondary";
+              button.textContent = t(label);
+              button.addEventListener("click", handle);
+            }
+            button.disabled = busy;
+            button.dataset.mcpAction = kind;
+            row.append(button);
+            return button;
+          }
+          if (!client) {
+            action("connect_mcp_desktop", "Connect", () => grant(service, desktop)).disabled ||= service.clients.length >= __MAX_MCP_CLIENTS__;
+            return row;
+          }
+          row.dataset.mcpClientId = client.id;
+          const { id: clientId, generation } = client;
+          const session = client.projectKey === service.projectKey && getState().sessions.find(entry => entry.id === client.sessionId);
+          const source = !desktop && session ? session.title || session.scope.label : "";
+          let label = "", status = "stopped";
+          if (client.installation && client.installation.port !== service.settings.port) {
+            label = t("Configured for port {port}", { port: client.installation.port });
+          } else if (!session) {
+            action("authorize_mcp_client", "Authorize this Set", () => grant(service, desktop, client));
+          } else if (service.status === "running") {
+            label = t(client.verified ? "Connection verified" : "Waiting for client");
+            if (client.verified) status = "complete";
+          } else if (service.status === "disabled") {
+            label = t("Service off");
+          }
+          if (source || label) detail.append(createConnectionMeta({ source, label, status }));
+          if (!desktop) action("rotate_mcp_client", "Rotate credential", async () => {
+            if (await confirmAction({ title: m("Rotate the credential for {app}?", { app: client.name }),
+              message: m("Replace the old credential in your client with the new configuration."),
+              acceptLabel: m("Rotate credential") })) await command("rotate_mcp_client", { clientId, generation });
+          }, "rotate");
+          action("revoke_mcp_client", "Revoke access", async () => {
+            if (await confirmAction({ title: m("Revoke access for {app}?", { app: client.name }),
+              message: m("This stops unfinished operations and invalidates the credential. The client keeps its configuration."),
+              acceptLabel: m("Revoke access"), danger: true })) await command("revoke_mcp_client", { clientId, generation });
+          }, "revoke");
+          return row;
+        }
         function render(operationBusy = busy) {
           busy = operationBusy;
           const state = getState(), service = state.mcpServer;
@@ -807,33 +908,27 @@
           byId("mcpServerEnabled").checked = settings.enabled;
           byId("mcpServerPort").value = String(settings.port);
           byId("mcpServerUrl").value = service.url;
-          byId("mcpServerStatus").textContent = service.error || t(service.status === "running" ? "Ready for external clients" : "Local MCP service is disabled");
-          byId("mcpServerStatus").classList.toggle("error", service.status === "error");
+          const failed = service.status === "error";
+          byId("mcpServiceError").hidden = !failed;
+          byId("mcpServiceError").textContent = failed ? window.LiveSmithI18n.text(service.error) : "";
+          byId("mcpServerStatus").hidden = failed;
+          byId("mcpServerStatus").textContent = t(service.status === "running" ? "Ready for external clients" : "Local MCP service is disabled");
           const selected = byId("mcpClientSession").value;
           const options = [new Option(t("New external tools Session"), ""), ...state.sessions.map(session => new Option(session.title || session.scope.label, session.id))];
           byId("mcpClientSession").replaceChildren(...options);
           if (options.some(option => option.value === selected)) byId("mcpClientSession").value = selected;
           showScope();
-          const clients = service.clients.map(client => {
-            const row = document.createElement("div"); row.className = "connection-row"; row.setAttribute("role", "listitem"); row.dataset.mcpClientId = client.id;
-            const detail = document.createElement("div"); detail.className = "connection-choice";
-            const title = document.createElement("strong"); title.textContent = client.name;
-            const session = sessionRecords().find(entry => entry.id === client.sessionId);
-            const subtitle = document.createElement("span"); subtitle.className = "field-hint"; subtitle.textContent = session?.title || session?.scope.label || t("Session unavailable");
-            detail.append(title, subtitle); row.append(detail);
-            for (const [kind, label] of [["rotate_mcp_client", "Rotate credential"], ["revoke_mcp_client", "Revoke access"]]) {
-              const button = document.createElement("button"); button.type = "button"; button.className = "secondary"; button.textContent = t(label); button.disabled = busy; button.dataset.mcpAction = kind;
-              button.addEventListener("click", () => { void command(kind, { clientId: client.id, generation: client.generation }); }); row.append(button);
-            }
-            return row;
-          });
+          const clients = Object.keys(desktops).map(desktop =>
+            clientRow(service, desktop, service.clients.find(client => client.installation?.desktop === desktop)));
+          for (const client of service.clients) {
+            if (!client.installation) clients.push(clientRow(service, null, client));
+          }
           byId("mcpClientList").replaceChildren(...clients);
           for (const id of ["mcpServerEnabled", "mcpServerPort", "saveMcpServer", "mcpClientName", "mcpClientSession", "createMcpClient"]) byId(id).disabled = busy;
-          byId("createMcpClient").disabled ||= service.clients.length >= 64;
+          byId("createMcpClient").disabled ||= service.clients.length >= __MAX_MCP_CLIENTS__;
           const credential = state.mcpCredential;
           if (credential && credential.token !== lastToken) {
             lastToken = credential.token;
-            byId("mcpOutwardService").open = true;
             byId("mcpClientConfig").value = JSON.stringify({ mcpServers: { "live-smith": { url: credential.url, headers: { Authorization: `Bearer ${credential.token}` } } } }, null, 2);
             byId("mcpClientCredential").hidden = false;
             byId("mcpClientConfig").focus(); byId("mcpClientConfig").select();
@@ -851,7 +946,17 @@
           byId("createMcpClient").addEventListener("click", async () => {
             const name = byId("mcpClientName").value.trim(), sessionId = byId("mcpClientSession").value;
             if (!name) { report(window.LiveSmithI18n.message("Enter a client name."), true); byId("mcpClientName").focus(); return; }
-            if (await command("create_mcp_client", { name, ...(sessionId ? { sessionId } : {}) })) byId("mcpClientName").value = "";
+            const service = getState().mcpServer;
+            if (service.status !== "running" && !await confirmAction({
+              title: m("Enable local MCP access?"), message: m("Start the local service and create a credential for {app}.", { app: name }),
+              acceptLabel: m("Create access credential"),
+            })) return;
+            if (await startService(service) && await command("create_mcp_client", { name, ...(sessionId ? { sessionId } : {}) })) byId("mcpClientName").value = "";
+          });
+          byId("copyMcpConfig").addEventListener("click", async () => {
+            const field = byId("mcpClientConfig");
+            if (await copyText(field.value)) report(m("Copied"));
+            else { field.focus(); field.select(); report(m("Copy the selected text manually."), true); }
           });
           byId("dismissMcpCredential").addEventListener("click", clearSecrets);
         }

@@ -1,3 +1,4 @@
+import { MAX_MCP_CLIENTS, MCP_DESKTOP_NAMES } from "../model/mcp-server.js";
 import { audioToolHelp } from "./i18n/audio-tool-help.js";
 import { liveToolHelp } from "./i18n/tool-messages.js";
 import { serializeUiI18nData } from "./i18n/messages.js";
@@ -244,6 +245,8 @@ function injectSessionContract(script: string): string {
     .replaceAll("__BUILT_IN_AUDIO_TOOL_HELP__", () => JSON.stringify(Object.fromEntries(
       Object.entries(builtInAudioToolNames()).map(([name, localName]) => [name, audioToolHelp[localName]?.[0]]),
     )))
+    .replaceAll("__MCP_DESKTOP_NAMES__", () => JSON.stringify(MCP_DESKTOP_NAMES))
+    .replaceAll("__MAX_MCP_CLIENTS__", String(MAX_MCP_CLIENTS))
     .replaceAll("__BUILT_IN_INTEGRATION_CONNECTION_DESCRIPTORS__", () =>
       JSON.stringify(BUILT_IN_INTEGRATION_CONNECTION_DESCRIPTORS))
     .replaceAll("__MAX_INTEGRATION_CONNECTIONS__", String(MAX_INTEGRATION_CONNECTIONS))

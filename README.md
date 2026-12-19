@@ -77,7 +77,8 @@ passage from a score. In another chat, open the
 - Use [Skills](docs/USER_GUIDE.md#skills) to guide how the assistant
   develops a variation or assigns roles to instruments.
 - Add tools through [Plugins and MCP](docs/USER_GUIDE.md#plugins-and-mcp-connections)
-  or connect an external client to Live Smith's [local MCP server](docs/USER_GUIDE.md#local-mcp-server).
+  or connect Codex, Claude Code and other HTTP clients to Live Smith's
+  [local MCP server](docs/USER_GUIDE.md#local-mcp-server).
 
 ## Getting started
 

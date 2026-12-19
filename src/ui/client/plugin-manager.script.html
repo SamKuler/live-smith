@@ -1,4 +1,34 @@
       window.LiveSmithFactories = window.LiveSmithFactories || {};
+      window.LiveSmithFactories.createPluginSource = function (openPlugin) {
+        const { createConnectionMeta, createRowAction } = window.LiveSmithFactories;
+        const t = window.LiveSmithI18n.t;
+        function sourceLabel(source) {
+          if (source === "agent-plugins-1.0") return t("Agent Plugin");
+          if (source === "claude") return t("Claude Code compatible");
+          return t("Codex compatible");
+        }
+
+        function sourceHeader(plugin) {
+          const header = document.createElement("div");
+          header.className = "plugin-card-header";
+          const identity = document.createElement("div");
+          identity.className = "plugin-card-identity";
+          const title = document.createElement("strong");
+          title.textContent = plugin.id;
+          title.setAttribute("translate", "no");
+          identity.append(title, createConnectionMeta({
+            source: sourceLabel(plugin.sourceFormat),
+            label: t(plugin.enabled ? "Enabled" : "Disabled"),
+            status: plugin.enabled ? "complete" : "stopped",
+          }));
+          const manage = createRowAction("manage", t("Manage Plugin") + " · " + plugin.id, () => openPlugin(plugin.id));
+          manage.classList.add("plugin-source-link");
+          header.append(identity, manage);
+          return header;
+        }
+        return { header: sourceHeader, label: sourceLabel };
+      };
+
       window.LiveSmithFactories.createPluginManager = function createPluginManager({
         confirmAction,
         getState,
@@ -6,13 +36,13 @@
         installPlugin,
         openConnections,
         openMcpServers,
-        openPlugin,
+        pluginSource,
         openSkills,
         pluginUserConfig,
         pluginApps,
         runCommand,
       }) {
-      const { createMcpLaunchFields } = window.LiveSmithFactories;
+      const { createMcpLaunchFields, createConnectionMeta, createRowAction, createIcon, editIcon } = window.LiveSmithFactories;
       const t = (message, params) => window.LiveSmithI18n.t(message, params);
       const maxPluginArchiveBytes = __MAX_PLUGIN_ARCHIVE_BYTES__;
       let busy = false;
@@ -33,12 +63,6 @@
       async function runPluginCommand(kind, payload, statusPresenter = reportPluginStatus) {
         statusPresenter("");
         return runCommand(kind, payload, { statusPresenter });
-      }
-
-      function sourceLabel(source) {
-        if (source === "agent-plugins-1.0") return t("Agent Plugin");
-        if (source === "claude") return t("Claude Code compatible");
-        return t("Codex compatible");
       }
 
       function issueLabel(issue) {
@@ -72,7 +96,7 @@
       function installReview(preview, replacing) {
         const identity = [preview.id, preview.version].filter(Boolean).join(" ");
         const rows = [
-          () => t("Format: {format}", { format: sourceLabel(preview.sourceFormat) }),
+          () => t("Format: {format}", { format: pluginSource.label(preview.sourceFormat) }),
           () => t("Contents: {skillCount} Skills · {serverCount} MCP servers", {
             skillCount: preview.skillCount,
             serverCount: preview.mcpServers.length,
@@ -103,31 +127,33 @@
       }
 
       function renderServer(plugin, server) {
-        const group = document.createElement("div");
-        group.className = "plugin-server-group";
-        group.dataset.serverId = server.id;
-        const row = document.createElement("div");
-        row.className = "plugin-server-row";
+        const details = document.createElement("details");
+        details.className = "plugin-server-details settings-disclosure";
+        details.dataset.serverId = server.id;
+        const summary = document.createElement("summary");
         const copy = document.createElement("span");
         copy.className = "plugin-server-copy";
         const title = document.createElement("strong");
         title.textContent = server.id;
+        title.title = server.id;
         title.setAttribute("translate", "no");
-        const detail = document.createElement("span");
-        detail.textContent = server.type === "stdio" ? `${t("Local process")} · ${server.target}` : `${t("Remote MCP")} · ${server.target}`;
-        detail.title = detail.textContent;
-        copy.append(title, detail);
+        copy.append(title, createConnectionMeta({
+          source: t(server.type === "stdio" ? "Local process" : "Remote MCP"),
+          label: t(server.approved ? "Authorized" : "Not authorized"),
+          status: server.approved ? "complete" : "stopped",
+        }));
+        summary.append(copy);
+        const row = document.createElement("div");
+        row.className = "plugin-server-row";
         const controls = document.createElement("div");
         controls.className = "plugin-server-controls";
-        const approval = makeButton(
-          server.approved ? t("Revoke") : t("Approve"),
-          "secondary plugin-server-approval",
-          () => toggleServerApproval(plugin, server),
-        );
+        const changeApproval = () => { void toggleServerApproval(plugin, server); };
+        const approval = server.approved
+          ? createRowAction("revoke", t("Revoke MCP server {serverId}", { serverId: server.id }), changeApproval)
+          : makeButton(t("Approve"), "secondary", changeApproval);
+        approval.classList.add("plugin-server-approval");
         approval.disabled = busy;
-        approval.setAttribute("aria-label", server.approved
-          ? t("Revoke MCP server {serverId}", { serverId: server.id })
-          : t("Approve MCP server {serverId}", { serverId: server.id }));
+        if (!server.approved) approval.setAttribute("aria-label", t("Approve MCP server {serverId}", { serverId: server.id }));
         controls.append(approval);
         if (server.type === "stdio") {
           const permissions = document.createElement("div");
@@ -148,11 +174,6 @@
           }
           controls.append(permissions);
         }
-        const details = document.createElement("details");
-        details.className = "plugin-server-details settings-disclosure";
-        details.dataset.serverId = server.id;
-        const summary = document.createElement("summary");
-        summary.textContent = t(server.type === "stdio" ? "Launch details" : "Connection details");
         const fields = document.createElement("dl");
         for (const [label, value, describe] of serverReviewFields(server)) {
           const name = document.createElement("dt");
@@ -177,9 +198,7 @@
           }
           fields.append(name, content);
         }
-        details.append(summary, fields);
-        row.append(copy, controls, details);
-        group.append(row);
+        row.append(fields, controls);
         const connections = getState().integrationConnections?.connections || [];
         const serverConnections = connections.filter((connection) =>
           connection.pluginId === plugin.id && connection.configuration?.serverId === server.id);
@@ -196,22 +215,28 @@
           const links = document.createElement("div");
           links.className = "plugin-server-connections";
           for (const connection of serverConnections) {
-            const manage = makeButton(connection.name, "secondary plugin-manage-connections", () =>
+            const manage = makeButton("", "secondary plugin-manage-connections", () =>
               openConnections(plugin.id, server.id, false, connection.id));
             manage.dataset.connectionId = connection.id;
-            manage.setAttribute("aria-label", t("Edit connection {name}", { name: connection.name }));
+            manage.classList.add("action-tooltip");
+            manage.dataset.tooltip = t("Edit connection {name}", { name: connection.name });
+            manage.setAttribute("aria-label", manage.dataset.tooltip);
+            const name = document.createElement("span");
+            name.textContent = connection.name;
+            manage.append(name, createIcon(editIcon));
             manage.disabled = busy;
             links.append(manage);
           }
-          group.append(links);
+          row.append(links);
         } else if (!server.credentialFields.length) {
           const noSetup = document.createElement("span");
           noSetup.className = "plugin-connection-unbound";
           noSetup.textContent = t(server.oauth ? "Add a connection to sign in with the Plugin’s OAuth settings."
             : server.type === "streamable-http" ? "Using anonymous access" : "No connection setup needed");
-          group.append(noSetup);
+          row.append(noSetup);
         }
-        return group;
+        details.append(summary, row);
+        return details;
       }
 
       function renderMcpSource(plugin) {
@@ -221,22 +246,10 @@
         source.dataset.pluginId = plugin.id;
         source.setAttribute("role", "listitem");
         source.tabIndex = -1;
-        const header = document.createElement("div");
-        header.className = "plugin-card-header";
-        const identity = document.createElement("div");
-        identity.className = "plugin-card-identity";
-        const title = document.createElement("strong");
-        title.textContent = plugin.id;
-        title.setAttribute("translate", "no");
-        const status = document.createElement("span");
-        status.textContent = [sourceLabel(plugin.sourceFormat), t(plugin.enabled ? "Enabled" : "Disabled")].join(" · ");
-        identity.append(title, status);
-        const manage = makeButton(t("Manage Plugin"), "secondary plugin-source-link", () => openPlugin(plugin.id));
-        header.append(identity, manage);
         const servers = document.createElement("div");
         servers.className = "plugin-server-list";
         servers.append(...plugin.mcpServers.map((server) => renderServer(plugin, server)));
-        source.append(header, servers);
+        source.append(pluginSource.header(plugin), servers);
         return source;
       }
 
@@ -255,7 +268,7 @@
         title.textContent = plugin.id;
         title.setAttribute("translate", "no");
         const meta = document.createElement("span");
-        meta.textContent = [plugin.version, sourceLabel(plugin.sourceFormat)].filter(Boolean).join(" · ");
+        meta.textContent = [plugin.version, pluginSource.label(plugin.sourceFormat)].filter(Boolean).join(" · ");
         identity.append(title, meta);
         const toggleLabel = document.createElement("label");
         toggleLabel.className = "settings-switch plugin-enabled-toggle";
@@ -272,7 +285,20 @@
         track.className = "settings-switch-track";
         track.setAttribute("aria-hidden", "true");
         toggleLabel.append(toggleText, toggle, track);
-        header.append(identity, toggleLabel);
+        const actions = document.createElement("div");
+        actions.className = "plugin-card-actions";
+        const remove = createRowAction("remove", t("Delete Plugin {pluginId}", { pluginId: plugin.id }),
+          () => { void deleteInstalledPlugin(plugin); });
+        const hasConnections = (getState().integrationConnections?.connections || []).some((connection) =>
+          connection.pluginId === plugin.id);
+        remove.disabled = busy || plugin.enabled || hasConnections;
+        if (plugin.enabled || hasConnections) {
+          remove.title = plugin.enabled ? t("Disable this Plugin before deleting it.")
+            : t("Remove this Plugin's connections before deleting it.");
+          remove.setAttribute("aria-description", remove.title);
+        }
+        actions.append(toggleLabel, remove);
+        header.append(identity, actions);
         card.append(header);
 
         if (plugin.description) {
@@ -326,24 +352,6 @@
         }
         const configuration = pluginUserConfig.create(plugin);
         if (configuration) card.append(configuration);
-        const actions = document.createElement("div");
-        actions.className = "plugin-card-actions";
-        const remove = makeButton(t("Delete"), "secondary danger-action", () => deleteInstalledPlugin(plugin));
-        const hasConnections = (getState().integrationConnections?.connections || []).some((connection) =>
-          connection.pluginId === plugin.id);
-        remove.disabled = busy || plugin.enabled || hasConnections;
-        remove.setAttribute("aria-label", t("Delete Plugin {pluginId}", { pluginId: plugin.id }));
-        remove.title = plugin.enabled ? t("Disable this Plugin before deleting it.")
-          : hasConnections ? t("Remove this Plugin's connections before deleting it.")
-          : t("Delete Plugin {pluginId}", { pluginId: plugin.id });
-        actions.append(remove);
-        if (plugin.enabled || hasConnections) {
-          const reason = document.createElement("span");
-          reason.className = "plugin-delete-reason";
-          reason.textContent = remove.title;
-          actions.append(reason);
-        }
-        card.append(actions);
         return card;
       }
 

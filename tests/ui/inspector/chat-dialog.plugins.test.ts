@@ -134,7 +134,8 @@ test("Plugin cards link to capabilities while MCP sources retain declared server
     harness.select("#uiLanguage", "zh-CN");
     await harness.settle();
     assert.equal(harness.document.querySelector<HTMLDetailsElement>('.plugin-server-details[data-server-id="converter"]')?.open, true);
-    assert.equal(harness.document.querySelector('.plugin-server-details[data-server-id="converter"] > summary')?.textContent, "启动详情");
+    const translatedSummary = harness.document.querySelector('.plugin-server-details[data-server-id="converter"] > summary')!;
+    assert.match(translatedSummary.textContent!, /converter.*本地进程.*未授权/s);
     const translatedDirectory = harness.document.querySelector<HTMLDetailsElement>('.plugin-server-details[data-server-id="converter"] dd details')!;
     assert.equal(translatedDirectory.open, true);
     assert.equal(translatedDirectory.querySelector("summary")?.textContent, "插件目录");
@@ -169,7 +170,7 @@ test("Plugin capability links open their source page and return to the installed
     assert.equal(harness.document.querySelector<HTMLElement>("#skillLibraryContent")?.hidden, false);
     assert.equal(harness.document.querySelector<HTMLElement>("#skillViewer")?.hidden, true);
     assert.equal(harness.document.activeElement?.id, "pluginSkillSource-music-tools");
-    harness.click("#pluginSkillSource-music-tools .skill-plugin-link");
+    harness.click("#pluginSkillSource-music-tools .plugin-source-link");
     assert.equal(harness.document.querySelector<HTMLElement>("#pluginManager")?.hidden, false);
     assert.equal(harness.document.activeElement?.id, "installedPlugin-music-tools");
     assert.deepEqual(commandCalls(harness), []);
@@ -187,7 +188,8 @@ test("MCP server permission focus returns to the same control after the state up
   try {
     harness.click("#extensionsTab");
     harness.click("#mcpExtensionTab");
-    const selector = '#pluginMcpSource-music-tools .plugin-server-group[data-server-id="converter"] .plugin-server-approval';
+    harness.click('#pluginMcpSource-music-tools .plugin-server-details[data-server-id="converter"] > summary');
+    const selector = '#pluginMcpSource-music-tools .plugin-server-details[data-server-id="converter"] .plugin-server-approval';
     const approval = harness.document.querySelector<HTMLButtonElement>(selector);
     assert.ok(approval);
     approval.focus();
@@ -267,7 +269,7 @@ test("the empty Plugin section retains ZIP drop while blocked deletion explains 
   try {
     const actions = harness.document.querySelector(".plugin-card-actions");
     assert.equal(actions?.querySelector<HTMLButtonElement>("button")?.disabled, true);
-    assert.match(actions?.textContent ?? "", /Disable this Plugin before deleting it/u);
+    assert.match(actions?.querySelector("button")?.getAttribute("aria-description") ?? "", /Disable this Plugin before deleting it/u);
     assert.deepEqual(harness.errors, []);
   } finally { harness.close(); }
 });
@@ -328,8 +330,9 @@ test("Plugin enable, disable, server approval, and deletion use explicit command
       enabled: true,
     });
 
+    harness.click('#pluginMcpSource-music-tools .plugin-server-details[data-server-id="converter"] > summary');
     const localApprove = harness.document.querySelector<HTMLButtonElement>(
-      '[data-plugin-id="music-tools"] .plugin-server-row:first-child .plugin-server-approval',
+      '[data-plugin-id="music-tools"] .plugin-server-details[data-server-id="converter"] .plugin-server-approval',
     );
     assert.ok(localApprove);
     localApprove.click();
@@ -354,7 +357,7 @@ test("Plugin enable, disable, server approval, and deletion use explicit command
     });
 
     const artifactPermissions = () => [...harness.document.querySelectorAll<HTMLButtonElement>(
-      '[data-plugin-id="music-tools"] .plugin-server-row:first-child .plugin-artifact-permission',
+      '[data-plugin-id="music-tools"] .plugin-server-details[data-server-id="converter"] .plugin-artifact-permission',
     )];
     assert.equal(artifactPermissions().length, 2);
     artifactPermissions()[0]!.click();
@@ -640,7 +643,8 @@ for (const permission of ["server", "input", "output"] as const) {
       await harness.settle();
       assert.equal((commandCalls(harness).at(-1)?.body as { sha256?: string }).sha256, plugin.sha256);
       const button = harness.document.querySelector<HTMLButtonElement>(`#pluginMcpSource-music-tools ${selector}`)!;
-      assert.equal(permission === "server" ? button.textContent === "Revoke" : button.getAttribute("aria-pressed") === "true", false);
+      if (permission === "server") assert.match(button.getAttribute("aria-label") ?? "", /^Approve MCP server/u);
+      else assert.equal(button.getAttribute("aria-pressed"), "false");
       assert.deepEqual(harness.errors, []);
     } finally { harness.close(); }
   });

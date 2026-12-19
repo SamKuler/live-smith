@@ -2313,23 +2313,30 @@ directions.
 
 ### Local MCP server
 
-In **Settings → Extensions → MCP**, expand **Allow external clients to connect** and
-select **Enable local MCP service**. Choose a port and click **Save service settings**.
-The default address is `http://127.0.0.1:17853/mcp`. The status shows whether the service
-is listening. If the port is in use, choose another port and save again.
+Open **Settings → Extensions → MCP → External clients**.
 
-Choose **Add external client**, enter a name and select an existing Session or
-**New external tools Session**. New Sessions use all edit scopes and Manual approval.
-Choose **Create access credential** and copy the configuration into an MCP client that
-supports Streamable HTTP and a Bearer token in the Authorization header.
+- **Codex or Claude Code**. Install the client's CLI, choose **Connect** and
+  confirm. Live Smith starts the local service, adds `live-smith` to the
+  client's user settings and creates a separate Session. Open the client or
+  reload its MCP servers. **Connection verified** means the client has
+  successfully requested tools since the service started.
+- **Other clients**. Choose **Other clients**, enter a name and select an
+  active Session or **New external tools Session**. Choose **Create access
+  credential** and **Copy configuration**. The client needs Streamable HTTP
+  and an Authorization header with a Bearer token. Store the configuration
+  privately. The credential appears once. **Rotate credential** replaces it.
 
-The credential appears only once after creation or rotation. **Rotate credential**
-immediately replaces the old credential. **Revoke access** withdraws access and stops
-the client’s unfinished operations.
+New Sessions use all edit scopes and Manual approval. Switching Sessions in chat
+keeps the binding intact. Ask the client to call `livesmith_get_context` to check
+the Session, edit scope and approval policy. After restarting the Extension or
+changing Sets, choose **Authorize this Set** to bind the existing client to a new
+Session. **Revoke access** stops unfinished operations and invalidates the
+credential. Remove the `live-smith` entry in the client to remove its configuration.
 
-Each client authorization is tied to one Session. Switching Sessions in chat leaves that
-binding intact. An external client can call `livesmith_get_context` first to read the
-Session details, edit scope, approval policy and attachment endpoints.
+**Service settings** controls the listener and port. The default address is
+`http://127.0.0.1:17853/mcp`. If the port changes, update manual clients.
+For Codex and Claude Code, revoke access, remove the old entry in the client
+and connect again. Live Smith preserves existing entries with different settings.
 
 The tool list includes the enabled Live, Artifact, audio service, Plugin and external
 MCP tools. Clients can call these tools independently of the internal model Profile.
@@ -2404,8 +2411,9 @@ formats, scope, and a runnable offline example.
 ### Configuring connections
 
 **Connections** save named accounts or servers. **Settings → Extensions → Audio
-services** manages audio accounts; **MCP** manages directly configured servers and
-servers provided by Plugins, including their permissions. One source can have
+services** manages audio accounts; **MCP → External tools** manages direct server connections. Under **Plugin servers**,
+expand a server to review its address or launch settings, manage permissions and
+add a connection. One source can have
 multiple named connections. Skill-only Plugins work through their instructions.
 Package MCP servers without
 credential fields can run anonymously under their server approval. Adding a named

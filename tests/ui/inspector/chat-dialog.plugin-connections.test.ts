@@ -16,17 +16,20 @@ test("MCP offers standalone servers and packaged credentials alongside Plugin se
     ] }];
   const harness = await createDialogHarness(state);
   try {
-    assert.equal(harness.document.querySelector("#connectionsHeading")?.textContent, "Connect external tools");
+    harness.click("#extensionsTab"); harness.click("#mcpExtensionTab");
     harness.click("#addConnectionButton");
     assert.equal(harness.document.querySelector("#connectionSourcePicker"), null);
     assert.ok(harness.document.querySelector('.plugin-connection-editor [name="mcpUrl"]'));
     harness.click(".plugin-connection-editor .editor-discard");
-    const servers = [...harness.document.querySelectorAll("#pluginMcpServers .plugin-server-group")];
+    const servers = [...harness.document.querySelectorAll("#pluginMcpServers .plugin-server-details")];
     assert.equal(servers[0]?.querySelector(".plugin-add-connection"), null);
     assert.match(servers[0]?.textContent ?? "", /No connection setup needed/u);
     assert.equal(servers[1]?.querySelector(".plugin-manage-connections"), null);
     assert.equal(servers[1]?.querySelector(".plugin-add-connection")?.textContent, "Add connection");
-    harness.click('#pluginMcpSource-tool-plugin .plugin-server-group[data-server-id="private-api"] .plugin-add-connection');
+    harness.click('#pluginMcpSource-tool-plugin .plugin-server-details[data-server-id="private-api"] > summary');
+    assert.equal((servers[0] as HTMLDetailsElement).open, false);
+    assert.equal((servers[1] as HTMLDetailsElement).open, true);
+    harness.click('#pluginMcpSource-tool-plugin .plugin-server-details[data-server-id="private-api"] .plugin-add-connection');
     assert.ok(harness.document.querySelector('.plugin-connection-editor [name="TOKEN"]'));
     assert.equal(harness.document.querySelector("#pluginManager .plugin-connection-editor"), null);
     assert.deepEqual(harness.errors, []);
@@ -85,9 +88,9 @@ test("saved MCP connection actions identify their account and keep state separat
     assert.match(row?.querySelector<HTMLButtonElement>("button.secondary")?.getAttribute("aria-label") ?? "",
       /Edit.*A long named account/u);
     assert.equal(row?.querySelector("button.danger-action"), null);
-    assert.equal(row?.querySelector(".connection-edit")?.textContent, "Edit");
+    assert.match(row?.querySelector<HTMLButtonElement>("button.secondary")?.dataset.tooltip ?? "", /A long named account/u);
     assert.equal(row?.querySelector(".connection-meta .plugin-connection-state")?.textContent, "Enabled");
-    harness.click('#pluginMcpSource-tool-plugin .plugin-server-group[data-server-id="private-api"] .plugin-manage-connections');
+    harness.click('#pluginMcpSource-tool-plugin .plugin-server-details[data-server-id="private-api"] .plugin-manage-connections');
     assert.match(harness.document.querySelector<HTMLButtonElement>(".plugin-connection-editor .connection-remove")?.getAttribute("aria-label") ?? "",
       /Remove.*A long named account/u);
     const actions = () => [...harness.document.querySelectorAll<HTMLButtonElement>(".plugin-connection-actions > button")];

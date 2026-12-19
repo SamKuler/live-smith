@@ -840,56 +840,69 @@
                 </div>
               </section>
               <section id="mcpSettings" class="settings-section extension-page" data-extension-page="mcp" role="tabpanel" aria-labelledby="mcpExtensionTab" tabindex="-1" hidden>
-
-                <div id="connectionsManager" class="connections-manager" aria-labelledby="connectionsHeading" aria-busy="false" tabindex="-1">
+                <section id="mcpOutwardService" class="mcp-section" aria-labelledby="mcpOutwardHeading" hidden>
                   <div class="plugin-section-heading">
-                    <h3 id="connectionsHeading" data-i18n="Connect external tools">Connect external tools</h3>
+                    <div class="field-label-row">
+                      <h3 id="mcpOutwardHeading" data-i18n="External clients">External clients</h3>
+                      <button id="mcpOutwardHelp" type="button" class="inline-help" aria-label="External client access help" data-tooltip="Each client follows the edit scope and approval settings of its linked Session." data-i18n-aria-label="External client access help" data-i18n-data-tooltip="Each client follows the edit scope and approval settings of its linked Session.">?</button>
+                    </div>
+                  </div>
+                  <p id="mcpServiceError" role="alert" hidden></p>
+                  <div id="mcpClientList" class="connection-list" role="list" aria-labelledby="mcpOutwardHeading"></div>
+                  <p id="mcpClientFeedback" class="plugin-status" role="status" aria-live="polite" hidden></p>
+                  <details id="mcpClientCreator" class="settings-disclosure">
+                    <summary data-i18n="Other clients">Other clients</summary>
+                    <div class="advanced-fields">
+                      <div class="field"><label for="mcpClientName" data-i18n="Client name">Client name</label><input id="mcpClientName" type="text" maxlength="120" autocomplete="off" /></div>
+                      <div class="field">
+                        <label for="mcpClientSession" data-i18n="Session">Session</label>
+                        <select id="mcpClientSession" aria-describedby="mcpClientScope"></select>
+                        <p id="mcpClientScope" class="field-hint"></p>
+                      </div>
+                      <button id="createMcpClient" type="button" class="primary" data-i18n="Create access credential">Create access credential</button>
+                    </div>
+                  </details>
+                  <div id="mcpClientCredential" hidden>
+                    <p class="field-hint" data-i18n="Copy this configuration now. The access credential is shown once.">Copy this configuration now. The access credential is shown once.</p>
+                    <label for="mcpClientConfig" data-i18n="Client configuration">Client configuration</label><textarea id="mcpClientConfig" rows="8" readonly spellcheck="false"></textarea>
+                    <div class="mcp-service-actions">
+                      <button id="copyMcpConfig" type="button" class="secondary" data-i18n="Copy configuration">Copy configuration</button>
+                      <button id="dismissMcpCredential" type="button" class="secondary" data-i18n="Done">Done</button>
+                    </div>
+                  </div>
+                  <details id="mcpServiceSettings" class="settings-disclosure">
+                    <summary data-i18n="Service settings">Service settings</summary>
+                    <div class="advanced-fields">
+                      <label class="settings-switch" for="mcpServerEnabled">
+                        <span data-i18n="Enable local MCP service">Enable local MCP service</span>
+                        <input id="mcpServerEnabled" type="checkbox" role="switch" />
+                        <span class="settings-switch-track" aria-hidden="true"></span>
+                      </label>
+                      <div class="field"><label for="mcpServerPort" data-i18n="Port">Port</label><input id="mcpServerPort" type="number" min="1024" max="65535" value="17853" /></div>
+                      <div class="mcp-service-actions">
+                        <p id="mcpServerStatus" class="field-hint" role="status"></p>
+                        <button id="saveMcpServer" type="button" class="secondary" data-i18n="Save service settings">Save service settings</button>
+                      </div>
+                      <div class="field"><label for="mcpServerUrl" data-i18n="MCP address">MCP address</label><input id="mcpServerUrl" type="text" readonly /></div>
+                    </div>
+                  </details>
+                </section>
+                <section id="connectionsManager" class="mcp-section" aria-labelledby="connectionsHeading" aria-busy="false" tabindex="-1">
+                  <div class="plugin-section-heading">
+                    <h3 id="connectionsHeading" data-i18n="External tools">External tools</h3>
                     <button id="addConnectionButton" class="secondary" type="button" data-i18n="Add connection">Add connection</button>
                   </div>
                   <p id="connectionsStatus" class="plugin-status" role="status" aria-live="polite" hidden></p>
                   <div id="mcpConnectionList" class="connection-list" role="list" aria-labelledby="connectionsHeading"></div>
                   <div id="mcpConnectionEditor" hidden></div>
-                </div>
-                <p id="pluginMcpStatus" class="plugin-status" role="status" aria-live="polite" hidden></p>
-                <div id="pluginMcpSection" class="plugin-mcp-section" hidden>
-                  <h3 data-i18n="Plugin-provided servers">Plugin-provided servers</h3>
-                  <div id="pluginMcpServers" class="plugin-mcp-sources" role="list" aria-label="Plugin MCP servers" data-i18n-aria-label="Plugin MCP servers" tabindex="-1"></div>
-                </div>
-                <details id="mcpOutwardService" class="section-disclosure" aria-labelledby="mcpOutwardHeading" hidden>
-                  <summary class="plugin-section-heading"><div class="field-label-row"><h3 id="mcpOutwardHeading" data-i18n="Allow external clients to connect">Allow external clients to connect</h3><button id="mcpOutwardHelp" type="button" class="inline-help" aria-label="External client access help" data-tooltip="Connect an external AI client to this Live Smith Session. Live edits use the Session&#x27;s Scope and approval policy." data-i18n-aria-label="External client access help" data-i18n-data-tooltip="Connect an external AI client to this Live Smith Session. Live edits use the Session&#x27;s Scope and approval policy.">?</button></div></summary>
-                  <div class="section-disclosure-body">
-                    <label class="settings-switch" for="mcpServerEnabled">
-                      <span data-i18n="Enable local MCP service">Enable local MCP service</span>
-                      <input id="mcpServerEnabled" type="checkbox" role="switch" />
-                      <span class="settings-switch-track" aria-hidden="true"></span>
-                    </label>
-                    <div class="field"><label for="mcpServerPort" data-i18n="Port">Port</label><input id="mcpServerPort" type="number" min="1024" max="65535" value="17853" /></div>
-                    <div class="mcp-service-actions">
-                      <p id="mcpServerStatus" class="field-hint" role="status" aria-live="polite"></p>
-                      <button id="saveMcpServer" type="button" class="secondary" data-i18n="Save service settings">Save service settings</button>
-                    </div>
-                    <div class="field"><label for="mcpServerUrl" data-i18n="MCP address">MCP address</label><input id="mcpServerUrl" type="text" readonly /></div>
-                    <details id="mcpClientCreator" class="settings-disclosure">
-                      <summary data-i18n="Add external client">Add external client</summary>
-                      <div class="advanced-fields">
-                        <div class="field"><label for="mcpClientName" data-i18n="Client name">Client name</label><input id="mcpClientName" type="text" maxlength="120" autocomplete="off" /></div>
-                        <div class="field">
-                          <label for="mcpClientSession" data-i18n="Session">Session</label>
-                          <select id="mcpClientSession" aria-describedby="mcpClientScope"></select>
-                          <p id="mcpClientScope" class="field-hint"></p>
-                        </div>
-                        <button id="createMcpClient" type="button" class="primary" data-i18n="Create access credential">Create access credential</button>
-                      </div>
-                    </details>
-                    <div id="mcpClientCredential" hidden>
-                      <p class="field-hint" data-i18n="Copy this configuration now. The access credential is shown once.">Copy this configuration now. The access credential is shown once.</p>
-                      <label for="mcpClientConfig" data-i18n="Client configuration">Client configuration</label><textarea id="mcpClientConfig" rows="8" readonly spellcheck="false"></textarea>
-                      <button id="dismissMcpCredential" type="button" class="secondary" data-i18n="Done">Done</button>
-                    </div>
-                    <div id="mcpClientList" class="connection-list" role="list" aria-label="External clients" data-i18n-aria-label="External clients"></div>
-                    <p id="mcpClientFeedback" class="plugin-status" role="status" aria-live="polite" hidden></p>
+                </section>
+                <section id="pluginMcpSection" class="mcp-section" aria-labelledby="pluginMcpHeading" hidden>
+                  <div class="plugin-section-heading">
+                    <h3 id="pluginMcpHeading" data-i18n="Plugin servers">Plugin servers</h3>
                   </div>
-                </details>
+                  <p id="pluginMcpStatus" class="plugin-status" role="status" aria-live="polite" hidden></p>
+                  <div id="pluginMcpServers" class="plugin-mcp-sources" role="list" aria-labelledby="pluginMcpHeading" tabindex="-1"></div>
+                </section>
               </section>
               <section id="pluginManager" class="settings-section plugin-manager extension-page" data-extension-page="plugins" role="tabpanel" aria-labelledby="pluginsExtensionTab" aria-busy="false" tabindex="-1" hidden>
                 <div class="plugin-section-heading">
@@ -915,7 +928,7 @@
                 </div>
 
                 <div class="skill-group"><h3 data-i18n="Built-in Skills">Built-in Skills</h3><div id="builtInSkillLibraryList" class="skill-list" role="list" data-i18n-aria-label="Built-in Skills" aria-label="Built-in Skills"></div></div>
-                <div class="skill-group"><h3 data-i18n="Plugin Skills">Plugin Skills</h3><div id="pluginSkillLibraryList" class="skill-list" role="list" data-i18n-aria-label="Plugin Skills" aria-label="Plugin Skills"></div></div>
+                <div class="skill-group"><h3 data-i18n="Plugin Skills">Plugin Skills</h3><div id="pluginSkillLibraryList" class="skill-plugin-sources" role="list" data-i18n-aria-label="Plugin Skills" aria-label="Plugin Skills"></div></div>
                 <div class="skill-group">
                   <h3 id="userSkillLibraryHeading" data-i18n="User Skills">User Skills</h3>
                   <div id="userSkillLibraryList" class="skill-list" role="list" aria-labelledby="userSkillLibraryHeading"></div>

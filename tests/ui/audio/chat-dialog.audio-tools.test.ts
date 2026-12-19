@@ -184,7 +184,9 @@ test("Chinese audio settings and result controls render through the real dialog"
     harness.click("#extensionsTab");
     assert.equal(harness.document.querySelector("#audioSettingsHeading")?.textContent, "连接");
     harness.click("#mcpExtensionTab");
-    assert.equal(harness.document.querySelector("#connectionsHeading")?.textContent, "连接外部工具");
+    const tools = harness.document.getElementById("connectionsManager")!;
+    assert.equal(tools.closest("[hidden]"), null);
+    assert.equal(harness.document.getElementById(tools.getAttribute("aria-labelledby")!)?.textContent, "外部工具");
     harness.click("#audioExtensionTab");
     harness.click("#audioServiceEditorSummary");
     await harness.settle();

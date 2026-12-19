@@ -1,5 +1,6 @@
       window.LiveSmithFactories = window.LiveSmithFactories || {};
       window.LiveSmithFactories.createSessionTimeline = function createSessionTimeline({
+        copyMessageText,
         attachmentViewer,
         getState,
         getAssistantDraft,
@@ -31,7 +32,7 @@
       const { message } = window.LiveSmithI18n;
       const sessionActivityAt = window.LiveSmithFactories.sessionActivityAt;
       const createActionDetails = window.LiveSmithFactories.createActionDetails;
-      const { createIcon } = window.LiveSmithFactories;
+      const { createIcon, editIcon } = window.LiveSmithFactories;
       const builtInAudioToolNames = __BUILT_IN_AUDIO_TOOL_NAMES__;
       const sessionActionLabels = new WeakMap();
       const maximumSessionTitleCodePoints = __MAX_SESSION_TITLE_CODE_POINTS__;
@@ -1467,7 +1468,7 @@
         const paths = {
           attach: "M12 5v14 M5 12h14",
           copy: "M9 9h11v11H9z M15 5V3H3v12h2",
-          edit: "m16 3 5 5-12 12H4v-5z M13 6l5 5",
+          edit: editIcon,
           check: "m5 12 4 4L19 6",
         };
         const path = button.querySelector("svg path");
@@ -1478,56 +1479,6 @@
       function announceMessageAction(message) {
         const announcement = document.getElementById("messageActionAnnouncements");
         if (announcement) announcement.textContent = message;
-      }
-
-      function copyWithDocumentSelection(text) {
-        if (typeof document.execCommand !== "function") return false;
-        const focused = document.activeElement;
-        const inputSelection = focused instanceof HTMLTextAreaElement ||
-            focused instanceof HTMLInputElement
-          ? { start: focused.selectionStart, end: focused.selectionEnd, direction: focused.selectionDirection }
-          : null;
-        const selection = window.getSelection();
-        const ranges = selection
-          ? Array.from({ length: selection.rangeCount }, (_, index) =>
-              selection.getRangeAt(index).cloneRange())
-          : [];
-        const field = document.createElement("textarea");
-        field.value = text;
-        field.readOnly = true;
-        field.tabIndex = -1;
-        field.dataset.clipboardFallback = "";
-        field.setAttribute("aria-hidden", "true");
-        field.style.cssText = "position:fixed;top:0;left:0;width:1px;height:1px;padding:0;opacity:0;pointer-events:none;";
-        document.body.append(field);
-        try {
-          field.focus({ preventScroll: true });
-          field.select();
-          return document.execCommand("copy") === true;
-        } catch {
-          return false;
-        } finally {
-          field.remove();
-          if (focused?.isConnected) focused.focus({ preventScroll: true });
-          if (inputSelection?.start !== null && inputSelection?.start !== undefined) {
-            focused.setSelectionRange(inputSelection.start, inputSelection.end, inputSelection.direction);
-          } else if (selection) {
-            selection.removeAllRanges();
-            for (const range of ranges) selection.addRange(range);
-          }
-        }
-      }
-
-      async function copyMessageText(text) {
-        try {
-          if (typeof navigator.clipboard?.writeText === "function") {
-            await navigator.clipboard.writeText(text);
-            return true;
-          }
-        } catch {
-          // Embedded webviews may deny the asynchronous clipboard API.
-        }
-        return copyWithDocumentSelection(text);
       }
 
       function buildMessageHeader(labelText, copyText, editSource) {
